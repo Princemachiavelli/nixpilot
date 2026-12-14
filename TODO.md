@@ -40,6 +40,6 @@ Burn these down when the comma 4 hardware is available. Patchset: `ascent-2023`.
 
 - [ ] **Panda firmware.** The Nix build is a compile check only. On the device, `pandad` builds and flashes its own firmware. Confirm that the device build uses `-DALLOW_DEBUG` (no `RELEASE` env), because the angle LKAS safety needs it.
 - [ ] **Compiler.** nixpkgs `gcc-arm-embedded` is not the version that comma pins. Pin the same version before the Nix firmware is used on the device.
-- [ ] **Submodule URLs.** In the openpilot fork branch, point `opendbc_repo` in `.gitmodules` to the opendbc fork. Otherwise the device cannot fetch the pinned commit.
+- [x] **Submodule URLs.** `nix run .#deploy-<patchset>` points changed submodules to the forks. Verified with a fresh `git clone --recurse-submodules`.
 - [ ] **Mutation tests.** `opendbc/safety/tests/misra/test_mutation.py` does not run in `nix flake check`. Add it if we want to match the upstream checks.
 - [ ] **Upstream progress.** Watch commaai/opendbc #3945-#3949. When they merge, remove the fetched commits, the vendored safety commit, and `local/0003`/`0004` where upstream has the same change.

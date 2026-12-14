@@ -2,17 +2,21 @@
 
 Nix flake that builds the openpilot stack from selectable forks and patchsets.
 
-Current scope: opendbc tests and panda firmware. Next steps: openpilot userspace for AGNOS, then a Nix-based OS.
+Current scope: opendbc tests, panda firmware, and an installable openpilot branch for each patchset.
+Next steps: openpilot host build, openpilot userspace for AGNOS, then a Nix-based OS.
 
 ## Layout
 
 | Path | Content |
 |---|---|
-| `flake.nix` | Inputs (pinned to the submodules of commaai/openpilot master) and outputs |
+| `flake.nix` | Inputs (openpilot and its submodules, pinned together) and outputs |
+| `nix/components.nix` | openpilot and its submodules: upstream repo and submodule path |
 | `nix/stack.nix` | `mkStack`: the derivations for one patchset |
+| `nix/deploy.sh` | Pushes a patchset as an installable openpilot branch |
 | `patchsets/default.nix` | The patchsets: a source and an ordered patch list for each component |
 | `patchsets/<name>/<component>/*.patch` | Vendored patches: commits that needed a manual rebase, and our own commits (`local/`, applied in file-name order) |
 | `scripts/export-patchset` | Writes the commits of a git branch to a patchset directory |
+| `scripts/sync-pins` | Pins openpilot to a commit and each submodule input to that commit's gitlink |
 
 ## Patchsets
 
@@ -27,6 +31,9 @@ Current scope: opendbc tests and panda firmware. Next steps: openpilot userspace
 nix flake check                              # all tests and firmware builds for all patchsets
 nix build .#panda-fw-ascent-2023             # panda firmware (result/panda_h7.bin.signed)
 nix build .#opendbc-src-ascent-2023          # patched opendbc source tree
+nix build .#openpilot-src-ascent-2023        # openpilot with all patched submodules
+nix run .#deploy-ascent-2023 -- --dry-run    # show what deploy pushes
+nix run .#deploy-ascent-2023                 # push the installable branch
 nix build .#checks.x86_64-linux.opendbc-safety-tests-ascent-2023
 nix develop                                  # python, scons, arm-none-eabi-gcc, cppcheck, gcovr, ruff
 ```
@@ -48,6 +55,22 @@ Checks for each patchset:
    Upstream commits that apply without changes are not vendored. `patchsets/default.nix` fetches them with
    `fetchpatch` from their GitHub commit URL. Vendor a commit only when it needs a manual rebase.
 3. Run `nix flake check`.
+
+## Deploy to the device
+
+`nix run .#deploy-<patchset>` pushes:
+
+1. each changed submodule (for example opendbc) to `<fork>/<repo>`, branch `nixpilot/<patchset>`
+2. openpilot to `<fork>/openpilot`, branch `<patchset>`, with `.gitmodules` and the gitlinks pointing to step 1
+
+The commit trees are exactly the Nix outputs. Each commit has the current branch head as parent, so the
+branches only move forward and the device updater can follow them. If nothing changed, deploy reuses the
+existing commits. It stops if a submodule input does not match the gitlink of the openpilot input
+(run `scripts/sync-pins`).
+
+Install on the device with `installer.comma.ai/<fork>/<patchset>`, for example
+`installer.comma.ai/Princemachiavelli/ascent-2023`. The device builds openpilot, the models and the panda
+firmware at the first start (no `prebuilt` file).
 
 ## Try a different fork
 

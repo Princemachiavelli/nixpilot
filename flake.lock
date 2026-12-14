@@ -1,5 +1,23 @@
 {
   "nodes": {
+    "msgq": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1793608677,
+        "narHash": "sha256-jV/+B3gGOmRjUVd/ncTCj6ti697aAQDImg7VNGQqWh4=",
+        "ref": "refs/heads/master",
+        "rev": "42554d0a6f1cb2e87238c994760078be36cfdb27",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/commaai/msgq"
+      },
+      "original": {
+        "rev": "42554d0a6f1cb2e87238c994760078be36cfdb27",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/commaai/msgq"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1796087880,
@@ -21,16 +39,35 @@
       "locked": {
         "lastModified": 1795632218,
         "narHash": "sha256-SsH7xG3q8hbhqOLtOlXyWUWi8B60avmIPTBv+jQFSl4=",
-        "owner": "commaai",
-        "repo": "opendbc",
+        "ref": "refs/heads/master",
         "rev": "66b4002800e30b0ca28f91f73e7dd872da147c76",
-        "type": "github"
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/commaai/opendbc"
       },
       "original": {
-        "owner": "commaai",
-        "repo": "opendbc",
         "rev": "66b4002800e30b0ca28f91f73e7dd872da147c76",
-        "type": "github"
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/commaai/opendbc"
+      }
+    },
+    "openpilot": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796957539,
+        "narHash": "sha256-UzYMhjgvkK8gpkWYljs6EE9N6/n9ofdBDFSX8//3qno=",
+        "ref": "refs/heads/master",
+        "rev": "4f3eb3f8fe76d8359ff7c14a57489bf269998250",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/commaai/openpilot"
+      },
+      "original": {
+        "rev": "4f3eb3f8fe76d8359ff7c14a57489bf269998250",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/commaai/openpilot"
       }
     },
     "panda": {
@@ -38,23 +75,83 @@
       "locked": {
         "lastModified": 1795820090,
         "narHash": "sha256-bBfIvRZUgjojcZNhCIIPyAg6vtAA+FOpnEjyYTfYiZ8=",
-        "owner": "commaai",
-        "repo": "panda",
+        "ref": "refs/heads/master",
         "rev": "2ac5253ddb7f7533b7f082796cb7016ef71fdd1e",
-        "type": "github"
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/commaai/panda"
       },
       "original": {
-        "owner": "commaai",
-        "repo": "panda",
         "rev": "2ac5253ddb7f7533b7f082796cb7016ef71fdd1e",
-        "type": "github"
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/commaai/panda"
+      }
+    },
+    "rednose": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795896487,
+        "narHash": "sha256-ZZW2IIrB6OOJ7ovxc4iU+wc3hBmuznn0+P1Nxl2FcMo=",
+        "ref": "refs/heads/master",
+        "rev": "b0113ffe5e0cd161275c9216351c75ded5230cdc",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/commaai/rednose"
+      },
+      "original": {
+        "rev": "b0113ffe5e0cd161275c9216351c75ded5230cdc",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/commaai/rednose"
       }
     },
     "root": {
       "inputs": {
+        "msgq": "msgq",
         "nixpkgs": "nixpkgs",
         "opendbc": "opendbc",
-        "panda": "panda"
+        "openpilot": "openpilot",
+        "panda": "panda",
+        "rednose": "rednose",
+        "teleoprtc": "teleoprtc",
+        "tinygrad": "tinygrad"
+      }
+    },
+    "teleoprtc": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792867980,
+        "narHash": "sha256-cQz3o2Ar24f4exZjaFQmwctIrZPte5rA9+88RMBLl/s=",
+        "ref": "refs/heads/master",
+        "rev": "f19ceb4553d1d9ccd46cc86f47483564814423ec",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/commaai/teleoprtc"
+      },
+      "original": {
+        "rev": "f19ceb4553d1d9ccd46cc86f47483564814423ec",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/commaai/teleoprtc"
+      }
+    },
+    "tinygrad": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795818196,
+        "narHash": "sha256-CuEuSVmpo/8VDMGp1gYZxqCyjoZt/Ru8m0QJxFun4r4=",
+        "ref": "refs/heads/master",
+        "rev": "9ae5c0bd3d41b172e156ad3298b7be17d9321afe",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/tinygrad/tinygrad"
+      },
+      "original": {
+        "rev": "9ae5c0bd3d41b172e156ad3298b7be17d9321afe",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/tinygrad/tinygrad"
       }
     }
   },

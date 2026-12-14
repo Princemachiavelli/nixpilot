@@ -1,8 +1,18 @@
-# A patchset selects a source and an ordered patch list for each component.
+# A patchset selects a source and an ordered patch list for each component (nix/components.nix).
+# Components that a patchset does not name use the pinned input without patches.
+# `fork` is the GitHub owner that `nix run .#deploy-<patchset>` pushes to.
 # To try a different fork, add a flake input and set `src` to it, or run
-#   nix build .#panda-fw-ascent-2023 --override-input opendbc github:<owner>/opendbc/<rev>
-{ inputs, lib, pkgs }:
+#   nix build .#panda-fw-ascent-2023 --override-input opendbc git+https://github.com/<owner>/opendbc?rev=<rev>
+{ inputs, lib, pkgs, components }:
 let
+  mkPatchset = ps:
+    { fork = ps.fork or null; }
+    // lib.mapAttrs
+      (name: _:
+        let c = { src = inputs.${name}; patches = [ ]; } // (ps.${name} or { });
+        in c // { modified = c.patches != [ ] || c.src.outPath != inputs.${name}.outPath; })
+      components;
+
   # All *.patch files in dir, in file-name order (0001-, 0002-, ...)
   patchesIn = dir:
     map (n: dir + "/${n}")
@@ -35,17 +45,11 @@ let
 in
 {
   # Unmodified pins, the reference for each test
-  upstream = {
-    opendbc = { src = inputs.opendbc; patches = [ ]; };
-    panda = { src = inputs.panda; patches = [ ]; };
-  };
+  upstream = mkPatchset { };
 
   # elkoled angle LKAS stack + our commits (Ascent 2023 enable, FW versions, rebase fixes)
-  ascent-2023 = {
-    opendbc = {
-      src = inputs.opendbc;
-      patches = elkoledAngleLkas ++ patchesIn ./ascent-2023/opendbc/local;
-    };
-    panda = { src = inputs.panda; patches = [ ]; };
+  ascent-2023 = mkPatchset {
+    fork = "Princemachiavelli";
+    opendbc.patches = elkoledAngleLkas ++ patchesIn ./ascent-2023/opendbc/local;
   };
 }

@@ -1,4 +1,4 @@
-{ pkgs, lib, python }:
+{ pkgs, lib, python, components }:
 let
   applyPatches = name: comp: pkgs.applyPatches {
     name = "${name}-src";
@@ -10,8 +10,60 @@ in
 {
   mkStack = psName: ps:
     let
-      opendbc-src = applyPatches "opendbc-${psName}" ps.opendbc;
-      panda-src = applyPatches "panda-${psName}" ps.panda;
+      comps = removeAttrs ps [ "fork" ];
+      srcs = lib.mapAttrs (n: c: applyPatches "${n}-${psName}" c) comps;
+      opendbc-src = srcs.opendbc;
+      panda-src = srcs.panda;
+
+      submodules = lib.filterAttrs (n: _: components.${n}.path != null) comps;
+      forked = lib.attrNames (lib.filterAttrs (_: c: c.modified) submodules);
+      repoName = n: lib.last (lib.splitString "/" components.${n}.repo);
+      fork = assert lib.assertMsg (forked == [ ] || ps.fork != null)
+        "patchset ${psName} changes ${toString forked}, set `fork` to the GitHub owner of the forks"; ps.fork;
+      forkUrl = n: "https://github.com/${fork}/${repoName n}.git";
+
+      # openpilot without submodules, .gitmodules points the changed submodules to the forks
+      openpilot-tree = pkgs.runCommand "openpilot-tree-${psName}" { nativeBuildInputs = [ pkgs.git ]; } ''
+        cp -r ${srcs.openpilot} $out
+        chmod -R u+w $out
+        ${lib.concatMapStrings (n: ''
+          git config -f $out/.gitmodules submodule.${components.${n}.submodule}.url ${forkUrl n}
+        '') forked}
+      '';
+
+      # openpilot with all submodules, the input for builds
+      openpilot-src = pkgs.runCommand "openpilot-src-${psName}" { } ''
+        cp -r ${openpilot-tree} $out
+        chmod -R u+w $out
+        ${lib.concatMapStrings (n: ''
+          rm -rf $out/${components.${n}.path}
+          cp -r ${srcs.${n}} $out/${components.${n}.path}
+          chmod -R u+w $out/${components.${n}.path}
+        '') (lib.attrNames submodules)}
+      '';
+
+      # Data for nix/deploy.sh
+      manifest = pkgs.writeText "deploy-${psName}.json" (builtins.toJSON {
+        patchset = psName;
+        branch = psName;
+        openpilot = {
+          tree = openpilot-tree;
+          rev = comps.openpilot.src.rev;
+          upstream = "https://github.com/${components.openpilot.repo}.git";
+          fork = if fork == null then null else "github.com/${fork}/openpilot";
+        };
+        submodules = lib.mapAttrsToList
+          (n: c: {
+            name = n;
+            inherit (components.${n}) path;
+            rev = c.src.rev;
+            inherit (c) modified;
+            tree = if c.modified then srcs.${n} else null;
+            upstream = "https://github.com/${components.${n}.repo}.git";
+            fork = if c.modified then "github.com/${fork}/${repoName n}" else null;
+          })
+          submodules;
+      });
 
       # Copy opendbc to a writable dir, tests write build products next to the sources
       opendbcTest = name: script: pkgs.stdenv.mkDerivation {
@@ -33,7 +85,14 @@ in
       };
     in
     {
-      inherit opendbc-src panda-src;
+      name = psName;
+      inherit opendbc-src panda-src openpilot-tree openpilot-src;
+
+      deploy = pkgs.writeShellApplication {
+        name = "deploy-${psName}";
+        runtimeInputs = [ pkgs.git pkgs.jq pkgs.openssh pkgs.coreutils ];
+        text = ''exec bash ${./deploy.sh} ${manifest} "$@"'';
+      };
 
       # Panda safety unit tests for all brands (libsafety is built with -DALLOW_DEBUG).
       # Same gates as opendbc/safety/tests/test.sh: a UBSan run, then a coverage run with 100% line and branch coverage.

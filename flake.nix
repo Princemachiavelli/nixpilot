@@ -1,19 +1,20 @@
 {
-  description = "openpilot stack (opendbc, panda) built from selectable forks and patchsets";
+  description = "openpilot stack built from selectable forks and patchsets";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-    # Pins match the submodules of commaai/openpilot master 4f3eb3f (2026-12-10).
-    # Update all pins together with scripts/sync-pins.
-    opendbc = {
-      url = "github:commaai/opendbc/66b4002800e30b0ca28f91f73e7dd872da147c76";
-      flake = false;
-    };
-    panda = {
-      url = "github:commaai/panda/2ac5253ddb7f7533b7f082796cb7016ef71fdd1e";
-      flake = false;
-    };
+    # Pins match commaai/openpilot master and its submodules. Update all pins together with scripts/sync-pins.
+    # The git fetcher (not github: tarballs) keeps the LFS pointer files and export-ignore files unchanged.
+    # sync-pins: begin
+    openpilot = { url = "git+https://github.com/commaai/openpilot?rev=4f3eb3f8fe76d8359ff7c14a57489bf269998250&shallow=1"; flake = false; };
+    opendbc = { url = "git+https://github.com/commaai/opendbc?rev=66b4002800e30b0ca28f91f73e7dd872da147c76&shallow=1"; flake = false; };
+    panda = { url = "git+https://github.com/commaai/panda?rev=2ac5253ddb7f7533b7f082796cb7016ef71fdd1e&shallow=1"; flake = false; };
+    msgq = { url = "git+https://github.com/commaai/msgq?rev=42554d0a6f1cb2e87238c994760078be36cfdb27&shallow=1"; flake = false; };
+    rednose = { url = "git+https://github.com/commaai/rednose?rev=b0113ffe5e0cd161275c9216351c75ded5230cdc&shallow=1"; flake = false; };
+    teleoprtc = { url = "git+https://github.com/commaai/teleoprtc?rev=f19ceb4553d1d9ccd46cc86f47483564814423ec&shallow=1"; flake = false; };
+    tinygrad = { url = "git+https://github.com/tinygrad/tinygrad?rev=9ae5c0bd3d41b172e156ad3298b7be17d9321afe&shallow=1"; flake = false; };
+    # sync-pins: end
   };
 
   outputs = { self, nixpkgs, ... }@inputs:
@@ -32,8 +33,9 @@
         zstandard
       ]);
 
-      stack = import ./nix/stack.nix { inherit pkgs lib python; };
-      patchsets = import ./patchsets { inherit inputs lib pkgs; };
+      components = import ./nix/components.nix;
+      stack = import ./nix/stack.nix { inherit pkgs lib python components; };
+      patchsets = import ./patchsets { inherit inputs lib pkgs components; };
 
       # One attrset of derivations for each patchset
       built = lib.mapAttrs (name: ps: stack.mkStack name ps) patchsets;
@@ -46,11 +48,14 @@
     {
       inherit patchsets;
 
-      packages.${system} = flatten (b: { inherit (b) opendbc-src panda-fw; }) // {
+      packages.${system} = flatten (b: { inherit (b) opendbc-src panda-fw openpilot-tree openpilot-src; }) // {
         default = built.ascent-2023.panda-fw;
       };
 
-      checks.${system} = flatten (b: { inherit (b) opendbc-safety-tests opendbc-misra opendbc-car-tests panda-fw; });
+      checks.${system} = flatten (b: { inherit (b) opendbc-safety-tests opendbc-misra opendbc-car-tests panda-fw openpilot-src; });
+
+      # nix run .#deploy-<patchset> [-- --dry-run]: push the patchset as an installable openpilot branch
+      apps.${system} = flatten (b: { deploy = { type = "app"; program = "${b.deploy}/bin/deploy-${b.name}"; }; });
 
       devShells.${system}.default = pkgs.mkShell {
         # opendbc builds libsafety with -O0 -Werror, fortify warns without optimization
