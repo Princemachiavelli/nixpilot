@@ -233,7 +233,8 @@ Work for option b:
 1. **Mount point.** The AGNOS root is read-only and has no `/nix`. The branch's `launch_openpilot.sh` (comma user,
    sudo without password) does once per boot: if `/nix` is missing, `mount -o remount,rw /`, `mkdir /nix`,
    `mount -o remount,ro /` (an AGNOS update removes `/nix` again; the next start makes it again); then
-   `mount --bind /data/nix /nix`.
+   `mount --bind /data/nix /nix`. The whole `/nix`, not only `/nix/store`: Nix also needs `/nix/var` (the store
+   database and the GC roots) on the same persistent partition.
 2. **Getting the closure.** The branch is small: the launcher, a static `nix` (aarch64, `pkgsStatic.nix`) and the
    store path of the openpilot closure. The first start does `nix copy --from <binary cache> <path>` into
    `/data/nix` (binary cache: Cachix, an S3 bucket, or a `file://` cache as a GitHub release). Updates: the
