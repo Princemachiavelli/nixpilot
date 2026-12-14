@@ -18,7 +18,8 @@ in
     # QEMU's device tree of this machine with the model of a comma device: openpilot reads the device type from
     # /sys/firmware/devicetree/base/model ("comma mici": the comma 4). smp, memory: as in the run (QEMU puts them
     # in the tree). QEMU still writes the -append command line into /chosen. Dumped with the firmware loaded: QEMU
-    # makes another tree without it (the secure GPIO, the phandles).
+    # makes another tree without it (the secure GPIO, the phandles). Also for the NixOS VM (vm.nix): QEMU's own
+    # tree has the secure RAM node.
     deviceDtb = { smp ? 4, memory ? 4096, model ? "comma mici" }: runCommand "qemu-virt-${lib.replaceStrings [ " " ] [ "-" ] model}.dtb" {
       nativeBuildInputs = [ qemu dtc ];
     } ''
@@ -27,6 +28,10 @@ in
         -m ${toString memory} -nographic -bios bl1.bin -semihosting-config enable=on,target=native
       fdtput -t s virt.dtb / model ${lib.escapeShellArg model}
       [ "$(fdtget virt.dtb / model)" = ${lib.escapeShellArg model} ]
+      # the secure RAM of secure=on (device_type memory, status disabled): Linux 4.9 does not read the status of
+      # memory nodes and takes it as RAM; a non-secure access is an external abort (once the page cache uses it)
+      fdtput -r virt.dtb /secram@e000000
+      ! fdtget virt.dtb /secram@e000000 device_type 2> /dev/null
       cp virt.dtb $out
     '';
     # the QEMU options of the firmware boot; BL1 loads BL2 and BL31 from the current directory (semihosting)

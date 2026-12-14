@@ -4,11 +4,15 @@ set -euo pipefail
 vm=$1; shift
 fail() { echo "gpu-vm-test: $*" >&2; exit 1; }
 
+# the host's switch without a password (gpu-vfio, sudo rule of the host config), when the GPU is on another driver
+driver() { basename "$(readlink "/sys/bus/pci/devices/$1/driver" 2> /dev/null)" 2> /dev/null || true; }
+if [ "$(driver "$1")" != vfio-pci ] && command -v gpu-vfio > /dev/null; then gpu-vfio; fi
+
 group=
 for f in "$@"; do
   d=/sys/bus/pci/devices/$f
   [ -e "$d" ] || fail "$f: no such PCI device"
-  driver=$(basename "$(readlink "$d/driver" 2> /dev/null)" 2> /dev/null || true)
+  driver=$(driver "$f")
   [ "$driver" = vfio-pci ] || fail "$f: driver '${driver:-none}', not vfio-pci (nix run .#gpu-driver -- vfio)"
   g=$(basename "$(readlink "$d/iommu_group")")
   [ -z "$group" ] || [ "$group" = "$g" ] || fail "the functions are in different IOMMU groups"

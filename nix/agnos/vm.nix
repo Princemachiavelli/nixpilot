@@ -42,7 +42,7 @@ runCommand "agnos-vm-test-systemd${lib.versions.major systemdVersion}" { nativeB
   # BL1 loads BL2 and BL31 from the current directory (semihosting)
   cp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin .
   timeout 3000 qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernel)} -smp 4 -m 3072 -nographic -no-reboot \
-    -kernel ${kernel}/Image -append ${lib.escapeShellArg cmdline} \
+    -dtb ${tfa.deviceDtb { memory = 3072; }} -kernel ${kernel}/Image -append ${lib.escapeShellArg cmdline} \
     -drive file=${systemImg},if=none,id=root,format=raw,snapshot=on,readonly=off -device virtio-blk-device,drive=root \
     -serial mon:stdio < /dev/null | tee console.log || true
   grep -a "nixpilot-vm" console.log

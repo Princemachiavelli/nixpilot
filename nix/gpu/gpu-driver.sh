@@ -23,6 +23,14 @@ move() {
   [ "$(driver "$f")" = "$to" ] || fail "$f: driver $(driver "$f"), not $to"
 }
 
+# the host's commands (gpu-vfio, gpu-nvidia: a sudo rule without a password), else this script as root
+if [ "$mode" != status ] && [ "$(id -u)" != 0 ] && command -v "gpu-$mode" > /dev/null; then
+  "gpu-$mode"
+  status
+  [ "$(driver "$gpu")" = "$([ "$mode" = vfio ] && echo vfio-pci || echo nvidia)" ] || fail "gpu-$mode did not move the GPU"
+  exit 0
+fi
+
 case $mode in
   status) status; exit 0 ;;
   vfio)
@@ -40,6 +48,11 @@ case $mode in
     group=$(basename "$(readlink "/sys/bus/pci/devices/$gpu/iommu_group")")
     # QEMU keeps the group open while a VM has the GPU
     if fuser -s /dev/vfio/"$group" 2> /dev/null; then fail "/dev/vfio/$group in use (a VM has the GPU)"; fi
+    # free the functions first: nvidia.ko does not load while it finds no free GPU ("No NVIDIA devices probed")
+    for f in "$gpu" "$audio"; do
+      [ -e "/sys/bus/pci/devices/$f/driver" ] && echo "$f" > "/sys/bus/pci/devices/$f/driver/unbind"
+    done
+    modprobe snd_hda_intel
     modprobe nvidia
     modprobe nvidia_uvm
     move "$gpu" nvidia

@@ -51,15 +51,8 @@ let
     # launch_chffrplus.sh: AGNOS_VERSION of the branch is not /VERSION, the updater UI starts
     for i in $(seq 40); do pgrep -f hardware/comma/updater > /dev/null && break; progress; sleep 30; done
     say updater $(pgrep -f hardware/comma/updater > /dev/null && echo started || echo none) after $SECONDS s
-    # the guest RAM: the kernel's map, then all of it in use (the page cache of the flash fills it)
-    say iomem $(grep 'System RAM' /proc/iomem | tr -d ' ' | tr '\n' ' ') $(grep MemTotal /proc/meminfo | tr -s ' ')
-    # without the background limit (see the swap below)
-    mkdir -p /run/systemd/system/nixpilot-memtouch.service.d
-    ln -s /dev/null /run/systemd/system/nixpilot-memtouch.service.d/background.conf
-    systemctl daemon-reload
-    systemd-run --quiet --wait --pipe --unit=nixpilot-memtouch /usr/bin/python3 -c \
-      'b = bytearray(3500 << 20); print(len(b) >> 20)' 2>&1 | lines nixpilot-ab-memtouch:
-    say memtouch-exit ''${PIPESTATUS[0]}
+    # the guest RAM as the kernel took it (not the secure RAM of QEMU: tfa.nix, deviceDtb)
+    say iomem $(grep 'System RAM' /proc/iomem | tr -d ' ' | tr '\n' ' ')
     # the command of the UI (system/ui/tici_updater.py), with the environment of the launcher, as the comma user in
     # app.slice like the UI (comma.service). AGNOS gives every service MemoryMax=128M (service.d/background.conf)
     # but the app units, which mask it: on the device agnos.py runs under comma.service without a limit. The same
@@ -140,6 +133,9 @@ runCommand "agnos-ab-vm-test-${osBranch.name}" {
   check "nixpilot-ab: updater started" console1.log
   check "nixpilot-ab: swap-exit 0" console1.log
   check "nixpilot-ab: disk-order ok" console1.log
+  check "nixpilot-ab: iomem 40000000-13fffffff:SystemRAM" console1.log
+  # not the secure RAM (tfa.nix, deviceDtb)
+  ! grep -aq "nixpilot-ab: iomem.*0e000000" console1.log || { echo "check failed: secure RAM in the kernel's RAM" >&2; exit 1; }
   check "nixpilot-ab: ufs-boot-lun 2" console1.log
 
   echo "== ABL: the active slot, the flashed partitions"
