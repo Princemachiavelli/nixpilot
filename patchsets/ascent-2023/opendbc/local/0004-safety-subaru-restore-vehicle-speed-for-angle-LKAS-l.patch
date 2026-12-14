@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Josh Hoffer <jhoffer@sansorgan.es>
 Date: Sun, 13 Dec 2026 17:57:22 -0800
-Subject: [PATCH 9/9] safety/subaru: restore vehicle speed for angle LKAS
+Subject: [PATCH 4/5] safety/subaru: restore vehicle speed for angle LKAS
  limits
 
 commaai/opendbc#3959 removed UPDATE_VEHICLE_SPEED as dead code, because torque

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Josh Hoffer <jhoffer@sansorgan.es>
 Date: Sun, 13 Dec 2026 17:56:10 -0800
-Subject: [PATCH 8/9] Subaru: restore safety test helpers removed upstream for
+Subject: [PATCH 3/5] Subaru: restore safety test helpers removed upstream for
  angle LKAS tests
 
 commaai/opendbc#4090 removed the ES_LKAS_ANGLE enum entry, the lkas_msg

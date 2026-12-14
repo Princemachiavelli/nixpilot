@@ -4,9 +4,10 @@ Burn these down when the comma 4 hardware is available. Patchset: `ascent-2023`.
 
 ## Before hardware (OBD-II adapter)
 
-- [ ] **FW versions.** Run `scripts/read-subaru-fw` on the car. Add each "NEW" version to `SUBARU_ASCENT_2023` in `opendbc/car/subaru/fingerprints.py`.
-  - The fwdCamera (0x787) may not answer through the OBD port. openpilot can still match the car without it.
-  - Record the camera alternate version (22 F1 00). openpilot logs it.
+- [x] **FW versions.** Read with `scripts/read-subaru-fw` on 2026-12-13. The ABS version `b'\xa5 #\x03\x01'` was new and is added (`local/0005`). The car matches `SUBARU_ASCENT_2023` exactly with `match_fw_to_car`.
+  - abs `b'\xa5 #\x03\x01'`, eps `b'%\xc0\xd0\x11'`, fwdCamera `b'\x05!\x08\x1eL\x0e!\x08\x018'`, engine `b'\xe5,\xa0p\x07'`, transmission `b'\x04\xfe\xf6\x00\x00'`
+  - Camera alternate version (22 F1 00): `b' \x02\x0e'`
+  - Without the camera version there is no exact match. Confirm on the comma that the camera answers.
 - [ ] **Head unit version.** `F61WMM203-670` is the infotainment version. It is not a fingerprint. Only record it.
 
 ## First drive: dashcam mode, no steering
@@ -18,7 +19,7 @@ Burn these down when the comma 4 hardware is available. Patchset: `ascent-2023`.
   - If the Ascent does not send `ES_Status`, the RX check fails and openpilot does not engage. That failure is safe.
   - Confirm the message and the `Cruise_Activated` bit in cabana, and confirm that it goes off when you brake at a stop.
 - [ ] **Steering_2 (0x11A) angle.** Confirm the sign and the scale against the wheel. The panda safety reads the measured angle from this message.
-- [ ] **Wheel speeds (0x13A) on bus 1.** Confirm that the vehicle speed in the panda safety agrees with `vEgo`. The angle limits depend on it. The rebase lost this code once; see `local/0009`.
+- [ ] **Wheel speeds (0x13A) on bus 1.** Confirm that the vehicle speed in the panda safety agrees with `vEgo`. The angle limits depend on it. The rebase lost this code once; see `local/0004`.
 - [ ] **ES_LKAS_ANGLE (0x124).** Record the stock EyeSight 0x124 messages from the camera. Compare the bit layout and the range with the DBC (17 bit, 0.01 deg/bit, `SET_3`).
 - [ ] **3-camera EyeSight.** No fork has code for the camera count. Confirm that nothing on the bus is different from the 2-camera Outback 2023 logs.
 - [ ] **Hybrid or other variants.** Not applicable to the Ascent, but record the trim and the EyeSight version.
@@ -41,4 +42,4 @@ Burn these down when the comma 4 hardware is available. Patchset: `ascent-2023`.
 - [ ] **Compiler.** nixpkgs `gcc-arm-embedded` is not the version that comma pins. Pin the same version before the Nix firmware is used on the device.
 - [ ] **Submodule URLs.** In the openpilot fork branch, point `opendbc_repo` in `.gitmodules` to the opendbc fork. Otherwise the device cannot fetch the pinned commit.
 - [ ] **Mutation tests.** `opendbc/safety/tests/misra/test_mutation.py` does not run in `nix flake check`. Add it if we want to match the upstream checks.
-- [ ] **Upstream progress.** Watch commaai/opendbc #3945-#3949. When they merge, remove the fetched commits, the vendored safety commit, and `local/0008`/`0009` where upstream has the same change.
+- [ ] **Upstream progress.** Watch commaai/opendbc #3945-#3949. When they merge, remove the fetched commits, the vendored safety commit, and `local/0003`/`0004` where upstream has the same change.
