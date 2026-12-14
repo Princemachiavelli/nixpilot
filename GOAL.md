@@ -197,3 +197,96 @@ the same work.
    with a menu of NixOS generations, in addition to the A/B fallback.
 
 Unknowns that only the device answers are in the "Not verified" part of `nix build .#agnos-compare-<patchset>`.
+
+# Install paths (plan, 2026-12-14)
+
+Two ways to put Nix builds on a device. Both must work with the normal openpilot install (installer URL on the
+setup screen, then the updater), so that a user can also go back to stock.
+
+## How openpilot installs and updates the OS
+
+- Install: `installer.comma.ai/<owner>/<branch>` clones the branch to `/data/openpilot` and starts
+  `launch_openpilot.sh`. Release branches (`release3`, StarPilot's prebuilt branch) contain compiled files and a
+  `prebuilt` marker, so the device does not run scons.
+- OS: `launch_chffrplus.sh` compares `/VERSION` with `AGNOS_VERSION` of the branch (`launch_env.sh`). When they
+  are different, `openpilot/common/hardware/comma/agnos.py` flashes each image of the branch's
+  `openpilot/system/hardware/comma/agnos.json` to the **inactive** slot (entries: `name`, `url` of an `.img.xz`,
+  `hash`, `hash_raw`, `size`, `sparse`, `full_check`, `has_ab`), sets that slot active (`abctl --set_active`),
+  and reboots. Images with the same `hash_raw` are skipped. ABL falls back to the old slot if the new one does not
+  boot. StarPilot uses this path for its own AGNOS 20.8.3.
+
+## (1) Nix-built openpilot and StarPilot on stock AGNOS
+
+Today `deploy-<patchset>` pushes a **source** branch; the device builds it with scons. The goal is the Nix
+build (`openpilot-device`), installable with the installer URL, on stock AGNOS.
+
+The gap: Nix binaries reference `/nix/store` (glibc 2.44, the Nix Python). Stock AGNOS has no `/nix`, a read-only
+root, glibc 2.39 (Ubuntu 24.04) and its Python in `/usr/local/venv`.
+
+| Option | How | Assessment |
+|---|---|---|
+| b. Nix store on `/data`, bind-mounted to `/nix` | The store prefix stays `/nix/store` (binary caches work, no rebuild). The store is in `/data/nix`; the launch script bind-mounts it to `/nix`. | **First.** The same Nix closure as everywhere else. |
+| a. Build for the AGNOS runtime (`pkgsAgnos`) | The Nix cross toolchain with the AGNOS root file system as sysroot (`agnos-reference` unpacks it): glibc 2.39, `/lib/ld-linux-aarch64.so.1`, the `/usr/local/venv` Python. | **Backup.** Same files as a comma release branch, but a second package set: a foreign sysroot for the C/C++ parts and the Python packages pinned to the AGNOS venv versions. Not small, only useful for this path. |
+| c. Bundle (proot or user namespace) | `nix bundle` style | Overhead and real-time risk in the control processes. No. |
+
+Work for option b:
+1. **Mount point.** The AGNOS root is read-only and has no `/nix`. The branch's `launch_openpilot.sh` (comma user,
+   sudo without password) does once per boot: if `/nix` is missing, `mount -o remount,rw /`, `mkdir /nix`,
+   `mount -o remount,ro /` (an AGNOS update removes `/nix` again; the next start makes it again); then
+   `mount --bind /data/nix /nix`.
+2. **Getting the closure.** The branch is small: the launcher, a static `nix` (aarch64, `pkgsStatic.nix`) and the
+   store path of the openpilot closure. The first start does `nix copy --from <binary cache> <path>` into
+   `/data/nix` (binary cache: Cachix, an S3 bucket, or a `file://` cache as a GitHub release). Updates: the
+   updater gets the new branch, the next start copies the new path; old paths go with `nix store gc` (a GC root
+   for the current path).
+3. **Start.** `launch_openpilot.sh` starts `manager.py` from the store path with the Nix Python
+   (`openpilot-device` + `openpilot-device-python`, both already built). Params, routes and `/data/openpilot`
+   paths stay the same: openpilot uses `BASEDIR` for its own files.
+4. **Nix outputs.** `openpilot-closure-<patchset>` (the launcher, the store path), `deploy-<patchset> --nix`
+   (pushes the branch, `nix copy --to` the cache).
+5. **Checks before a device:** the aarch64 closure in the aarch64 VM (Mac, HVF): the launcher with a read-only
+   root and `/data`, process-test and model replay with CPU models.
+6. StarPilot: its own patchset (TODO.md). Its prebuilt branch also downloads models at run time and vendors
+   mapd/jetlink: these must be in the Nix build or stay downloads.
+
+## (2) The Nix-built NixOS image in an A/B slot
+
+| Method | How | Assessment |
+|---|---|---|
+| a. openpilot's OS update | A branch with `AGNOS_VERSION = "nixos-<rev>"` and an `agnos.json` that lists the Nix `boot.img` and the sparse `system` image (`.img.xz`, hashes, sizes); the firmware entries stay stock (same hashes: skipped). Install with the installer URL or switch branch in the UI. | **Recommended for users.** The device's own updater flashes the inactive slot and keeps the other slot as fallback. Going back to stock is a branch switch. |
+| b. Nix-native flash | `nix run .#flash-<patchset>`: `qdl` over USB (EDL) or `ssh` + `dd` to `boot_<x>`/`system_<x>`, then `qbootctl -s <x>` | **For development**: no hosting, fast loop, also for a broken device. |
+
+Requirements of the NixOS image for method a (so that the next update and the way back work):
+- `/VERSION` (the `AGNOS_VERSION` of the branch), `/AGNOS`, `abctl` (closed AGNOS program: the blob, or a
+  `qbootctl` wrapper with the same options), and marking the slot successful after a good boot.
+- comma's start path: `comma.service` -> `comma.sh` -> `/data/openpilot/launch_openpilot.sh`, so the installed
+  branch starts as on AGNOS.
+- Images: `system` as a sparse image (`img2simg`), both `.xz`; `hash` of the decompressed download, `hash_raw`
+  of the raw image (`nix/agnos/reference.nix` reads the same fields). Hosting: GitHub release of the fork, or any
+  HTTPS URL.
+- Nix: `agnos-manifest-<patchset>` (the images and `agnos.json`), `deploy-<patchset> --os` adds them to the branch.
+
+## What is missing
+
+Found by the tests:
+- comma's units `ssh-param-watcher` and `avahi-ssh-publish` use the Ubuntu name `ssh.socket` (NixOS: `sshd`):
+  they fail in the NixOS container. Map the name in `comma-userspace.nix`.
+
+For the device (2):
+- **Boot blocker:** systemd 257 or older for the 4.9 kernel (see above), or the mainline kernel.
+- `abctl`, `/VERSION`, slot marking, the sparse system image, `agnos-manifest`, `deploy --os`, `flash-<patchset>`.
+- Not testable without the device: ABL with the boot.img, the Qualcomm blobs, camerad, the modem, the hardware
+  units, the panda (Renode for the STM32H7 firmware is a later option).
+
+For (1):
+- The launcher with the `/data/nix` bind mount, the static `nix`, a binary cache, `deploy --nix`; the StarPilot
+  patchset. `pkgsAgnos` only if the bind mount path fails.
+
+Tests that exist now (`README.md`):
+- `model-runner process-test`: openpilot's process replay against upstream CI references (all brands, no diffs).
+- `model-runner replay`: the driving and DM models on the demo route, CPU and CUDA, patchset comparison.
+- `ui-replay --live`: this build's decisions in the UI on a recorded drive.
+- `sim-test-<patchset>`: the comma system (`nix/agnos/system.nix`) in a NixOS container with the openpilot
+  processes as systemd units, CUDA models, check against the recorded drive. Container, so the PC kernel: it does
+  not test the device boot.
+- Next test step: the same module in an aarch64 VM (Mac, HVF, CPU models) to cover the aarch64 closure.

@@ -1,0 +1,122 @@
+"""Measure the running openpilot (nix/sim/openpilot.nix) and compare it with the recorded drive.
+
+Usage: check.py <route dir> [--seconds 30] [--expect-engaged]
+
+Subscribes for --seconds: rate of the outputs of this build, model execution time, selfdrived state and the
+controls output. Then the same values of the recorded drive (rlog of the route dir, the comma device that drove
+it). Prints JSON. Exit code 1 when a process sends nothing, or with --expect-engaged when selfdrived does not
+engage.
+"""
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+SERVICES = ["modelV2", "driverStateV2", "driverMonitoringState", "radarState", "longitudinalPlan", "controlsState",
+            "carControl", "selfdriveState"]
+
+
+def live(seconds: float) -> dict:
+  import openpilot.cereal.messaging as messaging
+  sm = messaging.SubMaster(SERVICES)
+  counts = dict.fromkeys(SERVICES, 0)
+  v = Values()
+  end = time.monotonic() + seconds
+  while time.monotonic() < end:
+    sm.update(100)
+    for s in SERVICES:
+      if sm.updated[s]:
+        counts[s] += 1
+    for s in SERVICES:
+      if sm.updated[s]:
+        v.add(s, sm[s])
+  return v.summary({s: c / seconds for s, c in counts.items()})
+
+
+def recorded(route_dir: Path) -> dict:
+  from openpilot.tools.lib.logreader import LogReader
+  counts = dict.fromkeys(SERVICES, 0)
+  v = Values()
+  t0 = t1 = None
+  for rlog in sorted(route_dir.glob("*/rlog.zst")):
+    for m in LogReader(str(rlog)):
+      w = m.which()
+      # the time span of the outputs (initData and other first messages have older times)
+      if w in counts:
+        t0 = m.logMonoTime if t0 is None else t0
+        t1 = m.logMonoTime
+      if w in counts:
+        counts[w] += 1
+        v.add(w, getattr(m, w))
+  seconds = (t1 - t0) / 1e9
+  # older logs have driverMonitoringStateDEPRECATED: its rate is 0 here
+  return v.summary({s: c / seconds for s, c in counts.items()})
+
+
+class Values:
+  def __init__(self):
+    self.exec_ms, self.dm_ms, self.face, self.dm_alert, self.force_decel, self.enabled = [], [], [], [], [], []
+    self.lat_active, self.curvature, self.accel = [], [], []
+    self.alerts: dict[str, int] = {}
+
+  def add(self, service, msg):
+    if service == "modelV2":
+      self.exec_ms.append(msg.modelExecutionTime * 1e3)
+    elif service == "driverStateV2":
+      self.dm_ms.append(msg.modelExecutionTime * 1e3)
+      self.face.append(msg.leftDriverData.faceProb)
+    elif service == "driverMonitoringState":
+      self.dm_alert.append(msg.alertLevel.raw)
+      self.force_decel.append(msg.noResponseForceDecel)
+    elif service == "selfdriveState":
+      self.enabled.append(msg.enabled)
+      if msg.alertText1:
+        self.alerts[msg.alertText1] = self.alerts.get(msg.alertText1, 0) + 1
+    elif service == "carControl":
+      self.lat_active.append(msg.latActive)
+      self.curvature.append(msg.actuators.curvature)
+      self.accel.append(msg.actuators.accel)
+
+  def summary(self, rates) -> dict:
+    def stats(x):
+      return {"mean": float(np.mean(x)), "p95": float(np.percentile(x, 95))} if len(x) else None
+    def fraction(x):
+      return float(np.mean(x)) if x else 0.0
+    return {
+      "rate_hz": {s: round(r, 1) for s, r in rates.items()},
+      "modelExecutionTime_ms": stats(self.exec_ms),
+      "dmExecutionTime_ms": stats(self.dm_ms),
+      "faceProb_mean": fraction(self.face),
+      "dmAlertLevel_max": max(self.dm_alert) if self.dm_alert else None,
+      "dmForceDecel_fraction": fraction(self.force_decel),
+      "engaged_fraction": fraction(self.enabled),
+      "latActive_fraction": fraction(self.lat_active),
+      "alerts": dict(sorted(self.alerts.items(), key=lambda a: -a[1])[:5]),
+      "curvature": stats(np.abs(self.curvature)),
+      "accel": stats(self.accel),
+    }
+
+
+def main():
+  parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+  parser.add_argument("route_dir", type=Path)
+  parser.add_argument("--seconds", type=float, default=30)
+  parser.add_argument("--expect-engaged", action="store_true")
+  args = parser.parse_args()
+
+  result = {"live": live(args.seconds), "recorded": recorded(args.route_dir)}
+  print(json.dumps(result, indent=2))
+  silent = [s for s, r in result["live"]["rate_hz"].items() if r == 0]
+  if silent:
+    print(f"no messages: {silent}", file=sys.stderr)
+    sys.exit(1)
+  if args.expect_engaged and min(result["live"]["engaged_fraction"], result["live"]["latActive_fraction"]) < 0.5:
+    print("selfdrived did not engage, or lateral control was not active", file=sys.stderr)
+    sys.exit(1)
+
+
+if __name__ == "__main__":
+  main()

@@ -49,7 +49,9 @@ def compile_tinygrad(out: Path, dev: str, float16: bool, args: list[str]):
   env = os.environ | {"DEV": dev, "PYTHONPATH": f"{TREE / 'tinygrad_repo'}:{os.environ['PYTHONPATH']}"} | ({"FLOAT16": "1"} if float16 else {})
   tmp = out.with_suffix(".tmp")
   print(f"compiling {out.name} for {dev} ...", flush=True)
-  subprocess.run([sys.executable, *[a.replace("{out}", str(tmp)) for a in args]], env=env, check=True, stdout=subprocess.DEVNULL)
+  # in the cache directory: dump_pickle writes a temporary file to the current directory
+  subprocess.run([sys.executable, *[a.replace("{out}", str(tmp)) for a in args]], env=env, check=True, stdout=subprocess.DEVNULL,
+                 cwd=out.parent)
   tmp.rename(out)
 
 
@@ -306,12 +308,44 @@ def compare(args):
 
 
 def run_module(args):
+  import fcntl
   import runpy
-  cache = compile_all(args)
-  compile_warps(cache, args.dev, args.float16)
+  # modeld and dmonitoringmodeld start together and use the same cache: one compiles, the other waits
+  lock_path = cache_dir(args).with_suffix(".lock")
+  lock_path.parent.mkdir(parents=True, exist_ok=True)
+  with open(lock_path, "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    cache = compile_all(args)
+    compile_warps(cache, args.dev, args.float16)
   use_models(cache, args.dev)
   sys.argv = [args.module]
+  if os.environ.get("NIXPILOT_NAN_DEBUG") and args.module.endswith("modeld.modeld"):
+    import importlib
+    mod = importlib.import_module(args.module)
+    watch_non_finite(mod.ModelState)
+    mod.main()
+    return
   runpy.run_module(args.module, run_name="__main__", alter_sys=True)
+
+
+def watch_non_finite(cls):
+  # NIXPILOT_NAN_DEBUG=1: log the first frame with non-finite model inputs or outputs, with the inputs
+  import numpy as np
+  orig = cls.run
+  state = {"n": 0, "inputs": False, "outputs": False}
+
+  def run(self, bufs, transforms, inputs, *a, **k):
+    state["n"] += 1
+    if not state["inputs"] and not all(np.all(np.isfinite(v)) for v in list(transforms.values()) + list(inputs.values())):
+      state["inputs"] = True
+      print(f"nan-debug frame {state['n']}: non-finite input: transforms={transforms} inputs={inputs}", flush=True)
+    out = orig(self, bufs, transforms, inputs, *a, **k)
+    if not state["outputs"] and not all(np.all(np.isfinite(v)) for v in out.values()):
+      state["outputs"] = True
+      bad = [name for name, v in out.items() if not np.all(np.isfinite(v))]
+      print(f"nan-debug frame {state['n']}: non-finite output {bad}; transforms={transforms} inputs={inputs}", flush=True)
+    return out
+  cls.run = run
 
 
 def process_test(argv: list[str]):

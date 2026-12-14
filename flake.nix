@@ -62,6 +62,8 @@
         openpilotSrc = inputs.openpilot;
       };
       nixosFor = b: agnos.nixos b.openpilot-device;
+      # the comma system with openpilot on a recorded drive, in a container on the PC (nix/sim)
+      simFor = b: import ./nix/sim { inherit pkgs lib agnos; stack = b; };
 
       # Flatten to "<component>-<patchset>" for nix build/flake check
       flatten = sel: lib.concatMapAttrs
@@ -83,6 +85,10 @@
         agnos-nixos = (nixosFor b).config.system.build.toplevel;
         agnos-system-img = agnos.system-img (nixosFor b);
         agnos-compare = agnos.compare (nixosFor b);
+        # NixOS tests: the comma system and openpilot on the demo route in a container. CPU models (sandbox),
+        # CUDA models (driver outside the sandbox, see README)
+        sim-test = (simFor b).test { };
+        sim-test-cuda = (simFor b).test { modelDevice = "CUDA:PTX"; };
       }) // {
         default = built.ascent-2023.panda-fw;
         # Python for the openpilot processes on the comma device (aarch64), cross-compiled
@@ -104,6 +110,8 @@
         model-runner = { type = "app"; program = "${b.model-runner}/bin/model-runner-${b.name}"; };
         # nix run .#ui-replay-<patchset>: the openpilot UI on the PC with a replayed route (default: demo route)
         ui-replay = { type = "app"; program = "${b.ui-replay}/bin/ui-replay-${b.name}"; };
+        # nix run .#sim-test-<patchset> [-- OUT_DIR]: the container test with CUDA models, outside the sandbox
+        sim-test = let r = (simFor b).runTest { modelDevice = "CUDA:PTX"; }; in { type = "app"; program = "${r}/bin/${r.name}"; };
       });
 
       devShells.${system}.default = pkgs.mkShell {

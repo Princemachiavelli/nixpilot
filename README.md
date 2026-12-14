@@ -16,6 +16,9 @@ Next steps: openpilot host build, openpilot userspace for AGNOS, then a Nix-base
 | `overlays/default.nix` | All package changes and additions against nixpkgs (wheels, AGNOS kernel headers), each with its reason. Default: use the nixpkgs version. |
 | `overlays/wheels.json` | Wheels from openpilot's `uv.lock` (comma-deps-*, nanobind, pycapnp), made by `scripts/sync-wheels` |
 | `nix/deploy.sh` | Pushes a patchset as an installable openpilot branch |
+| `nix/ui_replay.sh` | `ui-replay`: the UI on a recorded drive, optionally as a web page and with this build's decisions |
+| `nix/agnos/` | NixOS for the comma device: `system.nix` (comma system), `hardware.nix` (device), proof of concept |
+| `nix/sim/` | The comma system with openpilot on a recorded drive, as a NixOS container test |
 | `patchsets/default.nix` | The patchsets: a source and an ordered patch list for each component |
 | `patchsets/<name>/<component>/*.patch` | Vendored patches: commits that needed a manual rebase, and our own commits (`local/`, applied in file-name order) |
 | `scripts/export-patchset` | Writes the commits of a git branch to a patchset directory |
@@ -43,6 +46,9 @@ nix run .#deploy-ascent-2023 -- --dry-run    # show what deploy pushes
 nix run .#model-runner-ascent-2023 -- bench  # models on the NVIDIA GPU against the CPU reference
 nix run .#model-runner-ascent-2023 -- replay # modeld on the demo route, GPU against CPU
 nix run .#deploy-ascent-2023                 # push the installable branch
+nix run .#ui-replay-ascent-2023 -- --web --live  # UI + this build's decisions on the demo route, in a browser
+nix run .#model-runner-ascent-2023 -- process-test  # openpilot's process replay against the upstream references
+nix run .#sim-test-ascent-2023 -- OUT_DIR        # NixOS container test with CUDA models (outside the sandbox)
 nix build .#checks.x86_64-linux.opendbc-safety-tests-ascent-2023
 nix develop                                  # python, scons, arm-none-eabi-gcc, cppcheck, gcovr, ruff
 ```
@@ -132,6 +138,32 @@ fcamera/ecamera/dcamera hevc); a dashcam video is not enough.
 
 Demo route, 60 frames: curvature differs by 1e-5, velocity and lead distance by up to 0.09 m (values 12 to 77),
 probabilities by 2e-3. CUDA 8.0 ms per frame (CPU 400 ms), driver monitoring 3.7 ms (CPU 319 ms).
+
+## Tests on the PC
+
+**`ui-replay`** plays the demo route (or `-- <replay options> <route>`) and shows the UI and the three cameras.
+`--web` puts them on a virtual display and serves it as a noVNC page (`--listen 0.0.0.0 --port 6080`); the mouse
+is the touch input. `--live` does not replay the recorded decisions: this build runs modeld and
+dmonitoringmodeld (CUDA, `LIVE_DEV`), dmonitoringd, radard, plannerd, controlsd and selfdrived on the recorded
+cameras, CAN and car state, so the UI shows the decisions of this build.
+
+**`model-runner process-test`** runs openpilot's `selfdrive/test/process_replay/test_processes.py` against the
+upstream CI references of the pinned commit (all brands, the control processes). It must report no differences.
+
+**`sim-test-<patchset>`** is a NixOS test with a systemd-nspawn container (`nix/sim`): the comma system module
+(`nix/agnos/system.nix`, the same as on the device) and the openpilot processes of `--live` as systemd units on
+the demo route. The test waits for the models, then `nix/sim/check.py` measures for 30 s: the rate of each output,
+the model execution time, the engaged fraction and the controls output, next to the same values of the recorded
+drive. Output: `check.json` and a screenshot `ui.png` of the UI.
+
+- CUDA without PCI passthrough: the container uses the host kernel, so it gets `/dev/nvidia*` and the host's
+  `/run/opengl-driver` (libcuda must match the kernel module). The Nix sandbox has no GPU, so `nix run` builds
+  the test driver and `nix/sim/run-test.sh` runs it as the normal user in a user namespace (subuid range) with a
+  delegated cgroup. Needs: unprivileged user namespaces, a subuid/subgid range, a systemd user manager.
+- `nix build .#sim-test-<patchset>` is the CPU variant in the sandbox (needs the `nixos-test` and `uid-range`
+  system features). The CPU models are too slow for 20 Hz; use it only to debug the GPU variant.
+- Not tested: the device boot (4.9 kernel, systemd version, boot.img), the Qualcomm blobs, the hardware units,
+  the aarch64 build.
 
 ## Deploy to the device
 

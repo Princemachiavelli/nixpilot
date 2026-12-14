@@ -1,0 +1,174 @@
+# openpilot on recorded drives, as systemd units of a NixOS system (container or VM on the PC). The same set as
+# `ui-replay --live`: replay sends the recorded camera frames, CAN, carState and localizer outputs; this build
+# runs the decision processes (modeld, dmonitoringmodeld, dmonitoringd, radard, plannerd, controlsd, selfdrived)
+# and the UI on a virtual display (Xvfb :0), optionally served as a web page (noVNC).
+#
+# Not the device boot: the comma units that need the hardware (hardware.nix) and manager.py are not used.
+{ config, lib, pkgs, ... }:
+let
+  cfg = config.openpilotSim;
+  tree = cfg.tree;
+  op = "${tree}/openpilot";
+  python = "${cfg.python}/bin/python";
+
+  # replay does not send what this system computes
+  outputs = [
+    "modelV2" "drivingModelData" "cameraOdometry" "driverStateV2" "driverMonitoringState" "radarState"
+    "longitudinalPlan" "driverAssistance" "carControl" "controlsState" "selfdriveState" "onroadEvents"
+  ];
+  models = [ "selfdrive.modeld.modeld" "selfdrive.modeld.dmonitoringmodeld" ];
+  procs = [
+    "selfdrive.monitoring.dmonitoringd" "selfdrive.controls.radard" "selfdrive.controls.plannerd"
+    "selfdrive.controls.controlsd" "selfdrive.selfdrived.selfdrived"
+  ];
+  unitName = m: "openpilot-${lib.last (lib.splitString "." m)}";
+
+  common = {
+    after = [ "openpilot-params.service" ];
+    requires = [ "openpilot-params.service" ];
+    wantedBy = [ "openpilot.target" ];
+    partOf = [ "openpilot.target" ];
+    # selfdrived's startup alert reads the branch with git (there is no .git: the default branch name)
+    path = [ pkgs.git ];
+    environment = cfg.env // {
+      HOME = "/home/comma";
+      # as openpilot's process replay: selfdrived does not expect a running car interface
+      REPLAY = "1";
+      XDG_CACHE_HOME = "/var/cache/openpilot";
+    };
+    serviceConfig = {
+      User = "comma";
+      WorkingDirectory = op;
+      Restart = "on-failure";
+      RestartSec = 2;
+      CacheDirectory = "openpilot";
+      CacheDirectoryMode = "0755";
+    };
+  };
+  unit = attrs: lib.recursiveUpdate common attrs;
+  waitInputs = pkgs.writeText "wait-inputs.py" ''
+    import openpilot.cereal.messaging as messaging
+    # alive, not valid: some of their inputs come from selfdrived
+    sm = messaging.SubMaster(["modelV2", "driverStateV2", "radarState", "longitudinalPlan", "carState"])
+    ok = 0
+    while ok < 40:
+      sm.update(100)
+      ok = ok + 1 if sm.all_alive() else 0
+  '';
+in
+{
+  options.openpilotSim = {
+    tree = lib.mkOption { type = lib.types.package; description = "openpilot PC build tree (with the UI)"; };
+    python = lib.mkOption { type = lib.types.package; description = "Python environment for the tree"; };
+    env = lib.mkOption { type = lib.types.attrsOf lib.types.str; description = "environment of the tree (hostEnvVars)"; };
+    modelRunner = lib.mkOption { type = lib.types.path; description = "nix/model_runner.py"; };
+    route = lib.mkOption { type = lib.types.package; description = "route files in the --data_dir layout (demo-route.nix)"; };
+    modelDevice = lib.mkOption {
+      type = lib.types.str;
+      default = "CPU";
+      description = ''
+        tinygrad device of the models. CPU: the models of the tree (too slow for 20 Hz, selfdrived reports
+        commIssue). CUDA:PTX: compiled at the first start (model-runner run), needs /dev/nvidia* and the
+        host driver at /run/opengl-driver.
+      '';
+    };
+    web = {
+      enable = lib.mkEnableOption "the UI as a web page (noVNC)";
+      port = lib.mkOption { type = lib.types.port; default = 6080; };
+    };
+  };
+
+  config = {
+    systemd.targets.openpilot = {
+      description = "openpilot on a recorded drive";
+      wantedBy = [ "multi-user.target" ];
+    };
+
+    systemd.services = lib.listToAttrs (map (m: lib.nameValuePair (unitName m) (unit {
+      path = common.path ++ [ pkgs.clangStdenv.cc.cc ];
+      serviceConfig.ExecStart = if cfg.modelDevice == "CPU"
+        then "${python} -m openpilot.${m}"
+        else "${python} ${cfg.modelRunner} run --dev ${cfg.modelDevice} openpilot.${m}";
+      # compiling the models takes minutes
+      serviceConfig.TimeoutStartSec = "infinity";
+    })) models)
+    // lib.listToAttrs (map (m: lib.nameValuePair (unitName m) (unit (lib.recursiveUpdate {
+      serviceConfig.ExecStart = "${python} -m openpilot.${m}";
+    } (lib.optionalAttrs (m == "selfdrive.selfdrived.selfdrived") {
+      # With REPLAY, selfdrived takes the engaged state of the recording (pandaStates.controlsAllowed) when it
+      # initializes; the recording has no new engage edge after that. It initializes when its inputs are valid or
+      # after 6 s: start it when the models and planners send, as a driver engages after start-up. In ExecStart,
+      # so that the boot does not wait.
+      serviceConfig.ExecStart = pkgs.writeShellScript "selfdrived" "${python} ${waitInputs} && exec ${python} -m openpilot.${m}";
+    })))) procs)
+    // {
+      # first start done (terms, training), as openpilot's UI tests do
+      openpilot-params = unit {
+        requires = lib.mkForce [ ];
+        after = lib.mkForce [ ];
+        serviceConfig = { Type = "oneshot"; RemainAfterExit = true; Restart = lib.mkForce "no"; };
+        script = ''
+          ${python} - <<'EOF'
+          from openpilot.common.params import Params
+          from openpilot.common.version import terms_version, training_version
+          p = Params()
+          p.put("HasAcceptedTerms", terms_version, block=True)
+          p.put("CompletedTrainingVersion", training_version, block=True)
+          EOF
+        '';
+      };
+      openpilot-replay = unit {
+        # the frames are for the model processes
+        after = [ "openpilot-params.service" ] ++ map (m: "${unitName m}.service") models;
+        # replay decompresses the rlog with python3 -m openpilot.tools.lib.file_downloader
+        path = common.path ++ [ cfg.python ];
+        # the replay console (ncurses)
+        environment.TERM = "xterm";
+        environment.TERMINFO_DIRS = "${pkgs.ncurses}/share/terminfo";
+        # replay streams only with a terminal (its console UI): a pseudo-terminal from script
+        serviceConfig.ExecStart = "${pkgs.util-linux}/bin/script -qfec ${lib.escapeShellArg (lib.escapeShellArgs [
+          "${op}/tools/replay/replay" "--data_dir" cfg.route "--wide-road" "--cabin"
+          "--block" (lib.concatStringsSep "," outputs) cfg.route.route
+        ])} /dev/null";
+      };
+
+      xvfb = {
+        wantedBy = [ "openpilot.target" ];
+        serviceConfig.ExecStart = "${pkgs.xvfb}/bin/Xvfb :0 -screen 0 1080x240x24 -nolisten tcp";
+      };
+      openpilot-ui = unit {
+        after = [ "xvfb.service" ];
+        requires = [ "xvfb.service" ];
+        environment.DISPLAY = ":0";
+        serviceConfig.WorkingDirectory = lib.mkForce "${op}/selfdrive/ui";
+        serviceConfig.ExecStart = "${python} ui.py";
+      };
+      openpilot-watch3 = unit {
+        after = [ "xvfb.service" "openpilot-ui.service" ];
+        requires = [ "xvfb.service" ];
+        environment.DISPLAY = ":0";
+        serviceConfig.WorkingDirectory = lib.mkForce "${op}/selfdrive/ui";
+        # no window manager: the cameras right of the UI
+        serviceConfig.ExecStart = "${python} watch3.py";
+        serviceConfig.ExecStartPost = "${pkgs.xdotool}/bin/xdotool search --sync --name ^watch3$ windowmove 560 0";
+      };
+    }
+    // lib.optionalAttrs cfg.web.enable {
+      x11vnc = {
+        after = [ "xvfb.service" ];
+        requires = [ "xvfb.service" ];
+        wantedBy = [ "openpilot.target" ];
+        serviceConfig.ExecStart = "${pkgs.x11vnc}/bin/x11vnc -display :0 -localhost -forever -shared -nopw -quiet -rfbport 5900";
+      };
+      novnc = {
+        after = [ "x11vnc.service" ];
+        wantedBy = [ "openpilot.target" ];
+        serviceConfig.ExecStart = "${pkgs.novnc}/bin/novnc --vnc localhost:5900 --listen 0.0.0.0:${toString cfg.web.port}";
+      };
+    };
+
+    environment.systemPackages = [ cfg.python pkgs.xwd pkgs.imagemagick ];
+    # GLX for the UI (raylib): Mesa. With CUDA the container gets /run/opengl-driver of the host (NVIDIA and Mesa).
+    hardware.graphics.enable = cfg.modelDevice == "CPU";
+  };
+}

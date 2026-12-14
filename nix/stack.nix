@@ -116,18 +116,25 @@ in
       # Environment for running openpilot from a host build tree on the PC: the Python paths of SConstruct
       # and the libraries that tinygrad loads. runPython also has ffmpeg and ffprobe (comma-deps-ffmpeg).
       runPython = pkgs.python312.withPackages opPackages.all;
-      hostEnv = tree: ''
-        export OPENPILOT_TREE=${tree}
-        export NIXPILOT_PATCHSET=${psName}
+      hostEnvVars = tree: {
+        OPENPILOT_TREE = "${tree}";
+        NIXPILOT_PATCHSET = psName;
         # the submodule paths of SConstruct (submodule_python_paths)
-        export PYTHONPATH=${lib.concatMapStringsSep ":" (d: "${tree}${d}") [ "" "/msgq_repo" "/opendbc_repo" "/rednose_repo" "/teleoprtc_repo" "/tinygrad_repo" ]}''${PYTHONPATH:+:$PYTHONPATH}
+        PYTHONPATH = lib.concatMapStringsSep ":" (d: "${tree}${d}") [ "" "/msgq_repo" "/opendbc_repo" "/rednose_repo" "/teleoprtc_repo" "/tinygrad_repo" ];
         # tinygrad loads its libraries with these paths
-        export LLVM_PATH=${pkgs.llvmPackages.libllvm.lib}/lib/libLLVM.so
-        export LIBC_PATH=${pkgs.stdenv.cc.libc}/lib/libc.so.6
-        export M_PATH=${pkgs.stdenv.cc.libc}/lib/libm.so.6
-        export RT_PATH=${pkgs.stdenv.cc.cc.lib}/lib/libgcc_s.so.1
-        export CUDA_PATH=''${CUDA_PATH:-/run/opengl-driver/lib/libcuda.so}
+        LLVM_PATH = "${pkgs.llvmPackages.libllvm.lib}/lib/libLLVM.so";
+        LIBC_PATH = "${pkgs.stdenv.cc.libc}/lib/libc.so.6";
+        M_PATH = "${pkgs.stdenv.cc.libc}/lib/libm.so.6";
+        RT_PATH = "${pkgs.stdenv.cc.cc.lib}/lib/libgcc_s.so.1";
+        # the NVIDIA driver of the host (NixOS)
+        CUDA_PATH = "/run/opengl-driver/lib/libcuda.so";
+      };
+      hostEnv = tree: let v = hostEnvVars tree; in ''
+        ${lib.concatStrings (lib.mapAttrsToList (k: x: "export ${k}=${x}\n") (removeAttrs v [ "PYTHONPATH" "CUDA_PATH" ]))}
+        export PYTHONPATH=${v.PYTHONPATH}''${PYTHONPATH:+:$PYTHONPATH}
+        export CUDA_PATH=''${CUDA_PATH:-${v.CUDA_PATH}}
       '';
+      openpilot-host-full = openpilot-host { minimal = false; };
 
     in
     {
@@ -135,6 +142,8 @@ in
       inherit opendbc-src panda-src openpilot-tree openpilot-src;
 
       inherit openpilot-host;
+      # for nix/sim: the PC tree with the UI, its Python and environment
+      inherit runPython hostEnvVars openpilot-host-full;
 
       # openpilot for the comma device (comma_arm64), cross-compiled. Without the models (step 4).
       openpilot-device = pkgsDevice.callPackage ./openpilot.nix (openpilotArgs // {
@@ -159,7 +168,7 @@ in
       # nix run .#ui-replay-<ps> [-- --web] [-- <replay options>]: replay a route (default: the demo route) in the
       # openpilot UI, with the camera streams (watch3). --web: a virtual display as a web page, for a headless
       # host. See nix/ui_replay.sh.
-      ui-replay = let tree = openpilot-host { minimal = false; }; in pkgs.writeShellApplication {
+      ui-replay = let tree = openpilot-host-full; in pkgs.writeShellApplication {
         name = "ui-replay-${psName}";
         runtimeInputs = [ runPython pkgs.clangStdenv.cc.cc ] ++ (with pkgs; [ xvfb x11vnc novnc xdotool ]);
         text = hostEnv tree + ''
