@@ -2,7 +2,7 @@
 # AGNOS kernel calls early (smc; on the device: Qualcomm's TrustZone). BL31 answers its calls with "not
 # supported", the driver falls back. BL31 jumps to the kernel (ARM_LINUX_KERNEL_AS_BL33) at kernelBase, with
 # QEMU's DTB at the base of RAM (the -append command line is in it). GICv3 as on the SDM845.
-{ pkgsCross }:
+{ lib, pkgsCross, runCommand, qemu, dtc }:
 let
   # after the 1 MB DTB: 2 MB aligned base + text_offset 0x80000 of the Image header
   kernelBase = "0x40280000";
@@ -15,11 +15,24 @@ in
 }).overrideAttrs (o: {
   passthru = (o.passthru or { }) // {
     inherit kernelBase;
+    # QEMU's device tree of this machine with the model of a comma device: openpilot reads the device type from
+    # /sys/firmware/devicetree/base/model ("comma mici": the comma 4). smp, memory: as in the run (QEMU puts them
+    # in the tree). QEMU still writes the -append command line into /chosen.
+    deviceDtb = { smp ? 4, memory ? 4096, model ? "comma mici" }: runCommand "qemu-virt-${lib.replaceStrings [ " " ] [ "-" ] model}.dtb" {
+      nativeBuildInputs = [ qemu dtc ];
+    } ''
+      qemu-system-aarch64 -M virt,secure=on,gic-version=3,dumpdtb=virt.dtb -cpu cortex-a57 -smp ${toString smp} \
+        -m ${toString memory} -nographic
+      fdtput -t s virt.dtb / model ${lib.escapeShellArg model}
+      [ "$(fdtget virt.dtb / model)" = ${lib.escapeShellArg model} ]
+      cp virt.dtb $out
+    '';
     # the QEMU options of the firmware boot; BL1 loads BL2 and BL31 from the current directory (semihosting)
-    qemuArgs = kernel: [
+    # kernel: a kernel derivation (its Image) or the path of an Image
+    qemuArgs = kernel: let image = if lib.isDerivation kernel then "${kernel}/Image" else kernel; in [
       "-M" "virt,secure=on,gic-version=3" "-cpu" "cortex-a57" "-bios" "bl1.bin"
       "-semihosting-config" "enable=on,target=native"
-      "-device" "loader,file=${kernel}/Image,addr=${kernelBase},force-raw=on"
+      "-device" "loader,file=${image},addr=${kernelBase},force-raw=on"
     ];
   };
 })

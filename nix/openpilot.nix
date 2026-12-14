@@ -86,8 +86,11 @@ stdenv.mkDerivation {
   postPatch = ''
     patchShebangs --build .
 
+    # the mode of the LFS pointer stays (the fetched file is 444; the updater is a program)
     ${lib.concatStrings (lib.mapAttrsToList (path: file: ''
+      mode=$(stat -c %a ${lib.escapeShellArg path})
       cp --remove-destination ${file} ${lib.escapeShellArg path}
+      chmod "$mode" ${lib.escapeShellArg path}
     '') lfsFiles)}
     # tinygrad finds libLLVM with LLVM_PATH, find_library does not work in the Nix sandbox
     substituteInPlace openpilot/selfdrive/modeld/SConscript \

@@ -12,8 +12,8 @@
 # drivers), firmware: TF-A (tfa.nix).
 #
 # The check script (systemd.run=, kernel-command-line.service of stock systemd) waits for manager.py and prints to
-# the serial console. The units that need the hardware (the modem, the cameras, the display) fail here. Slow:
-# TCG emulates every instruction, the closure copy takes a long time.
+# the kernel log (the serial getty's vhangup ends writes to ttyAMA0), with a progress line every 30 s. The units
+# that need the hardware (the modem, the cameras, the display) fail here.
 { lib, runCommand, qemu, android-tools, e2fsprogs, util-linux, closureInfo, mkBinaryCache, tfa, branch, kernel, systemImg }:
 let
   cache = mkBinaryCache { rootPaths = [ branch.runtime ]; };
@@ -21,24 +21,43 @@ let
 
   check = ''
     #!/bin/bash
-    exec > /dev/ttyAMA0 2>&1
-    say() { echo "nixpilot-stock: $*"; }
+    # level 3: the console shows it; one write per line
+    dmesg -n 8
+    say() { echo "<3>nixpilot-stock: $*" > /dev/kmsg; }
+    lines() { while IFS= read -r l; do echo "<3>$1$l" > /dev/kmsg; done; }
+    exec 2> >(lines nixpilot-stock-err: )
     say kernel $(uname -r) agnos $(cat /VERSION) $(systemctl --version | head -1)
-    # the closure copy under TCG: up to 3 h
-    for i in $(seq 1080); do pgrep -f manager.py > /dev/null && break; sleep 10; done
+    # systemd.run= makes kernel-command-line.target the default target, in place of multi-user.target (which wants
+    # comma.service): start the normal boot target (without waiting, it does not wait for this unit)
+    systemctl start --no-block multi-user.target
+    progress() {
+      say "t=$SECONDS comma=$(systemctl is-active comma) data-nix=$(du -sm /data/nix 2> /dev/null | cut -f1)M" \
+        "top=$(ps -eo pcpu=,comm= --sort=-pcpu | head -2 | tr -s ' ' | tr '\n' ,)" \
+        "log=$(journalctl -u comma --no-pager -n 1 -o cat 2> /dev/null | cut -c1-150)"
+    }
+    for i in $(seq 80); do pgrep -f manager.py > /dev/null && break; progress; sleep 30; done
     pid=$(pgrep -f manager.py | head -1)
     say manager ''${pid:-none} after $SECONDS s
-    sleep 120
+    for i in 1 2 3 4; do progress; sleep 30; done
     say manager-exe $(readlink /proc/$pid/exe)
     say nix-bind $([ "$(stat -c %d:%i /nix)" = "$(stat -c %d:%i /data/nix)" ] && echo yes || echo no)
     say gcroot $(readlink /nix/var/nix/gcroots/nixpilot)
     say root-ro $(touch /rw-test 2> /dev/null && echo no || echo yes)
-    ps -eo args | grep -E '^(openpilot|\./manager|.*python.* -m openpilot|.*/(pandad|camerad|loggerd|modeld))' | sed 's/^/nixpilot-stock-proc: /'
-    journalctl -u comma --no-pager -n 60 | sed 's/^/nixpilot-stock-log: /'
+    # the processes of manager.py (comma.service runs the launcher in tmux: its output is not in the journal). The
+    # first manager.py is the launcher's wrapper, the manager is its child: the children of all of them, without them
+    mgr=$(pgrep -d, -f manager.py)
+    ps -o comm=,args= --ppid $mgr | grep -v manager.py | cut -c1-160 | lines nixpilot-stock-proc:
+    say children $(ps -o args= --ppid $mgr | grep -vc manager.py)
+    # what manager.py prints (the tmux pane of comma.service) and the process tree
+    runuser -u comma -- tmux capture-pane -p -J -S -80 -t comma 2>&1 | grep -v '^$' | cut -c1-200 | lines nixpilot-stock-tmux:
+    ps -eo pid=,ppid=,stat=,comm=,args= --forest | grep -v ' \[' | tail -60 | cut -c1-200 | lines nixpilot-stock-tree:
+    journalctl -u comma --no-pager -n 60 -o cat | cut -c1-200 | lines nixpilot-stock-log:
     say done
   '';
   cmdline = lib.concatStringsSep " " [
-    "root=/dev/sda" "rootwait" "ro" "console=ttyAMA0" "loglevel=4"
+    "root=/dev/sda" "rootwait" "ro" "console=ttyAMA0" "loglevel=4" "printk.devkmsg=on"
+    # what ABL adds on the device: openpilot reads the serial (manager.py), abctl the slot
+    "androidboot.serialno=0nixpilotvm" "androidboot.slot_suffix=_a"
     # /data is mounted by boot.service, later than this unit starts
     "systemd.run=\"/bin/bash -c 'until [ -e /data/nixpilot-check.sh ]; do sleep 1; done; exec /bin/bash /data/nixpilot-check.sh'\""
     "systemd.run_success_action=poweroff" "systemd.run_failure_action=poweroff"
@@ -82,7 +101,9 @@ runCommand "agnos-stock-vm-test-${branch.name}" {
   done
 
   cp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin .
-  timeout 10800 qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernel)} -smp 4 -m 4096 -nographic -no-reboot \
+  # the device tree with the model of the comma 4 (openpilot's device type)
+  timeout 3600 qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernel)} -smp 4 -m 4096 -nographic -no-reboot \
+    -dtb ${tfa.deviceDtb { }} \
     -kernel ${kernel}/Image -append ${lib.escapeShellArg cmdline} \
     -device virtio-scsi-device,id=scsi \
     -drive file=system.img,if=none,id=system,format=raw -device scsi-hd,drive=system,bus=scsi.0,scsi-id=0,lun=0 \
@@ -96,6 +117,9 @@ runCommand "agnos-stock-vm-test-${branch.name}" {
   check "nixpilot-stock: nix-bind yes"
   check "nixpilot-stock: gcroot ${branch.runtime}"
   check "nixpilot-stock: root-ro yes"
+  # manager.py starts its processes (the hardware ones exit again without the device)
+  children=$(grep -ao "nixpilot-stock: children [0-9]*" console.log | tail -1 | grep -o "[0-9]*$")
+  [ "''${children:-0}" -ge 5 ] || { echo "check failed: manager.py has ''${children:-0} processes" >&2; exit 1; }
   check "nixpilot-stock: done"
   mkdir $out
   cp console.log $out/

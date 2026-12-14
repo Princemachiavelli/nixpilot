@@ -6,8 +6,11 @@
 { lib, stdenvNoCC, fetchurl, xz, android-tools, e2fsprogs, python3, manifestFile }:
 let
   manifest = lib.importJSON manifestFile;
-  image = name:
-    let p = lib.findFirst (p: p.name == name) (throw "agnos.json: no ${name}") manifest; in
+  # all partitions of the device (flash.comma.ai), next to agnos.json: also the GPT of each UFS LUN
+  allPartitions = lib.importJSON "${dirOf manifestFile}/all-partitions.json";
+  image = name: fetchImage manifest name;
+  fetchImage = list: name:
+    let p = lib.findFirst (p: p.name == name) (throw "agnos manifest: no ${name}") list; in
     fetchurl {
       name = "agnos-${name}.img";
       # fallback_urls: StarPilot's mirrors (its agnos.py tries them in turn)
@@ -27,6 +30,8 @@ stdenvNoCC.mkDerivation {
   passthru = {
     # image "<name>": a stock image of the manifest, decompressed
     inherit manifest image manifestFile;
+    # gpt <n>: the GPT of LUN n (the protective MBR, the header, the entries; 4096-byte sectors)
+    gpt = n: fetchImage allPartitions "gpt_main_${toString n}";
     boot = image "boot";
     system = image "system";
   };

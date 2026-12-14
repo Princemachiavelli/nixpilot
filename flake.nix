@@ -78,8 +78,11 @@
       };
       # the nix branch with the NixOS image as its OS (AGNOS_VERSION, agnos.json): installed from the UI or the
       # installer URL, openpilot's updater flashes the image to the inactive slot (GOAL.md, (2) method a)
-      osBranchFor = b: let m = manifestFor b; in pkgs.runCommand "openpilot-os-branch-${b.name}" { passthru.manifest = m; } ''
-        cp -r ${b.nix-branch} $out
+      osBranchFor = b: osBranchWith b b.nix-branch (manifestFor b);
+      osBranchWith = b: branch: m: pkgs.runCommand "openpilot-os-branch-${b.name}" {
+        passthru = { manifest = m; inherit (branch) runtime cache; };
+      } ''
+        cp -r ${branch} $out
         chmod -R u+w $out
         # system/hardware/comma/agnos.json is a link to it
         cp ${m}/agnos.json $out/openpilot/common/hardware/comma/agnos.json
@@ -124,6 +127,15 @@
         agnos-manifest = manifestFor b;
         agnos-manifest-check = (agnosOf b).manifest-check (manifestFor b);
         os-branch = osBranchFor b;
+        # method (2) in QEMU: the OS update of stock AGNOS to slot b, then the boot of slot b (nix/agnos/ab-vm.nix)
+        agnos-ab-vm-test = let
+          m = (agnosOf b).manifest { system = nixosFor b; baseUrl = "http://127.0.0.1:8000"; };
+        in (agnosOf b).ab-vm-test {
+          system = nixosFor b;
+          osBranch = osBranchWith b b.nix-branch-vm m;
+          manifest = m;
+          kernel = pkgsDevice.agnosKernel;
+        };
         # NixOS tests: the comma system and openpilot on the demo route in a container. CPU models (sandbox),
         # CUDA models (driver outside the sandbox, see README)
         sim-test = (simFor b).test { };

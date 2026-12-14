@@ -24,6 +24,12 @@ runCommand "openpilot-nix-branch-${name}" { passthru = { inherit runtime cache; 
   chmod -R u+w $out
   touch $out/prebuilt
   install -m 755 ${./launch_openpilot.sh} $out/launch_openpilot.sh
+  # StarPilot's launch_env.sh puts the Python venv of its OS image first in PATH: then manager.py (#!/usr/bin/env
+  # python3) runs with the OS Python, not the Nix one of launch_openpilot.sh. No branch may do that.
+  sed -i 's|^\(\s*\)export PATH="/usr/local/venv/bin:$PATH"|\1: # nixpilot: the Nix Python is first in PATH (launch_openpilot.sh)|' $out/launch_env.sh
+  if grep -n 'PATH=.*/usr/local/venv' $out/launch_env.sh $out/launch_chffrplus.sh; then
+    echo "launch scripts put the OS venv in PATH" >&2; exit 1
+  fi
   mkdir $out/.nixpilot
   install -m 755 ${./setup.sh} $out/.nixpilot/setup.sh
   install -m 755 ${nix}/bin/nix $out/.nixpilot/nix

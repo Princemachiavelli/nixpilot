@@ -108,10 +108,8 @@ let
     python3 ${./manifest_check.py} ${openpilotSrc}/openpilot/common/hardware/comma/agnos.py ${m} ${boot-img} \
       ${m.system-img} ${lib.concatMapStringsSep " " (p: "${p.name}=${reference.image p.name}") stock} | tee $out
   '';
-  # EL3 firmware for the 4.9 VMs (vm.nix, stock-vm.nix)
+  # EL3 firmware for the 4.9 VMs (vm.nix, stock-vm.nix, ab-vm.nix)
   tfa = pkgs.callPackage ./tfa.nix { };
-in
-{
   # the device image on the 4.9 kernel in QEMU (vm.nix)
   vm-test = system: pkgs.callPackage ./vm.nix {
     inherit tfa;
@@ -119,6 +117,16 @@ in
     systemImg = system-img system;
     inherit (system.config.agnos) version;
     systemdVersion = system.config.systemd.package.version;
+  };
+in
+{
+  inherit vm-test;
+  # install method (2) in QEMU: openpilot's OS update flashes the image to slot b of stock AGNOS, then slot b
+  # boots (ab-vm.nix). manifest: its URLs at the HTTP server of the guest; osBranch: a branch with that manifest.
+  ab-vm-test = { system, osBranch, manifest, kernel }: pkgs.callPackage ./ab-vm.nix {
+    inherit tfa reference kernel osBranch manifest;
+    nixosCmdline = (vm-test system).cmdline;
+    inherit (system.config.agnos) version;
   };
   # stock AGNOS (the reference system image) on the 4.9 kernel in QEMU, with a nix branch installed (stock-vm.nix)
   stock-vm-test = { branch, kernel }: pkgs.callPackage ./stock-vm.nix {
