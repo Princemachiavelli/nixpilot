@@ -1,5 +1,6 @@
 # All package changes against nixpkgs. Use the nixpkgs version (also when it is newer) unless there is
 # a reason to change it, and write the reason next to the change.
+{ agnos-kernel }:
 final: prev:
 let
   lib = prev.lib;
@@ -40,6 +41,15 @@ let
     };
 in
 {
+  # uapi headers of the AGNOS kernel (Qualcomm camera, video and ION interfaces) for the device build.
+  # Linux 4.9 has no `make headers` target (5.3+), use headers_install.
+  agnosKernelHeaders = (final.makeLinuxHeaders { version = "4.9-agnos"; src = agnos-kernel; }).overrideAttrs {
+    buildPhase = ''
+      make mrproper "''${makeFlags[@]}"
+      make headers_install INSTALL_HDR_PATH=$PWD/usr "''${makeFlags[@]}"
+    '';
+  };
+
   pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
     (pyFinal: pyPrev:
       # openpilot requires Python 3.12 (pycapnp), the cp312 wheels only fit this version

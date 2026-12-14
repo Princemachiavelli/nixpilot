@@ -13,7 +13,7 @@ Next steps: openpilot host build, openpilot userspace for AGNOS, then a Nix-base
 | `nix/components.nix` | openpilot and its submodules: upstream repo and submodule path |
 | `nix/stack.nix` | `mkStack`: the derivations for one patchset |
 | `nix/openpilot-python.nix` | Python environment for the openpilot host build |
-| `overlays/default.nix` | All package changes against nixpkgs, each with its reason. Default: use the nixpkgs version. |
+| `overlays/default.nix` | All package changes and additions against nixpkgs (wheels, AGNOS kernel headers), each with its reason. Default: use the nixpkgs version. |
 | `overlays/wheels.json` | Wheels from openpilot's `uv.lock` (comma-deps-*, nanobind, pycapnp), made by `scripts/sync-wheels` |
 | `nix/deploy.sh` | Pushes a patchset as an installable openpilot branch |
 | `patchsets/default.nix` | The patchsets: a source and an ordered patch list for each component |
@@ -86,6 +86,9 @@ same function.
 - comma-deps: scons imports the aarch64 wheels' modules (`--site-dir`) for the library and header paths.
 - Code generators (capnpc, acados, rednose): x86 binaries, and the x86 host build first on `PYTHONPATH`.
 - Not built: the models (step 4), the `.pyi` type stubs.
+- Output references: only runtime packages (aarch64 glibc, libstdc++, Python, numpy, comma-deps), 695 MB closure.
+  Build-time paths (debug info header paths, generator inputs) are removed with `remove-references-to`, and
+  `disallowedReferences` stops the build if one remains. Shebangs are the upstream ones (`#!/usr/bin/env python3`).
 
 ## Deploy to the device
 

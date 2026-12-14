@@ -25,15 +25,7 @@
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; overlays = [ self.overlays.default ]; };
       # comma device: aarch64-linux, cross-compiled
-      pkgsDevice = pkgs.pkgsCross.aarch64-multiplatform.extend (final: prev: {
-        # Linux 4.9 has no `make headers` target (5.3+), use headers_install
-        agnosKernelHeaders = (final.makeLinuxHeaders { version = "4.9-agnos"; src = inputs.agnos-kernel; }).overrideAttrs {
-          buildPhase = ''
-            make mrproper "''${makeFlags[@]}"
-            make headers_install INSTALL_HDR_PATH=$PWD/usr "''${makeFlags[@]}"
-          '';
-        };
-      });
+      pkgsDevice = pkgs.pkgsCross.aarch64-multiplatform;
       lib = nixpkgs.lib;
 
       # opendbc requires Python < 3.13 (pycapnp)
@@ -63,7 +55,7 @@
       inherit patchsets;
 
       # Package changes against nixpkgs, also for use in other flakes
-      overlays.default = import ./overlays;
+      overlays.default = import ./overlays { inherit (inputs) agnos-kernel; };
 
       packages.${system} = flatten (b: {
         inherit (b) opendbc-src panda-fw openpilot-tree openpilot-src;

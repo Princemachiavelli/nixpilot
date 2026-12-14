@@ -50,7 +50,7 @@ Burn these down when the comma 4 hardware is available. Patchset: `ascent-2023`.
 
 ## Device build (openpilot-device-<ps>)
 
-- [ ] **Run it on the device.** Cross-compiled for comma_arm64, not run yet. It needs Nix on AGNOS (the binaries use the Nix glibc and `/nix/store` paths) and the runtime Python environment for aarch64 (not built yet).
+- [ ] **Run it on the device.** Cross-compiled for comma_arm64, not run yet. It needs Nix on AGNOS (the binaries use the Nix glibc and `/nix/store` paths) and the runtime Python environment for aarch64 (not built yet; the scripts use `#!/usr/bin/env python3`, so PATH selects it).
 - [ ] **Kernel headers.** From `agnos-kernel-sdm845` 17cbf506, the commit that AGNOS 20.8 (agnos-builder 65b6cbf5) pins. Update the pin when `agnos.json` changes. Verify that comma 4 (mici) uses this kernel.
 - [ ] **ION buffers.** The build uses `visionbuf_ion.cc` for comma_arm64. Upstream decides with `/dev/ion` on the device. Verify that `/dev/ion` exists on the comma 4.
 - [ ] **Models (step 4).** Not compiled in the device build: tinygrad `DEV=QCOM` needs the device GPU. The big driving model has prebuilt `*_tinygrad.pkl` files in LFS; check whether they are QCOM builds that the device can use directly.

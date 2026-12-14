@@ -106,7 +106,6 @@ in
       openpilot-device = pkgsDevice.callPackage ./openpilot.nix (openpilotArgs // {
         name = "openpilot-device-${psName}";
         device = true;
-        inherit (pkgsDevice) agnosKernelHeaders;
         buildPlatformBuild = openpilot-host { };
       });
 

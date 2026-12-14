@@ -11,12 +11,14 @@
   lib,
   clangStdenv,
   python312,
+  buildPackages,
+  gccStdenv,
   git,
-  gcc-arm-embedded,
   libGL,
   libdrm,
   libgbm,
   symlinkJoin,
+  removeReferencesTo,
   opPackages,
   src,
   name,
@@ -44,14 +46,32 @@ let
   hostCommaDeps = symlinkJoin { name = "comma-deps-${stdenv.hostPlatform.system}"; paths = opPackages.commaDeps python312.pkgs; };
 
   canExecute = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
+
+  # arm-none-eabi-gcc for the panda firmware: the same nixpkgs version as panda-fw.
+  # buildPackages: the callPackage argument would be the host platform variant.
+  armGcc = buildPackages.gcc-arm-embedded;
+
+  # Build-time paths in the output, not runtime dependencies: header paths in the debug info (compiler,
+  # libstdc++ of gcc, glibc), interpreters of build scripts, generator inputs and the compile database
+  buildOnly = [
+    buildPython
+    buildPython.pkgs.python
+    buildPackages.bash
+    armGcc
+    stdenv.cc
+    stdenv.cc.cc
+    stdenv.cc.libc_dev
+    gccStdenv.cc.cc # libstdc++ headers, clang uses the libstdc++ of gcc
+  ]
+    ++ lib.optional device agnosKernelHeaders
+    ++ lib.optional (buildPlatformBuild != null) buildPlatformBuild;
 in
 stdenv.mkDerivation {
   inherit name src;
 
   strictDeps = true;
   # scons on the build Python, its setup hook gives the build phase
-  # arm-none-eabi-gcc: the same nixpkgs version as panda-fw
-  nativeBuildInputs = [ buildDeps.scons buildPython git gcc-arm-embedded ];
+  nativeBuildInputs = [ buildDeps.scons buildPython git armGcc removeReferencesTo ];
   # python312: its setup hook sets _PYTHON_SYSCONFIGDATA_NAME, so the build Python gives the host
   # EXT_SUFFIX and include dir.
   # The other libraries are the system libraries that SConstruct allows (allowed_system_libs).
@@ -133,9 +153,21 @@ stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
     rm -rf .sconsign.dblite
-  '' + ''
     cp -r . $out
     runHook postInstall
   '';
+
+  postInstall = ''
+    # Upstream shebangs (#!/usr/bin/env python3): the build platform interpreters were for the build only,
+    # the runtime Python comes from PATH
+    find $out -type f -perm -u+x | while read -r f; do
+      if head -c 12 "$f" | grep -q '^#!/nix/store' && [ -f "$src/''${f#$out/}" ]; then
+        sed -i "1s|.*|$(head -1 "$src/''${f#$out/}" | sed 's/[|&\]/\\&/g')|" "$f"
+      fi
+    done
+    find $out -type f -exec remove-references-to ${lib.concatMapStringsSep " " (p: "-t ${p}") buildOnly} {} +
+  '';
+  disallowedReferences = buildOnly;
+  # no strip or patchelf: keep the tree as scons made it
   dontFixup = true;
 }
