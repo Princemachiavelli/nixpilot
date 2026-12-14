@@ -1,0 +1,63 @@
+{
+  "nodes": {
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1796087880,
+        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "opendbc": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795632218,
+        "narHash": "sha256-SsH7xG3q8hbhqOLtOlXyWUWi8B60avmIPTBv+jQFSl4=",
+        "owner": "commaai",
+        "repo": "opendbc",
+        "rev": "66b4002800e30b0ca28f91f73e7dd872da147c76",
+        "type": "github"
+      },
+      "original": {
+        "owner": "commaai",
+        "repo": "opendbc",
+        "rev": "66b4002800e30b0ca28f91f73e7dd872da147c76",
+        "type": "github"
+      }
+    },
+    "panda": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795820090,
+        "narHash": "sha256-bBfIvRZUgjojcZNhCIIPyAg6vtAA+FOpnEjyYTfYiZ8=",
+        "owner": "commaai",
+        "repo": "panda",
+        "rev": "2ac5253ddb7f7533b7f082796cb7016ef71fdd1e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "commaai",
+        "repo": "panda",
+        "rev": "2ac5253ddb7f7533b7f082796cb7016ef71fdd1e",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "nixpkgs": "nixpkgs",
+        "opendbc": "opendbc",
+        "panda": "panda"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

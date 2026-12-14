@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: elkoled <elkoled@gmail.com>
+Date: Thu, 12 Nov 2026 12:25:41 -0800
+Subject: [PATCH 3/9] Subaru: angle LKAS control
+
+---
+ opendbc/car/subaru/carcontroller.py | 24 ++++++++++++++++++++++--
+ opendbc/car/subaru/interface.py     |  2 ++
+ opendbc/car/tests/test_models.py    |  1 +
+ 3 files changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/opendbc/car/subaru/carcontroller.py b/opendbc/car/subaru/carcontroller.py
+index a16922d0..b2f038ac 100644
+--- a/opendbc/car/subaru/carcontroller.py
++++ b/opendbc/car/subaru/carcontroller.py
+@@ -1,10 +1,11 @@
+ import numpy as np
+ from opendbc.can import CANPacker
+ from opendbc.car import Bus, make_tester_present_msg
+-from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_avoidance
++from opendbc.car.lateral import apply_driver_steer_torque_limits, apply_steer_angle_limits_vm, common_fault_avoidance
+ from opendbc.car.interfaces import CarControllerBase
+ from opendbc.car.subaru import subarucan
+ from opendbc.car.subaru.values import CAR, DBC, GLOBAL_ES_ADDR, CanBus, CarControllerParams, SubaruFlags
++from opendbc.car.vehicle_model import VehicleModel
+ 
+ # FIXME: These limits aren't exact. The real limit is more than likely over a larger time period and
+ # involves the total steering angle change rather than rate, but these limits work well for now
+@@ -25,6 +26,7 @@ class CarController(CarControllerBase):
+   def __init__(self, dbc_names, CP):
+     super().__init__(dbc_names, CP)
+     self.apply_torque_last = 0
++    self.apply_angle_last = 0
+ 
+     self.cruise_button_prev = 0
+     self.steer_rate_counter = 0
+@@ -32,6 +34,20 @@ class CarController(CarControllerBase):
+     self.p = CarControllerParams(CP)
+     self.packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
+ 
++    if CP.flags & SubaruFlags.LKAS_ANGLE:
++      self.VM = VehicleModel(get_safety_CP())
++
++  def update_angle_steering(self, CC, CS):
++    if (self.frame % self.p.STEER_STEP) != 0:
++      return []
++
++    lat_active = CC.latActive
++    apply_angle = apply_steer_angle_limits_vm(CC.actuators.steeringAngleDeg, self.apply_angle_last, CS.out.vEgo,
++                                              CS.out.steeringAngleDeg, lat_active, self.p, self.VM)
++
++    self.apply_angle_last = apply_angle
++    return [subarucan.create_steering_control_angle(self.packer, apply_angle, lat_active)]
++
+   def update(self, CC, CS, now_nanos):
+     actuators = CC.actuators
+     hud_control = CC.hudControl
+@@ -40,7 +56,10 @@ class CarController(CarControllerBase):
+     can_sends = []
+ 
+     # *** steering ***
+-    if (self.frame % self.p.STEER_STEP) == 0:
++    if self.CP.flags & SubaruFlags.LKAS_ANGLE:
++      can_sends.extend(self.update_angle_steering(CC, CS))
++
++    elif (self.frame % self.p.STEER_STEP) == 0:
+       apply_torque = int(round(actuators.torque * self.p.STEER_MAX))
+ 
+       # limits due to driver torque
+@@ -146,6 +165,7 @@ class CarController(CarControllerBase):
+           can_sends.append(subarucan.create_es_static_2(self.packer))
+ 
+     new_actuators = actuators.as_builder()
++    new_actuators.steeringAngleDeg = self.apply_angle_last
+     new_actuators.torque = self.apply_torque_last / self.p.STEER_MAX
+     new_actuators.torqueOutputCan = self.apply_torque_last
+ 
+diff --git a/opendbc/car/subaru/interface.py b/opendbc/car/subaru/interface.py
+index 1a8260f8..88619b7b 100644
+--- a/opendbc/car/subaru/interface.py
++++ b/opendbc/car/subaru/interface.py
+@@ -35,6 +35,8 @@ class CarInterface(CarInterfaceBase):
+       ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.subaru)]
+       if ret.flags & SubaruFlags.GLOBAL_GEN2:
+         ret.safetyConfigs[0].safetyParam |= SubaruSafetyFlags.GEN2.value
++        if ret.flags & SubaruFlags.LKAS_ANGLE:
++          ret.safetyConfigs[0].safetyParam |= SubaruSafetyFlags.LKAS_ANGLE.value
+ 
+     ret.steerLimitTimer = 0.4
+     ret.steerActuatorDelay = 0.1
+diff --git a/opendbc/car/tests/test_models.py b/opendbc/car/tests/test_models.py
+index 8025f28c..18af0f9d 100755
+--- a/opendbc/car/tests/test_models.py
++++ b/opendbc/car/tests/test_models.py
+@@ -35,6 +35,7 @@ ANGLE_DEG_TO_CAN = {
+   "toyota": 17.452007,
+   "nissan": 100,
+   "psa": 10,
++  "subaru": 100,
+ }
+ 
+ NUM_JOBS = int(os.environ.get("NUM_JOBS", "1"))

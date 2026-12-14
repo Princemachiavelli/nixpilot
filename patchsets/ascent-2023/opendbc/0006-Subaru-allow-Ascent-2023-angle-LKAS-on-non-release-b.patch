@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Sun, 13 Dec 2026 17:50:57 -0800
+Subject: [PATCH 6/9] Subaru: allow Ascent 2023 angle LKAS on non-release
+ builds
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ opendbc/car/subaru/interface.py | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/opendbc/car/subaru/interface.py b/opendbc/car/subaru/interface.py
+index 88619b7b..e2c9556d 100644
+--- a/opendbc/car/subaru/interface.py
++++ b/opendbc/car/subaru/interface.py
+@@ -46,6 +46,9 @@ class CarInterface(CarInterfaceBase):
+ 
+     if ret.flags & SubaruFlags.LKAS_ANGLE:
+       ret.steerControlType = structs.CarParams.SteerControlType.angle
++      # unvalidated upstream, allow on non-release builds only
++      if candidate == CAR.SUBARU_ASCENT_2023:
++        ret.dashcamOnly = is_release
+ 
+     elif candidate == CAR.SUBARU_ASCENT:
+       ret.steerActuatorDelay = 0.3  # end-to-end angle controller

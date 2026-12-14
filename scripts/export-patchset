@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Export the commits of a git branch as the patch list of one patchset component.
+#
+# Usage: scripts/export-patchset <patchset> <component> <repo-dir> <base>..<branch>
+# Example: scripts/export-patchset ascent-2023 opendbc ../opendbc 66b40028..ascent-2023
+set -euo pipefail
+
+if [ $# -ne 4 ]; then
+  sed -n '2,6p' "$0"
+  exit 1
+fi
+
+patchset=$1
+component=$2
+repo=$3
+range=$4
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+out="$root/patchsets/$patchset/$component"
+
+mkdir -p "$out"
+rm -f "$out"/*.patch
+git -C "$repo" format-patch --quiet --zero-commit --no-signature -o "$out" "$range"
+git -C "$root" add "$out"
+ls "$out"

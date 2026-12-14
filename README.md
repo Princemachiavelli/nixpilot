@@ -1,0 +1,63 @@
+# openpilot-nix
+
+Nix flake that builds the openpilot stack from selectable forks and patchsets.
+
+Current scope: opendbc tests and panda firmware. Next steps: openpilot userspace for AGNOS, then a Nix-based OS.
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `flake.nix` | Inputs (pinned to the submodules of commaai/openpilot master) and outputs |
+| `nix/stack.nix` | `mkStack`: the derivations for one patchset |
+| `patchsets/default.nix` | The patchsets: a source and an ordered patch list for each component |
+| `patchsets/<name>/<component>/*.patch` | Patches, applied in file-name order |
+| `scripts/export-patchset` | Writes the commits of a git branch to a patchset directory |
+
+## Patchsets
+
+| Name | Content |
+|---|---|
+| `upstream` | The unmodified pins. Use it as the reference. |
+| `ascent-2023` | Angle LKAS stack from commaai/opendbc #3945-#3949 (elkoled), Ascent 2023 enable on non-release builds, Ascent 2023 FW versions from community forks, and fixes for the rebase onto the pinned opendbc. |
+
+## Commands
+
+```bash
+nix flake check                              # all tests and firmware builds for all patchsets
+nix build .#panda-fw-ascent-2023             # panda firmware (result/panda_h7.bin.signed)
+nix build .#opendbc-src-ascent-2023          # patched opendbc source tree
+nix build .#checks.x86_64-linux.opendbc-safety-tests-ascent-2023
+nix develop                                  # python, scons, arm-none-eabi-gcc, cppcheck, gcovr, ruff
+```
+
+Checks for each patchset:
+
+- `opendbc-safety-tests-<ps>`: all panda safety tests (UBSan run and coverage run), and 100% line and branch coverage
+- `opendbc-misra-<ps>`: MISRA C:2012 check of the safety code with cppcheck
+- `opendbc-car-tests-<ps>`: car interface, fingerprint, platform and lateral limit tests (no network)
+- `panda-fw-<ps>`: panda firmware build
+
+## Change a patchset
+
+1. Edit the branch in the opendbc git checkout (for example `../opendbc`, branch `ascent-2023`).
+2. Export the commits:
+   ```bash
+   scripts/export-patchset ascent-2023 opendbc ../opendbc 66b40028..ascent-2023
+   ```
+3. Run `nix flake check`.
+
+## Try a different fork
+
+Temporarily, for one build:
+
+```bash
+nix build .#panda-fw-upstream --override-input opendbc github:bravochar/opendbc/ascent-2023-master
+```
+
+Permanently: add a flake input with `flake = false` and add a patchset in `patchsets/default.nix` that uses it as `src`.
+
+## Firmware notes
+
+- The firmware is built with `-DALLOW_DEBUG` and signed with the public debug key, like an on-device build of a non-release branch. The angle LKAS safety needs `ALLOW_DEBUG`.
+- `gcc-arm-embedded` comes from nixpkgs and is not the compiler version that comma pins. Do not flash this firmware on the car until it is built the same way openpilot builds it on the device.
