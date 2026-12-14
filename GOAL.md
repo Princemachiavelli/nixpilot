@@ -1,0 +1,199 @@
+* Finish AGNOS -> NixOS Replacement.
+* * Start with raw AGNOS builder sourced Qualcomm SOC and board BSP but try to migrate to actual public Qualcomm BSP (latest version ideally).
+* * Look at existing flash/install tooling -> then plan and replace with Nix packaged Qualcomm tooling.
+* * Can we use systemd-repart to re-partition the disk and implement A/B partitioning?
+* * * Ideally we can configure it such that stock AGNOS can we installed in the B partition or similar.
+* * Does AGNOS include a u-boot or EDK2 build?
+* * Once we package the Qualcomm drivers ourselves, I think we can link against them much like how programs target CUDA but load it at runtime (unsure here).
+* Running a newer, mainline kernel would be awesome but not a primary/first goal unless it is easy.
+
+---
+
+# Findings and path (2026-12-13)
+
+The sources: AGNOS 20.8 (agnos-builder 65b6cbf5, the release in openpilot's `agnos.json`), its images unpacked by
+`nix build .#agnos-reference`, the GPT images in agnos-builder `firmware/`, and the static proof of concept in
+`nix/agnos` (comparison: `nix build .#agnos-compare-<patchset>`).
+
+## How the comma device boots
+
+```
+PBL (ROM) -> xbl_<slot> (LUN 1/2) -> tz, hyp, aop, devcfg -> abl_<slot> -> boot_<slot> -> system_<slot>: /sbin/init
+```
+
+- **ABL** is Qualcomm's LinuxLoader, a UEFI application built with Qualcomm's EDK2 tree. It loads an Android
+  boot image (header v0): kernel with appended device trees, **no ramdisk**, page size 4096, signed with the
+  Qualcomm test key `vble-qti.key` (public in agnos-builder). ABL adds the root partition of the active slot.
+  The kernel mounts `system_<slot>` and starts `/sbin/init` (AGNOS: `/usr/comma/init`, which sets up CPU and
+  IRQ isolation and then starts systemd).
+- **Does AGNOS include U-Boot or EDK2? No.** xbl, abl, aop, tz, hyp, devcfg, ... are prebuilt binaries
+  (agnos-builder `firmware/*.img`, git LFS; also in `agnos.json`). comma does not publish the ABL source (not
+  found). The open source base is CodeLinaro's `abl/tianocore/edk2` for SDM845 (LA.UM.7.x tags).
+- **Partitions** (UFS, 4096-byte sectors, 6 LUNs, `gpt_main_<lun>.img`):
+
+  | LUN | partitions |
+  |---|---|
+  | 0 | persist (32 MiB), misc, keystore, frp, **system_a, system_b (11.6 GiB each)**, vm-system, vm-linux, systemrw, cache (128 MiB), **userdata (31 GiB, to the end)** |
+  | 1, 2 | xbl_a + xbl_config_a, xbl_b + xbl_config_b |
+  | 3 | cdt, ddr |
+  | 4 | aop, tz, hyp, **modem** (120 MiB), bluetooth, mdtp, **abl**, **dsp**, keymaster, **boot (64 MiB)**, cmnlib, devcfg, qupfw, storsec, ImageFv: each `_a` and `_b`; then sec, devinfo, splash, logfs, ... |
+  | 5 | modemst1, modemst2, fsg, fsc (modem calibration, do not touch) |
+
+  The AGNOS system image is a 2 GiB file system (1.8 GiB used) in an 11.6 GiB partition.
+
+## Answers
+
+### A/B and systemd-repart
+
+- **The device already has A/B** for every boot partition and for `system`. The slot is selected with the
+  Qualcomm GPT attribute bits (active, successful, unbootable, retry count) in LUN 4. Tools: AGNOS `abctl`,
+  `qdl setactiveslot`, and the open `qbootctl` (in nixpkgs).
+- **systemd-repart is not needed for A/B, and it cannot make this layout.** It only adds or grows partitions;
+  it never shrinks or moves them. LUN 0 has no free space (userdata goes to the end). A new layout means
+  writing a new `gpt_main_0.img` with qdl, and that erases userdata.
+- **AGNOS in one slot, NixOS in the other: yes, without repartitioning.** Recommended: stock AGNOS in slot A,
+  NixOS in slot B (`boot_b`, `system_b`: 11.6 GiB, so the Nix closure fits). `qbootctl -s b` (or
+  `qdl setactiveslot b`) switches. ABL's retry count gives a fallback to slot A if NixOS does not boot, as long
+  as NixOS marks the slot successful only after a good boot (`qbootctl -m`).
+  - **Risk: the AGNOS updater.** openpilot installs a new AGNOS into the *inactive* slot when the AGNOS version
+    changes (`launch_chffrplus.sh`, `system/hardware/tici/agnos.py`). From slot A it would overwrite NixOS in
+    slot B. A patchset must disable this update on both sides.
+  - Shared between the slots: userdata (`/data`: openpilot, params, routes), persist, modemst*, and both slots'
+    firmware partitions. Use the same firmware versions in `_a` and `_b` (agnos-builder `flash_all.sh` writes
+    both).
+
+### Flash and install tooling
+
+| AGNOS today | Nix (nixpkgs) |
+|---|---|
+| agnos-builder `tools/qdl` (prebuilt Linaro QDL: EDL, Sahara + Firehose), `flash_all.sh` | `qdl` 2.8 |
+| flash.comma.ai: `qdl.js` over WebUSB, firehose programmer `programmer.bin` (origin not documented) | `edl` (bkerler), same protocol |
+| `tools/mkbootimg`, signing with openssl | `android-tools` (mkbootimg, unpack_bootimg, simg2img, avbtool) - used by `agnos-boot-img` |
+| `abctl` (closed) | `qbootctl` |
+| `load_kernel.sh`: `dd` boot.img over ssh | the same, or a `nixos-rebuild`-like script that writes `boot_b` + `system_b` |
+
+Plan: `nix run .#flash-<patchset>`: `qdl` with the comma firehose programmer, writes only `boot_b` and
+`system_b` (and optionally `setactiveslot b`). No firmware partitions, no GPT. Open item: a Nix fetch for the
+programmer (from commaai/flash).
+
+### The Qualcomm drivers: "link like CUDA, load at run time"
+
+Yes, and the PoC does it (`nix/agnos/vendor.nix`):
+
+- The closed userspace comes from the AGNOS system image (one fixed-output fetch, the exact shipped files),
+  patched with autoPatchelf for the Nix glibc. Origin and license: next section.
+- `libEGL_adreno.so` is **not** a glvnd vendor library (no `__egl_Main`). As in AGNOS, `libEGL.so.1` and
+  `libGLESv2.so.2` point to the Adreno libraries. NixOS puts them in `/run/opengl-driver/lib`
+  (`hardware.graphics.package`). Programs build against the normal sonames and find the vendor driver at run
+  time through `addDriverRunpath`: the same mechanism as the NVIDIA/CUDA driver. To do: add `addDriverRunpath`
+  to the UI programs of `openpilot-device` (now they link glvnd/mesa from nixpkgs).
+- Most of openpilot needs **no** blob: the models use tinygrad's QCOM backend, which talks to `/dev/kgsl-3d0`
+  with ioctls; camerad and the encoder use kernel interfaces (`media/cam_*`, V4L2). AGNOS stubs OpenCL
+  (`libCB.so`). The blobs are for the UI (EGL/GLES), the modem and DSP daemons (QMI, rmt_storage, tftp_server,
+  pdmappersvc, cnss_daemon) and the firmware files.
+
+### Where the Qualcomm blobs come from
+
+- **Origin: Qualcomm's SDA845 Linux Embedded BSP, release family LE.UM.2.3.x** (Yocto "Rocko", glibc, kernel
+  msm-4.9). SDA845 is the IoT/robotics name of SDM845. The evidence:
+  - The Adreno libraries contain build paths `.../poky/build/tmp-glibc/work/sda845-oe-linux/adreno/1.0-r0/...`.
+  - The AGNOS kernel merges "LE.UM.2.3.7" (2018-12). The old `abctl` cites CodeLinaro `qcomlt/abl` at LE.UM.2.3.7.
+  - The QMI, diag and dsutils libraries link `libpcre.so.1` and glib, and `pdmappersvc` links `libjson-c.so.2`
+    (comma patches these to Ubuntu's versions). These are Yocto Rocko libraries.
+- **How comma got them: not documented.** The first agnos-builder release (2021-09, 4e38c8f) added them as
+  opaque `.deb` files (`agnos-base`, `agnos-display`, `agnos-wlan`). They were unpacked to `userspace/root` in
+  2026 (#562) and reduced to 48 files (#650-#652). comma rebuilt `cnss_daemon` itself (debug info:
+  `/workdir/src/cnss-daemon`, `qmi-framework-inc`), so comma has at least some LE source. The private repos
+  `agnos-firmware` and `edk2_tici` hold the bootloaders.
+- **Standalone hosting: none.** The only sources are agnos-builder at a pinned commit (git and git LFS) and the
+  AGNOS images (`commadist.azureedge.net/agnosupdate`). The Nix package uses the AGNOS image (one fetch, the
+  hash comes from `agnos.json`).
+- **Board vendors with the same BSP (login or purchase required):**
+  - Thundercomm RB3 / DragonBoard 845c, "SDA845.LE.1.0" prebuilt images and an OE SDK: no source. The
+    download needs a purchased kit and an account. A 2019 image is in the Wayback Machine:
+    `web.archive.org/web/20221230103007id_/https://thundercomm.s3.ap-northeast-1.amazonaws.com/shop/doc/1544580412842651/A845-2.160400.10.00350.1-P1-D-201909041517.zip`
+    (674 MB, release `A845-2.160400.10.00350.1`, 2019-09-04, machine `sda845-robot`).
+    **Compared (2026-12-13):** `libgsl.so` is byte-identical to the AGNOS file. That proves the same Qualcomm
+    BSP family. The other 26 blobs are different builds of the same libraries. **AGNOS has the newer Adreno
+    driver:** build date 2019-03-27 vs 2018-12-18, the same shader compiler (E031.36.03.00). So this image gives
+    no newer blobs. It has some libraries that AGNOS removed or stubbed: `libOpenCL.so` (Adreno OpenCL),
+    `libGLESv1_CM_adreno.so`, the q3dtools, audio HAL (`libqahw`), QCMAP. Its `xbl_config.elf` has the same
+    size as AGNOS `xbl_config` (98124 bytes). Newer LE releases for SDA845 may exist behind the Thundercomm
+    or Qualcomm login; SDA845 LE development stopped around 2019-2020, so the gain is probably small.
+  - Lantronix (Intrinsyc) Open-Q 845: Yocto Rocko on 4.9, support portal with login; product discontinued.
+  - Inforce 6701: public release is Debian on an upstream kernel; others through sales.
+  - Qualcomm CreatePoint / ChipCode / Software Center (qpm-cli): needs a Qualcomm licensee account.
+- **Source:**
+
+  | component | source |
+  |---|---|
+  | libcutils, liblog, libsync | public: CodeLinaro `clo/le/platform/system/core` (also Ubuntu `android-*`) |
+  | qmi-framework (libqmi_cci, ...) | CodeLinaro LE repo needs a login. Public `qualcomm/qmi-framework` (BSD-3, 2024): other SONAMEs, QRTR only (no QMUX): not a drop-in replacement |
+  | time-services | public daemon and header (`qualcomm/time-services`); no source for `libtime_genoff.so` |
+  | cnss-daemon | CodeLinaro LE repo needs a login |
+  | diag, dsutils, configdb, libxml, rmt_storage, tftp_server, pdmappersvc | not found |
+  | Adreno GL, libgsl, libllvm-qcom, libCB | closed, no source anywhere |
+
+- **License: no redistribution grant found** (no license file in agnos-builder or in the debs). The firmware
+  `a630_gmu.bin` and `a630_sqe.fw` are in linux-firmware (`LICENSE.qcom`, redistributable). `agnos-vendor` is
+  marked unfree, is fetched by hash and is not put in a binary cache.
+- **So: the Adreno user-mode driver can not be built from source on the 4.9 kernel.** A login BSP gives the
+  same prebuilt binaries, not source. The only path to an open GPU stack is mainline (msm DRM + Mesa
+  freedreno), below.
+
+### Public BSP instead of the AGNOS blobs
+
+| AGNOS blob | public replacement | works with the 4.9 kernel? |
+|---|---|---|
+| `rmt_storage` | `rmtfs` (nixpkgs) | no: needs mainline `qcom_rmtfs_mem` |
+| `tftp_server` | `tqftpserv` (nixpkgs) | no: needs QRTR (mainline) |
+| `pdmappersvc` | `pd-mapper` | no: needs QRTR |
+| `abctl` | `qbootctl` (nixpkgs) | yes (only GPT bits) |
+| `cnss_daemon` (WLAN) | not needed with mainline ath10k | - |
+| Adreno EGL/GLES (`libEGL_adreno`, `libgsl`, KGSL) | Mesa freedreno/turnip | no: needs mainline msm DRM |
+| QMI libraries | libqmi, ModemManager | partly (QMI over the modem device) |
+| firmware (a630 sqe/gmu, ipa) | linux-firmware `qcom/` (a630_sqe, a630_gmu, sdm845/*) | the zap shader and the modem firmware are signed per device vendor: keep comma's |
+
+The CodeLinaro msm-4.9 kernel (LA.UM.7.3 tags) is the public source of the downstream kernel. The current
+"Qualcomm Linux" BSP (meta-qcom) covers only newer QCS chips, not SDM845. So **the public BSP for SDM845 is
+the mainline kernel with the open daemons**; the migration away from the blobs and the move to mainline are
+the same work.
+
+### Mainline kernel
+
+- **comma is doing it: [commaai/vamOS](https://github.com/commaai/vamOS)**, "a new operating system for comma
+  3X and comma four". It uses Linux 7.2 plus about 18 patches, with device trees `sdm845-comma-tizi` (3X) and
+  `sdm845-comma-mici` (four). Working: UFS, display, touch, Wi-Fi, USB, modem, SPI (panda), GPU. Not working:
+  **cameras**, Venus (encoder), sound, openpilot. The same boot.img format and test key as AGNOS.
+- tinygrad has an MSM DRM backend (`MSMIface`, Nov 2026) next to KGSL, so the models can run on mainline.
+- Cameras: mainline CAMSS gives raw frames only; there are no drivers for the comma sensors (AR0231, OX03C10,
+  OS04C10). comma plans a thin kernel layer with the ISP and sensor setup in camerad (vamOS #92, #99). This is
+  the long pole.
+
+## The main constraint: systemd vs Linux 4.9
+
+- **systemd 258 removed cgroup v1 and needs Linux 5.4 or newer. systemd 260 needs 5.10 or newer.** nixpkgs has
+  systemd 262. The AGNOS kernel is 4.9.103 (AGNOS runs Ubuntu's systemd 255 on it).
+- So a NixOS that boots the AGNOS kernel needs **systemd 257 or older**:
+  1. The OS layer from nixos-25.05 (the last release with systemd 257, end of life) while openpilot stays on
+     current nixpkgs. Simple, but an old OS layer.
+  2. systemd 257 as an overlay in current NixOS. The NixOS modules expect newer systemd: probable breakage.
+- With the mainline kernel (vamOS), current NixOS works without changes.
+
+## Recommended path
+
+1. **Done: static proof of concept** (`nix/agnos`). The AGNOS kernel (Nix, gcc 16), a boot.img with the AGNOS
+   header and command line, the vendor blobs from the AGNOS image, comma's scripts and units, NixOS for the
+   device (cross-compiled), its ext4 image, and the comparison report.
+2. **First boot on 4.9, slot B** (needs the device): the OS layer with systemd 257 (option 1 above), flash
+   `boot_b` + `system_b` with `qdl`, keep AGNOS in slot A as the fallback. Disable the AGNOS updater in the
+   patchset. Check: ABL accepts the image, `/sbin/init`, the blobs, firmware loading, camerad, the UI, the modem.
+3. **Tooling**: `nix run .#flash-<patchset>` (qdl), slot switching (`qbootctl`), a deploy that starts the Nix
+   openpilot tree directly instead of `/data/openpilot`.
+4. **Mainline in parallel**: package the vamOS kernel as a second kernel (`agnos-kernel-mainline`), a NixOS on
+   current systemd with the open daemons, Mesa and linux-firmware. It can boot from slot B like the 4.9 system.
+   openpilot on it waits for the camera work (comma's).
+5. **Later: U-Boot** (Qualcomm `qcom_defconfig`, chainloaded by ABL as a signed boot.img) for EFI/extlinux boot
+   with a menu of NixOS generations, in addition to the A/B fallback.
+
+Unknowns that only the device answers are in the "Not verified" part of `nix build .#agnos-compare-<patchset>`.

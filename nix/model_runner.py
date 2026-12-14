@@ -2,9 +2,12 @@
 
   model-runner bench [--dev CUDA:PTX] [--float16] [--frames 20] [--seeds 3]
       Seeded random inputs: time per frame and output error against the CPU reference.
-  model-runner replay [--dev CUDA:PTX] [--float16] [--route R] [--segment N] [--frames 60]
-      Real camera frames of a route segment (default: the public demo route) through modeld and
+  model-runner replay [--dev CUDA:PTX] [--float16] [--route R] [--segments 0-15|all] [--frames 60] [--no-cpu]
+      Real camera frames of route segments (default: the public demo route) through modeld and
       dmonitoringmodeld (openpilot's process replay), on the CPU reference and on --dev. Compares the plan.
+      Results for each segment: ~/.cache/nixpilot/replay/<patchset>/<route>/ (reused when the tree is the same).
+  model-runner compare A B [--dev CUDA:PTX] [--route R]
+      The replay results of patchsets A and B on the same segments: plan differences for each device.
 
 The host build has the models compiled for CPU:LLVM (the reference). The models for --dev are compiled from the
 same ONNX files and cached.
@@ -20,6 +23,7 @@ from pathlib import Path
 import numpy as np
 
 TREE = Path(os.environ["OPENPILOT_TREE"])
+PATCHSET = os.environ.get("NIXPILOT_PATCHSET", TREE.name)
 MODELS = TREE / "openpilot/selfdrive/modeld/models"
 COMPILER = TREE / "tinygrad_repo/examples/openpilot/compile_onnx.py"
 # (onnx, reference pkl compiled by the host build)
@@ -179,16 +183,37 @@ def summarize(msgs):
   }
 
 
-def replay(args):
+def results_dir(patchset: str, route: str) -> Path:
+  return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "nixpilot/replay" / patchset / route.replace("|", "_")
+
+
+def parse_segments(spec: str, route) -> list[int]:
+  if spec == "all":
+    return [s.name.segment_num for s in route.segments]
+  segs = []
+  for part in spec.split(","):
+    a, _, b = part.partition("-")
+    segs += range(int(a), int(b or a) + 1)
+  return segs
+
+
+def print_diffs(title: str, a: dict, b: dict):
+  # a, b: value name -> list per message. Differences of a against b.
+  print(f"  {title}")
+  print(f"    {'value':20s} {'max abs diff':>12s} {'mean abs diff':>13s} {'range of b':>22s}")
+  for k in PLAN_VALUES:
+    x, y = np.array(a[k]), np.array(b[k])
+    n = min(len(x), len(y))
+    if n == 0:
+      continue
+    d = np.abs(x[:n] - y[:n])
+    print(f"    {k:20s} {d.max():12.2e} {d.mean():13.2e}   [{y.min():9.3f}, {y.max():9.3f}]")
+
+
+def replay_segment(args, route, seg: int, cache: Path) -> dict:
   from openpilot.tools.lib.framereader import FrameReader
   from openpilot.tools.lib.logreader import LogReader
-  from openpilot.tools.lib.route import Route
 
-  cache = compile_all(args)
-  compile_warps(cache, args.dev, args.float16)
-  route = Route(args.route)
-  seg = args.segment
-  print(f"route {args.route}, segment {seg}, {args.frames} frames")
   lr = list(LogReader(route.log_paths()[seg]))
   frs = {
     "narrowRoadCameraState": FrameReader(route.camera_paths()[seg], pix_fmt="nv12", cache_size=args.frames),
@@ -198,42 +223,98 @@ def replay(args):
   for fr in frs.values():
     fr.get(0)  # decode once, both runs use the frame cache
 
-  results = {}
-  for label, models_dir, dev in (("CPU:LLVM", MODELS, "CPU:LLVM"), (args.dev, cache, args.dev)):
-    print(f"\nreplay with {label} ...", flush=True)
+  results = {"tree": TREE.name, "route": args.route, "segment": seg, "frames": args.frames}
+  runs = ([("CPU:LLVM", MODELS, "CPU:LLVM")] if not args.no_cpu else []) + [(args.dev, cache, args.dev)]
+  for label, models_dir, dev in runs:
+    print(f"  replay with {label} ...", flush=True)
     use_models(models_dir, dev)
     results[label] = summarize(replay_models(lr, frs, args.frames))
+  return results
 
-  ref, test = results["CPU:LLVM"], results[args.dev]
-  print(f"\n{len(test['plan']['desiredCurvature'])} modelV2 messages. {args.dev} against CPU:LLVM:")
-  print(f"  {'value':20s} {'max abs diff':>12s} {'mean abs diff':>13s} {'CPU range':>22s}")
-  for k in PLAN_VALUES:
-    a, b = np.array(test["plan"][k]), np.array(ref["plan"][k])
-    n = min(len(a), len(b))
-    d = np.abs(a[:n] - b[:n])
-    print(f"  {k:20s} {d.max():12.2e} {d.mean():13.2e}   [{b.min():9.3f}, {b.max():9.3f}]")
-  for k in ("modelExecutionTime", "dmExecutionTime"):
-    print(f"  {k}: {args.dev} {np.mean(test[k]) * 1e3:.1f} ms, CPU {np.mean(ref[k]) * 1e3:.1f} ms (mean)")
 
-  out = cache / f"replay-{args.route.replace('|', '_')}-{seg}-{args.frames}.json"
-  out.write_text(json.dumps(results))
-  print(f"\nresults: {out}")
+def replay(args):
+  from openpilot.tools.lib.route import Route
+
+  cache = compile_all(args)
+  compile_warps(cache, args.dev, args.float16)
+  route = Route(args.route)
+  out_dir = results_dir(PATCHSET, args.route)
+  out_dir.mkdir(parents=True, exist_ok=True)
+  for seg in parse_segments(args.segments, route):
+    out = out_dir / f"{seg:03d}-{args.frames}-{args.dev.replace(':', '_')}{'-fp16' if args.float16 else ''}.json"
+    if out.exists():
+      results = json.loads(out.read_text())
+      if results.get("tree") == TREE.name:
+        print(f"segment {seg}: cached ({out})")
+        continue
+    if None in (route.log_paths()[seg], route.camera_paths()[seg], route.ecamera_paths()[seg], route.dcamera_paths()[seg]):
+      print(f"segment {seg}: files missing, skipped")
+      continue
+    print(f"segment {seg}: {args.frames} frames", flush=True)
+    results = replay_segment(args, route, seg, cache)
+    if "CPU:LLVM" in results:
+      print_diffs(f"{args.dev} against CPU:LLVM", results[args.dev]["plan"], results["CPU:LLVM"]["plan"])
+    for k in ("modelExecutionTime", "dmExecutionTime"):
+      print(f"  {k} {args.dev}: {np.mean(results[args.dev][k]) * 1e3:.1f} ms (mean)")
+    out.write_text(json.dumps(results))
+  print(f"\nresults: {out_dir}")
+  summary(out_dir, args.dev)
+
+
+def load_results(out_dir: Path, dev: str) -> dict[int, dict]:
+  return {r["segment"]: r for r in (json.loads(f.read_text()) for f in sorted(out_dir.glob("*.json"))) if dev in r}
+
+
+def concat(results: dict[int, dict], label: str, segs) -> dict:
+  return {k: sum((results[s][label]["plan"][k] for s in segs), []) for k in PLAN_VALUES}
+
+
+def summary(out_dir: Path, dev: str):
+  results = load_results(out_dir, dev)
+  segs = [s for s in sorted(results) if "CPU:LLVM" in results[s]]
+  if segs:
+    print(f"\nall segments ({len(segs)}: {segs}), {sum(len(results[s][dev]['plan']['desiredCurvature']) for s in segs)} modelV2 messages:")
+    print_diffs(f"{dev} against CPU:LLVM", concat(results, dev, segs), concat(results, "CPU:LLVM", segs))
+    for k in ("modelExecutionTime", "dmExecutionTime"):
+      t = {lbl: np.mean(sum((results[s][lbl][k] for s in segs), [])) * 1e3 for lbl in (dev, "CPU:LLVM")}
+      print(f"  {k}: {dev} {t[dev]:.1f} ms, CPU {t['CPU:LLVM']:.1f} ms (mean)")
+
+
+def compare(args):
+  # the same route segments replayed with two patchsets: differences of the plans for each device
+  dirs = {ps: results_dir(ps, args.route) for ps in (args.a, args.b)}
+  res = {ps: load_results(d, args.dev) for ps, d in dirs.items()}
+  segs = sorted(set(res[args.a]) & set(res[args.b]))
+  if not segs:
+    sys.exit(f"no common segments in {dirs[args.a]} and {dirs[args.b]}: run `replay` with both patchsets first")
+  ra, rb = res[args.a], res[args.b]
+  print(f"{args.a} (tree {ra[segs[0]]['tree']}) against {args.b} (tree {rb[segs[0]]['tree']}), segments {segs}")
+  for label in (args.dev, "CPU:LLVM"):
+    common = [s for s in segs if label in ra[s] and label in rb[s]]
+    if common:
+      print_diffs(f"{label}: {args.a} against {args.b}", concat(ra, label, common), concat(rb, label, common))
+      same = all(ra[s][label]["plan"] == rb[s][label]["plan"] for s in common)
+      print(f"    bit-identical plans: {same}")
 
 
 def main():
   parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   sub = parser.add_subparsers(dest="command", required=True)
-  for name in ("bench", "replay"):
+  for name in ("bench", "replay", "compare"):
     p = sub.add_parser(name)
     p.add_argument("--dev", default="CUDA:PTX", help="tinygrad device (default: CUDA:PTX, needs only the NVIDIA driver)")
     p.add_argument("--float16", action="store_true", help="compile with FLOAT16=1, like the device build")
   sub.choices["bench"].add_argument("--frames", type=int, default=20, help="frames for each seed")
   sub.choices["bench"].add_argument("--seeds", type=int, default=3, help="number of random input sets")
-  sub.choices["replay"].add_argument("--route", default=DEMO_ROUTE, help="route name (default: the public demo route)")
-  sub.choices["replay"].add_argument("--segment", type=int, default=2)
-  sub.choices["replay"].add_argument("--frames", type=int, default=60, help="road camera frames (20 Hz)")
+  for name in ("replay", "compare"):
+    sub.choices[name].add_argument("--route", default=DEMO_ROUTE, help="route name (default: the public demo route)")
+  sub.choices["replay"].add_argument("--segments", default="2", help="segment numbers: 2, 0-15, 1,3,5 or all")
+  sub.choices["replay"].add_argument("--frames", type=int, default=60, help="road camera frames for each segment (20 Hz)")
+  sub.choices["replay"].add_argument("--no-cpu", action="store_true", help="only --dev, no CPU reference (faster)")
+  sub.choices["compare"].add_argument("a", help="patchset name, e.g. ascent-2023")
+  sub.choices["compare"].add_argument("b", help="patchset name, e.g. upstream")
   args = parser.parse_args()
-  {"bench": bench, "replay": replay}[args.command](args)
+  {"bench": bench, "replay": replay, "compare": compare}[args.command](args)
 
 
 if __name__ == "__main__":

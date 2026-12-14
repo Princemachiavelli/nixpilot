@@ -18,12 +18,20 @@
 
     # Kernel of AGNOS 20.8 (openpilot's agnos.json): agnos-builder 65b6cbf5 pins this commit. For the uapi headers.
     agnos-kernel = { url = "github:commaai/agnos-kernel-sdm845/17cbf506c481e84827f309d5f55f7df71a0694f7"; flake = false; };
+    # AGNOS 20.8 itself: build scripts, systemd units, comma scripts, boot.img parameters and signing key.
+    # The vendor blobs in it are LFS pointers, they come from the AGNOS system image (nix/agnos).
+    agnos-builder = { url = "github:commaai/agnos-builder/65b6cbf5"; flake = false; };
   };
 
   outputs = { self, nixpkgs, ... }@inputs:
     let
       system = "x86_64-linux";
-      pkgs = import nixpkgs { inherit system; overlays = [ self.overlays.default ]; };
+      pkgs = import nixpkgs {
+        inherit system;
+        overlays = [ self.overlays.default ];
+        # only the Qualcomm blobs of AGNOS (nix/agnos/vendor.nix)
+        config.allowUnfreePredicate = p: lib.getName p == "agnos-vendor";
+      };
       # comma device: aarch64-linux, cross-compiled
       pkgsDevice = pkgs.pkgsCross.aarch64-multiplatform;
       lib = nixpkgs.lib;
@@ -46,6 +54,15 @@
       # One attrset of derivations for each patchset
       built = lib.mapAttrs (name: ps: stack.mkStack name ps) patchsets;
 
+      # NixOS in place of AGNOS (proof of concept, nix/agnos)
+      agnos = import ./nix/agnos {
+        inherit pkgs pkgsDevice lib nixpkgs opPackages;
+        inherit (inputs) agnos-builder agnos-kernel;
+        overlay = self.overlays.default;
+        openpilotSrc = inputs.openpilot;
+      };
+      nixosFor = b: agnos.nixos b.openpilot-device;
+
       # Flatten to "<component>-<patchset>" for nix build/flake check
       flatten = sel: lib.concatMapAttrs
         (psName: b: lib.mapAttrs' (n: v: lib.nameValuePair "${n}-${psName}" v) (sel b))
@@ -62,10 +79,20 @@
         openpilot-host-minimal = b.openpilot-host { };
         openpilot-host = b.openpilot-host { minimal = false; };
         inherit (b) openpilot-device;
+        # NixOS for the device with this patchset: system closure and system partition image
+        agnos-nixos = (nixosFor b).config.system.build.toplevel;
+        agnos-system-img = agnos.system-img (nixosFor b);
+        agnos-compare = agnos.compare (nixosFor b);
       }) // {
         default = built.ascent-2023.panda-fw;
         # Python for the openpilot processes on the comma device (aarch64), cross-compiled
         openpilot-device-python = pkgsDevice.python312.withPackages opPackages.run;
+        # AGNOS kernel (cross-compiled) and the parts of the NixOS replacement that do not depend on the patchset
+        agnos-kernel = pkgsDevice.agnosKernel;
+        agnos-boot-img = agnos.boot-img;
+        agnos-reference = agnos.reference;
+        agnos-vendor = agnos.vendor;
+        agnos-comma-userspace = agnos.commaUserspace;
       };
 
       checks.${system} = flatten (b: { inherit (b) opendbc-safety-tests opendbc-misra opendbc-car-tests panda-fw openpilot-src; });
@@ -75,6 +102,8 @@
         deploy = { type = "app"; program = "${b.deploy}/bin/deploy-${b.name}"; };
         # nix run .#model-runner-<patchset>: models on a tinygrad device (CUDA) against the CPU reference
         model-runner = { type = "app"; program = "${b.model-runner}/bin/model-runner-${b.name}"; };
+        # nix run .#ui-replay-<patchset>: the openpilot UI on the PC with a replayed route (default: demo route)
+        ui-replay = { type = "app"; program = "${b.ui-replay}/bin/ui-replay-${b.name}"; };
       });
 
       devShells.${system}.default = pkgs.mkShell {

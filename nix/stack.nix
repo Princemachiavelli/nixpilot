@@ -103,6 +103,22 @@ in
         name = "openpilot-host-${psName}${lib.optionalString minimal "-minimal"}";
         inherit minimal;
       });
+      # Environment for running openpilot from a host build tree on the PC: the Python paths of SConstruct
+      # and the libraries that tinygrad loads. runPython also has ffmpeg and ffprobe (comma-deps-ffmpeg).
+      runPython = pkgs.python312.withPackages opPackages.all;
+      hostEnv = tree: ''
+        export OPENPILOT_TREE=${tree}
+        export NIXPILOT_PATCHSET=${psName}
+        # the submodule paths of SConstruct (submodule_python_paths)
+        export PYTHONPATH=${lib.concatMapStringsSep ":" (d: "${tree}${d}") [ "" "/msgq_repo" "/opendbc_repo" "/rednose_repo" "/teleoprtc_repo" "/tinygrad_repo" ]}''${PYTHONPATH:+:$PYTHONPATH}
+        # tinygrad loads its libraries with these paths
+        export LLVM_PATH=${pkgs.llvmPackages.libllvm.lib}/lib/libLLVM.so
+        export LIBC_PATH=${pkgs.stdenv.cc.libc}/lib/libc.so.6
+        export M_PATH=${pkgs.stdenv.cc.libc}/lib/libm.so.6
+        export RT_PATH=${pkgs.stdenv.cc.cc.lib}/lib/libgcc_s.so.1
+        export CUDA_PATH=''${CUDA_PATH:-/run/opengl-driver/lib/libcuda.so}
+      '';
+
     in
     {
       name = psName;
@@ -120,23 +136,24 @@ in
       # nix run .#model-runner-<ps> [-- --help]: compile the models for a tinygrad device (default CUDA:PTX, needs
       # only the NVIDIA driver) and compare them with the CPU models of the host build. Not a check: the
       # build sandbox has no GPU.
-      model-runner = let tree = openpilot-host { }; runPython = pkgs.python312.withPackages opPackages.all; in pkgs.writeShellApplication {
+      model-runner = pkgs.writeShellApplication {
         name = "model-runner-${psName}";
-        # runPython: also ffmpeg and ffprobe (comma-deps-ffmpeg) for the route videos.
         # tinygrad compiles the CPU parts of the JIT with clang as freestanding ELF (--target ...-elf, no libc).
         # The same clang as the builds, unwrapped: the Nix wrapper adds flags for the host target.
         runtimeInputs = [ runPython pkgs.clangStdenv.cc.cc ];
-        text = ''
-          export OPENPILOT_TREE=${tree}
-          # the submodule paths of SConstruct (submodule_python_paths)
-          export PYTHONPATH=${lib.concatMapStringsSep ":" (d: "${tree}${d}") [ "" "/msgq_repo" "/opendbc_repo" "/rednose_repo" "/teleoprtc_repo" "/tinygrad_repo" ]}''${PYTHONPATH:+:$PYTHONPATH}
-          # tinygrad loads its libraries with these paths
-          export LLVM_PATH=${pkgs.llvmPackages.libllvm.lib}/lib/libLLVM.so
-          export LIBC_PATH=${pkgs.stdenv.cc.libc}/lib/libc.so.6
-          export M_PATH=${pkgs.stdenv.cc.libc}/lib/libm.so.6
-          export RT_PATH=${pkgs.stdenv.cc.cc.lib}/lib/libgcc_s.so.1
-          export CUDA_PATH=''${CUDA_PATH:-/run/opengl-driver/lib/libcuda.so}
+        text = hostEnv (openpilot-host { }) + ''
           exec python ${./model_runner.py} "$@"
+        '';
+      };
+
+      # nix run .#ui-replay-<ps> [-- --web] [-- <replay options>]: replay a route (default: the demo route) in the
+      # openpilot UI, with the camera streams (watch3). --web: a virtual display as a web page, for a headless
+      # host. See nix/ui_replay.sh.
+      ui-replay = let tree = openpilot-host { minimal = false; }; in pkgs.writeShellApplication {
+        name = "ui-replay-${psName}";
+        runtimeInputs = [ runPython ] ++ (with pkgs; [ xvfb x11vnc novnc xdotool ]);
+        text = hostEnv tree + ''
+          exec bash ${./ui_replay.sh} "$@"
         '';
       };
 

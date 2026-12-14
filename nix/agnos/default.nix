@@ -1,0 +1,91 @@
+# NixOS in place of AGNOS (proof of concept). See GOAL.md for the plan and README.md for the comparison.
+#
+#   reference      the AGNOS release of the openpilot pin (agnos.json), unpacked: manifest, units, blobs
+#   vendor         Qualcomm blobs from it, patched for the Nix glibc (device)
+#   boot-img       boot.img: AGNOS kernel built by Nix, AGNOS command line, signed as agnos-builder does
+#   nixos          NixOS system for a patchset (cross-compiled), system-img: its ext4 image for system_<slot>
+{ pkgs, pkgsDevice, lib, nixpkgs, overlay, agnos-builder, agnos-kernel, openpilotSrc, opPackages }:
+let
+  reference = pkgs.callPackage ./reference.nix { inherit openpilotSrc; };
+  vendor = pkgsDevice.callPackage ./vendor.nix { inherit reference; };
+  python = pkgsDevice.python312.withPackages opPackages.run;
+  commaUserspace = pkgsDevice.callPackage ./comma-userspace.nix { inherit reference python; };
+  boot-img = pkgs.callPackage ./boot-img.nix { kernel = pkgsDevice.agnosKernel; inherit agnos-builder; };
+
+  nixos = openpilot: nixpkgs.lib.nixosSystem {
+    modules = [
+      ./nixos.nix
+      {
+        nixpkgs.buildPlatform = pkgs.stdenv.hostPlatform.system;
+        nixpkgs.hostPlatform = pkgsDevice.stdenv.hostPlatform.system;
+        nixpkgs.overlays = [ overlay ];
+        agnos = { inherit vendor commaUserspace python openpilot; };
+      }
+    ];
+  };
+
+  # ext4 image for system_a or system_b (11.6 GiB each; AGNOS makes a 2 GiB file system)
+  system-img = system: pkgs.callPackage "${nixpkgs}/nixos/lib/make-ext4-fs.nix" {
+    storePaths = [ system.config.system.build.toplevel ];
+    volumeLabel = "system";
+    # the kernel starts /sbin/init (no initrd, no init= from ABL), as /sbin/init -> /usr/comma/init in AGNOS
+    populateImageCommands = ''
+      mkdir -p ./files/sbin
+      ln -s ${system.config.system.build.toplevel}/init ./files/sbin/init
+    '';
+  };
+
+  # static comparison with AGNOS, Markdown (compare.py)
+  compare = system: let
+    cfg = system.config;
+    toplevel = cfg.system.build.toplevel;
+    args = pkgs.writeText "agnos-compare.json" (builtins.toJSON {
+      inherit reference vendor;
+      inherit toplevel;
+      systemImg = system-img system;
+      closureInfo = pkgs.closureInfo { rootPaths = [ toplevel ]; };
+      agnosBoot = reference.boot;
+      nixBoot = boot-img;
+      inherit (cfg.agnos) python openpilot;
+      # system_a and system_b in AGNOS gpt_main_0.img: LBA 8712-3045143, 4096 byte sectors
+      partition = (3045143 - 8712 + 1) * 4096;
+      kernelRev = agnos-kernel.rev;
+      kernelCompiler = pkgsDevice.stdenv.cc.cc.name;
+      unitNotes = {
+        "apport.service" = "not used (Ubuntu crash reports)";
+        "apport-autoreport.path" = "not used (Ubuntu crash reports)";
+        "apport-autoreport.timer" = "not used (Ubuntu crash reports)";
+        "apport-forward.socket" = "not used (Ubuntu crash reports)";
+        "e2scrub_reap.service" = "not used (Ubuntu e2fsprogs)";
+        "netfilter-persistent.service" = "**not ported**: AGNOS iptables rules (rules.v4/v6)";
+        "wpa_supplicant.service" = "NetworkManager starts it";
+        "getty@tty1.service" = "NixOS default getty";
+      };
+      settings = [
+        [ "user comma, groups" "root video gpio adm gpu audio disk dialout systemd-journal netdev sudo" (lib.concatStringsSep " " cfg.users.users.comma.extraGroups) ]
+        [ "sudo without password" "yes" (if cfg.security.sudo.wheelNeedsPassword then "no" else "yes (wheel)") ]
+        [ "limits comma" "rtprio 100, nice -10" (lib.concatMapStringsSep ", " (l: "${l.item} ${toString l.value}") cfg.security.pam.loginLimits) ]
+        [ "sysctl" "rp_filter 2, dirty_expire_centisecs 200, sched_boost 1" (lib.concatStringsSep ", " (lib.mapAttrsToList (k: v: "${k} ${toString v}") (lib.filterAttrs (k: _: lib.elem k [ "net.ipv4.conf.all.rp_filter" "vm.dirty_expire_centisecs" "kernel.sched_boost" ]) cfg.boot.kernel.sysctl))) ]
+        [ "init" "/sbin/init -> /usr/comma/init (CPU and IRQ isolation, then systemd)" "/sbin/init -> NixOS stage 2 (boot.postBootCommands: the same isolation, then systemd)" ]
+        [ "systemd" "255 (Ubuntu 24.04)" "${cfg.systemd.package.version}" ]
+        [ "root file system" "read-only, /var and /home from /usr/default (readonly_setup.sh)" "read-write ext4" ]
+      ];
+      unverified = [
+        "**Boot.** systemd ${cfg.systemd.package.version} requires Linux 5.10 or newer (258 removed cgroup v1 and required 5.4). The AGNOS kernel is 4.9: this system needs systemd 257 or older, or a newer kernel (GOAL.md)."
+        "ABL accepts the boot.img signature and finds /sbin/init (no init= or root= in the boot.img command line; ABL adds them)."
+        "The Qualcomm blobs (autoPatchelf to the Nix glibc) work: GL through /run/opengl-driver, the modem and DSP daemons."
+        "Firmware loading: the NixOS firmware path for the a630/IPA/ICP files, /lib/firmware -> /firmware/image for the modem partition."
+        "comma's scripts (boot.sh, magic.py, modem.py, lte.sh, wifi.sh) with NixOS paths and the Nix Python."
+        "agnos-apps (setup, reset, updater): prebuilt Ubuntu programs, not patched."
+        "openpilot started from the Nix tree (here only in the image; comma.sh still starts /data/openpilot)."
+        "The AGNOS iptables rules, apt and the read-only root are not ported."
+      ];
+    });
+  in
+    pkgs.runCommand "agnos-compare.md" { nativeBuildInputs = [ pkgs.python3 pkgs.android-tools ]; } ''
+      python3 ${./compare.py} ${args} > $out
+    '';
+in
+{
+  inherit reference vendor commaUserspace boot-img nixos system-img compare;
+}

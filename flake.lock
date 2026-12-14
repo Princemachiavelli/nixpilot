@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "agnos-builder": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796411276,
+        "narHash": "sha256-0EVgbJA4HYrYElChN8f3B/FIAE65ThCNdSIWGV8XxCE=",
+        "owner": "commaai",
+        "repo": "agnos-builder",
+        "rev": "65b6cbf5e23514a2fed1c1ee79687364fda1e150",
+        "type": "github"
+      },
+      "original": {
+        "owner": "commaai",
+        "ref": "65b6cbf5",
+        "repo": "agnos-builder",
+        "type": "github"
+      }
+    },
     "agnos-kernel": {
       "flake": false,
       "locked": {
@@ -125,6 +142,7 @@
     },
     "root": {
       "inputs": {
+        "agnos-builder": "agnos-builder",
         "agnos-kernel": "agnos-kernel",
         "msgq": "msgq",
         "nixpkgs": "nixpkgs",
