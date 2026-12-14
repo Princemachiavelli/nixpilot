@@ -40,6 +40,7 @@ nix build .#openpilot-host-minimal-ascent-2023  # only what openpilot needs to r
 nix build .#openpilot-device-ascent-2023        # comma device (aarch64), cross-compiled, without the models
 nix build .#openpilot-device-python             # Python with the runtime packages for the device (aarch64)
 nix run .#deploy-ascent-2023 -- --dry-run    # show what deploy pushes
+nix run .#model-runner-ascent-2023           # models on the NVIDIA GPU against the CPU reference
 nix run .#deploy-ascent-2023                 # push the installable branch
 nix build .#checks.x86_64-linux.opendbc-safety-tests-ascent-2023
 nix develop                                  # python, scons, arm-none-eabi-gcc, cppcheck, gcovr, ruff
@@ -102,6 +103,22 @@ nixpkgs has none or a different version is required (`overlays/default.nix`). Th
 
 Tested under QEMU user mode (`qemu-aarch64` with the interpreter, not the env wrapper): msgq, Params, the
 acados MPC, the car Kalman filter, the Ascent car interface and all runtime imports.
+
+## Models on an NVIDIA GPU
+
+```bash
+nix run .#model-runner-ascent-2023 -- --help
+nix run .#model-runner-ascent-2023                  # CUDA:PTX, 20 frames, 3 seeds
+nix run .#model-runner-ascent-2023 -- --float16     # FLOAT16=1, like the device
+```
+
+Compiles the patchset's models for a tinygrad device (cached in `~/.cache/nixpilot/models`) and runs them and
+the CPU models of the host build on the same seeded inputs. `CUDA:PTX`: tinygrad makes PTX, the NVIDIA driver
+compiles it. It needs only `libcuda` of the driver (`CUDA_PATH`, default `/run/opengl-driver/lib/libcuda.so`),
+no CUDA toolkit (unfree). It is an app, not a check: the build sandbox has no GPU.
+
+RTX 3070 Ti, driver 595: driving model 8.9 ms per frame (CPU 395 ms), driver monitoring 2.0 ms (CPU 313 ms).
+The outputs agree with the CPU to a few float16 steps (the differences are powers of two that scale with the value).
 
 ## Deploy to the device
 

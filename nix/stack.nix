@@ -117,6 +117,25 @@ in
         buildPlatformBuild = openpilot-host { };
       });
 
+      # nix run .#model-runner-<ps> [-- --help]: compile the models for a tinygrad device (default CUDA:PTX, needs
+      # only the NVIDIA driver) and compare them with the CPU models of the host build. Not a check: the
+      # build sandbox has no GPU.
+      model-runner = let tree = openpilot-host { }; in pkgs.writeShellApplication {
+        name = "model-runner-${psName}";
+        # tinygrad compiles the CPU parts of the JIT with clang as freestanding ELF (--target ...-elf, no libc).
+        # The same clang as the builds, unwrapped: the Nix wrapper adds flags for the host target.
+        runtimeInputs = [ pkgs.clangStdenv.cc.cc ];
+        text = ''
+          export OPENPILOT_TREE=${tree}
+          export PYTHONPATH=${tree}:${tree}/tinygrad_repo''${PYTHONPATH:+:$PYTHONPATH}
+          # tinygrad loads its libraries with these paths
+          export LLVM_PATH=${pkgs.llvmPackages.libllvm.lib}/lib/libLLVM.so
+          export LIBC_PATH=${pkgs.stdenv.cc.libc}/lib/libc.so.6
+          export CUDA_PATH=''${CUDA_PATH:-/run/opengl-driver/lib/libcuda.so}
+          exec ${pkgs.python312.withPackages opPackages.all}/bin/python ${./model_runner.py} "$@"
+        '';
+      };
+
       deploy = pkgs.writeShellApplication {
         name = "deploy-${psName}";
         runtimeInputs = [ pkgs.git pkgs.jq pkgs.openssh pkgs.coreutils ];

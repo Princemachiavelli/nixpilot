@@ -64,6 +64,9 @@ Burn these down when the comma 4 hardware is available. Patchset: `ascent-2023`.
 - [ ] **Models on an x86 NVIDIA GPU.** tinygrad has CUDA/NV backends. Compile the ONNX models with `DEV=CUDA` and run modeld on the PC.
   - Done: the host build compiles the models for `CPU:LLVM` and they run (driving model: 396 ms per frame on the CPU, real time needs 50 ms).
   - This PC has an RTX 3070 Ti (driver 595), it meets the Jetlink requirements too.
+  - Done: `nix run .#model-runner-<ps>` compiles the models for `CUDA:PTX` (driver only, no CUDA toolkit) and compares them with the CPU models: driving model 8.9 ms per frame, outputs agree to a few float16 steps.
+  - Next: batch replay. Run modeld on recorded routes (real camera frames, `tools/replay`) for each patchset and compare the plans. Random inputs show only that the numbers agree, not that they are good.
+  - Check: the error pattern (powers of two that scale with the value) suggests float16 inside the model. Confirm from the ONNX, and compare `--float16` with the QCOM output when the device is here.
   - Use: batch process replay over recorded routes (model → planner → controls → CAN commands) to compare patchsets.
   - Limit: the device runs float16 on the Adreno GPU (`DEV=QCOM`). The PC outputs are close, not bit-exact. Compare with tolerances.
   - Nix: the build sandbox has no GPU. Run it as an app (`nix run`), or on NixOS allow GPU checks with `programs.nix-required-mounts` and `requiredSystemFeatures = [ "cuda" ]`.

@@ -71,7 +71,11 @@
       checks.${system} = flatten (b: { inherit (b) opendbc-safety-tests opendbc-misra opendbc-car-tests panda-fw openpilot-src; });
 
       # nix run .#deploy-<patchset> [-- --dry-run]: push the patchset as an installable openpilot branch
-      apps.${system} = flatten (b: { deploy = { type = "app"; program = "${b.deploy}/bin/deploy-${b.name}"; }; });
+      apps.${system} = flatten (b: {
+        deploy = { type = "app"; program = "${b.deploy}/bin/deploy-${b.name}"; };
+        # nix run .#model-runner-<patchset>: models on a tinygrad device (CUDA) against the CPU reference
+        model-runner = { type = "app"; program = "${b.model-runner}/bin/model-runner-${b.name}"; };
+      });
 
       devShells.${system}.default = pkgs.mkShell {
         # opendbc builds libsafety with -O0 -Werror, fortify warns without optimization
