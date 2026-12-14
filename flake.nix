@@ -33,7 +33,7 @@
       ]);
 
       stack = import ./nix/stack.nix { inherit pkgs lib python; };
-      patchsets = import ./patchsets { inherit inputs lib; };
+      patchsets = import ./patchsets { inherit inputs lib pkgs; };
 
       # One attrset of derivations for each patchset
       built = lib.mapAttrs (name: ps: stack.mkStack name ps) patchsets;

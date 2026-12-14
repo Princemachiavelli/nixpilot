@@ -11,7 +11,7 @@ Current scope: opendbc tests and panda firmware. Next steps: openpilot userspace
 | `flake.nix` | Inputs (pinned to the submodules of commaai/openpilot master) and outputs |
 | `nix/stack.nix` | `mkStack`: the derivations for one patchset |
 | `patchsets/default.nix` | The patchsets: a source and an ordered patch list for each component |
-| `patchsets/<name>/<component>/*.patch` | Patches, applied in file-name order |
+| `patchsets/<name>/<component>/*.patch` | Vendored patches: commits that needed a manual rebase, and our own commits (`local/`, applied in file-name order) |
 | `scripts/export-patchset` | Writes the commits of a git branch to a patchset directory |
 
 ## Patchsets
@@ -41,10 +41,12 @@ Checks for each patchset:
 ## Change a patchset
 
 1. Edit the branch in the opendbc git checkout (for example `../opendbc`, branch `ascent-2023`).
-2. Export the commits:
+2. Export our own commits (the commits after the elkoled stack, a3126da5 in `../opendbc`):
    ```bash
-   scripts/export-patchset ascent-2023 opendbc ../opendbc 66b40028..ascent-2023
+   scripts/export-patchset ascent-2023 opendbc/local ../opendbc a3126da5..ascent-2023
    ```
+   Upstream commits that apply without changes are not vendored. `patchsets/default.nix` fetches them with
+   `fetchpatch` from their GitHub commit URL. Vendor a commit only when it needs a manual rebase.
 3. Run `nix flake check`.
 
 ## Try a different fork

@@ -1,7 +1,7 @@
 # A patchset selects a source and an ordered patch list for each component.
 # To try a different fork, add a flake input and set `src` to it, or run
 #   nix build .#panda-fw-ascent-2023 --override-input opendbc github:<owner>/opendbc/<rev>
-{ inputs, lib }:
+{ inputs, lib, pkgs }:
 let
   # All *.patch files in dir, in file-name order (0001-, 0002-, ...)
   patchesIn = dir:
@@ -9,6 +9,29 @@ let
       (lib.sort lib.lessThan
         (lib.filter (lib.hasSuffix ".patch")
           (lib.attrNames (builtins.readDir dir))));
+
+  # A commit of github:<owner>/<repo> that applies to the pinned source without changes
+  githubCommit = repo: rev: hash: pkgs.fetchpatch {
+    name = "${lib.replaceStrings [ "/" ] [ "-" ] repo}-${lib.substring 0 8 rev}.patch";
+    url = "https://github.com/${repo}/commit/${rev}.patch";
+    inherit hash;
+  };
+
+  # Angle LKAS stack, commaai/opendbc #3945-#3949 (elkoled), branches subaru-es-status ->
+  # subaru-angle-safety -> -control -> -release -> -filter, one commit each.
+  # The safety commit conflicts with the pinned opendbc, the rebased version is vendored.
+  elkoledAngleLkas = [
+    # subaru-es-status: Subaru: use ES_Status for angle LKAS cruise state
+    (githubCommit "commaai/opendbc" "e61eb0036c96f072a7d5694b54c6a44943ff5bc7" "sha256-hUDLjm3f3h+RrWkWeQljYK7cTqj+dFBm+DuVzsE0cvQ=")
+    # subaru-angle-safety: Subaru: angle LKAS safety (rebased d20e588b)
+    ./ascent-2023/opendbc/elkoled-3946-angle-LKAS-safety-rebased.patch
+    # subaru-angle-control: Subaru: angle LKAS control
+    (githubCommit "commaai/opendbc" "b6beb9f74e2a14795e1a59223bb5d425c9c7e048" "sha256-cQtlK0+iabyIahX0epQU1d94w8WVXyMRSywb1iEClU4=")
+    # subaru-angle-release: Subaru: wait for driver release before angle steering
+    (githubCommit "commaai/opendbc" "a23b3deb4d24565a905b0b1b762c187848d5f9e8" "sha256-HhevIZs4rnEsA7bcmR8thKPtifNYltPpvF/UjHyET1Y=")
+    # subaru-angle-filter: Subaru: filter angle steering at low speed
+    (githubCommit "commaai/opendbc" "68c83ccc142187cc0a211725be7317fa9a93cfa1" "sha256-/kSqgYQ29kqsXv67S+MdwZF4TO0u8aXhO4nuBLzGnRg=")
+  ];
 in
 {
   # Unmodified pins, the reference for each test
@@ -17,9 +40,12 @@ in
     panda = { src = inputs.panda; patches = [ ]; };
   };
 
-  # elkoled angle LKAS stack (commaai/opendbc #3945-#3949) + Ascent 2023 enable and FW versions
+  # elkoled angle LKAS stack + our commits (Ascent 2023 enable, FW versions, rebase fixes)
   ascent-2023 = {
-    opendbc = { src = inputs.opendbc; patches = patchesIn ./ascent-2023/opendbc; };
+    opendbc = {
+      src = inputs.opendbc;
+      patches = elkoledAngleLkas ++ patchesIn ./ascent-2023/opendbc/local;
+    };
     panda = { src = inputs.panda; patches = [ ]; };
   };
 }
