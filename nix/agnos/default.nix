@@ -16,8 +16,10 @@ let
   commaUserspace = pkgsDevice.callPackage ./comma-userspace.nix { inherit reference python; };
   boot-img = pkgs.callPackage ./boot-img.nix { kernel = pkgsDevice.agnosKernel; inherit agnos-builder; };
 
-  nixos = openpilot: nixpkgs.lib.nixosSystem {
-    modules = [
+  # extra: more NixOS modules (tests)
+  nixos = openpilot: nixosWith openpilot [ ];
+  nixosWith = openpilot: extra: nixpkgs.lib.nixosSystem {
+    modules = extra ++ [
       ./nixos.nix
       {
         nixpkgs.buildPlatform = pkgs.stdenv.hostPlatform.system;
@@ -116,11 +118,12 @@ in
     kernel = system.config.boot.kernelPackages.kernel;
     systemImg = system-img system;
     inherit (system.config.agnos) version;
+    systemdVersion = system.config.systemd.package.version;
   };
   # stock AGNOS (the reference system image) on the 4.9 kernel in QEMU, with a nix branch installed (stock-vm.nix)
   stock-vm-test = { branch, kernel }: pkgs.callPackage ./stock-vm.nix {
     inherit tfa branch kernel;
     systemImg = reference.system;
   };
-  inherit reference vendor commaUserspace boot-img nixos system-img compare manifest manifest-check tfa;
+  inherit reference vendor commaUserspace boot-img nixos nixosWith system-img compare manifest manifest-check tfa;
 }

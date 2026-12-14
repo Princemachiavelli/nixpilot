@@ -1,6 +1,6 @@
 # All package changes against nixpkgs. Use the nixpkgs version (also when it is newer) unless there is
 # a reason to change it, and write the reason next to the change.
-{ agnos-kernel, nixpkgs-systemd257 }:
+{ agnos-kernel, nixpkgs-systemd257, nixpkgs-systemd258 }:
 final: prev:
 let
   lib = prev.lib;
@@ -48,13 +48,7 @@ let
       dependencies = deps;
       dontCheckRuntimeDeps = true;
     };
-in
-{
-  # systemd 257 for the NixOS image on the AGNOS kernel (Linux 4.9): systemd 258 removed cgroup v1 and needs Linux
-  # 5.4, 260 needs 5.10. The package of nixos-25.05 (257.x with its patches), built with current nixpkgs.
-  # separateDebugInfo off: current stdenv needs __structuredAttrs with it and the reference limits (overrideAttrs
-  # is too late, the check runs on the first evaluation); the image has no debug outputs.
-  systemd257 = final.callPackage "${nixpkgs-systemd257}/pkgs/os-specific/linux/systemd" {
+  olderSystemd = src: extraPatches: final.callPackage "${src}/pkgs/os-specific/linux/systemd" {
     stdenv = final.stdenv // {
       mkDerivation = f: final.stdenv.mkDerivation (fa: let a = if lib.isFunction f then f fa else f; in a // {
         separateDebugInfo = false;
@@ -84,9 +78,23 @@ in
         # current NixOS modules read more feature flags (withLogind, ...) from the package than 257 exports: the
         # flags of the current systemd package (the same defaults), then those of 257
         passthru = lib.filterAttrs (n: v: lib.hasPrefix "with" n && lib.isBool v) prev.systemd.passthru // (a.passthru or { });
-      });
+      } // lib.optionalAttrs (extraPatches != [ ]) { patches = (a.patches or [ ]) ++ extraPatches; }
+        # 258: no bash in the closure (a size rule of nixpkgs). The gnupg of current nixpkgs refers to bash; the
+        # image has bash
+        // lib.optionalAttrs (a ? disallowedRequisites) { disallowedRequisites = [ ]; });
     };
   };
+in
+{
+  # An older systemd for the NixOS image on the AGNOS kernel (Linux 4.9): 258 needs Linux 5.4 (pidfd), 260 needs
+  # 5.10 and has no code for older kernels (262 stops at boot on 4.9: no statx mount root). The package of an older
+  # NixOS release (with its patches), built with current nixpkgs.
+  # separateDebugInfo off: current stdenv needs __structuredAttrs with it and the reference limits (overrideAttrs
+  # is too late, the check runs on the first evaluation); the image has no debug outputs.
+  systemd257 = olderSystemd nixpkgs-systemd257 [ ];
+  # 258 with the pidfd fallback of 257 (258 removed it: without pidfd_open, below Linux 5.4, every process
+  # reference fails). Test: agnos-vm-test-systemd258-<patchset>.
+  systemd258 = olderSystemd nixpkgs-systemd258 [ ./systemd258-pidfd-fallback.patch ];
 
   # uapi headers of the AGNOS kernel (Qualcomm camera, video and ION interfaces) for the device build.
   # Linux 4.9 has no `make headers` target (5.3+), use headers_install.

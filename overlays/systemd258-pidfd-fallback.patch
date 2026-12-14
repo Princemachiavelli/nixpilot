@@ -1,0 +1,13 @@
+--- a/src/basic/pidref.c	2026-12-14 10:55:45.930368885 -0800
++++ b/src/basic/pidref.c	2026-12-14 10:55:51.442209993 -0800
+@@ -102,8 +102,8 @@
+ 
+         fd = pidfd_open(pid, 0);
+         if (fd < 0) {
+-                /* Graceful fallback in case the kernel is out of fds */
+-                if (!ERRNO_IS_RESOURCE(errno))
++                /* Graceful fallback in case the kernel doesn't support pidfds or is out of fds */
++                if (!ERRNO_IS_NOT_SUPPORTED(errno) && !ERRNO_IS_PRIVILEGE(errno) && !ERRNO_IS_RESOURCE(errno))
+                         return log_debug_errno(errno, "Failed to open pidfd for pid " PID_FMT ": %m", pid);
+ 
+                 fd = -EBADF;

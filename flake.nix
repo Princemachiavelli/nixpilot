@@ -26,6 +26,7 @@
     # systemd 257 (the last version with cgroup v1 and Linux 4.9 support) for the NixOS image on the AGNOS kernel:
     # its package from the last NixOS release with it (GOAL.md, "systemd vs Linux 4.9")
     nixpkgs-systemd257 = { url = "github:NixOS/nixpkgs/nixos-25.05"; flake = false; };
+    nixpkgs-systemd258 = { url = "github:NixOS/nixpkgs/nixos-25.11"; flake = false; };
   };
 
   outputs = { self, nixpkgs, ... }@inputs:
@@ -97,7 +98,7 @@
       inherit patchsets;
 
       # Package changes against nixpkgs, also for use in other flakes
-      overlays.default = import ./overlays { inherit (inputs) agnos-kernel nixpkgs-systemd257; };
+      overlays.default = import ./overlays { inherit (inputs) agnos-kernel nixpkgs-systemd257 nixpkgs-systemd258; };
 
       packages.${system} = flatten (b: {
         inherit (b) opendbc-src panda-fw openpilot-tree openpilot-src;
@@ -114,6 +115,9 @@
         agnos-compare = (agnosOf b).compare (nixosFor b);
         # the device image (systemd 257) on the AGNOS 4.9 kernel in QEMU's virt machine
         agnos-vm-test = (agnosOf b).vm-test (nixosFor b);
+        # the same image with nixpkgs' systemd in place of 257 (258+ needs Linux 5.4, 260+ 5.10): does it boot on 4.9?
+        agnos-vm-test-systemd-current = (agnosOf b).vm-test ((agnosOf b).nixosWith b.openpilot-device [ { agnos.systemd = "current"; } ]);
+        agnos-vm-test-systemd258 = (agnosOf b).vm-test ((agnosOf b).nixosWith b.openpilot-device [ { agnos.systemd = "258"; } ]);
         # install method (1): stock AGNOS (the reference image) on the 4.9 kernel in QEMU, the nix branch installed
         agnos-stock-vm-test = (agnosOf b).stock-vm-test { branch = b.nix-branch-vm; kernel = pkgsDevice.agnosKernel; };
         # openpilot OS update of the image (agnos.json, boot and system .img.xz) and its install test with agnos.py

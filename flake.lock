@@ -85,6 +85,23 @@
         "type": "github"
       }
     },
+    "nixpkgs-systemd258": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1782847189,
+        "narHash": "sha256-twXPFqFsrrY5r28Zh7Homgcp2gUMBgQ6WDS98Q/3xFI=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "b6018f87da91d19d0ab4cf979885689b469cdd41",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-25.11",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
     "opendbc": {
       "flake": false,
       "locked": {
@@ -164,6 +181,7 @@
         "msgq": "msgq",
         "nixpkgs": "nixpkgs",
         "nixpkgs-systemd257": "nixpkgs-systemd257",
+        "nixpkgs-systemd258": "nixpkgs-systemd258",
         "opendbc": "opendbc",
         "openpilot": "openpilot",
         "panda": "panda",
