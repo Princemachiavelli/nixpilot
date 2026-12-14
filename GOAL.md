@@ -294,13 +294,22 @@ Found by the tests:
   | LongControl integral mean | 0.45 | -0.05 |
   | controls accel mean / p95 | 0.39-0.43 / 0.87-0.91 | -0.09 / 0.31 |
 
-  The CUDA models equal the CPU reference in process replay (`model-runner replay`, 3058 modelV2 messages:
-  desiredCurvature max diff 5.7e-5, desiredAcceleration 2.5e-3), so no difference comes from the GPU. The
-  decisions match: steering, the model and planner accel, the lead. The only difference is the integral of
-  LongControl's PID (`aTarget - aEgo`): in the replay the car does not follow the request (aEgo is the recorded
-  value), so the integral of a closed-loop controller runs open-loop. That is a limit of replay, not of the build;
-  compare the feedforward (the plan), not the controls accel. A closed loop needs a simulator (MetaDrive, openpilot's
-  `tools/sim`) instead of a recorded drive.
+  Decisions, in three checks:
+  - The decision code: `model-runner process-test` (openpilot's process replay against upstream's CI references of
+    the pinned commit; controlsd, card, plannerd, lagd on all reference segments): TEST SUCCEEDED (2026-12-14).
+  - The models: CUDA equals the CPU reference in process replay (`model-runner replay`, 3058 modelV2 messages:
+    desiredCurvature max diff 5.7e-5, desiredAcceleration 2.5e-3). No difference comes from the GPU.
+  - Live against the recording: steering, the lead and the plan are close. The demo route was recorded with
+    openpilot 0.10.4 (`1e627a7398`), the build is 0.11.3 (other driving model), so exact equality is not expected.
+    Frame by frame over the full engaged run (2273 frames): planner aTarget correlation 0.93, mean abs diff
+    0.12 m/s^2, mean diff +0.05 m/s^2.
+  - The controls accel differs only by LongControl's PID integral (ki 0.5 on `aTarget - aEgo`). In the replay aEgo
+    is the recorded value, so the car does not follow the request and the integral runs open-loop: the +0.05
+    plan bias of the newer model, integrated over the run, gives about 1.6 (live integral 1.6-2.0 from frame 2100;
+    recorded -0.08-0.07). With the recorded plan, the same LongControl offline gives an integral of 0.05 in the
+    window from any start frame. So this difference comes from the test method, not from the build. Do not compare
+    the controls accel of an open-loop replay; compare the plan. A closed loop needs a simulator (openpilot's
+    `tools/sim`) or a route recorded with the pinned version.
 - The frame skip before the first calibration in `model-runner run` is removed: the NaN on those frames came from
   the wrong weights too.
 - comma's units `ssh-param-watcher` and `avahi-ssh-publish` use the Ubuntu name `ssh.socket` (NixOS: `sshd`):
