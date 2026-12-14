@@ -96,7 +96,8 @@ in
         name = "openpilot-host-${psName}${lib.optionalString minimal "-minimal"}";
         src = openpilot-src;
         # scons on the same Python as opPython, its setup hook gives the build phase
-        nativeBuildInputs = [ opPython.pkgs.scons opPython pkgs.git ];
+        # arm-none-eabi-gcc: the same nixpkgs version as panda-fw
+        nativeBuildInputs = [ opPython.pkgs.scons opPython pkgs.git pkgs.gcc-arm-embedded ];
         # system libraries that SConstruct allows (allowed_system_libs)
         buildInputs = [ pkgs.libGL pkgs.libdrm pkgs.libgbm ];
         # match the upstream compiler flags, the Nix wrapper adds fortify and format checks
@@ -181,10 +182,12 @@ in
 
       # STM32H7 panda firmware with the safety code of this patchset's opendbc.
       # Signed with the public debug key and built with -DALLOW_DEBUG, like an on-device dev build.
-      panda-fw = pkgs.stdenv.mkDerivation {
+      # arm-none-eabi-gcc from nixpkgs (newer than comma's 13.2.1, see TODO.md). The check runs panda's
+      # tests/test_build.py: release has no debug features, only the bootstub writes flash.
+      panda-fw = pkgs.clangStdenv.mkDerivation {
         name = "panda-fw-${psName}";
         src = panda-src;
-        nativeBuildInputs = [ python pkgs.scons pkgs.gcc-arm-embedded ];
+        nativeBuildInputs = [ pkgs.scons pkgs.gcc-arm-embedded pkgs.git python ];
 
         postPatch = ''
           patchShebangs board/crypto/sign.py
@@ -194,11 +197,18 @@ in
             'git = "${shortRev ps.panda.src}-${shortRev ps.opendbc.src}-${psName}"'
         '';
 
-        buildPhase = ''
-          runHook preBuild
-          export PYTHONPATH=${opendbc-src}
-          scons -j$NIX_BUILD_CORES
-          runHook postBuild
+        enableParallelBuilding = true;
+        dontAddPrefix = true;
+        # SConscript imports opendbc for the safety headers
+        preBuild = "export PYTHONPATH=${opendbc-src}";
+
+        doCheck = true;
+        checkPhase = ''
+          runHook preCheck
+          # test_build.py copies the files of `git ls-files`. board/obj/.placeholder is tracked upstream but ignored.
+          git init -q && git add -A && git add -f board/obj/.placeholder
+          python -m unittest -v tests/test_build.py
+          runHook postCheck
         '';
 
         installPhase = ''

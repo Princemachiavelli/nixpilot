@@ -19,7 +19,6 @@ pkgs.python312.withPackages (p: with p; [
   p."comma-deps-capnproto"
   p."comma-deps-eigen"
   p."comma-deps-ffmpeg"
-  p."comma-deps-gcc-arm-none-eabi"
   p."comma-deps-imgui"
   p."comma-deps-json11"
   p."comma-deps-libusb"

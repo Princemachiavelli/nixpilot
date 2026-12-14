@@ -39,9 +39,23 @@ Burn these down when the comma 4 hardware is available. Patchset: `ascent-2023`.
 ## Build and deployment
 
 - [ ] **Panda firmware.** The Nix build is a compile check only. On the device, `pandad` builds and flashes its own firmware. Confirm that the device build uses `-DALLOW_DEBUG` (no `RELEASE` env), because the angle LKAS safety needs it.
-- [ ] **Compiler.** The `panda-fw-<ps>` package uses nixpkgs `gcc-arm-embedded` (15.x). comma pins 13.2.1 (`comma-deps-gcc-arm-none-eabi`). The openpilot host build already uses comma's wheel; move `panda-fw` to it too.
+- [ ] **ARM compiler (unknown).** We use nixpkgs `gcc-arm-embedded` (15.x) for the panda firmware, in `panda-fw` and in the openpilot host build. comma uses 13.2.1 (`comma-deps-gcc-arm-none-eabi` in `uv.lock`). No known reason requires 13.2.1, and panda's `tests/test_build.py` passes (it runs in the `panda-fw` check).
+  - The device builds its own firmware with comma's compiler. This matters only when we flash Nix-built firmware (step 3 and later).
+  - Test on the hardware: flash, health packets, CAN TX/RX, safety mode, and the relay.
 - [ ] **uv2nix.** The host build uses the lock wheels for native and version-sensitive packages, other packages come from nixpkgs. Move to uv2nix for all 64 lock packages at exact versions (runtime and tests).
 - [ ] **One host compiler.** The openpilot host build uses clang (`clangStdenv`). The opendbc test checks still use the stdenv gcc, the same as upstream CI, because the coverage gate uses gcov. Decide whether to move them to clang (`llvm-cov gcov`).
 - [x] **Submodule URLs.** `nix run .#deploy-<patchset>` points changed submodules to the forks. Verified with a fresh `git clone --recurse-submodules`.
 - [ ] **Mutation tests.** `opendbc/safety/tests/misra/test_mutation.py` does not run in `nix flake check`. Add it if we want to match the upstream checks.
 - [ ] **Upstream progress.** Watch commaai/opendbc #3945-#3949. When they merge, remove the fetched commits, the vendored safety commit, and `local/0003`/`0004` where upstream has the same change.
+
+## Test without the device
+
+- [ ] **Models on an x86 NVIDIA GPU.** tinygrad has CUDA/NV backends. Compile the ONNX models with `DEV=CUDA` and run modeld on the PC.
+  - Use: batch process replay over recorded routes (model → planner → controls → CAN commands) to compare patchsets.
+  - Limit: the device runs float16 on the Adreno GPU (`DEV=QCOM`). The PC outputs are close, not bit-exact. Compare with tolerances.
+  - Nix: the build sandbox has no GPU. Run it as an app (`nix run`), or on NixOS allow GPU checks with `programs.nix-required-mounts` and `requiredSystemFeatures = [ "cuda" ]`.
+  - The models are LFS files. Fetch them as fixed-output derivations from comma's Hugging Face bucket (oid from the pointer file).
+- [ ] **Panda STM32H7 emulation.** Upstream QEMU has no STM32H7 machine, and it emulates no FDCAN or USB/SPI link to the host. Renode has some STM32H7 support, but FDCAN and the host link would need new peripheral models (large work).
+  - Now: test the panda code on the host. libsafety (the opendbc checks), libpanda (`panda/tests/libpanda`, CAN packet handling) and `panda/tests/test_build.py` (in the `panda-fw` check).
+  - After the first drives: run `safety_replay` on the Ascent routes. It replays the real CAN data through the panda safety code.
+  - Later, if needed: Renode with the panda firmware ELF, or comma's panda jungle for hardware-in-the-loop tests.

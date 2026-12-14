@@ -69,7 +69,7 @@ Checks for each patchset:
   pycapnp come from the wheels in openpilot's `uv.lock` (`overlays/wheels.json`, made by `scripts/sync-wheels`).
   The other packages come from nixpkgs.
 - Compiler: clang (`clangStdenv`) for all host code, like the clang flags in `SConstruct`. The panda firmware
-  uses comma's `arm-none-eabi-gcc` 13.2.1 from the wheel.
+  uses nixpkgs `arm-none-eabi-gcc`, which is newer than comma's 13.2.1 (see `TODO.md`).
 - Build: nixpkgs scons on the same Python, with its setup hook (`sconsFlags`).
 - Not built: the driving models. The `.onnx` files are LFS pointers, and modeld skips the compile without libLLVM.
 
@@ -103,7 +103,7 @@ Permanently: add a flake input with `flake = false` and add a patchset in `patch
 
 - The firmware is built with `-DALLOW_DEBUG` and signed with the public debug key, like an on-device build of a non-release branch. The angle LKAS safety needs `ALLOW_DEBUG`.
 - This build is a compile check, not a deployable file. On the device, `pandad` compares the panda firmware with the firmware that the device built itself and reflashes it if they are different (`selfdrive/pandad/pandad.py`, `up_to_date()`).
-- `gcc-arm-embedded` comes from nixpkgs and is not the compiler version that comma pins.
+- `gcc-arm-embedded` comes from nixpkgs (15.x), comma uses 13.2.1. The `panda-fw` check runs panda's `tests/test_build.py`.
 
 ## Read the car's FW versions without comma hardware
 
