@@ -206,8 +206,18 @@ the same work.
   `virt,secure=on`, `ARM_LINUX_KERNEL_AS_BL33`, GICv3, kernel at 0x40280000 after QEMU's DTB): the Qualcomm SCM
   driver calls the secure monitor early, BL31 answers "not supported", the driver falls back ("scm_call failed
   with error code -1"). Result (2026-12-14): **the NixOS image boots on 4.9.103 with systemd 257 to the login
-  prompt**; `bpf-firewall` warnings for units with IP accounting (BPF cgroup maps, not on 4.9), not fatal. The
-  checks of the run (`systemd.run=`) are still open.
+  prompt**; `bpf-firewall` warnings for units with IP accounting (BPF cgroup maps, not on 4.9), not fatal.
+  **`agnos-vm-test-ascent-2023` passes**: systemd 257.10, cgroup2 unified (no hybrid), the v1 cpusets with PID 1 in
+  `background` (CPUs 0-1), `/VERSION`, no running start job after boot; failed units only those that need the
+  device (`boot`, `comma`, `lte`, `wifi`, `agnos-debug`, the adb and ssh param watchers). Notes for the test: the
+  `systemd.run=` unit needs `systemd.wants=` (NixOS' default.target has priority over the generator's), a PATH,
+  and its output goes through `/dev/kmsg` (the serial getty's vhangup ends writes to ttyAMA0).
+- **Newer systemd on 4.9** (`agnos.systemd = "257" | "258" | "current"`, `agnos-vm-test-systemd258`,
+  `agnos-vm-test-systemd-current`): 262 and 258 both stop PID 1 at about 5 s ("Failed to determine whether /proc
+  is a mount point: Invalid argument"). 258 removed the fallbacks for a kernel without `statx()` (4.11) and
+  without `pidfd_open()` (5.4); 260 removed the code for kernels below 5.10. Not build flags: a 258 port would
+  revert these upstream cleanups (`overlays/systemd258-pidfd-fallback.patch` is the first). 257 stays the default;
+  current systemd comes with a mainline kernel (vamOS).
 - **Stock AGNOS in the VM (`nix/agnos/stock-vm.nix`, `agnos-stock-vm-test-<patchset>`), install method (1):**
   comma's system image (the reference) as `sda`, a GPT data disk as `sdb` with the AGNOS partition names
   (stock `boot.sh` finds partitions by PARTNAME on `sd*`), the aarch64 nix branch (`nix-branch-vm`: the cache is
