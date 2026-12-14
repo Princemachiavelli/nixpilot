@@ -65,7 +65,8 @@ Burn these down when the comma 4 hardware is available. Patchset: `ascent-2023`.
   - Done: the host build compiles the models for `CPU:LLVM` and they run (driving model: 396 ms per frame on the CPU, real time needs 50 ms).
   - This PC has an RTX 3070 Ti (driver 595), it meets the Jetlink requirements too.
   - Done: `nix run .#model-runner-<ps>` compiles the models for `CUDA:PTX` (driver only, no CUDA toolkit) and compares them with the CPU models: driving model 8.9 ms per frame, outputs agree to a few float16 steps.
-  - Next: batch replay. Run modeld on recorded routes (real camera frames, `tools/replay`) for each patchset and compare the plans. Random inputs show only that the numbers agree, not that they are good.
+  - Done: `model-runner replay` runs modeld and dmonitoringmodeld (process replay) on a route segment with the CPU and the GPU models and compares the plans. Demo route: curvature 1e-5, velocity/lead 0.09 m.
+  - Next: replay many segments (all 16 of the demo route, then own routes) and compare patchsets with each other, not only devices. Own routes after the first drive in dashcam mode.
   - Check: the error pattern (powers of two that scale with the value) suggests float16 inside the model. Confirm from the ONNX, and compare `--float16` with the QCOM output when the device is here.
   - Use: batch process replay over recorded routes (model → planner → controls → CAN commands) to compare patchsets.
   - Limit: the device runs float16 on the Adreno GPU (`DEV=QCOM`). The PC outputs are close, not bit-exact. Compare with tolerances.
@@ -76,3 +77,32 @@ Burn these down when the comma 4 hardware is available. Patchset: `ascent-2023`.
   - Now: test the panda code on the host. libsafety (the opendbc checks), libpanda (`panda/tests/libpanda`, CAN packet handling) and `panda/tests/test_build.py` (in the `panda-fw` check).
   - After the first drives: run `safety_replay` on the Ascent routes. It replays the real CAN data through the panda safety code.
   - Later, if needed: Renode with the panda firmware ELF, or comma's panda jungle for hardware-in-the-loop tests.
+
+## Forks: StarPilot first
+
+StarPilot (github.com/StarPilotHQ/StarPilot, the FrogPilot line) will likely be the primary fork: it has the
+largest set of improvements. It is the first fork to add as a patchset. It is not a drop-in source swap.
+Differences from upstream openpilot (checked on `stable`, 2026-12-12):
+
+- [ ] **Own AGNOS.** `agnos.json` points to StarPilot's own system image "20.8.3" in its Hugging Face bucket
+  (`StarPilot-Driving/StarPilot-Resources`), not comma's 20.8. Sources: StarPilotHQ/agnos-builder (65 commits
+  on comma's: raylib renderer for C4, cellular, C3 support, setup changes) and StarPilotHQ/agnos-kernel-sdm845
+  (23 commits: Bluetooth PAN/BNEP, LE 2M PHY, panel init, SO_BINDTODEVICE for non-root). Our kernel header pin
+  and `agnosKernelHeaders` must follow the fork's kernel.
+- [ ] **No submodules.** All submodules are vendored in the tree (no `.gitmodules`), plus extra ones:
+  `mapd_repo` (Go map data service), `jetlink_repo`, `sentry_sdk_repo`, `tinygrad_model_runtime/legacy9d`
+  (an older tinygrad for older models). `nix/components.nix` assumes upstream's submodules: a StarPilot patchset
+  needs one source with the vendored dirs, and derivations for mapd (Go) and the extra runtimes.
+- [ ] **Prebuilt branch.** `stable` has a `prebuilt` marker and 37 committed `.so` files and binaries. Build from
+  a source branch (or the fork's build workflow) instead, so Nix builds every binary.
+- [ ] **Python from the OS image.** `launch_env.sh` puts `/usr/local/venv/bin` (from StarPilot's AGNOS) first on
+  PATH. Our `openpilot-device-python` takes that role; its package list must follow the fork's `uv.lock`.
+- [ ] **Models downloaded at runtime.** The model manager (`openpilot/starpilot/models/manager.py`) downloads
+  models from StarPilot's Hugging Face bucket. Package the models that are used as fixed-output fetches, or
+  allow the download.
+- [ ] **Ascent 2023 angle LKAS.** StarPilot's opendbc already has its own Ascent 2023 angle code (an Ascent
+  start-up sequence in `carcontroller.py`, LKAS_ANGLE in `carstate.py`, Ascent FW versions). Compare it with our
+  patchset (elkoled stack + local fixes: vehicle speed in safety, owner's ABS FW) before porting anything.
+- sunnypilot (for comparison, branch `subaru-gen2angle-staging` of a contributor fork): normal git submodules
+  (forked panda, msgq, tinygrad, opendbc, plus `neural-network-data`), comma's AGNOS, so it is close to
+  drop-in for this flake.

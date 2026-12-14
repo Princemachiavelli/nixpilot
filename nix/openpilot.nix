@@ -159,6 +159,8 @@ stdenv.mkDerivation {
     # tinygrad loads its libraries with these paths, find_library does not work in the Nix sandbox.
     export LLVM_PATH=${buildPackages.llvmPackages.libllvm.lib}/lib/libLLVM.so
     export LIBC_PATH=${buildPackages.stdenv.cc.libc}/lib/libc.so.6
+    export M_PATH=${buildPackages.stdenv.cc.libc}/lib/libm.so.6
+    export RT_PATH=${buildPackages.stdenv.cc.cc.lib}/lib/libgcc_s.so.1
     export TERA_PATH=${buildDeps."comma-deps-acados"}/${sitePackages}/acados/install/bin/t_renderer
     export PATH=${buildDeps."comma-deps-capnproto"}/${sitePackages}/capnproto/install/bin:$PATH
   '';

@@ -40,7 +40,8 @@ nix build .#openpilot-host-minimal-ascent-2023  # only what openpilot needs to r
 nix build .#openpilot-device-ascent-2023        # comma device (aarch64), cross-compiled, without the models
 nix build .#openpilot-device-python             # Python with the runtime packages for the device (aarch64)
 nix run .#deploy-ascent-2023 -- --dry-run    # show what deploy pushes
-nix run .#model-runner-ascent-2023           # models on the NVIDIA GPU against the CPU reference
+nix run .#model-runner-ascent-2023 -- bench  # models on the NVIDIA GPU against the CPU reference
+nix run .#model-runner-ascent-2023 -- replay # modeld on the demo route, GPU against CPU
 nix run .#deploy-ascent-2023                 # push the installable branch
 nix build .#checks.x86_64-linux.opendbc-safety-tests-ascent-2023
 nix develop                                  # python, scons, arm-none-eabi-gcc, cppcheck, gcovr, ruff
@@ -108,8 +109,10 @@ acados MPC, the car Kalman filter, the Ascent car interface and all runtime impo
 
 ```bash
 nix run .#model-runner-ascent-2023 -- --help
-nix run .#model-runner-ascent-2023                  # CUDA:PTX, 20 frames, 3 seeds
-nix run .#model-runner-ascent-2023 -- --float16     # FLOAT16=1, like the device
+nix run .#model-runner-ascent-2023 -- bench               # CUDA:PTX, random inputs, 20 frames, 3 seeds
+nix run .#model-runner-ascent-2023 -- bench --float16     # FLOAT16=1, like the device
+nix run .#model-runner-ascent-2023 -- replay              # demo route, segment 2, 60 frames
+nix run .#model-runner-ascent-2023 -- replay --route '<dongle>|<route>' --segment 0
 ```
 
 Compiles the patchset's models for a tinygrad device (cached in `~/.cache/nixpilot/models`) and runs them and
@@ -119,6 +122,16 @@ no CUDA toolkit (unfree). It is an app, not a check: the build sandbox has no GP
 
 RTX 3070 Ti, driver 595: driving model 8.9 ms per frame (CPU 395 ms), driver monitoring 2.0 ms (CPU 313 ms).
 The outputs agree with the CPU to a few float16 steps (the differences are powers of two that scale with the value).
+
+`replay` runs modeld and dmonitoringmodeld with openpilot's process replay on the frames and logs of a route
+segment (default: the public demo route `5beb9b58bd12b691|0000010a--a51155e496`), once with the CPU models
+and once with the `--dev` models (also the camera warps, compiled for the same device), and compares the plan
+(curvature, acceleration, velocity, lead, lane lines). The route files are downloaded from the comma API and
+cached in `/tmp/comma_download_cache`. Own routes: the comma device records all the needed files (rlog and
+fcamera/ecamera/dcamera hevc); a dashcam video is not enough.
+
+Demo route, 60 frames: curvature differs by 1e-5, velocity and lead distance by up to 0.09 m (values 12 to 77),
+probabilities by 2e-3. CUDA 8.0 ms per frame (CPU 400 ms), driver monitoring 3.7 ms (CPU 319 ms).
 
 ## Deploy to the device
 
