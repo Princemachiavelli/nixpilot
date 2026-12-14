@@ -306,8 +306,8 @@ Found by the tests:
   - The controls accel differs only by LongControl's PID integral (ki 0.5 on `aTarget - aEgo`). In the replay aEgo
     is the recorded value, so the car does not follow the request and the integral runs open-loop: the +0.05
     plan bias of the newer model, integrated over the run, gives 3.0 (ki x sum of the diff; the live integral is 1.6-2.0 from frame 2100;
-    recorded -0.08-0.07). With the recorded plan, the same LongControl offline gives an integral of 0.05 in the
-    window from any start frame. So this difference comes from the test method, not from the build. Do not compare
+    recorded -0.08-0.07). With the recorded plan, the same LongControl offline gives an integral of -0.16 to 0.05
+    in the window, for start frames 0 to 3791. So this difference comes from the test method, not from the build. Do not compare
     the controls accel of an open-loop replay; compare the plan. A closed loop needs a simulator (openpilot's
     `tools/sim`) or a route recorded with the pinned version.
 - The frame skip before the first calibration in `model-runner run` is removed: the NaN on those frames came from
@@ -317,13 +317,36 @@ Found by the tests:
 
 For the device (2):
 - **Boot blocker:** systemd 257 or older for the 4.9 kernel (see above), or the mainline kernel.
-- `abctl`, `/VERSION`, slot marking, the sparse system image, `agnos-manifest`, `deploy --os`, `flash-<patchset>`.
+- Done, tested without a device (2026-12-14):
+  - `agnos-manifest-<patchset>`: `agnos.json` (stock firmware entries, then the Nix boot.img and the system image
+    as a sparse image with RAW and FILL chunks only: agnos.py writes no bytes for DONT_CARE chunks), the
+    `.img.xz` files, `VERSION`. The image has `/VERSION` (`agnos.version`, a hash of its parts) and `abctl` (the
+    AGNOS blob) on PATH; `launch_chffrplus.sh` already calls `sudo abctl --set_success` after a good start.
+  - `agnos-manifest-check-<patchset>`: openpilot's `agnos.py` installs the manifest to slot b of partition files
+    (local HTTP server, fake `abctl`): the stock firmware is skipped, boot and system of slot b equal the images,
+    `--set_unbootable 1`, `--set_active 1`, slot a not written.
+  - `os-branch-<patchset>` and `deploy-os-<patchset>` (method a): the nix branch with the Nix `agnos.json` and
+    `AGNOS_VERSION`; the images go to the release `<version>` of the fork. On NixOS, `.nixpilot/setup.sh` uses the
+    system store.
+  - `flash-<patchset> <ssh destination>` (method b): serves the manifest from the PC and runs the device's
+    `agnos.py --swap` (the same code path as the check).
+- Open: run `deploy-os` or `flash` on the device (not done: the boot blocker below stops the image anyway, and
+  ABL goes back to the old slot when the new one does not boot).
 - Not testable without the device: ABL with the boot.img, the Qualcomm blobs, camerad, the modem, the hardware
   units, the panda (Renode for the STM32H7 firmware is a later option).
 
 For (1):
-- The launcher with the `/data/nix` bind mount, the static `nix`, a binary cache, `deploy --nix`; the StarPilot
-  patchset. `pkgsAgnos` only if the bind mount path fails.
+- Done, tested without a device (2026-12-14): `nix-branch-<patchset>` (the prebuilt device tree, `prebuilt`,
+  `launch_openpilot.sh` and `.nixpilot/`: setup.sh, a static aarch64 nix, the runtime store path, the cache URL),
+  `deploy-nix-<patchset>` (branch `<patchset>-nix`, the closure to `nixCache`, default `https://<fork>.cachix.org`).
+  The store is all of `/data/nix` bind-mounted to `/nix` (not only `/nix/store`: the database and GC roots in
+  `/nix/var` must persist too).
+- `nix-branch-test-<patchset>`: the same branch from the PC tree on an Ubuntu 24.04 base root (read-only, no
+  `/nix`, writable `/data`, sudo) in the sandbox: the launcher makes `/nix`, copies the closure (127 paths) from a
+  `file://` cache, `/` stays read-only, `launch_chffrplus.sh` starts manager.py with the Nix Python.
+- Open: a Cachix cache (or other) for the fork and its signing key (`.nixpilot/public-key`; without it the copy
+  uses `--no-check-sigs`); the first run on the device; the StarPilot patchset. `pkgsAgnos` only if the bind mount
+  path fails on the device.
 
 Tests that exist now (`README.md`):
 - `model-runner process-test`: openpilot's process replay against upstream CI references (all brands, no diffs).

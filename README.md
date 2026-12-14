@@ -170,6 +170,17 @@ drive. Output: `check.json` and a screenshot `ui.png` of the UI.
 
 ## Deploy to the device
 
+| Command | Branch | On the device |
+|---|---|---|
+| `nix run .#deploy-<patchset>` | `<patchset>`: the patched source | stock AGNOS builds it with scons |
+| `nix run .#deploy-nix-<patchset>` | `<patchset>-nix`: the Nix build (`nix-branch`) | stock AGNOS, the closure in `/data/nix` (bind mount to `/nix`) from the binary cache |
+| `nix run .#deploy-os-<patchset>` | `<patchset>-os`: the Nix build and the NixOS image | openpilot's updater flashes the image (GitHub release) to the inactive slot |
+| `nix run .#flash-<patchset> -- comma@<ip>` | none | development: the image to the inactive slot over ssh (`agnos.py --swap`) |
+
+All take `-- --dry-run` (deploy) or install only after the reboot (flash, `--reboot`). Tests without a device:
+`nix build .#nix-branch-test-<patchset>` (the nix branch on an Ubuntu root without `/nix`) and
+`nix build .#agnos-manifest-check-<patchset>` (agnos.py installs the image manifest to partition files).
+
 `nix run .#deploy-<patchset>` pushes:
 
 1. each changed submodule (for example opendbc) to `<fork>/<repo>`, branch `nixpilot/<patchset>`
