@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Write nix/wheels.json from the uv.lock of the pinned openpilot input.
+# Write overlays/wheels.json from the uv.lock of the pinned openpilot input.
 #
 # Usage: scripts/sync-wheels
 #
@@ -11,15 +11,14 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 src=$(nix eval --raw --impure --expr "(builtins.getFlake \"git+file://$root\").inputs.openpilot.outPath")
 
-nix shell nixpkgs#python312 -c python3 -I - "$src/uv.lock" "$root/nix/wheels.json" <<'EOF'
+nix shell nixpkgs#python312 -c python3 -I - "$src/uv.lock" "$root/overlays/wheels.json" <<'EOF'
 import json
 import sys
 import tomllib
 
 # nanobind: nixpkgs 2.x, SConstruct compiles nb_combined.cpp of 3.x
 # pycapnp: pinned to 2.1.0 upstream, 2.2 has a memory leak
-# scons: not in python312Packages, SConstruct must import the build Python packages
-EXTRA = {"nanobind", "pycapnp", "scons"}
+EXTRA = {"nanobind", "pycapnp"}
 PLATFORMS = {"x86_64-linux": "x86_64", "aarch64-linux": "aarch64"}
 
 lock = tomllib.load(open(sys.argv[1], "rb"))

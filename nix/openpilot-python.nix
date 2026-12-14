@@ -1,58 +1,11 @@
 # Python environment for building and running openpilot on a PC.
-# Native dependencies and version-sensitive packages come from the wheels in openpilot's uv.lock
-# (nix/wheels.json, made by scripts/sync-wheels). The other packages come from nixpkgs.
-{ pkgs, lib }:
-let
-  system = pkgs.stdenv.hostPlatform.system;
-  wheels = lib.importJSON ./wheels.json;
-  python = pkgs.python312;
-
-  # Libraries that the manylinux wheels link against
-  wheelLibs = with pkgs; [
-    stdenv.cc.cc.lib
-    zlib
-    libGL
-    libdrm
-    libgbm
-    libx11
-    libxcursor
-    libxi
-    libxinerama
-    libxrandr
-    wayland
-    libxkbcommon
-    alsa-lib
-  ];
-
-  mkWheel = ps: name: deps:
-    let w = wheels.${name}; in
-    ps.buildPythonPackage {
-      pname = name;
-      inherit (w) version;
-      format = "wheel";
-      src = pkgs.fetchurl { inherit (w.${system}) url sha256; };
-      nativeBuildInputs = [ pkgs.autoPatchelfHook ];
-      buildInputs = wheelLibs;
-      dependencies = deps;
-      dontCheckRuntimeDeps = true;
-    };
-
-  overlay = self: super:
-    lib.genAttrs (lib.filter (lib.hasPrefix "comma-deps-") (lib.attrNames wheels))
-      (name: mkWheel self name [ self.numpy ])
-    // {
-      nanobind = mkWheel self "nanobind" [ ];
-      pycapnp = mkWheel self "pycapnp" [ ];
-      scons = mkWheel self "scons" [ ];
-    };
-
-  ps = python.override { packageOverrides = overlay; self = ps; };
-in
-ps.withPackages (p: with p; [
+# Package changes against nixpkgs are in overlays/default.nix.
+{ pkgs }:
+pkgs.python312.withPackages (p: with p; [
   # build
-  p.scons
-  p.nanobind
-  p.pycapnp
+  scons
+  nanobind
+  pycapnp
   numpy
   cython
   setuptools

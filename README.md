@@ -12,6 +12,9 @@ Next steps: openpilot host build, openpilot userspace for AGNOS, then a Nix-base
 | `flake.nix` | Inputs (openpilot and its submodules, pinned together) and outputs |
 | `nix/components.nix` | openpilot and its submodules: upstream repo and submodule path |
 | `nix/stack.nix` | `mkStack`: the derivations for one patchset |
+| `nix/openpilot-python.nix` | Python environment for the openpilot host build |
+| `overlays/default.nix` | All package changes against nixpkgs, each with its reason. Default: use the nixpkgs version. |
+| `overlays/wheels.json` | Wheels from openpilot's `uv.lock` (comma-deps-*, nanobind, pycapnp), made by `scripts/sync-wheels` |
 | `nix/deploy.sh` | Pushes a patchset as an installable openpilot branch |
 | `patchsets/default.nix` | The patchsets: a source and an ordered patch list for each component |
 | `patchsets/<name>/<component>/*.patch` | Vendored patches: commits that needed a manual rebase, and our own commits (`local/`, applied in file-name order) |
@@ -32,6 +35,8 @@ nix flake check                              # all tests and firmware builds for
 nix build .#panda-fw-ascent-2023             # panda firmware (result/panda_h7.bin.signed)
 nix build .#opendbc-src-ascent-2023          # patched opendbc source tree
 nix build .#openpilot-src-ascent-2023        # openpilot with all patched submodules
+nix build .#openpilot-host-ascent-2023       # openpilot built on the PC: daemons, cabana, replay, jotpluggler, tests
+nix build .#openpilot-host-minimal-ascent-2023  # only what openpilot needs to run (scons --minimal)
 nix run .#deploy-ascent-2023 -- --dry-run    # show what deploy pushes
 nix run .#deploy-ascent-2023                 # push the installable branch
 nix build .#checks.x86_64-linux.opendbc-safety-tests-ascent-2023
@@ -55,6 +60,18 @@ Checks for each patchset:
    Upstream commits that apply without changes are not vendored. `patchsets/default.nix` fetches them with
    `fetchpatch` from their GitHub commit URL. Vendor a commit only when it needs a manual rebase.
 3. Run `nix flake check`.
+
+## openpilot host build
+
+`openpilot-host-<ps>` builds openpilot on the PC like a developer checkout after `scons`:
+
+- Python: `nix/openpilot-python.nix`. comma's prebuilt native dependencies (`comma-deps-*` wheels), nanobind and
+  pycapnp come from the wheels in openpilot's `uv.lock` (`overlays/wheels.json`, made by `scripts/sync-wheels`).
+  The other packages come from nixpkgs.
+- Compiler: clang (`clangStdenv`) for all host code, like the clang flags in `SConstruct`. The panda firmware
+  uses comma's `arm-none-eabi-gcc` 13.2.1 from the wheel.
+- Build: nixpkgs scons on the same Python, with its setup hook (`sconsFlags`).
+- Not built: the driving models. The `.onnx` files are LFS pointers, and modeld skips the compile without libLLVM.
 
 ## Deploy to the device
 

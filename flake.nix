@@ -20,7 +20,7 @@
   outputs = { self, nixpkgs, ... }@inputs:
     let
       system = "x86_64-linux";
-      pkgs = nixpkgs.legacyPackages.${system};
+      pkgs = import nixpkgs { inherit system; overlays = [ self.overlays.default ]; };
       lib = nixpkgs.lib;
 
       # opendbc requires Python < 3.13 (pycapnp)
@@ -34,7 +34,7 @@
       ]);
 
       components = import ./nix/components.nix;
-      opPython = import ./nix/openpilot-python.nix { inherit pkgs lib; };
+      opPython = import ./nix/openpilot-python.nix { inherit pkgs; };
       stack = import ./nix/stack.nix { inherit pkgs lib python components opPython; };
       patchsets = import ./patchsets { inherit inputs lib pkgs components; };
 
@@ -48,6 +48,9 @@
     in
     {
       inherit patchsets;
+
+      # Package changes against nixpkgs, also for use in other flakes
+      overlays.default = import ./overlays;
 
       packages.${system} = flatten (b: {
         inherit (b) opendbc-src panda-fw openpilot-tree openpilot-src;

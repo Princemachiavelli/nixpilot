@@ -7,12 +7,6 @@ let
 
   shortRev = src: lib.substring 0 8 (src.rev or "dirty");
 
-  # sconsBuildPhase etc. without the nixpkgs scons, which runs on a different Python
-  sconsHook = pkgs.makeSetupHook { name = "scons-hook"; } pkgs.scons.setupHook;
-
-  # The scons script of the wheel runs on the base Python, so sys.executable has no packages.
-  # The build calls sys.executable, use the environment's Python.
-  opScons = pkgs.writeShellScriptBin "scons" ''exec ${opPython}/bin/python -m SCons "$@"'';
 in
 {
   mkStack = psName: ps:
@@ -101,8 +95,8 @@ in
       openpilot-host = { minimal ? true }: pkgs.clangStdenv.mkDerivation {
         name = "openpilot-host-${psName}${lib.optionalString minimal "-minimal"}";
         src = openpilot-src;
-        # scons from opPython (SConstruct imports the build packages), build phase from the nixpkgs scons hook
-        nativeBuildInputs = [ opScons opPython pkgs.git sconsHook ];
+        # scons on the same Python as opPython, its setup hook gives the build phase
+        nativeBuildInputs = [ opPython.pkgs.scons opPython pkgs.git ];
         # system libraries that SConstruct allows (allowed_system_libs)
         buildInputs = [ pkgs.libGL pkgs.libdrm pkgs.libgbm ];
         # match the upstream compiler flags, the Nix wrapper adds fortify and format checks
@@ -115,9 +109,6 @@ in
           substituteInPlace panda/SConscript --replace-fail \
             'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
             'git = "${shortRev ps.panda.src}-${shortRev ps.opendbc.src}-${psName}"'
-          # libpanda uses the scons defaults: compiler `gcc` and PATH /usr/bin. Use the stdenv compiler.
-          substituteInPlace panda/tests/libpanda/SConscript --replace-fail \
-            'env = Environment(' 'env = Environment(CC=__import__("os").environ["CC"], ENV={"PATH": __import__("os").environ["PATH"]},'
         '';
 
         enableParallelBuilding = true;
@@ -127,7 +118,11 @@ in
           # sets the same value as Python, so upstream does not see this warning.
           "--ccflags=-Wno-macro-redefined"
         ] ++ lib.optional minimal "--minimal";
-        preBuild = "export HOME=$TMPDIR";
+        # SConstruct and the Python tools it runs (sys.executable) import the build packages
+        preBuild = ''
+          export HOME=$TMPDIR
+          export PYTHONPATH=${opPython}/${opPython.sitePackages}
+        '';
 
         installPhase = ''
           runHook preInstall

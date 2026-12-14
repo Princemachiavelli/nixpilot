@@ -1,0 +1,60 @@
+# All package changes against nixpkgs. Use the nixpkgs version (also when it is newer) unless there is
+# a reason to change it, and write the reason next to the change.
+final: prev:
+let
+  lib = prev.lib;
+  system = prev.stdenv.hostPlatform.system;
+
+  # Wheels from openpilot's uv.lock, made by scripts/sync-wheels
+  wheels = lib.importJSON ./wheels.json;
+
+  # Libraries that the manylinux wheels link against
+  wheelLibs = with final; [
+    stdenv.cc.cc.lib
+    zlib
+    libGL
+    libdrm
+    libgbm
+    libx11
+    libxcursor
+    libxi
+    libxinerama
+    libxrandr
+    wayland
+    libxkbcommon
+    alsa-lib
+  ];
+
+  mkWheel = py: name: deps:
+    let w = wheels.${name}; in
+    py.buildPythonPackage {
+      pname = name;
+      inherit (w) version;
+      format = "wheel";
+      src = final.fetchurl { inherit (w.${system}) url sha256; };
+      nativeBuildInputs = [ final.autoPatchelfHook ];
+      buildInputs = wheelLibs;
+      dependencies = deps;
+      dontCheckRuntimeDeps = true;
+    };
+in
+{
+  pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
+    (pyFinal: pyPrev:
+      # openpilot requires Python 3.12 (pycapnp), the cp312 wheels only fit this version
+      lib.optionalAttrs (pyPrev.python.pythonVersion == "3.12") (
+        # comma's prebuilt native dependencies (acados, capnproto, ffmpeg, ...). Not in nixpkgs.
+        lib.genAttrs (lib.filter (lib.hasPrefix "comma-deps-") (lib.attrNames wheels))
+          (name: mkWheel pyFinal name [ pyFinal.numpy ])
+        // {
+          # newer than nixpkgs (2.x): SConstruct compiles nanobind 3.x sources
+          nanobind = mkWheel pyFinal "nanobind" [ ];
+          # older than nixpkgs: upstream pins 2.1.0, 2.2 has a memory leak (cyclic references)
+          pycapnp = mkWheel pyFinal "pycapnp" [ ];
+          # nixpkgs scons (setup hook, env.patch: uses the build PATH) as a module of this Python,
+          # SConstruct imports numpy and the comma-deps modules
+          scons = pyFinal.toPythonModule (final.scons.override { python3Packages = pyFinal; });
+        }
+      ))
+  ];
+}
