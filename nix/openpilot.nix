@@ -133,10 +133,13 @@ stdenv.mkDerivation {
     substituteInPlace openpilot/selfdrive/modeld/SConscript \
       --replace-fail "if arch not in ('comma_arm64', 'Darwin') and" "if arch == 'comma_arm64' or arch != 'Darwin' and"
   '' + lib.optionalString (!canExecute) ''
-    # The Python tools that scons runs (code generators) import the build platform tree first
+    # The Python tools that scons runs (code generators) import the build platform tree first. The list is
+    # submodule_python_paths upstream, dependency_python_paths in StarPilot.
+    paths=submodule_python_paths
+    grep -q 'os.pathsep.join(dependency_python_paths)' SConstruct && paths=dependency_python_paths
     substituteInPlace SConstruct --replace-fail \
-      '"PYTHONPATH": os.pathsep.join(submodule_python_paths),' \
-      '"PYTHONPATH": os.pathsep.join([p.replace(Dir("#").abspath, "${buildPlatformBuild}") for p in submodule_python_paths]),'
+      "\"PYTHONPATH\": os.pathsep.join($paths)," \
+      "\"PYTHONPATH\": os.pathsep.join([p.replace(Dir(\"#\").abspath, \"${buildPlatformBuild}\") for p in $paths]),"
 
     # No type stubs: nanobind.stubgen imports the compiled module, which cannot run on the build platform
     substituteInPlace msgq_repo/SConscript --replace-fail "-m nanobind.stubgen" "-c pass"

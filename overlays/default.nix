@@ -100,6 +100,9 @@ in
   # The AGNOS kernel (Linux 4.9 with the Qualcomm SDM845 drivers), tici_defconfig as in agnos-builder
   # build_kernel.sh. Same source as agnosKernelHeaders. Also builds Image-dtb (Image with the appended
   # device trees), which goes into the Android boot image for ABL.
+  # Plus the devices of QEMU's virt machine (virtio-mmio disk, PL011 serial, PL031 clock), for the 4.9 VM test
+  # (nix/agnos/vm.nix): one kernel for the device and the VM. These drivers bind only to their device tree nodes,
+  # which the SDM845 device trees do not have.
   agnosKernel = (final.linuxManualConfig {
     version = "4.9.103-agnos";
     modDirVersion = "4.9.103";
@@ -109,7 +112,14 @@ in
       src = agnos-kernel;
       depsBuildBuild = [ final.buildPackages.stdenv.cc ];
       nativeBuildInputs = with final.buildPackages; [ bison flex ];
-      buildPhase = "make ARCH=arm64 tici_defconfig";
+      buildPhase = ''
+        make ARCH=arm64 tici_defconfig
+        for o in VIRTIO VIRTIO_MMIO VIRTIO_BLK VIRTIO_CONSOLE SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE RTC_DRV_PL031; do
+          bash scripts/config --enable $o
+        done
+        make ARCH=arm64 olddefconfig
+        for o in VIRTIO_MMIO VIRTIO_BLK SERIAL_AMBA_PL011_CONSOLE ARM_GIC_V3 ARM_PSCI_FW; do grep -qx "CONFIG_$o=y" .config; done
+      '';
       installPhase = "cp .config $out";
     };
     allowImportFromDerivation = true;

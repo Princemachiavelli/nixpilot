@@ -14,6 +14,8 @@
     rednose = { url = "git+https://github.com/commaai/rednose?rev=b0113ffe5e0cd161275c9216351c75ded5230cdc&shallow=1"; flake = false; };
     teleoprtc = { url = "git+https://github.com/commaai/teleoprtc?rev=f19ceb4553d1d9ccd46cc86f47483564814423ec&shallow=1"; flake = false; };
     tinygrad = { url = "git+https://github.com/tinygrad/tinygrad?rev=9ae5c0bd3d41b172e156ad3298b7be17d9321afe&shallow=1"; flake = false; };
+    # StarPilot (FrogPilot line): one tree, the submodules vendored; `stable` is a prebuilt branch with the sources
+    starpilot = { url = "git+https://github.com/StarPilotHQ/StarPilot?ref=stable&rev=3a144892408f48222ade82d74c083ebe53137439&shallow=1"; flake = false; };
     # sync-pins: end
 
     # Kernel of AGNOS 20.8 (openpilot's agnos.json): agnos-builder 65b6cbf5 pins this commit. For the uapi headers.
@@ -105,6 +107,8 @@
         agnos-nixos = (nixosFor b).config.system.build.toplevel;
         agnos-system-img = agnos.system-img (nixosFor b);
         agnos-compare = agnos.compare (nixosFor b);
+        # the device image (systemd 257) on the AGNOS 4.9 kernel in QEMU's virt machine
+        agnos-vm-test = agnos.vm-test (nixosFor b);
         # openpilot OS update of the image (agnos.json, boot and system .img.xz) and its install test with agnos.py
         agnos-manifest = manifestFor b;
         agnos-manifest-check = agnos.manifest-check (manifestFor b);

@@ -7,11 +7,12 @@
 { inputs, lib, pkgs, components }:
 let
   mkPatchset = ps:
-    { fork = ps.fork or null; } // lib.optionalAttrs (ps ? nixCache) { inherit (ps) nixCache; }
+    { fork = ps.fork or null; vendored = ps.vendored or false; } // lib.optionalAttrs (ps ? nixCache) { inherit (ps) nixCache; }
     // lib.mapAttrs
       (name: _:
         let c = { src = inputs.${name}; patches = [ ]; } // (ps.${name} or { });
-        in c // { modified = c.patches != [ ] || c.src.outPath != inputs.${name}.outPath; })
+        # vendored: the submodules are directories of the openpilot tree, not forks of their own
+        in c // { modified = !(ps.vendored or false && name != "openpilot") && (c.patches != [ ] || c.src.outPath != inputs.${name}.outPath); })
       components;
 
   # All *.patch files in dir, in file-name order (0001-, 0002-, ...)
@@ -43,6 +44,11 @@ let
     # subaru-angle-filter: Subaru: filter angle steering at low speed
     (githubCommit "commaai/opendbc" "68c83ccc142187cc0a211725be7317fa9a93cfa1" "sha256-/kSqgYQ29kqsXv67S+MdwZF4TO0u8aXhO4nuBLzGnRg=")
   ];
+  # A fork with its submodules vendored in its tree (no .gitmodules): each component is its directory
+  vendoredFrom = src: lib.mapAttrs (name: c:
+    { src = if c.path == null then src else { outPath = "${src}/${c.path}"; inherit (src) rev lastModified; }; })
+    components;
+
 in
 {
   # Unmodified pins, the reference for each test
@@ -53,4 +59,10 @@ in
     fork = "Princemachiavelli";
     opendbc.patches = elkoledAngleLkas ++ patchesIn ./ascent-2023/opendbc/local;
   };
+
+  # StarPilot `stable`: the prebuilt branch, built from its sources (the committed binaries are removed)
+  starpilot = mkPatchset (vendoredFrom inputs.starpilot // {
+    fork = "Princemachiavelli";
+    vendored = true;
+  });
 }

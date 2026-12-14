@@ -104,5 +104,11 @@ let
   '';
 in
 {
+  # the device image on the 4.9 kernel in QEMU (vm.nix)
+  vm-test = system: pkgs.callPackage ./vm.nix {
+    kernel = system.config.boot.kernelPackages.kernel;
+    systemImg = system-img system;
+    inherit (system.config.agnos) version;
+  };
   inherit reference vendor commaUserspace boot-img nixos system-img compare manifest manifest-check;
 }

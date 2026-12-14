@@ -200,6 +200,12 @@ the same work.
   `RT_GROUP_SCHED` as the AGNOS kernel): multi-user.target, `systemd 257`, cgroup2 (not hybrid), the v1 cpusets
   with PID 1 in the background group (CPUs 0-1), the comma user and paths, comma's units load, no failed units
   except the ones that need the hardware. Passes. Not tested: the 4.9 kernel (needs the device).
+- **4.9 VM (in progress, `nix/agnos/vm.nix`, `agnos-vm-test-<patchset>`):** the device kernel itself in QEMU's
+  virt machine (aarch64, TCG). `agnosKernel` now also has virtio-mmio, virtio-blk, PL011 and PL031 (one kernel
+  for the device and the VM; the drivers bind only to their device tree nodes). Without firmware it boots to
+  the Qualcomm SCM probe: an `smc` that needs EL3, an undefined instruction on virt. Next: TF-A
+  (`ARM_LINUX_KERNEL_AS_BL33`, GICv3) as EL3 with `virt,secure=on`; BL31 answers the unknown SIP calls, SCM
+  falls back to legacy.
 - `agnos-nixos-<patchset>` (aarch64), `agnos-manifest-<patchset>` (version `nixos-9f0de8645e37`, system image
   800 MB xz) and `agnos-manifest-check-<patchset>` (agnos.py flashes slot b, hashes match) build with it.
 - With the mainline kernel (vamOS), current NixOS works without changes.
@@ -290,6 +296,12 @@ Work for option b:
    - **Binary blobs in the tree** (keep as blobs or replace): `starpilot/assets/vision_models/libSNPE.so` and the
      Hexagon DSP libraries (Qualcomm, keep), `soloist/pulseaudio` 16.1 and `soloist/bluealsa` (nixpkgs can build
      them).
+   - **Status (2026-12-14):** input `starpilot` (stable 3a144892), patchset `starpilot` (`vendoredFrom`: each
+     component is its directory of the one tree; `vendored = true`: no forks, the committed `.so` files are
+     removed except the bundles `vision_models` and `soloist`). `openpilot-host-starpilot` builds (17 native
+     objects, StarPilot's `flm` and `ui/native` too). `openpilot-device-starpilot` (cross) is in progress: the
+     build-platform substitutions of `nix/openpilot.nix` assume upstream's SConstruct and SConscripts
+     (`submodule_python_paths` fixed; the nanobind stubgen lines of rednose next).
    - **Own AGNOS** (20.8.3, TODO.md): for (1) on stock AGNOS the branch must accept comma's AGNOS or install
      StarPilot's; for (2) our NixOS image replaces it (`agnos.json` of the patchset).
 

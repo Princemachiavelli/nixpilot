@@ -11,7 +11,7 @@ in
 {
   mkStack = psName: ps:
     let
-      comps = removeAttrs ps [ "fork" "nixCache" ];
+      comps = removeAttrs ps [ "fork" "nixCache" "vendored" ];
       srcs = lib.mapAttrs (n: c: applyPatches "${n}-${psName}" c) comps;
       opendbc-src = srcs.opendbc;
       panda-src = srcs.panda;
@@ -27,6 +27,13 @@ in
       openpilot-tree = pkgs.runCommand "openpilot-tree-${psName}" { nativeBuildInputs = [ pkgs.git ]; } ''
         cp -r ${srcs.openpilot} $out
         chmod -R u+w $out
+        ${lib.optionalString ps.vendored ''
+          # a prebuilt branch (StarPilot): Nix builds every binary that scons builds. The vendored runtime bundles
+          # stay: the Qualcomm SNPE and DSP blobs (vision_models), soloist's audio daemons (pulseaudio, bluealsa:
+          # binaries with their libraries, built for Ubuntu in a container)
+          rm -f $out/prebuilt $out/prebuilt.json
+          find $out -name '*.so' -not -path '*/vision_models/*' -not -path '*/soloist/*' -delete
+        ''}
         ${lib.concatMapStrings (n: ''
           git config -f $out/.gitmodules submodule.${components.${n}.submodule}.url ${forkUrl n}
         '') forked}
