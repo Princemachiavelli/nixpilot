@@ -1,46 +1,55 @@
-# Python packages for building and running openpilot.
+# Python packages for building and running openpilot (pyproject.toml of openpilot and its submodules).
 # Package changes against nixpkgs are in overlays/default.nix.
 rec {
-  # comma's prebuilt native dependencies. SConstruct reads their INCLUDE_DIR and LIB_DIR.
-  commaDeps = p: [
+  # comma's prebuilt native dependencies that openpilot uses at runtime (libraries, raylib for the UI)
+  commaDepsRun = p: [
     p."comma-deps-acados"
-    p."comma-deps-bootstrap-icons"
     p."comma-deps-capnproto"
-    p."comma-deps-eigen"
     p."comma-deps-ffmpeg"
-    p."comma-deps-imgui"
     p."comma-deps-json11"
-    p."comma-deps-libusb"
-    p."comma-deps-ncurses"
     p."comma-deps-raylib"
     p."comma-deps-zstd"
   ];
+
+  # all comma-deps. SConstruct reads their INCLUDE_DIR and LIB_DIR.
+  commaDeps = p: commaDepsRun p ++ [
+    p."comma-deps-bootstrap-icons"
+    p."comma-deps-eigen"
+    p."comma-deps-imgui"
+    p."comma-deps-libusb"
+    p."comma-deps-ncurses"
+  ];
+
+  # the openpilot processes on the device or PC
+  run = p: with p; [
+    requests
+    tqdm
+    pycapnp
+    numpy
+    pyjwt
+    cryptography
+    websocket-client
+    inputs
+    setproctitle
+    jeepney
+    zstandard
+    sounddevice
+    # opendbc, panda, rednose, teleoprtc
+    pycryptodome
+    libusb1
+    libusb-package
+    cffi
+    libdatachannel-py
+  ] ++ commaDepsRun p;
 
   # scons and the code generators that it runs
   build = p: with p; [
     scons
     nanobind
-    pycapnp
-    numpy
     cython
     setuptools
-    cffi
     sympy
-    pycryptodome
-    tqdm
-    zstandard
   ] ++ commaDeps p;
-
-  run = p: with p; [
-    requests
-    pyjwt
-    cryptography
-    websocket-client
-    setproctitle
-    jeepney
-    sounddevice
-    libusb1
-  ];
 
   all = p: build p ++ run p;
 }

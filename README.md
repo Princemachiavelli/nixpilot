@@ -38,6 +38,7 @@ nix build .#openpilot-src-ascent-2023        # openpilot with all patched submod
 nix build .#openpilot-host-ascent-2023       # openpilot built on the PC: daemons, cabana, replay, jotpluggler, tests
 nix build .#openpilot-host-minimal-ascent-2023  # only what openpilot needs to run (scons --minimal)
 nix build .#openpilot-device-ascent-2023        # comma device (aarch64), cross-compiled, without the models
+nix build .#openpilot-device-python             # Python with the runtime packages for the device (aarch64)
 nix run .#deploy-ascent-2023 -- --dry-run    # show what deploy pushes
 nix run .#deploy-ascent-2023                 # push the installable branch
 nix build .#checks.x86_64-linux.opendbc-safety-tests-ascent-2023
@@ -91,6 +92,16 @@ same function.
 - Output references: only runtime packages (aarch64 glibc, libstdc++, Python, numpy, comma-deps), 695 MB closure.
   Build-time paths (debug info header paths, generator inputs) are removed with `remove-references-to`, and
   `disallowedReferences` stops the build if one remains. Shebangs are the upstream ones (`#!/usr/bin/env python3`).
+
+## Device runtime Python
+
+`openpilot-device-python` is Python 3.12 for aarch64 with the runtime packages of openpilot and its submodules
+(`run` in `nix/openpilot-python.nix`), cross-compiled. Packages come from nixpkgs; the lock wheels only where
+nixpkgs has none or a different version is required (`overlays/default.nix`). The device tree uses
+`#!/usr/bin/env python3`, so this environment must be first on `PATH`.
+
+Tested under QEMU user mode (`qemu-aarch64` with the interpreter, not the env wrapper): msgq, Params, the
+acados MPC, the car Kalman filter, the Ascent car interface and all runtime imports.
 
 ## Deploy to the device
 

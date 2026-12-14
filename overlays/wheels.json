@@ -131,6 +131,28 @@
       "url": "https://files.pythonhosted.org/packages/4b/64/23cf37ae4d915ad9f7b341b08cc0435aaeeef543185c86bb5b860c87cad9/comma_deps_zstd-1.5.6.post103-py3-none-manylinux_2_28_x86_64.whl"
     }
   },
+  "inputs": {
+    "aarch64-linux": {
+      "sha256": "13f894564e52134cf1e3862b1811da034875eb1f2b62e6021e3776e9669a96ec",
+      "url": "https://files.pythonhosted.org/packages/d0/94/040a0d9c81f018c39bd887b7b825013b024deb0a6c795f9524797e2cd41b/inputs-0.5-py2.py3-none-any.whl"
+    },
+    "version": "0.5",
+    "x86_64-linux": {
+      "sha256": "13f894564e52134cf1e3862b1811da034875eb1f2b62e6021e3776e9669a96ec",
+      "url": "https://files.pythonhosted.org/packages/d0/94/040a0d9c81f018c39bd887b7b825013b024deb0a6c795f9524797e2cd41b/inputs-0.5-py2.py3-none-any.whl"
+    }
+  },
+  "libdatachannel-py": {
+    "aarch64-linux": {
+      "sha256": "0b8aa3be2fa3654ea24f882756d6599e847de866a44f7a291c60994548a2debb",
+      "url": "https://files.pythonhosted.org/packages/09/a9/103fc647a8f9c721ab140fe8d2f8dbd90817e917ca763c4eb0f843fe247e/libdatachannel_py-2026.1.0.dev2-cp312-cp312-manylinux_2_35_aarch64.whl"
+    },
+    "version": "2026.1.0.dev2",
+    "x86_64-linux": {
+      "sha256": "339a79fcbc8c6caf91c620f6e4a0f1b8ccb6a941a966d10a3135c980ae4651a6",
+      "url": "https://files.pythonhosted.org/packages/09/a8/0dc7d3fe80fc247ec165dbd455bc2a1a307ef65702a43e24473202c2bf42/libdatachannel_py-2026.1.0.dev2-cp312-cp312-manylinux_2_35_x86_64.whl"
+    }
+  },
   "nanobind": {
     "aarch64-linux": {
       "sha256": "96984dbe8154ffb86e653b1b60aaeed6985c710c5e75ad0279eb87943c66292d",

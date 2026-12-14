@@ -18,7 +18,8 @@ import tomllib
 
 # nanobind: nixpkgs 2.x, SConstruct compiles nb_combined.cpp of 3.x
 # pycapnp: pinned to 2.1.0 upstream, 2.2 has a memory leak
-EXTRA = {"nanobind", "pycapnp"}
+# inputs (joystickd), libdatachannel-py (teleoprtc, webrtcd): not in nixpkgs
+EXTRA = {"nanobind", "pycapnp", "inputs", "libdatachannel-py"}
 PLATFORMS = {"x86_64-linux": "x86_64", "aarch64-linux": "aarch64"}
 
 lock = tomllib.load(open(sys.argv[1], "rb"))

@@ -64,6 +64,8 @@
         inherit (b) openpilot-device;
       }) // {
         default = built.ascent-2023.panda-fw;
+        # Python for the openpilot processes on the comma device (aarch64), cross-compiled
+        openpilot-device-python = pkgsDevice.python312.withPackages opPackages.run;
       };
 
       checks.${system} = flatten (b: { inherit (b) opendbc-safety-tests opendbc-misra opendbc-car-tests panda-fw openpilot-src; });

@@ -62,6 +62,9 @@ in
           nanobind = mkWheel pyFinal "nanobind" [ ];
           # older than nixpkgs: upstream pins 2.1.0, 2.2 has a memory leak (cyclic references)
           pycapnp = mkWheel pyFinal "pycapnp" [ ];
+          # not in nixpkgs: joystickd, teleoprtc (webrtcd)
+          inputs = mkWheel pyFinal "inputs" [ ];
+          libdatachannel-py = mkWheel pyFinal "libdatachannel-py" [ ];
           # nixpkgs scons (setup hook, env.patch: uses the build PATH) as a module of this Python,
           # SConstruct imports numpy and the comma-deps modules
           scons = pyFinal.toPythonModule (final.scons.override { python3Packages = pyFinal; });
