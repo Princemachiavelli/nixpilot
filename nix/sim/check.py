@@ -113,9 +113,15 @@ def main():
   if silent:
     print(f"no messages: {silent}", file=sys.stderr)
     sys.exit(1)
-  if args.expect_engaged and min(result["live"]["engaged_fraction"], result["live"]["latActive_fraction"]) < 0.5:
-    print("selfdrived did not engage, or lateral control was not active", file=sys.stderr)
-    sys.exit(1)
+  if args.expect_engaged:
+    measured = result["live"]
+    if min(measured["engaged_fraction"], measured["latActive_fraction"]) < 0.5:
+      print("selfdrived did not engage, or lateral control was not active", file=sys.stderr)
+      sys.exit(1)
+    # a controller without a usable plan (for example NaN from the model) gives zero curvature and the accel limit
+    if measured["curvature"]["p95"] == 0 or measured["accel"]["mean"] >= 2.0:
+      print("controls output is flat or at the limit: no usable plan", file=sys.stderr)
+      sys.exit(1)
 
 
 if __name__ == "__main__":

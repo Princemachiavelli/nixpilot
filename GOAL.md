@@ -269,6 +269,23 @@ Requirements of the NixOS image for method a (so that the next update and the wa
 ## What is missing
 
 Found by the tests:
+- **Open bug: NaN from the CUDA driving model in live runs** (`ui-replay --live` and `sim-test`, host and
+  container). In some runs one early frame (frames 5-14) gives a NaN in the policy outputs (plan, lead, action,
+  desire_state); the NaN stays (recurrent state, action smoothing), so controlsd outputs curvature 0 and accel at the
+  limit, and the "Changing Lanes" alert shows. Known so far:
+  - Not the inputs: the camera frames, transforms, inputs and recurrent state of that frame are finite, and the
+    device copy of the inputs equals the host buffer. The same frame run alone gives a finite output, on the host
+    and in the container (300+ runs, also with two processes on the GPU, cold caches, user namespace).
+  - Not the compiled files (byte-identical between good and bad runs), not the video decoder, not
+    dmonitoringmodeld, not the nspawn sandbox, not `CUDA_LAUNCH_BLOCKING`.
+  - CPU models in the same live setup: no NaN, curvature close to the recording. The CUDA models in process replay
+    (`model-runner replay`, 16 segments): no NaN.
+  - Next: compare the live loop with the replay harness step by step (buffer swap of the state pairs, the copy of
+    the outputs, timing between frames); try tinygrad's `CUDA` (not `PTX`) and `NV` devices.
+  - Separate fix in `model-runner run`: frames before the first calibration are skipped (zero warp transform gives
+    a NaN on frame 1; on the device calibrationd publishes before camerad's first frame).
+  - `sim-test` fails until this is fixed: check.py rejects a flat or clamped controls output and the test fails on
+    a logged NaN.
 - comma's units `ssh-param-watcher` and `avahi-ssh-publish` use the Ubuntu name `ssh.socket` (NixOS: `sshd`):
   they fail in the NixOS container. Map the name in `comma-userspace.nix`.
 

@@ -51,7 +51,6 @@ let
       ];
     };
     testScript = ''
-      import json
       comma.start()
       comma.wait_for_unit("openpilot.target")
       for u in ["openpilot-modeld", "openpilot-dmonitoringmodeld", "openpilot-selfdrived", "openpilot-controlsd",
@@ -61,14 +60,20 @@ let
       comma.wait_until_succeeds("journalctl -u openpilot-modeld | grep -q 'modeld starting'", timeout=1800)
       comma.wait_until_succeeds("journalctl -u openpilot-dmonitoringmodeld | grep -q 'dmonitoringmodeld starting'", timeout=1800)
       comma.sleep(20)
-      # as the user of the openpilot units: msgq makes its shared memory files for that user
-      out = comma.succeed("setpriv --reuid=comma --regid=comma --init-groups openpilot-sim-check --seconds 30 ${lib.optionalString cuda "--expect-engaged"}")
-      print(out)
-      result = json.loads(out)
-      comma.succeed("echo '" + json.dumps(result) + "' > /tmp/check.json")
-      comma.copy_from_machine("/tmp/check.json")
       comma.succeed("DISPLAY=:0 xwd -root -silent | magick xwd:- /tmp/ui.png")
       comma.copy_from_machine("/tmp/ui.png")
+      # model_runner.py logs (and saves) the first non-finite model output
+      nan = comma.execute("journalctl -u openpilot-modeld -o cat | grep nan-debug")[1]
+      if nan:
+          print(nan)
+          comma.copy_from_machine("/var/cache/openpilot/nan-dump.npz")
+      # as the user of the openpilot units: msgq makes its shared memory files for that user
+      status, out = comma.execute("setpriv --reuid=comma --regid=comma --init-groups openpilot-sim-check --seconds 30 ${lib.optionalString cuda "--expect-engaged"}")
+      print(out)
+      comma.succeed("cat > /tmp/check.json << 'EOF'\n" + out + "\nEOF")
+      comma.copy_from_machine("/tmp/check.json")
+      assert not nan, "modeld produced non-finite values"
+      assert status == 0, "openpilot-sim-check failed"
     '';
   };
 

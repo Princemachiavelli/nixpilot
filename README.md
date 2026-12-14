@@ -162,6 +162,8 @@ drive. Output: `check.json` and a screenshot `ui.png` of the UI.
   delegated cgroup. Needs: unprivileged user namespaces, a subuid/subgid range, a systemd user manager.
 - `nix build .#sim-test-<patchset>` is the CPU variant in the sandbox (needs the `nixos-test` and `uid-range`
   system features). The CPU models are too slow for 20 Hz; use it only to debug the GPU variant.
+- Known failure: the CUDA driving model gives NaN in some live runs (GOAL.md, "What is missing"). The test
+  logs the first bad frame (`NIXPILOT_NAN_DEBUG`) and saves it (`nan-dump.npz` in OUT_DIR).
 - Not tested: the device boot (4.9 kernel, systemd version, boot.img), the Qualcomm blobs, the hardware units,
   the aarch64 build.
 

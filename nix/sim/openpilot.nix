@@ -91,6 +91,9 @@ in
         else "${python} ${cfg.modelRunner} run --dev ${cfg.modelDevice} openpilot.${m}";
       # compiling the models takes minutes
       serviceConfig.TimeoutStartSec = "infinity";
+      # log the first non-finite model input or output (model_runner.py)
+      environment.NIXPILOT_NAN_DEBUG = "1";
+      environment.NIXPILOT_NAN_DUMP = "/var/cache/openpilot/nan-dump.npz";
     })) models)
     // lib.listToAttrs (map (m: lib.nameValuePair (unitName m) (unit (lib.recursiveUpdate {
       serviceConfig.ExecStart = "${python} -m openpilot.${m}";
