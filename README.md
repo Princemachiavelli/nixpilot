@@ -62,4 +62,14 @@ Permanently: add a flake input with `flake = false` and add a patchset in `patch
 ## Firmware notes
 
 - The firmware is built with `-DALLOW_DEBUG` and signed with the public debug key, like an on-device build of a non-release branch. The angle LKAS safety needs `ALLOW_DEBUG`.
-- `gcc-arm-embedded` comes from nixpkgs and is not the compiler version that comma pins. Do not flash this firmware on the car until it is built the same way openpilot builds it on the device.
+- This build is a compile check, not a deployable file. On the device, `pandad` compares the panda firmware with the firmware that the device built itself and reflashes it if they are different (`selfdrive/pandad/pandad.py`, `up_to_date()`).
+- `gcc-arm-embedded` comes from nixpkgs and is not the compiler version that comma pins.
+
+## Read the car's FW versions without comma hardware
+
+`scripts/read-subaru-fw` reads the ECU firmware versions through a BLE ELM327 OBD-II adapter (macOS or Linux, needs `uv`).
+It sends only the read-only requests that openpilot uses to fingerprint the car, and prints the result in the format of `fingerprints.py`.
+
+```bash
+scripts/read-subaru-fw --id F2FEC676-160A-7C16-4043-E8AE6F35570E --log elm.log
+```

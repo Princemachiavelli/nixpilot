@@ -1,0 +1,168 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["bleak>=0.22"]
+# ///
+"""Read Subaru ECU firmware versions through a BLE ELM327 OBD-II adapter.
+
+Sends the same read-only UDS requests that openpilot uses to fingerprint Subaru
+cars (opendbc/car/subaru/values.py, FW_QUERY_CONFIG):
+  3E 00     tester present
+  22 F1 82  ReadDataByIdentifier, application data identification
+  22 F1 00  ReadDataByIdentifier, alternate camera version (logging only)
+The output uses the format of opendbc/car/subaru/fingerprints.py.
+
+Works on macOS (CoreBluetooth) and Linux (BlueZ). Set the ignition to ON
+(engine off is OK) before you run it.
+
+Usage:
+  scripts/read-subaru-fw                  # scan for an adapter with service FFF0
+  scripts/read-subaru-fw --id <BLE id>    # macOS: UUID from `blew`, Linux: MAC address
+  scripts/read-subaru-fw --log elm.log    # also write the raw ELM327 transcript
+"""
+import argparse
+import asyncio
+import re
+import sys
+
+from bleak import BleakClient, BleakScanner
+
+SERVICE = "0000fff0-0000-1000-8000-00805f9b34fb"
+WRITE_CHAR = "0000fff2-0000-1000-8000-00805f9b34fb"
+NOTIFY_CHAR = "0000fff1-0000-1000-8000-00805f9b34fb"
+
+# (name, request address), the response address is request + 8
+ECUS = [
+  ("abs", 0x7b0),
+  ("eps", 0x746),
+  ("fwdCamera", 0x787),
+  ("engine", 0x7a2),
+  ("transmission", 0x7a3),
+]
+
+# SUBARU_ASCENT_2023 FW versions in the ascent-2023 patchset (opendbc/car/subaru/fingerprints.py)
+KNOWN_ASCENT_2023 = {
+  "abs": [b'\xa5 #\x03\x00', b'\xa5 %\x03\x01'],
+  "eps": [b'%\xc0\xd0\x11', b'U\xc0\xd0\x10'],
+  "fwdCamera": [b'\x05!\x08\x1dK\x05!\x08\x01/', b'\x05!\x08\x1dK\x00\x00\x00\x00\x00', b'\x05!\x08\x1eL\x0e!\x08\x018',
+                b'\x17!\x08\x01A\x12!\x08\x00;', b'\x17!\x08\x01A\x00\x00\x00\x00\x00'],
+  "engine": [b'\x11,\xa00\x07', b'\xe5,\xa0P\x07', b'\xe5,\xa0p\x07'],
+  "transmission": [b'\x04\xfe\xf3\x00\x00', b'\x04\xfe\xf6\x00\x00', b'\x05\xfe\xe7\x00\x00'],
+}
+
+HEX_LINE = re.compile(r"^(?:[0-9A-F]:)?\s*(?:[0-9A-F]{2}\s*)+$")
+
+
+class Elm327:
+  def __init__(self, client: BleakClient, log):
+    self.client = client
+    self.log = log
+    self.buf = ""
+    self.prompt = asyncio.Event()
+
+  def _on_notify(self, _sender, data: bytearray):
+    self.buf += data.decode("ascii", errors="replace")
+    if ">" in self.buf:
+      self.prompt.set()
+
+  async def start(self):
+    await self.client.start_notify(NOTIFY_CHAR, self._on_notify)
+
+  async def cmd(self, line: str, timeout: float = 5.0) -> list[str]:
+    self.buf = ""
+    self.prompt.clear()
+    data = (line + "\r").encode()
+    for i in range(0, len(data), 20):
+      await self.client.write_gatt_char(WRITE_CHAR, data[i:i + 20], response=False)
+    try:
+      await asyncio.wait_for(self.prompt.wait(), timeout)
+    except TimeoutError:
+      pass
+    out = [ln.strip() for ln in self.buf.replace(">", "").replace("\n", "\r").split("\r") if ln.strip()]
+    if self.log:
+      self.log.write(f">> {line}\n" + "".join(f"<< {ln}\n" for ln in out))
+    # drop the echo if ATE0 is not active yet
+    return [ln for ln in out if ln != line]
+
+
+def parse_response(lines: list[str]) -> bytes | None:
+  """Join the data of single-frame and multi-frame ELM327 responses (ATH0, ATCAF1)."""
+  lines = [ln for ln in lines if HEX_LINE.match(ln) or re.fullmatch(r"[0-9A-F]{3}", ln)]
+  if not lines:
+    return None
+  if re.fullmatch(r"[0-9A-F]{3}", lines[0]):
+    # multi-frame: "00B" length line, then "0: 62 F1 82 ..", "1: .."
+    length = int(lines[0], 16)
+    data = b"".join(bytes.fromhex(ln.split(":", 1)[1]) for ln in lines[1:] if ":" in ln)
+    return data[:length]
+  # single frame, possibly after "7F 22 78" (response pending) lines
+  frames = [bytes.fromhex(ln) for ln in lines]
+  frames = [f for f in frames if not (len(f) >= 3 and f[0] == 0x7f and f[2] == 0x78)]
+  return frames[-1] if frames else None
+
+
+async def query(elm: Elm327, tx: int, request: bytes, timeout: float) -> tuple[bytes | None, list[str]]:
+  await elm.cmd(f"ATSH{tx:03X}")
+  await elm.cmd(f"ATCRA{tx + 8:03X}")
+  await elm.cmd(f"ATFCSH{tx:03X}")
+  await elm.cmd("ATFCSD300000")
+  await elm.cmd("ATFCSM1")
+  lines = await elm.cmd(request.hex().upper(), timeout)
+  return parse_response(lines), lines
+
+
+async def find_adapter(timeout: float) -> str:
+  print(f"Scanning {timeout:.0f}s for a BLE adapter with service FFF0 ...", file=sys.stderr)
+  devices = await BleakScanner.discover(timeout=timeout, return_adv=True)
+  for address, (device, adv) in devices.items():
+    if SERVICE in [u.lower() for u in adv.service_uuids]:
+      print(f"Found {device.name or '?'} {address}", file=sys.stderr)
+      return address
+  sys.exit("No adapter found. Use --id with the device id from `blew`.")
+
+
+async def main():
+  ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+  ap.add_argument("--id", help="BLE device id (macOS UUID or Linux MAC address)")
+  ap.add_argument("--scan-time", type=float, default=8.0)
+  ap.add_argument("--timeout", type=float, default=3.0, help="response timeout for each UDS request, seconds")
+  ap.add_argument("--log", type=argparse.FileType("w"), help="write the raw ELM327 transcript to this file")
+  args = ap.parse_args()
+
+  address = args.id or await find_adapter(args.scan_time)
+  async with BleakClient(address) as client:
+    elm = Elm327(client, args.log)
+    await elm.start()
+
+    print("ELM327:", " ".join(await elm.cmd("ATZ", 8.0)), file=sys.stderr)
+    for c in ["ATE0", "ATL0", "ATS1", "ATH0", "ATCAF1", "ATSP6", "ATSTFF"]:  # ATSP6: ISO 15765-4 CAN, 11 bit, 500 kbit/s
+      resp = await elm.cmd(c)
+      if not any("OK" in ln for ln in resp):
+        print(f"warning: {c} -> {resp}", file=sys.stderr)
+
+    results: dict[str, bytes] = {}
+    for name, tx in ECUS:
+      tp, _ = await query(elm, tx, b"\x3e\x00", args.timeout)
+      fw, raw = await query(elm, tx, b"\x22\xf1\x82", args.timeout)
+      if fw is not None and fw[:3] == b"\x62\xf1\x82":
+        results[name] = fw[3:]
+        match = "known" if fw[3:] in KNOWN_ASCENT_2023[name] else "NEW, not in the ascent-2023 list"
+        print(f"{name:13s} 0x{tx:03x}: {fw[3:]!r}  ({match})", file=sys.stderr)
+      else:
+        print(f"{name:13s} 0x{tx:03x}: no version (tester present: {tp!r}, raw: {raw})", file=sys.stderr)
+
+    # alternate camera version, openpilot logs it but does not use it to fingerprint
+    alt, raw = await query(elm, 0x787, b"\x22\xf1\x00", args.timeout)
+    alt_text = repr(alt[3:]) if alt is not None and alt[:3] == b"\x62\xf1\x00" else f"no response {raw}"
+    print(f"fwdCamera alt 0x787 (22 F1 00): {alt_text}", file=sys.stderr)
+
+  # fingerprints.py format on stdout
+  print("  CAR.SUBARU_ASCENT_2023: {")
+  for name, tx in ECUS:
+    if name in results:
+      print(f"    (Ecu.{name}, 0x{tx:x}, None): [\n      {results[name]!r},\n    ],")
+  print("  },")
+
+
+if __name__ == "__main__":
+  asyncio.run(main())
