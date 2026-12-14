@@ -23,6 +23,8 @@
   src,
   name,
   pandaVersion,
+  # build.json content (channel, openpilot.git_commit, ...); version and release_notes come from the tree
+  buildMetadata ? { },
   minimal ? true,
   # build for the comma device (SConstruct arch comma_arm64, camerad, V4L2 encoder, ION buffers)
   device ? false,
@@ -173,6 +175,8 @@ stdenv.mkDerivation {
   '';
 
   postInstall = ''
+    # build.json, as release builds write it (common/version.py reads it when there is no .git)
+    python3 ${./build_metadata.py} $out ${lib.escapeShellArg (builtins.toJSON buildMetadata)}
     # Upstream shebangs (#!/usr/bin/env python3): the build platform interpreters were for the build only,
     # the runtime Python comes from PATH
     find $out -type f -perm -u+x | while read -r f; do

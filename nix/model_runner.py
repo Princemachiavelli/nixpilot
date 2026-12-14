@@ -8,6 +8,14 @@
       Results for each segment: ~/.cache/nixpilot/replay/<patchset>/<route>/ (reused when the tree is the same).
   model-runner compare A B [--dev CUDA:PTX] [--route R]
       The replay results of patchsets A and B on the same segments: plan differences for each device.
+  model-runner process-test [test_processes.py options, e.g. --whitelist-cars SUBARU]
+      openpilot's process replay regression test (selfdrive/test/process_replay/test_processes.py): card,
+      controlsd, plannerd, radard, dmonitoringd and the localizers on the CI segments of each car brand, compared
+      with the reference outputs of upstream CI (github.com/commaai/ci-artifacts). Writes the logs and diff.txt
+      to ~/.cache/nixpilot/process-replay/<patchset>/.
+  model-runner run MODULE [--dev CUDA:PTX] [--float16]
+      Start a model process (openpilot.selfdrive.modeld.modeld or .dmonitoringmodeld) with the models and warps
+      for --dev, e.g. on the camera frames of `replay` (ui-replay --live).
 
 The host build has the models compiled for CPU:LLVM (the reference). The models for --dev are compiled from the
 same ONNX files and cached.
@@ -297,10 +305,39 @@ def compare(args):
       print(f"    bit-identical plans: {same}")
 
 
+def run_module(args):
+  import runpy
+  cache = compile_all(args)
+  compile_warps(cache, args.dev, args.float16)
+  use_models(cache, args.dev)
+  sys.argv = [args.module]
+  runpy.run_module(args.module, run_name="__main__", alter_sys=True)
+
+
+def process_test(argv: list[str]):
+  import json as _json
+  import runpy
+  import openpilot.common.git as git
+  import openpilot.selfdrive.test.process_replay.process_replay as process_replay
+  # the tree is read-only and has no .git: the logs go to the cache, the commit comes from build.json
+  work = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "nixpilot/process-replay" / PATCHSET
+  work.mkdir(parents=True, exist_ok=True)
+  process_replay.PROC_REPLAY_DIR = str(work)
+  process_replay.FAKEDATA = str(work / "fakedata") + "/"
+  commit = _json.loads((TREE / "build.json").read_text())["openpilot"]["git_commit"]
+  git.get_commit = lambda *a, **k: commit
+  print(f"tree: {TREE}\nwork: {work}", flush=True)
+  sys.argv = ["test_processes.py", *argv]
+  runpy.run_module("openpilot.selfdrive.test.process_replay.test_processes", run_name="__main__", alter_sys=True)
+
+
 def main():
+  # process-test passes all its options to test_processes.py
+  if sys.argv[1:2] == ["process-test"]:
+    return process_test(sys.argv[2:])
   parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   sub = parser.add_subparsers(dest="command", required=True)
-  for name in ("bench", "replay", "compare"):
+  for name in ("bench", "replay", "compare", "run"):
     p = sub.add_parser(name)
     p.add_argument("--dev", default="CUDA:PTX", help="tinygrad device (default: CUDA:PTX, needs only the NVIDIA driver)")
     p.add_argument("--float16", action="store_true", help="compile with FLOAT16=1, like the device build")
@@ -313,8 +350,9 @@ def main():
   sub.choices["replay"].add_argument("--no-cpu", action="store_true", help="only --dev, no CPU reference (faster)")
   sub.choices["compare"].add_argument("a", help="patchset name, e.g. ascent-2023")
   sub.choices["compare"].add_argument("b", help="patchset name, e.g. upstream")
+  sub.choices["run"].add_argument("module", help="e.g. openpilot.selfdrive.modeld.modeld")
   args = parser.parse_args()
-  {"bench": bench, "replay": replay, "compare": compare}[args.command](args)
+  {"bench": bench, "replay": replay, "compare": compare, "run": run_module}[args.command](args)
 
 
 if __name__ == "__main__":

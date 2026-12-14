@@ -88,6 +88,16 @@ in
         src = openpilot-src;
         inherit opPackages;
         pandaVersion = "${shortRev ps.panda.src}-${shortRev ps.opendbc.src}-${psName}";
+        # build.json (common/version.py): no .git in the tree, selfdrived and the UI read the version from it
+        buildMetadata = {
+          channel = psName;
+          openpilot = {
+            git_commit = comps.openpilot.src.rev or "unknown";
+            git_origin = if fork == null then "https://github.com/${components.openpilot.repo}.git" else forkUrl "openpilot";
+            git_commit_date = toString (comps.openpilot.src.lastModified or "unknown");
+            build_style = "nix";
+          };
+        };
         # all LFS files except the big model for chestnut (comma's USB GPU), like upstream without INCLUDE_BIG_MODEL
         lfsFiles = lib.mapAttrs
           (path: f: pkgs.fetchurl {
@@ -151,8 +161,9 @@ in
       # host. See nix/ui_replay.sh.
       ui-replay = let tree = openpilot-host { minimal = false; }; in pkgs.writeShellApplication {
         name = "ui-replay-${psName}";
-        runtimeInputs = [ runPython ] ++ (with pkgs; [ xvfb x11vnc novnc xdotool ]);
+        runtimeInputs = [ runPython pkgs.clangStdenv.cc.cc ] ++ (with pkgs; [ xvfb x11vnc novnc xdotool ]);
         text = hostEnv tree + ''
+          export MODEL_RUNNER=${./model_runner.py}
           exec bash ${./ui_replay.sh} "$@"
         '';
       };
