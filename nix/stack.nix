@@ -208,7 +208,7 @@ in
 
       deploy = pkgs.writeShellApplication {
         name = "deploy-${psName}";
-        runtimeInputs = [ pkgs.git pkgs.jq pkgs.openssh pkgs.coreutils ];
+        runtimeInputs = [ pkgs.git pkgs.jq pkgs.openssh pkgs.coreutils pkgs.cachix pkgs.gh ];
         text = ''exec bash ${./deploy.sh} ${manifest} "$@"'';
       };
 

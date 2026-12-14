@@ -11,14 +11,20 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root=$(< "$here/root")
 cache=$(< "$here/cache")
 
-if [ ! -d /nix ]; then
-  echo "nixpilot: making /nix on the read-only root"
-  sudo mount -o remount,rw /
-  sudo mkdir /nix
-  sudo mount -o remount,ro /
+nix=("$here/nix")
+if [ -e /etc/NIXOS ]; then
+  # the NixOS image (agnos-manifest): /nix is the system store, with its own nix
+  nix=(nix)
+else
+  if [ ! -d /nix ]; then
+    echo "nixpilot: making /nix on the read-only root"
+    sudo mount -o remount,rw /
+    sudo mkdir /nix
+    sudo mount -o remount,ro /
+  fi
+  sudo mkdir -p /data/nix
+  mountpoint -q /nix || sudo mount --bind /data/nix /nix
 fi
-sudo mkdir -p /data/nix
-mountpoint -q /nix || sudo mount --bind /data/nix /nix
 
 if [ ! -e "$root" ]; then
   echo "nixpilot: copying $root from $cache"
@@ -26,9 +32,9 @@ if [ ! -e "$root" ]; then
   if [ -f "$here/public-key" ]; then
     sigs=(--option trusted-public-keys "$(< "$here/public-key")")
   fi
-  # single-user store (root), no builds: no build users, no sandbox
+  # as root, no builds: no build users (stock AGNOS: a single-user store in /data/nix)
   # the home directory is on the read-only root: the nix cache directory in /tmp
-  sudo env XDG_CACHE_HOME=/tmp/nixpilot-cache "$here/nix" --extra-experimental-features nix-command \
+  sudo env XDG_CACHE_HOME=/tmp/nixpilot-cache "${nix[@]}" --extra-experimental-features nix-command \
     --option build-users-group "" \
     copy "${sigs[@]}" --from "$cache" "$root"
 fi

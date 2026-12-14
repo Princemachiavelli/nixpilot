@@ -2,9 +2,17 @@
 # Push a patchset as an installable openpilot branch.
 #
 # Usage: nix run .#deploy-<patchset> [-- --dry-run]
+#        nix run .#deploy-nix-<patchset> [-- --dry-run]   (the Nix build, nix/nix-branch)
+#        nix run .#deploy-os-<patchset> [-- --dry-run]    (the Nix build and the NixOS image, nix/agnos/manifest.nix)
 #
+# Source branch (default):
 # 1. Each changed submodule: commit the patched tree to <fork>/<repo>, branch nixpilot/<patchset>.
 # 2. openpilot: commit the patched tree, with the submodule gitlinks, to <fork>/openpilot, branch <patchset>.
+#
+# --tree DIR --branch NAME: commit DIR (a prebuilt tree, no submodules) as branch NAME instead. With
+# --closure PATH --cache URL: push the runtime closure to the binary cache (cachix for https://<name>.cachix.org,
+# else nix copy). With --release DIR --tag TAG: upload the .img.xz files of DIR to the GitHub release TAG of the
+# fork's openpilot (the URLs of its agnos.json).
 #
 # The commit tree is exactly the Nix output. The parents are the current branch head (so the branch
 # only moves forward, no force push) and the upstream base commit. Install on the device with
@@ -14,9 +22,20 @@ set -euo pipefail
 manifest=$1
 shift
 dry_run=0
-if [ "${1:-}" = "--dry-run" ]; then
-  dry_run=1
-fi
+tree="" tree_branch="" closure="" closure_cache="" release="" tag=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) dry_run=1 ;;
+    --tree) tree=$2; shift ;;
+    --branch) tree_branch=$2; shift ;;
+    --closure) closure=$2; shift ;;
+    --cache) closure_cache=$2; shift ;;
+    --release) release=$2; shift ;;
+    --tag) tag=$2; shift ;;
+    *) echo "unknown option $1" >&2; exit 1 ;;
+  esac
+  shift
+done
 
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/nixpilot"
 m() { jq -r "$@" "$manifest"; }
@@ -92,6 +111,39 @@ branch=$(m .branch)
 if [ "$op_fork" = "null" ]; then
   echo "patchset $patchset has no fork set" >&2
   exit 1
+fi
+
+if [ -n "$tree" ]; then
+  op_git="$cache/openpilot.git"
+  [ -d "$op_git" ] || git init -q --bare "$op_git"
+  echo "openpilot ($tree_branch, prebuilt tree $tree):"
+  commit=$(commit_tree openpilot "$tree" "$op_rev" "$(m .openpilot.upstream)" "$op_fork" "$tree_branch")
+  echo "  $commit"
+  if [ -n "$closure" ]; then
+    echo "runtime closure $closure -> $closure_cache"
+    if [ "$dry_run" = 1 ]; then
+      echo "  dry run: not pushed"
+    elif [[ "$closure_cache" =~ ^https://([a-z0-9-]+)\.cachix\.org$ ]]; then
+      cachix push "${BASH_REMATCH[1]}" "$closure"
+    else
+      nix copy --to "$closure_cache" "$closure"
+    fi
+  fi
+  if [ -n "$release" ]; then
+    echo "OS images of $release -> release $tag of $op_fork"
+    if [ "$dry_run" = 1 ]; then
+      echo "  dry run: not uploaded"
+    else
+      gh release view "$tag" -R "${op_fork#github.com/}" > /dev/null 2>&1 \
+        || gh release create "$tag" -R "${op_fork#github.com/}" --title "$tag" --notes "NixOS image for nixpilot $patchset"
+      gh release upload "$tag" -R "${op_fork#github.com/}" --clobber "$release"/*.img.xz
+    fi
+  fi
+  # the closure and the images first: the device must find them when it gets the branch
+  push openpilot "$commit" "$op_fork" "$tree_branch"
+  echo
+  echo "Install URL: installer.comma.ai/$(echo "${op_fork#github.com/}" | cut -d/ -f1)/$tree_branch"
+  exit 0
 fi
 
 # The submodule pins must be the gitlinks of the openpilot base commit

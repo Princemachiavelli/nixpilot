@@ -67,6 +67,16 @@
         inherit system;
         baseUrl = "https://github.com/${patchsets.${b.name}.fork}/openpilot/releases/download/${system.config.agnos.version}";
       };
+      # the nix branch with the NixOS image as its OS (AGNOS_VERSION, agnos.json): installed from the UI or the
+      # installer URL, openpilot's updater flashes the image to the inactive slot (GOAL.md, (2) method a)
+      osBranchFor = b: let m = manifestFor b; in pkgs.runCommand "openpilot-os-branch-${b.name}" { passthru.manifest = m; } ''
+        cp -r ${b.nix-branch} $out
+        chmod -R u+w $out
+        # system/hardware/comma/agnos.json is a link to it
+        cp ${m}/agnos.json $out/openpilot/common/hardware/comma/agnos.json
+        sed -i 's|export AGNOS_VERSION="[^"]*"|export AGNOS_VERSION="'"$(< ${m}/VERSION)"'"|' $out/launch_env.sh
+        grep -q "AGNOS_VERSION=\"$(< ${m}/VERSION)\"" $out/launch_env.sh
+      '';
       # the comma system with openpilot on a recorded drive, in a container on the PC (nix/sim)
       simFor = b: import ./nix/sim { inherit pkgs lib agnos; stack = b; };
 
@@ -95,6 +105,7 @@
         # openpilot OS update of the image (agnos.json, boot and system .img.xz) and its install test with agnos.py
         agnos-manifest = manifestFor b;
         agnos-manifest-check = agnos.manifest-check (manifestFor b);
+        os-branch = osBranchFor b;
         # NixOS tests: the comma system and openpilot on the demo route in a container. CPU models (sandbox),
         # CUDA models (driver outside the sandbox, see README)
         sim-test = (simFor b).test { };
@@ -116,6 +127,23 @@
       # nix run .#deploy-<patchset> [-- --dry-run]: push the patchset as an installable openpilot branch
       apps.${system} = flatten (b: {
         deploy = { type = "app"; program = "${b.deploy}/bin/deploy-${b.name}"; };
+        # nix run .#deploy-nix-<patchset>: the Nix build as branch <patchset>-nix, the closure to the binary cache
+        deploy-nix = { type = "app"; program = "${pkgs.writeShellScript "deploy-nix-${b.name}" ''
+          exec ${b.deploy}/bin/deploy-${b.name} --tree ${b.nix-branch} --branch ${b.name}-nix \
+            --closure ${b.nix-branch.runtime} --cache ${b.nix-branch.cache} "$@"
+        ''}"; };
+        # nix run .#deploy-os-<patchset>: the same with the NixOS image (branch <patchset>-os, release <version>)
+        deploy-os = let o = osBranchFor b; in { type = "app"; program = "${pkgs.writeShellScript "deploy-os-${b.name}" ''
+          exec ${b.deploy}/bin/deploy-${b.name} --tree ${o} --branch ${b.name}-os \
+            --closure ${b.nix-branch.runtime} --cache ${b.nix-branch.cache} \
+            --release ${o.manifest} --tag ${o.manifest.version} "$@"
+        ''}"; };
+        # nix run .#flash-<patchset> -- <ssh destination> [--reboot]: the NixOS image to the inactive slot (development)
+        flash = { type = "app"; program = "${pkgs.writeShellApplication {
+          name = "flash-${b.name}";
+          runtimeInputs = with pkgs; [ openssh jq python3 ];
+          text = ''exec bash ${./nix/agnos/flash.sh} ${manifestFor b} "$@"'';
+        }}/bin/flash-${b.name}"; };
         # nix run .#model-runner-<patchset>: models on a tinygrad device (CUDA) against the CPU reference
         model-runner = { type = "app"; program = "${b.model-runner}/bin/model-runner-${b.name}"; };
         # nix run .#ui-replay-<patchset>: the openpilot UI on the PC with a replayed route (default: demo route)
