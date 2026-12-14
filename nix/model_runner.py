@@ -79,10 +79,29 @@ def compile_warps(cache: Path, dev: str, float16: bool):
 
 
 def load(pkl: Path, dev: str):
-  from tinygrad import Context
-  from tinygrad_repo.examples.openpilot.helpers import load_pickle  # as openpilot's modeld/helpers.py
+  # tinygrad_repo/examples/openpilot/helpers.py load_pickle (as openpilot's modeld/helpers.py), with one change:
+  # it copies the weights from a DISK tensor of the file to the device. On CUDA that copy is sometimes wrong
+  # (some ten thousand bytes differ, also after a synchronize): the models then give NaN or wrong outputs for
+  # the life of the process (modeld: about 3 of 4 starts). Read the file with numpy and copy from host memory.
+  import io
+  import pickle
+  import struct
+  from tinygrad import Context, Device, Tensor
   with Context(DEV=dev):
-    return load_pickle(pkl, out_of_band=True)
+    with open(pkl, "rb") as f:
+      opcodes = f.read(struct.unpack("<q", f.read(8))[0])
+      offset = f.tell()
+    weights = Tensor(np.fromfile(pkl, dtype=np.uint8, offset=offset), device=Device.DEFAULT).realize()
+    Device[Device.DEFAULT].synchronize()
+    if os.environ.get("NIXPILOT_NAN_DEBUG"):
+      # the weights on the device must be the bytes of the file
+      dev_bytes = weights.numpy().view(np.uint8).reshape(-1)
+      if not np.array_equal(dev_bytes, np.fromfile(pkl, dtype=np.uint8, offset=offset)):
+        print(f"nan-debug: load {pkl.name}: the weights on the device are not the bytes of the file", flush=True)
+    buffers = weights.uop.buffer
+    u = pickle.Unpickler(io.BytesIO(opcodes))
+    u.persistent_load = lambda pid: buffers.view(*pid)
+    return u.load()
 
 
 def run(art, seed: int, frames: int):
@@ -322,7 +341,6 @@ def run_module(args):
   if args.module.endswith("modeld.modeld"):
     import importlib
     mod = importlib.import_module(args.module)
-    wait_for_calibration(mod.ModelState)
     if os.environ.get("NIXPILOT_NAN_DEBUG"):
       watch_non_finite(mod.ModelState)
     mod.main()
@@ -330,60 +348,36 @@ def run_module(args):
   runpy.run_module(args.module, run_name="__main__", alter_sys=True)
 
 
-def wait_for_calibration(cls):
-  # modeld warps with a zero transform until the first extrinsicsCalibration. On the device calibrationd
-  # publishes before the first camera frame. A replay can send frames first: the warp then gives a constant
-  # image, the model a NaN output, and the NaN stays in the recurrent state. Skip those frames (modeld does
-  # not publish for a None output).
-  import numpy as np
-  orig = cls.run
-
-  def run(self, bufs, transforms, inputs, *a, **k):
-    if not any(np.any(t) for t in transforms.values()):
-      return None
-    return orig(self, bufs, transforms, inputs, *a, **k)
-  cls.run = run
-
-
 def watch_non_finite(cls):
-  # NIXPILOT_NAN_DEBUG=1: log the first frame with non-finite model inputs or outputs. With
-  # NIXPILOT_NAN_DUMP=<file.npz>, also save that frame (camera frames, transforms, inputs, recurrent state
-  # before the run, raw output) to run it again alone.
+  # NIXPILOT_NAN_DEBUG=1: count the model runs with non-finite outputs and log the first one with its inputs.
+  # With NIXPILOT_NAN_DUMP=<file.npz>, also save that frame (camera frames, transforms, inputs, recurrent state
+  # before the run, raw output).
   import numpy as np
   orig = cls.run
-  state = {"n": 0, "inputs": False, "outputs": False}
+  state = {"runs": 0, "bad": 0}
   dump = os.environ.get("NIXPILOT_NAN_DUMP")
 
   def run(self, bufs, transforms, inputs, *a, **k):
-    state["n"] += 1
-    if not state["inputs"] and not all(np.all(np.isfinite(v)) for v in list(transforms.values()) + list(inputs.values())):
-      state["inputs"] = True
-      print(f"nan-debug frame {state['n']}: non-finite input: transforms={transforms} inputs={inputs}", flush=True)
     pre = {}
-    if dump and not state["outputs"]:
+    if dump and not state["bad"]:
       pre = {f"state_{name}": self.input_queues[name].numpy().copy() for name in self.state_pairs}
       pre |= {f"frame_{key}": np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size).copy()
               for key in self.vision_input_names}
     out = orig(self, bufs, transforms, inputs, *a, **k)
-    if out is not None and not state["outputs"] and not all(np.all(np.isfinite(v)) for v in out.values()):
-      state["outputs"] = True
-      bad = [name for name, v in out.items() if not np.all(np.isfinite(v))]
-      print(f"nan-debug frame {state['n']}: non-finite output {bad}; transforms={transforms} inputs={inputs}", flush=True)
-      if dump:
-        raw = self.outputs["outputs"].numpy()
-        used = {f"used_{key}": self.frames[i].copy() for i, key in enumerate(self.vision_input_names)}
-        changed = [key for key in self.vision_input_names if not np.array_equal(used[f"used_{key}"], pre[f"frame_{key}"])]
-        print(f"nan-debug: camera buffer changed during the run: {changed}", flush=True)
-        # the device copy of the packed inputs against the host buffer
-        dev_in = self.input_device.numpy().view(np.uint8).reshape(-1)
-        diff = np.nonzero(dev_in != self.packed_input)[0]
-        print(f"nan-debug: device input bytes different from host: {len(diff)} of {len(dev_in)}"
-              + (f", first {diff[0]}, last {diff[-1]}" if len(diff) else ""), flush=True)
-        np.savez(dump, raw=raw, **pre, **used, **{f"tfm_{k}": v for k, v in transforms.items()},
-                 **{f"in_{k}": v for k, v in inputs.items()})
-        print(f"nan-debug: raw output finite {bool(np.isfinite(raw).all())}, max abs {np.nanmax(np.abs(raw)):.3g}, "
-              f"state before finite {all(np.isfinite(v).all() for k, v in pre.items() if k.startswith('state_'))}, "
-              f"saved {dump}", flush=True)
+    if out is None:
+      return out
+    state["runs"] += 1
+    bad = [name for name, v in out.items() if not np.all(np.isfinite(v))]
+    if bad:
+      state["bad"] += 1
+      if state["bad"] == 1:
+        print(f"nan-debug: model run {state['runs']}: non-finite output {bad}; transforms={transforms} inputs={inputs}",
+              flush=True)
+        if dump:
+          np.savez(dump, raw=self.outputs["outputs"].numpy(), **pre, **{f"tfm_{k}": v for k, v in transforms.items()},
+                   **{f"in_{k}": v for k, v in inputs.items()})
+      elif state["bad"] % 100 == 0:
+        print(f"nan-debug: {state['bad']} of {state['runs']} model runs non-finite", flush=True)
     return out
   cls.run = run
 

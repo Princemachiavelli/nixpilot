@@ -270,23 +270,31 @@ Requirements of the NixOS image for method a (so that the next update and the wa
 ## What is missing
 
 Found by the tests:
-- **Open bug: NaN from the CUDA driving model in live runs** (`ui-replay --live` and `sim-test`, host and
-  container). In some runs one early frame (frames 5-14) gives a NaN in the policy outputs (plan, lead, action,
-  desire_state); the NaN stays (recurrent state, action smoothing), so controlsd outputs curvature 0 and accel at the
-  limit, and the "Changing Lanes" alert shows. Known so far:
-  - Not the inputs: the camera frames, transforms, inputs and recurrent state of that frame are finite, and the
-    device copy of the inputs equals the host buffer. The same frame run alone gives a finite output, on the host
-    and in the container (300+ runs, also with two processes on the GPU, cold caches, user namespace).
-  - Not the compiled files (byte-identical between good and bad runs), not the video decoder, not
-    dmonitoringmodeld, not the nspawn sandbox, not `CUDA_LAUNCH_BLOCKING`.
-  - CPU models in the same live setup: no NaN, curvature close to the recording. The CUDA models in process replay
-    (`model-runner replay`, 16 segments): no NaN.
-  - Next: compare the live loop with the replay harness step by step (buffer swap of the state pairs, the copy of
-    the outputs, timing between frames); try tinygrad's `CUDA` (not `PTX`) and `NV` devices.
-  - Separate fix in `model-runner run`: frames before the first calibration are skipped (zero warp transform gives
-    a NaN on frame 1; on the device calibrationd publishes before camerad's first frame).
-  - `sim-test` fails until this is fixed: check.py rejects a flat or clamped controls output and the test fails on
-    a logged NaN.
+- **Fixed: NaN from the CUDA models in live runs.** Cause: tinygrad's `load_pickle` copies the weights from a DISK
+  tensor of the `.pkl` file to the CUDA device; that copy was sometimes wrong (about 30 KB of the 68 MB driving
+  weights, 450 KB of the DM weights differed from the file, also after a synchronize). The models then gave NaN
+  (or wrong values) for the life of the process. `model-runner` now reads the file with numpy and copies from host
+  memory; with `NIXPILOT_NAN_DEBUG` it compares the device weights with the file. On the device, openpilot's own
+  `helpers.load_oob` (QCOM) is used, not this path. Report upstream (tinygrad DISK -> CUDA copy).
+- **GPU sim-test result** (RTX host, CUDA:PTX, 3 of 3 runs pass, 30 s, demo route segment):
+
+  | Value | Live (Nix build) | Recorded |
+  |---|---|---|
+  | modelExecutionTime | 12.6-13.1 ms | 29.5 ms (device) |
+  | dmExecutionTime | 4.0-4.1 ms | 14.1 ms (device) |
+  | faceProb mean | 0.941 | 0.953 |
+  | engaged, latActive | 1.0, 1.0 | 1.0, 1.0 |
+  | alerts | none | none |
+  | curvature abs mean / p95 | 0.0011 / 0.0029 | 0.0005 / 0.0017 |
+  | accel mean / p95 | 0.36-0.43 / 0.84-0.93 | 0.014 / 0.47 |
+
+  The CUDA models equal the CPU reference in process replay (`model-runner replay`, 3058 modelV2 messages:
+  desiredCurvature max diff 5.7e-5, desiredAcceleration 2.5e-3). So the curvature and accel differences against the
+  recording do not come from the GPU. Possible causes: the recording is from an older model (the demo route is
+  old), and the live loop is not the recorded loop (selfdrived and the planners start mid-route). Open: compare a
+  CPU live run with the same window, or use a route recorded with the pinned model.
+- The frame skip before the first calibration in `model-runner run` is removed: the NaN on those frames came from
+  the wrong weights too.
 - comma's units `ssh-param-watcher` and `avahi-ssh-publish` use the Ubuntu name `ssh.socket` (NixOS: `sshd`):
   they fail in the NixOS container. Map the name in `comma-userspace.nix`.
 

@@ -63,7 +63,7 @@ let
       comma.succeed("DISPLAY=:0 xwd -root -silent | magick xwd:- /tmp/ui.png")
       comma.copy_from_machine("/tmp/ui.png")
       # model_runner.py logs (and saves) the first non-finite model output
-      nan = comma.execute("journalctl -u openpilot-modeld -o cat | grep nan-debug")[1]
+      nan = comma.execute("journalctl -u openpilot-modeld -o cat | grep nan-debug: | head -n 3")[1]
       if nan:
           print(nan)
           comma.copy_from_machine("/var/cache/openpilot/nan-dump.npz")
