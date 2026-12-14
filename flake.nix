@@ -192,6 +192,12 @@
         # nix run .#sim-test-<patchset> [-- OUT_DIR]: the container test with CUDA models, outside the sandbox
         sim-test = let r = (simFor b).runTest { modelDevice = "CUDA:PTX"; }; in { type = "app"; program = "${r}/bin/${r.name}"; };
         # the same with the relaxed personality: no AccelBoost (0.11), the plan of the recorded 0.10.4 drive
+        # nix run .#gpu-vm-model-test-<patchset>: model-runner bench (CUDA against the CPU reference) in the GPU guest
+        gpu-vm-model-test = let vm = import ./nix/gpu/vm.nix {
+          inherit nixpkgs lib; memory = 8192; test = "${b.model-runner}/bin/model-runner-${b.name} bench";
+        }; in { type = "app"; program = "${pkgs.writeShellScript "gpu-vm-model-test-${b.name}" ''
+          exec ${pkgs.bash}/bin/bash ${./nix/gpu/gpu-vm-test.sh} ${vm}/bin/run-nixos-vm ${lib.escapeShellArgs vm.functions}
+        ''}"; };
         sim-test-relaxed = let r = (simFor b).runTest { modelDevice = "CUDA:PTX"; personality = "relaxed"; }; in { type = "app"; program = "${r}/bin/${r.name}"; };
       }) // {
         # nix run .#gpu-vm-test: the GPU (on vfio-pci) in a KVM guest, nvidia-smi and a CUDA kernel (outside the sandbox)

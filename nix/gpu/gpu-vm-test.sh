@@ -31,9 +31,13 @@ limit=$(ulimit -l)
 
 log=$(mktemp -t gpu-vm-test.XXXXXX)
 echo "gpu-vm-test: group $group ($*), log $log"
-timeout 900 "$vm" < /dev/null 2>&1 | tee "$log" || true
+timeout 2400 "$vm" < /dev/null 2>&1 | tee "$log" || true
 grep -a "nixpilot-gpu:" "$log" || true
 grep -aq "nixpilot-gpu: smi .*NVIDIA" "$log" || fail "nvidia-smi does not show the GPU"
 grep -aq "nixpilot-gpu: saxpy .*Max error: 0.000000" "$log" || fail "the CUDA kernel did not run"
+if grep -aq "nixpilot-gpu: model-start" "$log"; then
+  grep -a "nixpilot-gpu-model:" "$log" | grep -a -E "seed|ms/frame|error|Error|Traceback" || true
+  grep -aq "nixpilot-gpu: model-exit 0" "$log" || fail "the model test failed"
+fi
 grep -aq "nixpilot-gpu: done" "$log" || fail "no end"
 echo "gpu-vm-test: ok"
