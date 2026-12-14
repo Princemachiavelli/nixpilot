@@ -22,11 +22,11 @@ let
     exec ${python}/bin/python ${./check.py} ${route} "$@"
   '';
 
-  module = { modelDevice ? "CPU", web ? false }: { lib, ... }: {
+  module = { modelDevice ? "CPU", web ? false, personality ? null }: { lib, ... }: {
     imports = [ ../agnos/system.nix ./openpilot.nix ];
     agnos = { inherit commaUserspace python; openpilot = tree; };
     openpilotSim = {
-      inherit tree python env route modelDevice;
+      inherit tree python env route modelDevice personality;
       modelRunner = ../model_runner.py;
       web.enable = web;
     };
@@ -39,10 +39,10 @@ let
     system.stateVersion = "26.11";
   };
 
-  nixosTest = { modelDevice ? "CPU" }: let cuda = modelDevice != "CPU"; in pkgs.testers.runNixOSTest {
-    name = "openpilot-sim-${stack.name or "openpilot"}${lib.optionalString cuda "-cuda"}";
+  nixosTest = { modelDevice ? "CPU", personality ? null }: let cuda = modelDevice != "CPU"; in pkgs.testers.runNixOSTest {
+    name = "openpilot-sim-${stack.name or "openpilot"}${lib.optionalString cuda "-cuda"}${lib.optionalString (personality != null) "-${personality}"}";
     containers.comma = {
-      imports = [ (module { inherit modelDevice; }) ];
+      imports = [ (module { inherit modelDevice personality; }) ];
       # CUDA without PCI passthrough: the container uses the driver of the host kernel. libcuda must be the
       # one of the host (the same version as the kernel module), so /run/opengl-driver comes from the host.
       virtualisation.systemd-nspawn.options = lib.optionals cuda [
@@ -79,20 +79,24 @@ let
   };
 
   # The comma system (system.nix, without openpilot's units) with systemd 257, the version for the AGNOS 4.9 kernel
-  # (hardware.nix), in a VM: boots with cgroup v1 forced (the mode that systemd 258 removed) on the oldest kernel of
-  # nixpkgs. Tests current NixOS modules with systemd 257; not the 4.9 kernel itself.
+  # (hardware.nix), in a VM on the oldest kernel of nixpkgs, with the cgroup layout of AGNOS (isolation.nix: cgroup2
+  # on /sys/fs/cgroup, the v1 cpusets on /dev/cpusets). Tests current NixOS modules with systemd 257; not the 4.9
+  # kernel itself.
   systemd257-test = pkgs.testers.runNixOSTest {
     name = "agnos-systemd257";
     nodes.comma = { lib, pkgs, ... }: {
-      imports = [ ../agnos/system.nix ../agnos/systemd257.nix ];
+      imports = [ ../agnos/system.nix ../agnos/systemd257.nix ../agnos/isolation.nix ];
       agnos = { inherit commaUserspace python; openpilot = tree; };
       boot.kernelPackages = pkgs.linuxPackages_6_1;
+      # the AGNOS kernel has it (tici_defconfig): cpu.rt_runtime_us of isolation.nix
+      boot.kernelPatches = [ { name = "rt-group-sched"; patch = null; structuredExtraConfig.RT_GROUP_SCHED = lib.mkForce lib.kernel.yes; } ];
       # the VM boots with an initrd (the device does not): the current systemd there, 257 after switch-root
       boot.initrd.systemd.package = lib.mkForce pkgs.systemd;
-      boot.kernelParams = [ "systemd.unified_cgroup_hierarchy=0" "SYSTEMD_CGROUP_ENABLE_LEGACY_FORCE=1" ];
       networking.networkmanager.enable = false;
       services.timesyncd.enable = false;
       virtualisation.memorySize = 2048;
+      # the background cpuset is CPUs 0,1
+      virtualisation.cores = 4;
       system.stateVersion = "26.11";
     };
     testScript = ''
@@ -100,9 +104,13 @@ let
       version = comma.succeed("systemctl --version | head -1")
       print(version)
       assert "systemd 257" in version, version
-      # cgroup v1: /sys/fs/cgroup is a tmpfs with one hierarchy per controller
-      assert comma.succeed("stat -fc %T /sys/fs/cgroup").strip() == "tmpfs"
-      comma.succeed("test -d /sys/fs/cgroup/cpu,cpuacct -o -d /sys/fs/cgroup/cpu")
+      # the AGNOS layout: unified mode (not hybrid), the v1 cpusets with the background group of stage 2
+      assert comma.succeed("stat -fc %T /sys/fs/cgroup").strip() == "cgroup2fs"
+      comma.fail("test -e /sys/fs/cgroup/unified")
+      assert comma.succeed("findmnt -no FSTYPE /dev/cpusets").strip() == "cgroup"
+      assert comma.succeed("cat /dev/cpusets/background/cpuset.cpus").strip() == "0-1"
+      # systemd (PID 1) stays in the background group, as in AGNOS
+      comma.succeed("grep -qx 1 /dev/cpusets/background/cgroup.procs")
       print(comma.succeed("systemctl list-units --failed --no-legend --plain || true"))
       # the comma user and its paths (system.nix)
       comma.succeed("id comma")

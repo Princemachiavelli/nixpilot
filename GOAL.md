@@ -189,10 +189,19 @@ the same work.
   `boot.initrd.enable = false`). So the removal of the scripted initrd does not matter for the device. Only the VM
   test boots with an initrd: the systemd initrd with the current systemd, then 257 after switch-root. A 257
   initrd needs more work (missing binaries such as systemd-factory-reset), not needed now.
-- Test: `nix build .#agnos-systemd257-test-<patchset>` (VM, Linux 6.1, the oldest in nixpkgs, with cgroup v1
-  forced): multi-user.target, `systemd 257`, cgroup v1 hierarchies, the comma user and paths, comma's units load,
-  no failed units except the ones that need the hardware. Passes. Not tested: the 4.9 kernel (needs the device).
-- `agnos-nixos-<patchset>` (aarch64) builds with it.
+- cgroups as in AGNOS (`/usr/comma/init`): unified cgroup2 on `/sys/fs/cgroup` (Ubuntu's 255 runs so on 4.9;
+  systemd uses v2 only for memory there), the CPU policy in a v1 cpuset hierarchy on `/dev/cpusets`.
+  `nix/agnos/isolation.nix` does this in stage 2. Fixed 2026-12-14: cgroup2 is now mounted first (else systemd
+  falls back to hybrid mode), and PID 1 is moved into the background group (stage 2 runs the commands in a
+  child shell, `$$` moved only that shell: systemd and all units were outside the group).
+- `agnos.version` now also hashes `systemd.package` and `/etc`: an image that differs only in the OS layer got
+  the same `/VERSION`, and the updater would not flash it.
+- Test: `nix build .#agnos-systemd257-test-<patchset>` (VM, Linux 6.1, the oldest in nixpkgs, with
+  `RT_GROUP_SCHED` as the AGNOS kernel): multi-user.target, `systemd 257`, cgroup2 (not hybrid), the v1 cpusets
+  with PID 1 in the background group (CPUs 0-1), the comma user and paths, comma's units load, no failed units
+  except the ones that need the hardware. Passes. Not tested: the 4.9 kernel (needs the device).
+- `agnos-nixos-<patchset>` (aarch64), `agnos-manifest-<patchset>` (version `nixos-9f0de8645e37`, system image
+  800 MB xz) and `agnos-manifest-check-<patchset>` (agnos.py flashes slot b, hashes match) build with it.
 - With the mainline kernel (vamOS), current NixOS works without changes.
 
 ## Recommended path
@@ -264,6 +273,25 @@ Work for option b:
    root and `/data`, process-test and model replay with CPU models.
 6. StarPilot: its own patchset (TODO.md). Its prebuilt branch also downloads models at run time and vendors
    mapd/jetlink: these must be in the Nix build or stay downloads.
+   Scoping (2026-12-14, `git ls-remote` and tree listings of StarPilotHQ/StarPilot):
+   - **No source branch.** `StarPilot` (2026-11-17), `stable` (2026-12-12) and `testing` (2026-12-14) all have
+     the `prebuilt` marker and 29-46 committed `.so` files. But the sources stay in these branches (774 C/C++
+     files, `SConstruct`, an SConscript for each native part, StarPilot's own too: `openpilot/starpilot/
+     {audio/native, flm, models/runtime_bridge, spot_monitor, system/starport, ui/native}`). So Nix can build
+     from `stable`: delete the committed `.so` files and `prebuilt`, then run scons as for upstream.
+   - **Layout fits.** The same layout as the pinned upstream (`openpilot/`, `msgq_repo`, `opendbc_repo`,
+     `panda`, `rednose_repo`, `teleoprtc_repo`, `tinygrad_repo`), vendored instead of submodules. `stack.nix`
+     copies each component source to its path, so a patchset can set each submodule source to a subdirectory
+     of the one StarPilot input. Small change: `stack.nix` reads `src.rev` for `.gitmodules` and `build.json`;
+     a vendored component has no own rev (use the StarPilot rev, no `.gitmodules` entry). A patchset, not a
+     refactor.
+   - **Extra parts:** `mapd_repo` (Go: `buildGoModule`), `jetlink_repo`, `sentry_sdk_repo`,
+     `tinygrad_model_runtime` (a second tinygrad for older models), the Python packages of its `uv.lock`.
+   - **Binary blobs in the tree** (keep as blobs or replace): `starpilot/assets/vision_models/libSNPE.so` and the
+     Hexagon DSP libraries (Qualcomm, keep), `soloist/pulseaudio` 16.1 and `soloist/bluealsa` (nixpkgs can build
+     them).
+   - **Own AGNOS** (20.8.3, TODO.md): for (1) on stock AGNOS the branch must accept comma's AGNOS or install
+     StarPilot's; for (2) our NixOS image replaces it (`agnos.json` of the patchset).
 
 ## (2) The Nix-built NixOS image in an A/B slot
 
@@ -327,8 +355,18 @@ Found by the tests:
   - Closed loop (`nix/sim/longcontrol_closed_loop.py`): controlsd's LongControl on the live plan of the Nix build,
     the car following the command with a first-order lag (tau 0.3-1.0 s): in the window, accel mean -0.055
     (recorded -0.092), p95 0.50-0.59 (recorded 0.31), integral mean 0.003 (recorded -0.048; open-loop replay 1.68).
-    The remaining p95 difference is the plan of the newer model (0.11.3 against the 0.10.4 recording). A full
-    vehicle simulation (openpilot's `tools/sim`) is still open.
+    The remaining p95 difference is not a build defect. It comes from the planner of 0.11.3 (shown 2026-12-14):
+    - The recorded 0.10.4 drive: plan source `e2e` for 94% of the plans (cruise 6%, lead 1%), the plan is the
+      model's `desiredAcceleration` (mean abs difference 0.007, corr 0.996).
+    - 0.11.3 always takes the minimum of MPC, cruise and e2e, and the e2e plan gets **AccelBoost**
+      (`controls/lib/accel_boost.py`, new in 0.11): with the default personality (standard) +0.15 m/s^2 and
+      +10% of the model accel while the road ahead is clear. Default run: model p95 0.287 (recorded 0.349, so
+      the model is not higher), plan p95 0.456 (about 0.287 x 1.1 + 0.15).
+    - `nix run .#sim-test-relaxed-<patchset>` (LongitudinalPersonality relaxed: no boost): the live plan is
+      exactly the model output (mean -0.296 / p95 0.101 for both), as in the recording.
+    - The model output itself differs from the 0.10.4 model per window (frames 2956-3554: mean -0.30 vs
+      -0.25, p95 0.10 vs 0.31): the model version, expected.
+    A full vehicle simulation (openpilot's `tools/sim`) is still open.
 - The frame skip before the first calibration in `model-runner run` is removed: the NaN on those frames came from
   the wrong weights too.
 - comma's units `ssh-param-watcher` and `avahi-ssh-publish` use the Ubuntu name `ssh.socket` (NixOS: `sshd`):

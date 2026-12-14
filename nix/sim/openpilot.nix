@@ -72,6 +72,14 @@ in
         host driver at /run/opengl-driver.
       '';
     };
+    personality = lib.mkOption {
+      type = lib.types.nullOr (lib.types.enum [ "aggressive" "standard" "relaxed" ]);
+      default = null;
+      description = ''
+        LongitudinalPersonality (null: openpilot's default, standard). relaxed: no AccelBoost on the e2e plan
+        (0.11 and newer), the plan of the recorded 0.10.4 drive.
+      '';
+    };
     web = {
       enable = lib.mkEnableOption "the UI as a web page (noVNC)";
       port = lib.mkOption { type = lib.types.port; default = 6080; };
@@ -117,6 +125,10 @@ in
           p = Params()
           p.put("HasAcceptedTerms", terms_version, block=True)
           p.put("CompletedTrainingVersion", training_version, block=True)
+          ${lib.optionalString (cfg.personality != null) ''
+          from openpilot.cereal import log
+          p.put("LongitudinalPersonality", int(log.LongitudinalPersonality.schema.enumerants["${cfg.personality}"]), block=True)
+          ''}
           EOF
         '';
       };

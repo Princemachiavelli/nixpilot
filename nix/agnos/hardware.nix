@@ -5,6 +5,8 @@ let
   cfg = config.agnos;
 in
 {
+  imports = [ ./isolation.nix ];
+
   options.agnos.vendor = lib.mkOption { type = lib.types.package; description = "Qualcomm blobs (vendor.nix)"; };
   options.agnos.version = lib.mkOption {
     type = lib.types.str;
@@ -12,6 +14,8 @@ in
     # with AGNOS_VERSION of the branch)
     default = "nixos-" + builtins.substring 0 12 (builtins.hashString "sha256" (lib.concatStringsSep " " (map toString [
       cfg.openpilot cfg.commaUserspace cfg.python cfg.vendor pkgs.agnosKernel config.system.nixos.version
+      # the OS layer: an image with another systemd or another /etc is another version (the updater compares it)
+      config.systemd.package config.system.build.etc
     ])));
     description = "/VERSION: the AGNOS_VERSION (launch_env.sh) of a branch that installs this image (agnos-manifest)";
   };
@@ -32,22 +36,7 @@ in
     fileSystems."/" = { device = "/dev/root"; fsType = "ext4"; };
     # /data, /persist, /cache, /firmware, /dsp: mounted by comma's boot.service (boot.sh), as in AGNOS
 
-    # /usr/comma/init: CPU and IRQ isolation before systemd. Stage 2 runs this before it starts systemd.
-    boot.postBootCommands = ''
-      BACKGROUND=/dev/cpusets/background
-      mkdir -p /dev/cpusets &&
-      mount -n -t cgroup -o cpuset,cpu cpusets /dev/cpusets &&
-      mkdir "$BACKGROUND" &&
-      echo 0,1 > "$BACKGROUND/cpuset.cpus" &&
-      echo 0 > "$BACKGROUND/cpuset.mems" &&
-      echo 64 > "$BACKGROUND/cpu.shares" &&
-      echo 0 > "$BACKGROUND/cpu.rt_runtime_us" &&
-      chgrp comma /dev/cpusets/cgroup.procs &&
-      chmod 664 /dev/cpusets/cgroup.procs &&
-      echo $$ > "$BACKGROUND/cgroup.procs"
-      echo 3 > /proc/irq/default_smp_affinity
-      for irq in /proc/irq/*/smp_affinity; do echo 3 2> /dev/null > "$irq"; done
-    '';
+    # /usr/comma/init (CPU and IRQ isolation before systemd): isolation.nix
     # Qualcomm scheduler setting (not in mainline kernels)
     boot.kernel.sysctl."kernel.sched_boost" = 1;
 
