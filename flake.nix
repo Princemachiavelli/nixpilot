@@ -105,6 +105,10 @@
 
       packages.${system} = flatten (b: {
         inherit (b) opendbc-src panda-fw openpilot-tree openpilot-src;
+      } // lib.optionalAttrs (b ? mapd) {
+        # StarPilot's map service, built by Nix (nix/starpilot/mapd.nix), and its launch check
+        inherit (b) mapd mapd-preflight;
+      } // {
         openpilot-host-minimal = b.openpilot-host { };
         openpilot-host = b.openpilot-host { minimal = false; };
         inherit (b) openpilot-device;
@@ -158,7 +162,8 @@
         };
       };
 
-      checks.${system} = flatten (b: { inherit (b) opendbc-safety-tests opendbc-misra opendbc-car-tests panda-fw openpilot-src; });
+      checks.${system} = flatten (b: { inherit (b) opendbc-safety-tests opendbc-misra opendbc-car-tests panda-fw openpilot-src; }
+        // lib.optionalAttrs (b ? mapd-preflight) { inherit (b) mapd-preflight; });
 
       # nix run .#deploy-<patchset> [-- --dry-run]: push the patchset as an installable openpilot branch
       apps.${system} = flatten (b: {

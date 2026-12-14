@@ -11,6 +11,8 @@ let
     {
       fork = ps.fork or null;
       vendored = ps.vendored or false;
+      # StarPilot's map service (mapd_repo, Go): built by Nix in place of the committed binary (nix/starpilot/mapd.nix)
+      mapd = ps.mapd or false;
       pythonPackages = ps.pythonPackages or (_: [ ]);
       # agnos.json of the AGNOS release for the NixOS image and the VM tests; null: the one of the fork's tree
       agnosManifest = ps.agnosManifest or null;
@@ -71,6 +73,7 @@ in
   starpilot = mkPatchset (vendoredFrom inputs.starpilot // {
     fork = "Princemachiavelli";
     vendored = true;
+    mapd = true;
     # the dependencies of its pyproject.toml that upstream does not have; not pyzmq: only a msgq example uses it
     # (and it does not cross-compile)
     pythonPackages = p: with p; [ pillow sentry-sdk ];

@@ -11,7 +11,7 @@ in
 {
   mkStack = psName: ps:
     let
-      comps = removeAttrs ps [ "fork" "nixCache" "vendored" "pythonPackages" "agnosManifest" ];
+      comps = removeAttrs ps [ "fork" "nixCache" "vendored" "mapd" "pythonPackages" "agnosManifest" ];
       # the Python packages of the tree: openpilot's (openpilot-python.nix) and those that the fork adds
       withExtra = set: p: set p ++ ps.pythonPackages p;
       srcs = lib.mapAttrs (n: c: applyPatches "${n}-${psName}" c) comps;
@@ -25,6 +25,9 @@ in
         "patchset ${psName} changes ${toString forked}, set `fork` to the GitHub owner of the forks"; ps.fork;
       forkUrl = n: "https://github.com/${fork}/${repoName n}.git";
 
+      # StarPilot's map service from the tree's mapd_repo (static linux-arm64, cgo)
+      mapd = pkgsDevice.pkgsStatic.callPackage ./starpilot/mapd.nix { src = srcs.openpilot; inherit (comps.openpilot.src) rev; };
+
       # openpilot without submodules, .gitmodules points the changed submodules to the forks
       openpilot-tree = pkgs.runCommand "openpilot-tree-${psName}" { nativeBuildInputs = [ pkgs.git ]; } ''
         cp -r ${srcs.openpilot} $out
@@ -37,6 +40,14 @@ in
           rm -f $out/prebuilt $out/prebuilt.json
           find $out -name '*.so' -not -path '*/vision_models/*' -not -path '*/soloist/*' \
             -not -path '*/ui/native/accelerated/*' -delete
+        ''}
+        ${lib.optionalString ps.mapd ''
+          # the Nix build of the map service and its manifest in place of the committed ones; the runtime checks
+          # (preflight) and the package script ask for the Go version of the committed build: the one of this build
+          cp --remove-destination ${mapd}/provider/mapd ${mapd}/provider/manifest.json $out/openpilot/starpilot/maps/provider/
+          for f in shadow_lifecycle operation_owner package_shadow; do
+            substituteInPlace $out/openpilot/starpilot/maps/$f.py --replace-fail "'go1.25.1'" "'${mapd.goVersion}'"
+          done
         ''}
         ${lib.concatMapStrings (n: ''
           git config -f $out/.gitmodules submodule.${components.${n}.submodule}.url ${forkUrl n}
@@ -171,6 +182,13 @@ in
     {
       name = psName;
       inherit opendbc-src panda-src openpilot-tree openpilot-src;
+    } // lib.optionalAttrs ps.mapd {
+      inherit mapd;
+      # StarPilot's launch check of the map service (preflight) on the tree: it starts the Nix build of mapd
+      mapd-preflight = pkgs.runCommand "mapd-preflight-${psName}" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+        python3 -I ${./starpilot/mapd_preflight.py} ${openpilot-tree} | tee $out
+      '';
+    } // {
 
       inherit openpilot-host;
       # for nix/sim: the PC tree with the UI, its Python and environment
