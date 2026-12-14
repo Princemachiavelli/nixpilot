@@ -19,12 +19,6 @@ assert branch.cache == "file:///data/nix-cache";
 runCommand "nixpilot-branch-test" { nativeBuildInputs = [ util-linux gnutar gzip coreutils procps ]; } ''
   work=$PWD
   mkdir root data
-  tar -xzf ${ubuntu} -C root --no-same-owner --no-same-permissions --exclude='dev/*' 2>/dev/null || true
-  test -x root/usr/bin/bash
-  test ! -e root/nix
-  # sudo without password (AGNOS: the comma user); the test is root in its user namespace
-  printf '#!/bin/sh\nexec "$@"\n' > root/usr/local/bin/sudo
-  chmod 755 root/usr/local/bin/sudo
   cp -r ${branch} data/openpilot
   chmod -R u+w data/openpilot
   cp -r ${cache} data/nix-cache
@@ -32,17 +26,29 @@ runCommand "nixpilot-branch-test" { nativeBuildInputs = [ util-linux gnutar gzip
   cat > inner.sh <<'EOF'
   set -eu
   r=$1
-  mount --rbind "$r" "$r"
+  # the root: a file system of this user namespace, so that `mount -o remount,rw /` works as on AGNOS. ramfs:
+  # a tmpfs remount fails in a user namespace (mount passes its uid option of the parent namespace).
+  mount -t ramfs -o mode=755 root "$r"
+  # the build sandbox does not allow setuid modes (chmod errors); the files are extracted
+  tar -xzf ${ubuntu} -C "$r" --exclude='dev/*' --no-same-owner 2>/dev/null || true
+  test -x "$r/usr/bin/bash"
+  test ! -e "$r/nix"
+  # the mount point of the data partition, as on AGNOS
+  mkdir "$r/data"
+  # sudo without password (AGNOS: the comma user); the test is root in its user namespace
+  printf '#!/bin/sh\nexec "$@"\n' > "$r/usr/local/bin/sudo"
+  chmod 755 "$r/usr/local/bin/sudo"
   mount --bind data "$r/data"
   mount -t proc proc "$r/proc"
   mount -t tmpfs tmpfs "$r/tmp"
-  mount -t tmpfs tmpfs "$r/dev"
-  for d in null zero full random urandom tty; do touch "$r/dev/$d"; mount --bind "/dev/$d" "$r/dev/$d"; done
-  mkdir "$r/dev/shm" "$r/dev/pts"
-  mount -t tmpfs tmpfs "$r/dev/shm"
-  mount -o remount,bind,ro "$r"
+  # the device nodes of the sandbox (null, zero, ptmx and pts for manager.py's forkpty, shm for msgq)
+  mount --rbind /dev "$r/dev"
+  # the home of the comma user is writable on AGNOS (params on the PC: ~/.comma)
+  mkdir -p data/home
+  # read-only as the AGNOS root
+  mount -o remount,ro "$r"
   if touch "$r/rw-test" 2>/dev/null; then echo "root is writable" >&2; exit 1; fi
-  chroot "$r" /usr/bin/env -i HOME=/root PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+  chroot "$r" /usr/bin/env -i HOME=/data/home PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /usr/bin/bash -c 'cd /data/openpilot && exec ./launch_openpilot.sh' > launch.log 2>&1 &
   for _ in $(seq 120); do
     sleep 2
@@ -50,11 +56,12 @@ runCommand "nixpilot-branch-test" { nativeBuildInputs = [ util-linux gnutar gzip
   done
   sleep 30
   ps -eo pid,args > ps.txt
-  readlink "/proc/$(pgrep -f manager.py | head -1)/exe" > manager-exe.txt
+  readlink "/proc/$(pgrep -f manager.py | head -1)/exe" > manager-exe.txt || echo "no manager.py" > manager-exe.txt
   # the checks, in the chroot view
   chroot "$r" /usr/bin/bash -c '
-    set -eu
-    mountpoint -q /nix
+    set -eux
+    # /nix is /data/nix (the bind mount): the same directory
+    test "$(stat -c %d:%i /nix)" = "$(stat -c %d:%i /data/nix)"
     test -d /data/nix/store
     root=$(< /data/openpilot/.nixpilot/root)
     test -e "$root/bin/python3"
@@ -65,12 +72,12 @@ runCommand "nixpilot-branch-test" { nativeBuildInputs = [ util-linux gnutar gzip
   EOF
   unshare --user --map-root-user --mount --pid --fork --mount-proc bash inner.sh "$work/root" || true
 
-  echo "--- launch.log"; tail -40 launch.log
+  echo "--- launch.log"; cat launch.log
   echo "--- processes"; cat ps.txt
   test -f checks.ok
   echo "manager.py runs with: $(< manager-exe.txt)"
-  # the Nix Python of the runtime closure, in the store of /data/nix
-  grep -q "^/nix/store/.*python3" manager-exe.txt
+  # the Nix Python of the runtime closure, in /nix of the chroot (readlink outside the chroot: $work/root/nix)
+  grep -q "^$work/root/nix/store/.*python3" manager-exe.txt
   mkdir $out
   cp launch.log ps.txt manager-exe.txt $out/
 ''

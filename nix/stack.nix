@@ -11,7 +11,7 @@ in
 {
   mkStack = psName: ps:
     let
-      comps = removeAttrs ps [ "fork" ];
+      comps = removeAttrs ps [ "fork" "nixCache" ];
       srcs = lib.mapAttrs (n: c: applyPatches "${n}-${psName}" c) comps;
       opendbc-src = srcs.opendbc;
       panda-src = srcs.panda;
@@ -136,6 +136,13 @@ in
       '';
       openpilot-host-full = openpilot-host { minimal = false; };
 
+      # openpilot for the comma device (comma_arm64), cross-compiled. Without the models (step 4).
+      openpilot-device = pkgsDevice.callPackage ./openpilot.nix (openpilotArgs // {
+        name = "openpilot-device-${psName}";
+        device = true;
+        buildPlatformBuild = openpilot-host { };
+      });
+
     in
     {
       name = psName;
@@ -145,12 +152,7 @@ in
       # for nix/sim: the PC tree with the UI, its Python and environment
       inherit runPython hostEnvVars openpilot-host-full;
 
-      # openpilot for the comma device (comma_arm64), cross-compiled. Without the models (step 4).
-      openpilot-device = pkgsDevice.callPackage ./openpilot.nix (openpilotArgs // {
-        name = "openpilot-device-${psName}";
-        device = true;
-        buildPlatformBuild = openpilot-host { };
-      });
+      inherit openpilot-device;
 
       # nix run .#model-runner-<ps> [-- --help]: compile the models for a tinygrad device (default CUDA:PTX, needs
       # only the NVIDIA driver) and compare them with the CPU models of the host build. Not a check: the
@@ -175,6 +177,33 @@ in
           export MODEL_RUNNER=${./model_runner.py}
           exec bash ${./ui_replay.sh} "$@"
         '';
+      };
+
+      # The Nix build as an installable branch for stock AGNOS (nix/nix-branch): the device tree, the device Python,
+      # a static nix. The device copies the runtime closure from nixCache (default: the fork's Cachix cache).
+      nix-branch = pkgs.callPackage ./nix-branch {
+        name = psName;
+        tree = openpilot-device;
+        python = pkgsDevice.python312.withPackages opPackages.run;
+        nix = pkgsDevice.pkgsStatic.nix;
+        cache = ps.nixCache or "https://${lib.toLower fork}.cachix.org";
+        # tinygrad loads libc with ctypes: the Nix one (the Ubuntu glibc of AGNOS does not fit the Nix programs)
+        env = {
+          LIBC_PATH = "${pkgsDevice.stdenv.cc.libc}/lib/libc.so.6";
+          M_PATH = "${pkgsDevice.stdenv.cc.libc}/lib/libm.so.6";
+          RT_PATH = "${pkgsDevice.stdenv.cc.cc.lib}/lib/libgcc_s.so.1";
+        };
+      };
+      # The same branch from the PC tree, installed on an Ubuntu 24.04 root without /nix (nix/nix-branch/test.nix)
+      nix-branch-test = pkgs.callPackage ./nix-branch/test.nix {
+        branch = pkgs.callPackage ./nix-branch {
+          name = "${psName}-pc";
+          tree = openpilot-host { };
+          python = runPython;
+          nix = pkgs.pkgsStatic.nix;
+          cache = "file:///data/nix-cache";
+          env = removeAttrs (hostEnvVars (openpilot-host { })) [ "OPENPILOT_TREE" "NIXPILOT_PATCHSET" "PYTHONPATH" ];
+        };
       };
 
       deploy = pkgs.writeShellApplication {

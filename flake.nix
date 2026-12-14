@@ -86,6 +86,8 @@
         openpilot-host-minimal = b.openpilot-host { };
         openpilot-host = b.openpilot-host { minimal = false; };
         inherit (b) openpilot-device;
+        # the Nix build as a branch for stock AGNOS (store in /data/nix), and its install test on an Ubuntu root
+        inherit (b) nix-branch nix-branch-test;
         # NixOS for the device with this patchset: system closure and system partition image
         agnos-nixos = (nixosFor b).config.system.build.toplevel;
         agnos-system-img = agnos.system-img (nixosFor b);

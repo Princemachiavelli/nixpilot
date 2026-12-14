@@ -1,12 +1,13 @@
 # A patchset selects a source and an ordered patch list for each component (nix/components.nix).
 # Components that a patchset does not name use the pinned input without patches.
-# `fork` is the GitHub owner that `nix run .#deploy-<patchset>` pushes to.
+# `fork` is the GitHub owner that `nix run .#deploy-<patchset>` pushes to. `nixCache`: the binary cache of the
+# Nix closure for `deploy --nix` (default: https://<fork>.cachix.org).
 # To try a different fork, add a flake input and set `src` to it, or run
 #   nix build .#panda-fw-ascent-2023 --override-input opendbc git+https://github.com/<owner>/opendbc?rev=<rev>
 { inputs, lib, pkgs, components }:
 let
   mkPatchset = ps:
-    { fork = ps.fork or null; }
+    { fork = ps.fork or null; } // lib.optionalAttrs (ps ? nixCache) { inherit (ps) nixCache; }
     // lib.mapAttrs
       (name: _:
         let c = { src = inputs.${name}; patches = [ ]; } // (ps.${name} or { });
