@@ -1,16 +1,17 @@
-# The AGNOS release that the openpilot tree requests (agnos.json), unpacked for static comparison and as the
+# The AGNOS release that an openpilot tree requests (its agnos.json; a fork can name its own release), unpacked for static comparison and as the
 # source of the Qualcomm vendor blobs. Runs on the build platform, no root: debugfs reads the ext4 image.
 #
 # agnos.json: `hash` is the SHA-256 of the decompressed download (for system: the Android sparse image),
 # so the fetches follow the openpilot pin without hashes in this repo.
-{ lib, stdenvNoCC, fetchurl, xz, android-tools, e2fsprogs, python3, openpilotSrc }:
+{ lib, stdenvNoCC, fetchurl, xz, android-tools, e2fsprogs, python3, manifestFile }:
 let
-  manifest = lib.importJSON "${openpilotSrc}/openpilot/common/hardware/comma/agnos.json";
+  manifest = lib.importJSON manifestFile;
   image = name:
     let p = lib.findFirst (p: p.name == name) (throw "agnos.json: no ${name}") manifest; in
     fetchurl {
       name = "agnos-${name}.img";
-      inherit (p) url;
+      # fallback_urls: StarPilot's mirrors (its agnos.py tries them in turn)
+      urls = [ p.url ] ++ p.fallback_urls or [ ];
       sha256 = p.hash;
       downloadToTemp = true;
       postFetch = ''
@@ -25,7 +26,7 @@ stdenvNoCC.mkDerivation {
 
   passthru = {
     # image "<name>": a stock image of the manifest, decompressed
-    inherit manifest image;
+    inherit manifest image manifestFile;
     boot = image "boot";
     system = image "system";
   };

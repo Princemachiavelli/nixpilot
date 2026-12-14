@@ -4,9 +4,13 @@
 #   vendor         Qualcomm blobs from it, patched for the Nix glibc (device)
 #   boot-img       boot.img: AGNOS kernel built by Nix, AGNOS command line, signed as agnos-builder does
 #   nixos          NixOS system for a patchset (cross-compiled), system-img: its ext4 image for system_<slot>
-{ pkgs, pkgsDevice, lib, nixpkgs, overlay, agnos-builder, agnos-kernel, openpilotSrc, opPackages }:
+# One set for each patchset: openpilotSrc is the patchset's tree, its agnos.json names the AGNOS release (the fork's
+# own: forks do not share one). agnosManifest: another agnos.json in its place (patchset option).
+{ pkgs, pkgsDevice, lib, nixpkgs, overlay, agnos-builder, agnos-kernel, openpilotSrc, opPackages, agnosManifest ? null }:
 let
-  reference = pkgs.callPackage ./reference.nix { inherit openpilotSrc; };
+  reference = pkgs.callPackage ./reference.nix {
+    manifestFile = if agnosManifest != null then agnosManifest else "${openpilotSrc}/openpilot/common/hardware/comma/agnos.json";
+  };
   vendor = pkgsDevice.callPackage ./vendor.nix { inherit reference; };
   python = pkgsDevice.python312.withPackages opPackages.run;
   commaUserspace = pkgsDevice.callPackage ./comma-userspace.nix { inherit reference python; };
@@ -102,13 +106,21 @@ let
     python3 ${./manifest_check.py} ${openpilotSrc}/openpilot/common/hardware/comma/agnos.py ${m} ${boot-img} \
       ${m.system-img} ${lib.concatMapStringsSep " " (p: "${p.name}=${reference.image p.name}") stock} | tee $out
   '';
+  # EL3 firmware for the 4.9 VMs (vm.nix, stock-vm.nix)
+  tfa = pkgs.callPackage ./tfa.nix { };
 in
 {
   # the device image on the 4.9 kernel in QEMU (vm.nix)
   vm-test = system: pkgs.callPackage ./vm.nix {
+    inherit tfa;
     kernel = system.config.boot.kernelPackages.kernel;
     systemImg = system-img system;
     inherit (system.config.agnos) version;
   };
-  inherit reference vendor commaUserspace boot-img nixos system-img compare manifest manifest-check;
+  # stock AGNOS (the reference system image) on the 4.9 kernel in QEMU, with a nix branch installed (stock-vm.nix)
+  stock-vm-test = { branch, kernel }: pkgs.callPackage ./stock-vm.nix {
+    inherit tfa branch kernel;
+    systemImg = reference.system;
+  };
+  inherit reference vendor commaUserspace boot-img nixos system-img compare manifest manifest-check tfa;
 }

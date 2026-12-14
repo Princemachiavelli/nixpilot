@@ -2,10 +2,12 @@
 # the AGNOS kernel of boot.img (it also has the virt drivers) with the system partition image of the flash
 # (system-img) as the virtio disk, without initrd, as ABL does: the kernel mounts root and starts /sbin/init.
 #
+# Firmware: TF-A as EL3 (tfa.nix).
+#
 # The checks run in the booted system (systemd.run=, systemd's kernel-command-line.service) and print to the
 # serial console: systemd 257 on 4.9, cgroup2 (not hybrid), the v1 cpusets with PID 1 in the background group.
 # The units that need the hardware (boot.service mounts the partitions, the modem, the cameras) fail here.
-{ lib, runCommand, qemu, kernel, systemImg, version }:
+{ lib, runCommand, qemu, tfa, kernel, systemImg, version }:
 let
   checks = lib.concatStringsSep "; " [
     "echo nixpilot-vm: kernel $(uname -r)"
@@ -23,8 +25,10 @@ let
     "systemd.run_failure_action=poweroff"
   ];
 in
-runCommand "agnos-vm-test" { nativeBuildInputs = [ qemu ]; } ''
-  timeout 5400 qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a57 -smp 4 -m 3072 -nographic -no-reboot \
+runCommand "agnos-vm-test" { nativeBuildInputs = [ qemu ]; passthru = { inherit tfa; }; } ''
+  # BL1 loads BL2 and BL31 from the current directory (semihosting)
+  cp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin .
+  timeout 3000 qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernel)} -smp 4 -m 3072 -nographic -no-reboot \
     -kernel ${kernel}/Image -append ${lib.escapeShellArg cmdline} \
     -drive file=${systemImg},if=none,id=root,format=raw,snapshot=on,readonly=off -device virtio-blk-device,drive=root \
     -serial mon:stdio < /dev/null | tee console.log || true

@@ -143,7 +143,10 @@ stdenv.mkDerivation {
 
     # No type stubs: nanobind.stubgen imports the compiled module, which cannot run on the build platform
     substituteInPlace msgq_repo/SConscript --replace-fail "-m nanobind.stubgen" "-c pass"
-    substituteInPlace rednose_repo/rednose/SConscript --replace-fail '"-m", "nanobind.stubgen"' '"-c", "pass"'
+    # (StarPilot's rednose makes no stubs)
+    if grep -q nanobind.stubgen rednose_repo/rednose/SConscript; then
+      substituteInPlace rednose_repo/rednose/SConscript --replace-fail '"-m", "nanobind.stubgen"' '"-c", "pass"'
+    fi
   '';
 
   enableParallelBuilding = true;

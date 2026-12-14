@@ -1,5 +1,6 @@
 # A patchset selects a source and an ordered patch list for each component (nix/components.nix).
 # Components that a patchset does not name use the pinned input without patches.
+# `agnosManifest`: an agnos.json to use in place of the fork's own (swap the AGNOS release).
 # `fork` is the GitHub owner that `nix run .#deploy-<patchset>` pushes to. `nixCache`: the binary cache of the
 # Nix closure for `deploy --nix` (default: https://<fork>.cachix.org).
 # To try a different fork, add a flake input and set `src` to it, or run
@@ -7,7 +8,13 @@
 { inputs, lib, pkgs, components }:
 let
   mkPatchset = ps:
-    { fork = ps.fork or null; vendored = ps.vendored or false; } // lib.optionalAttrs (ps ? nixCache) { inherit (ps) nixCache; }
+    {
+      fork = ps.fork or null;
+      vendored = ps.vendored or false;
+      pythonPackages = ps.pythonPackages or (_: [ ]);
+      # agnos.json of the AGNOS release for the NixOS image and the VM tests; null: the one of the fork's tree
+      agnosManifest = ps.agnosManifest or null;
+    } // lib.optionalAttrs (ps ? nixCache) { inherit (ps) nixCache; }
     // lib.mapAttrs
       (name: _:
         let c = { src = inputs.${name}; patches = [ ]; } // (ps.${name} or { });
@@ -64,5 +71,8 @@ in
   starpilot = mkPatchset (vendoredFrom inputs.starpilot // {
     fork = "Princemachiavelli";
     vendored = true;
+    # the dependencies of its pyproject.toml that upstream does not have; not pyzmq: only a msgq example uses it
+    # (and it does not cross-compile)
+    pythonPackages = p: with p; [ pillow sentry-sdk ];
   });
 }

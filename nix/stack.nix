@@ -11,7 +11,9 @@ in
 {
   mkStack = psName: ps:
     let
-      comps = removeAttrs ps [ "fork" "nixCache" "vendored" ];
+      comps = removeAttrs ps [ "fork" "nixCache" "vendored" "pythonPackages" "agnosManifest" ];
+      # the Python packages of the tree: openpilot's (openpilot-python.nix) and those that the fork adds
+      withExtra = set: p: set p ++ ps.pythonPackages p;
       srcs = lib.mapAttrs (n: c: applyPatches "${n}-${psName}" c) comps;
       opendbc-src = srcs.opendbc;
       panda-src = srcs.panda;
@@ -30,9 +32,11 @@ in
         ${lib.optionalString ps.vendored ''
           # a prebuilt branch (StarPilot): Nix builds every binary that scons builds. The vendored runtime bundles
           # stay: the Qualcomm SNPE and DSP blobs (vision_models), soloist's audio daemons (pulseaudio, bluealsa:
-          # binaries with their libraries, built for Ubuntu in a container)
+          # binaries with their libraries, built for Ubuntu in a container), the GPU raylib backend of the UI
+          # (ui/native/accelerated, built outside scons)
           rm -f $out/prebuilt $out/prebuilt.json
-          find $out -name '*.so' -not -path '*/vision_models/*' -not -path '*/soloist/*' -delete
+          find $out -name '*.so' -not -path '*/vision_models/*' -not -path '*/soloist/*' \
+            -not -path '*/ui/native/accelerated/*' -delete
         ''}
         ${lib.concatMapStrings (n: ''
           git config -f $out/.gitmodules submodule.${components.${n}.submodule}.url ${forkUrl n}
@@ -122,7 +126,7 @@ in
       });
       # Environment for running openpilot from a host build tree on the PC: the Python paths of SConstruct
       # and the libraries that tinygrad loads. runPython also has ffmpeg and ffprobe (comma-deps-ffmpeg).
-      runPython = pkgs.python312.withPackages opPackages.all;
+      runPython = pkgs.python312.withPackages (withExtra opPackages.all);
       hostEnvVars = tree: {
         OPENPILOT_TREE = "${tree}";
         NIXPILOT_PATCHSET = psName;
@@ -150,6 +154,19 @@ in
         buildPlatformBuild = openpilot-host { };
       });
 
+      nixBranchArgs = {
+        name = psName;
+        tree = openpilot-device;
+        python = pkgsDevice.python312.withPackages (withExtra opPackages.run);
+        nix = pkgsDevice.pkgsStatic.nix;
+        cache = ps.nixCache or "https://${lib.toLower fork}.cachix.org";
+        # tinygrad loads libc with ctypes: the Nix one (the Ubuntu glibc of AGNOS does not fit the Nix programs)
+        env = {
+          LIBC_PATH = "${pkgsDevice.stdenv.cc.libc}/lib/libc.so.6";
+          M_PATH = "${pkgsDevice.stdenv.cc.libc}/lib/libm.so.6";
+          RT_PATH = "${pkgsDevice.stdenv.cc.cc.lib}/lib/libgcc_s.so.1";
+        };
+      };
     in
     {
       name = psName;
@@ -188,19 +205,9 @@ in
 
       # The Nix build as an installable branch for stock AGNOS (nix/nix-branch): the device tree, the device Python,
       # a static nix. The device copies the runtime closure from nixCache (default: the fork's Cachix cache).
-      nix-branch = pkgs.callPackage ./nix-branch {
-        name = psName;
-        tree = openpilot-device;
-        python = pkgsDevice.python312.withPackages opPackages.run;
-        nix = pkgsDevice.pkgsStatic.nix;
-        cache = ps.nixCache or "https://${lib.toLower fork}.cachix.org";
-        # tinygrad loads libc with ctypes: the Nix one (the Ubuntu glibc of AGNOS does not fit the Nix programs)
-        env = {
-          LIBC_PATH = "${pkgsDevice.stdenv.cc.libc}/lib/libc.so.6";
-          M_PATH = "${pkgsDevice.stdenv.cc.libc}/lib/libm.so.6";
-          RT_PATH = "${pkgsDevice.stdenv.cc.cc.lib}/lib/libgcc_s.so.1";
-        };
-      };
+      nix-branch = pkgs.callPackage ./nix-branch nixBranchArgs;
+      # The device branch with the binary cache on the data partition, for the stock AGNOS VM (agnos/stock-vm.nix)
+      nix-branch-vm = pkgs.callPackage ./nix-branch (nixBranchArgs // { cache = "file:///data/nix-cache"; });
       # The same branch from the PC tree, installed on an Ubuntu 24.04 root without /nix (nix/nix-branch/test.nix)
       nix-branch-test = pkgs.callPackage ./nix-branch/test.nix {
         branch = pkgs.callPackage ./nix-branch {

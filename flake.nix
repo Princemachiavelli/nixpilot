@@ -59,16 +59,19 @@
       # One attrset of derivations for each patchset
       built = lib.mapAttrs (name: ps: stack.mkStack name ps) patchsets;
 
-      # NixOS in place of AGNOS (proof of concept, nix/agnos)
-      agnos = import ./nix/agnos {
+      # NixOS in place of AGNOS (proof of concept, nix/agnos), one set for each patchset: the AGNOS release of its
+      # tree (agnos.json), or the patchset's agnosManifest
+      agnosFor = lib.mapAttrs (name: b: import ./nix/agnos {
         inherit pkgs pkgsDevice lib nixpkgs opPackages;
         inherit (inputs) agnos-builder agnos-kernel;
         overlay = self.overlays.default;
-        openpilotSrc = inputs.openpilot;
-      };
-      nixosFor = b: agnos.nixos b.openpilot-device;
+        openpilotSrc = b.openpilot-src;
+        inherit (patchsets.${name}) agnosManifest;
+      }) built;
+      agnosOf = b: agnosFor.${b.name};
+      nixosFor = b: (agnosOf b).nixos b.openpilot-device;
       # the image as an openpilot OS update; the .img.xz files go to a GitHub release of the fork, tag = version
-      manifestFor = b: let system = nixosFor b; in agnos.manifest {
+      manifestFor = b: let system = nixosFor b; in (agnosOf b).manifest {
         inherit system;
         baseUrl = "https://github.com/${patchsets.${b.name}.fork}/openpilot/releases/download/${system.config.agnos.version}";
       };
@@ -83,7 +86,7 @@
         grep -q "AGNOS_VERSION=\"$(< ${m}/VERSION)\"" $out/launch_env.sh
       '';
       # the comma system with openpilot on a recorded drive, in a container on the PC (nix/sim)
-      simFor = b: import ./nix/sim { inherit pkgs lib agnos; stack = b; };
+      simFor = b: import ./nix/sim { inherit pkgs lib; agnos = agnosOf b; stack = b; };
 
       # Flatten to "<component>-<patchset>" for nix build/flake check
       flatten = sel: lib.concatMapAttrs
@@ -105,13 +108,17 @@
         inherit (b) nix-branch nix-branch-test;
         # NixOS for the device with this patchset: system closure and system partition image
         agnos-nixos = (nixosFor b).config.system.build.toplevel;
-        agnos-system-img = agnos.system-img (nixosFor b);
-        agnos-compare = agnos.compare (nixosFor b);
+        # the stock AGNOS release of the patchset, unpacked
+        agnos-reference = (agnosOf b).reference;
+        agnos-system-img = (agnosOf b).system-img (nixosFor b);
+        agnos-compare = (agnosOf b).compare (nixosFor b);
         # the device image (systemd 257) on the AGNOS 4.9 kernel in QEMU's virt machine
-        agnos-vm-test = agnos.vm-test (nixosFor b);
+        agnos-vm-test = (agnosOf b).vm-test (nixosFor b);
+        # install method (1): stock AGNOS (the reference image) on the 4.9 kernel in QEMU, the nix branch installed
+        agnos-stock-vm-test = (agnosOf b).stock-vm-test { branch = b.nix-branch-vm; kernel = pkgsDevice.agnosKernel; };
         # openpilot OS update of the image (agnos.json, boot and system .img.xz) and its install test with agnos.py
         agnos-manifest = manifestFor b;
-        agnos-manifest-check = agnos.manifest-check (manifestFor b);
+        agnos-manifest-check = (agnosOf b).manifest-check (manifestFor b);
         os-branch = osBranchFor b;
         # NixOS tests: the comma system and openpilot on the demo route in a container. CPU models (sandbox),
         # CUDA models (driver outside the sandbox, see README)
@@ -125,10 +132,14 @@
         openpilot-device-python = pkgsDevice.python312.withPackages opPackages.run;
         # AGNOS kernel (cross-compiled) and the parts of the NixOS replacement that do not depend on the patchset
         agnos-kernel = pkgsDevice.agnosKernel;
-        agnos-boot-img = agnos.boot-img;
-        agnos-reference = agnos.reference;
-        agnos-vendor = agnos.vendor;
-        agnos-comma-userspace = agnos.commaUserspace;
+        agnos-boot-img = agnosFor.upstream.boot-img;
+        agnos-vendor = agnosFor.upstream.vendor;
+        agnos-comma-userspace = agnosFor.upstream.commaUserspace;
+        # comma's AGNOS (upstream pin) against StarPilot's: versions, boot image, files, units, venv packages
+        agnos-reference-diff = pkgs.callPackage ./nix/agnos/reference-diff.nix {
+          a = agnosFor.upstream.reference;
+          b = agnosFor.starpilot.reference;
+        };
       };
 
       checks.${system} = flatten (b: { inherit (b) opendbc-safety-tests opendbc-misra opendbc-car-tests panda-fw openpilot-src; });

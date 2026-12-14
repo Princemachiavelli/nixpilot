@@ -114,11 +114,15 @@ in
       nativeBuildInputs = with final.buildPackages; [ bison flex ];
       buildPhase = ''
         make ARCH=arm64 tici_defconfig
-        for o in VIRTIO VIRTIO_MMIO VIRTIO_BLK VIRTIO_CONSOLE SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE RTC_DRV_PL031; do
+        # SCSI_VIRTIO: the disks of the stock AGNOS VM are sd* as UFS (boot.sh finds the partitions there)
+        for o in VIRTIO VIRTIO_MMIO VIRTIO_BLK VIRTIO_CONSOLE SCSI_VIRTIO SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE \
+            RTC_DRV_PL031; do
           bash scripts/config --enable $o
         done
         make ARCH=arm64 olddefconfig
-        for o in VIRTIO_MMIO VIRTIO_BLK SERIAL_AMBA_PL011_CONSOLE ARM_GIC_V3 ARM_PSCI_FW; do grep -qx "CONFIG_$o=y" .config; done
+        for o in VIRTIO_MMIO VIRTIO_BLK SCSI_VIRTIO SERIAL_AMBA_PL011_CONSOLE ARM_GIC_V3 ARM_PSCI_FW; do
+          grep -qx "CONFIG_$o=y" .config
+        done
       '';
       installPhase = "cp .config $out";
     };

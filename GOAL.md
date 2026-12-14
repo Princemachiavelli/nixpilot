@@ -200,12 +200,19 @@ the same work.
   `RT_GROUP_SCHED` as the AGNOS kernel): multi-user.target, `systemd 257`, cgroup2 (not hybrid), the v1 cpusets
   with PID 1 in the background group (CPUs 0-1), the comma user and paths, comma's units load, no failed units
   except the ones that need the hardware. Passes. Not tested: the 4.9 kernel (needs the device).
-- **4.9 VM (in progress, `nix/agnos/vm.nix`, `agnos-vm-test-<patchset>`):** the device kernel itself in QEMU's
-  virt machine (aarch64, TCG). `agnosKernel` now also has virtio-mmio, virtio-blk, PL011 and PL031 (one kernel
-  for the device and the VM; the drivers bind only to their device tree nodes). Without firmware it boots to
-  the Qualcomm SCM probe: an `smc` that needs EL3, an undefined instruction on virt. Next: TF-A
-  (`ARM_LINUX_KERNEL_AS_BL33`, GICv3) as EL3 with `virt,secure=on`; BL31 answers the unknown SIP calls, SCM
-  falls back to legacy.
+- **4.9 VM (`nix/agnos/vm.nix`, `agnos-vm-test-<patchset>`):** the device kernel itself in QEMU's virt machine
+  (aarch64, TCG). `agnosKernel` also has virtio-mmio, virtio-blk, virtio-scsi, PL011 and PL031 (one kernel for
+  the device and the VM; the drivers bind only to their device tree nodes). Firmware: TF-A (`nix/agnos/tfa.nix`,
+  `virt,secure=on`, `ARM_LINUX_KERNEL_AS_BL33`, GICv3, kernel at 0x40280000 after QEMU's DTB): the Qualcomm SCM
+  driver calls the secure monitor early, BL31 answers "not supported", the driver falls back ("scm_call failed
+  with error code -1"). Result (2026-12-14): **the NixOS image boots on 4.9.103 with systemd 257 to the login
+  prompt**; `bpf-firewall` warnings for units with IP accounting (BPF cgroup maps, not on 4.9), not fatal. The
+  checks of the run (`systemd.run=`) are still open.
+- **Stock AGNOS in the VM (`nix/agnos/stock-vm.nix`, `agnos-stock-vm-test-<patchset>`), install method (1):**
+  comma's system image (the reference) as `sda`, a GPT data disk as `sdb` with the AGNOS partition names
+  (stock `boot.sh` finds partitions by PARTNAME on `sd*`), the aarch64 nix branch (`nix-branch-vm`: the cache is
+  `file:///data/nix-cache` on userdata) and the installer's `continue.sh`. Stock units start the branch. Under
+  TCG this takes hours; full runs (models) wait for PCIe passthrough of the GPU on the build host.
 - `agnos-nixos-<patchset>` (aarch64), `agnos-manifest-<patchset>` (version `nixos-9f0de8645e37`, system image
   800 MB xz) and `agnos-manifest-check-<patchset>` (agnos.py flashes slot b, hashes match) build with it.
 - With the mainline kernel (vamOS), current NixOS works without changes.
@@ -302,6 +309,18 @@ Work for option b:
      objects, StarPilot's `flm` and `ui/native` too). `openpilot-device-starpilot` (cross) is in progress: the
      build-platform substitutions of `nix/openpilot.nix` assume upstream's SConstruct and SConscripts
      (`submodule_python_paths` fixed; the nanobind stubgen lines of rednose next).
+   - Import check (each process in its own interpreter): 47 of 50 import; `ui` (no display) and the webcam
+     `camerad` fail the same way upstream; `galaxy.managed` needed `pillow` (now in `pythonPackages`).
+     `nix-branch-test-starpilot` passes: the launcher on the Ubuntu root starts manager.py with the Nix Python
+     and StarPilot's processes. `maps/operation_owner` calls `git` (AGNOS has it, the Ubuntu base does not).
+   - **AGNOS for each fork** (2026-12-14): `nix/agnos` is one set for each patchset, from its own `agnos.json`
+     (patchset option `agnosManifest` swaps the release). `nix build .#agnos-reference-diff` compares comma's
+     20.8 with StarPilot's 20.8.3: own `abl`, `xbl`, `boot` and `system` (aop, devcfg, xbl_config are comma's);
+     own kernel build (4.9.103, gcc 9.4); BlueZ and bluealsa (units `bluealsa`, `starpilot-bluetooth-radio`);
+     18 more venv packages (aiohttp, onnx, opencv-python-headless, pyaudio, protobuf, crcmod, kaitaistruct, ...)
+     and StarPilot builds of raylib and libdatachannel. So StarPilot's processes also depend on its OS venv:
+     `pythonPackages` must follow it. Not done yet: StarPilot's kernel fork and agnos-builder fork as Nix builds
+     (today `agnosKernel` is comma's for every patchset).
    - **Own AGNOS** (20.8.3, TODO.md): for (1) on stock AGNOS the branch must accept comma's AGNOS or install
      StarPilot's; for (2) our NixOS image replaces it (`agnos.json` of the patchset).
 
