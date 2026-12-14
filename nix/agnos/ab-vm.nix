@@ -30,6 +30,13 @@ let
     lines() { while IFS= read -r l; do echo "<3>$1$l" > /dev/kmsg; done; }
     exec 2> >(lines nixpilot-ab-err: )
     say kernel $(uname -r) agnos $(cat /VERSION) slot $(abctl --boot_slot)
+    # the disks as the kernel named them (abctl expects LUN 1, 2 and 4 as sdb, sdc and sde)
+    for d in /sys/class/block/sd?; do
+      say disk $(basename $d) $(grep -h PARTNAME $d/sd*/uevent 2> /dev/null | cut -d= -f2 | head -3 | tr '\n' ' ')
+    done
+    # the VM has no UFS: abctl with the UFS boot LUN query emulated (abctl_vm.py), the stock code for the rest
+    cp /usr/sbin/abctl /data/nixpilot-abctl-stock
+    mount --bind /data/nixpilot-abctl-vm.py /usr/sbin/abctl
     # the hosting of the images (a GitHub release on the device)
     cd /data/os-update && /usr/bin/python3 -m http.server ${toString port} --bind 127.0.0.1 > /dev/null 2>&1 &
     # systemd.run= makes kernel-command-line.target the default target: the normal boot target (comma.service)
@@ -44,12 +51,31 @@ let
     # launch_chffrplus.sh: AGNOS_VERSION of the branch is not /VERSION, the updater UI starts
     for i in $(seq 40); do pgrep -f hardware/comma/updater > /dev/null && break; progress; sleep 30; done
     say updater $(pgrep -f hardware/comma/updater > /dev/null && echo started || echo none) after $SECONDS s
-    # the command of the UI (system/ui/tici_updater.py), with the environment of the launcher
+    # the guest RAM: the kernel's map, then all of it in use (the page cache of the flash fills it)
+    say iomem $(grep 'System RAM' /proc/iomem | tr -d ' ' | tr '\n' ' ') $(grep MemTotal /proc/meminfo | tr -s ' ')
+    # without the background limit (see the swap below)
+    mkdir -p /run/systemd/system/nixpilot-memtouch.service.d
+    ln -s /dev/null /run/systemd/system/nixpilot-memtouch.service.d/background.conf
+    systemctl daemon-reload
+    systemd-run --quiet --wait --pipe --unit=nixpilot-memtouch /usr/bin/python3 -c \
+      'b = bytearray(3500 << 20); print(len(b) >> 20)' 2>&1 | lines nixpilot-ab-memtouch:
+    say memtouch-exit ''${PIPESTATUS[0]}
+    # the command of the UI (system/ui/tici_updater.py), with the environment of the launcher, as the comma user in
+    # app.slice like the UI (comma.service). AGNOS gives every service MemoryMax=128M (service.d/background.conf)
+    # but the app units, which mask it: on the device agnos.py runs under comma.service without a limit. The same
+    # mask for this unit (a drop-in in /run comes before /usr/lib)
+    mkdir -p /run/systemd/system/nixpilot-swap.service.d
+    ln -s /dev/null /run/systemd/system/nixpilot-swap.service.d/background.conf
+    systemctl daemon-reload
     root=$(< /data/openpilot/.nixpilot/root)
-    runuser -u comma -- bash -c "export PATH=$root/bin:\$PATH; set -a; . $root/env; set +a; cd /data/openpilot
-      exec openpilot/common/hardware/comma/agnos.py --swap openpilot/system/hardware/comma/agnos.json" 2>&1 \
+    systemd-run --quiet --wait --pipe --unit=nixpilot-swap --uid=comma --gid=comma --slice=app.slice \
+      --working-directory=/data/openpilot \
+      bash -c "export PATH=$root/bin:\$PATH; set -a; . $root/env; set +a
+        exec openpilot/common/hardware/comma/agnos.py --swap openpilot/system/hardware/comma/agnos.json" 2>&1 \
       | cut -c1-200 | lines nixpilot-ab-agnos:
     say swap-exit ''${PIPESTATUS[0]} after $SECONDS s
+    say ufs-boot-lun $(cat /data/nixpilot-ufs-boot-lun 2> /dev/null)
+    [ "$(cat /sys/class/block/sdb/sdb1/uevent 2> /dev/null | grep PARTNAME)" = PARTNAME=xbl_a ] && say disk-order ok
     sync
     say done
   '';
@@ -64,13 +90,15 @@ let
   # boot 2: the NixOS checks of vm.nix, the root of slot b in place of the virtio disk
   cmdline2 = lib.replaceStrings [ "root=/dev/vda" ] [ "root=/dev/sda7 rootwait androidboot.slot_suffix=_b androidboot.serialno=0nixpilotvm" ] nixosCmdline;
 
+  # one SCSI target per LUN of the device: the kernel scans the targets in order (LUN n is sd<a+n>, abctl uses sdb,
+  # sdc, sde); the LUNs of one target came in reverse order
   qemuRun = kernelImage: append: ''
     # the device tree with the model of the comma 4 (openpilot's device type)
     timeout 3600 qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernelImage)} -smp 4 -m 4096 -nographic -no-reboot \
       -dtb ${tfa.deviceDtb { }} \
       -kernel ${kernelImage} -append ${lib.escapeShellArg append} \
       -device virtio-scsi-device,id=scsi \
-      ${lib.concatMapStrings (n: "-drive file=disks/lun${toString n}.img,if=none,id=lun${toString n},format=raw -device scsi-hd,drive=lun${toString n},bus=scsi.0,channel=0,scsi-id=0,lun=${toString n},logical_block_size=4096,physical_block_size=4096 ") (lib.range 0 5)} \
+      ${lib.concatMapStrings (n: "-drive file=disks/lun${toString n}.img,if=none,id=lun${toString n},format=raw -device scsi-hd,drive=lun${toString n},bus=scsi.0,channel=0,scsi-id=${toString n},lun=0,logical_block_size=4096,physical_block_size=4096 ") (lib.range 0 5)} \
       -serial mon:stdio < /dev/null'';
 in
 runCommand "agnos-ab-vm-test-${osBranch.name}" {
@@ -86,15 +114,17 @@ runCommand "agnos-ab-vm-test-${osBranch.name}" {
   printf '#!/usr/bin/env bash\n\ncd /data/openpilot\nexec ./launch_openpilot.sh\n' > data/continue.sh
   chmod 755 data/continue.sh
   cp ${builtins.toFile "nixpilot-check.sh" check} data/nixpilot-check.sh
+  install -m 755 ${./abctl_vm.py} data/nixpilot-abctl-vm.py
   # room for the closure in /data/nix, the cache, the branch, the images and the downloads of agnos.py
   store=$(xargs du -sm --total < ${closure}/store-paths | tail -1 | cut -f1)
   size=$(( $(du -sm data | cut -f1) * 2 + store + 4096 ))
   # owner 1000: the comma user of AGNOS, also the build user here (the files keep its uid)
   mkfs.ext4 -q -E root_owner=1000:1000 -d data userdata.img ''${size}M
-  mkfs.ext4 -q persist.img 32M
-  mkfs.ext4 -q cache.img 128M
-  mkfs.ext4 -q dsp_a.img 32M
-  mkfs.ext4 -q modem_a.img 120M
+  # 4096-byte blocks: mkfs.ext4 takes 1 KiB blocks for small images, the 4096-byte sectors of the LUNs need 4 KiB
+  mkfs.ext4 -q -b 4096 persist.img 32M
+  mkfs.ext4 -q -b 4096 cache.img 128M
+  mkfs.ext4 -q -b 4096 dsp_a.img 32M
+  mkfs.ext4 -q -b 4096 modem_a.img 120M
 
   python3 ${./device_disks.py} disks ${lib.concatMapStringsSep " " (n: "${reference.gpt n}") (lib.range 0 5)} -- \
     system_a=${reference.system} boot_a=${reference.boot} \
@@ -109,6 +139,8 @@ runCommand "agnos-ab-vm-test-${osBranch.name}" {
   check "nixpilot-ab: kernel 4.9.103 agnos" console1.log
   check "nixpilot-ab: updater started" console1.log
   check "nixpilot-ab: swap-exit 0" console1.log
+  check "nixpilot-ab: disk-order ok" console1.log
+  check "nixpilot-ab: ufs-boot-lun 2" console1.log
 
   echo "== ABL: the active slot, the flashed partitions"
   python3 - disks ${manifest}/agnos.json > abl.txt <<'EOF'

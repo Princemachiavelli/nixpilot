@@ -86,9 +86,10 @@ stdenv.mkDerivation {
   postPatch = ''
     patchShebangs --build .
 
-    # the mode of the LFS pointer stays (the fetched file is 444; the updater is a program)
+    # the mode of the LFS pointer stays (the fetched file is 444; the updater is a program). Without a pointer
+    # (a file that the tree does not have, StarPilot): 444
     ${lib.concatStrings (lib.mapAttrsToList (path: file: ''
-      mode=$(stat -c %a ${lib.escapeShellArg path})
+      mode=$(stat -c %a ${lib.escapeShellArg path} 2> /dev/null || echo 444)
       cp --remove-destination ${file} ${lib.escapeShellArg path}
       chmod "$mode" ${lib.escapeShellArg path}
     '') lfsFiles)}

@@ -188,7 +188,18 @@
         sim-test = let r = (simFor b).runTest { modelDevice = "CUDA:PTX"; }; in { type = "app"; program = "${r}/bin/${r.name}"; };
         # the same with the relaxed personality: no AccelBoost (0.11), the plan of the recorded 0.10.4 drive
         sim-test-relaxed = let r = (simFor b).runTest { modelDevice = "CUDA:PTX"; personality = "relaxed"; }; in { type = "app"; program = "${r}/bin/${r.name}"; };
-      });
+      }) // {
+        # nix run .#gpu-vm-test: the GPU (on vfio-pci) in a KVM guest, nvidia-smi and a CUDA kernel (outside the sandbox)
+        gpu-vm-test = let vm = import ./nix/gpu/vm.nix { inherit nixpkgs lib; }; in { type = "app"; program = "${pkgs.writeShellScript "gpu-vm-test" ''
+          exec ${pkgs.bash}/bin/bash ${./nix/gpu/gpu-vm-test.sh} ${vm}/bin/run-nixos-vm ${lib.escapeShellArgs vm.functions}
+        ''}"; };
+        # nix run .#gpu-driver -- nvidia|vfio|status: the GPU for CUDA on the host (nspawn tests) or for the VMs (root)
+        gpu-driver = { type = "app"; program = "${pkgs.writeShellApplication {
+          name = "gpu-driver";
+          runtimeInputs = with pkgs; [ kmod psmisc coreutils ];
+          text = ''exec bash ${./nix/gpu/gpu-driver.sh} "$@"'';
+        }}/bin/gpu-driver"; };
+      };
 
       devShells.${system}.default = pkgs.mkShell {
         # opendbc builds libsafety with -O0 -Werror, fortify warns without optimization

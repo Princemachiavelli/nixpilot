@@ -12,17 +12,19 @@ in
   extraMeta.platforms = [ "aarch64-linux" ];
   extraMakeFlags = [ "ARM_LINUX_KERNEL_AS_BL33=1" "PRELOADED_BL33_BASE=${kernelBase}" "QEMU_USE_GIC_DRIVER=QEMU_GICV3" ];
   filesToInstall = map (f: "build/qemu/release/${f}.bin") [ "bl1" "bl2" "bl31" ];
-}).overrideAttrs (o: {
+}).overrideAttrs (finalAttrs: o: {
   passthru = (o.passthru or { }) // {
     inherit kernelBase;
     # QEMU's device tree of this machine with the model of a comma device: openpilot reads the device type from
     # /sys/firmware/devicetree/base/model ("comma mici": the comma 4). smp, memory: as in the run (QEMU puts them
-    # in the tree). QEMU still writes the -append command line into /chosen.
+    # in the tree). QEMU still writes the -append command line into /chosen. Dumped with the firmware loaded: QEMU
+    # makes another tree without it (the secure GPIO, the phandles).
     deviceDtb = { smp ? 4, memory ? 4096, model ? "comma mici" }: runCommand "qemu-virt-${lib.replaceStrings [ " " ] [ "-" ] model}.dtb" {
       nativeBuildInputs = [ qemu dtc ];
     } ''
+      cp ${finalAttrs.finalPackage}/bl*.bin .
       qemu-system-aarch64 -M virt,secure=on,gic-version=3,dumpdtb=virt.dtb -cpu cortex-a57 -smp ${toString smp} \
-        -m ${toString memory} -nographic
+        -m ${toString memory} -nographic -bios bl1.bin -semihosting-config enable=on,target=native
       fdtput -t s virt.dtb / model ${lib.escapeShellArg model}
       [ "$(fdtget virt.dtb / model)" = ${lib.escapeShellArg model} ]
       cp virt.dtb $out
