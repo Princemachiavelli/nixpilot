@@ -6,6 +6,15 @@ let
 in
 {
   options.agnos.vendor = lib.mkOption { type = lib.types.package; description = "Qualcomm blobs (vendor.nix)"; };
+  options.agnos.version = lib.mkOption {
+    type = lib.types.str;
+    # changes with each part of the image, so that openpilot's updater flashes a new image (it compares /VERSION
+    # with AGNOS_VERSION of the branch)
+    default = "nixos-" + builtins.substring 0 12 (builtins.hashString "sha256" (lib.concatStringsSep " " (map toString [
+      cfg.openpilot cfg.commaUserspace cfg.python cfg.vendor pkgs.agnosKernel config.system.nixos.version
+    ])));
+    description = "/VERSION: the AGNOS_VERSION (launch_env.sh) of a branch that installs this image (agnos-manifest)";
+  };
 
   config = {
     nixpkgs.config.allowUnfreePredicate = p: lib.getName p == "agnos-vendor";
@@ -45,6 +54,8 @@ in
     system.activationScripts.agnosHardware = lib.stringAfter [ "agnos" ] ''
       # openpilot checks these files for the hardware
       touch /AGNOS /TICI
+      # openpilot's launch script and updater compare it with AGNOS_VERSION (HARDWARE.get_os_version)
+      echo -n ${lib.escapeShellArg cfg.version} > /VERSION
       # firmware: the NixOS path (hardware.firmware) for the blobs, the kernel fallback /lib/firmware for
       # the modem partition (AGNOS: firmware_class.path=/firmware/image)
       mkdir -p /lib && ln -sfn /firmware/image /lib/firmware
@@ -71,6 +82,10 @@ in
       adb-param-watcher = "multi-user.target";
     };
     systemd.paths.adb-param-watcher.wantedBy = [ "multi-user.target" ];
+
+    # A/B slots: abctl (closed AGNOS program) for openpilot's OS update (agnos.py: --boot_slot, --set_active,
+    # --set_unbootable) and the launch script (sudo abctl --set_success after a good boot)
+    environment.systemPackages = [ (pkgs.runCommand "abctl" { } "mkdir -p $out/bin && ln -s ${cfg.vendor}/bin/abctl $out/bin/") ];
 
     system.disableInstallerTools = true;
   };

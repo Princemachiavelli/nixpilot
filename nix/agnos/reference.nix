@@ -24,7 +24,8 @@ stdenvNoCC.mkDerivation {
   nativeBuildInputs = [ android-tools e2fsprogs python3 ];
 
   passthru = {
-    inherit manifest;
+    # image "<name>": a stock image of the manifest, decompressed
+    inherit manifest image;
     boot = image "boot";
     system = image "system";
   };

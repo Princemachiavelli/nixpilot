@@ -85,7 +85,24 @@ let
     pkgs.runCommand "agnos-compare.md" { nativeBuildInputs = [ pkgs.python3 pkgs.android-tools ]; } ''
       python3 ${./compare.py} ${args} > $out
     '';
+
+  # the image as an openpilot OS update (manifest.nix); baseUrl: where the .img.xz files are hosted
+  manifest = { system, baseUrl }: pkgs.callPackage ./manifest.nix {
+    inherit reference boot-img baseUrl;
+    system-img = system-img system;
+    inherit (system.config.agnos) version;
+  };
+
+  # openpilot's agnos.py installs the manifest to slot b of files in place of the partitions (manifest_check.py)
+  manifest-check = m: let
+    stock = lib.filter (p: !(lib.elem p.name [ "boot" "system" ])) reference.manifest;
+  in pkgs.runCommand "agnos-manifest-check" {
+    nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.requests ])) ];
+  } ''
+    python3 ${./manifest_check.py} ${openpilotSrc}/openpilot/common/hardware/comma/agnos.py ${m} ${boot-img} \
+      ${m.system-img} ${lib.concatMapStringsSep " " (p: "${p.name}=${reference.image p.name}") stock} | tee $out
+  '';
 in
 {
-  inherit reference vendor commaUserspace boot-img nixos system-img compare;
+  inherit reference vendor commaUserspace boot-img nixos system-img compare manifest manifest-check;
 }

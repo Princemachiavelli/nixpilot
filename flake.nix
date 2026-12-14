@@ -62,6 +62,11 @@
         openpilotSrc = inputs.openpilot;
       };
       nixosFor = b: agnos.nixos b.openpilot-device;
+      # the image as an openpilot OS update; the .img.xz files go to a GitHub release of the fork, tag = version
+      manifestFor = b: let system = nixosFor b; in agnos.manifest {
+        inherit system;
+        baseUrl = "https://github.com/${patchsets.${b.name}.fork}/openpilot/releases/download/${system.config.agnos.version}";
+      };
       # the comma system with openpilot on a recorded drive, in a container on the PC (nix/sim)
       simFor = b: import ./nix/sim { inherit pkgs lib agnos; stack = b; };
 
@@ -85,6 +90,9 @@
         agnos-nixos = (nixosFor b).config.system.build.toplevel;
         agnos-system-img = agnos.system-img (nixosFor b);
         agnos-compare = agnos.compare (nixosFor b);
+        # openpilot OS update of the image (agnos.json, boot and system .img.xz) and its install test with agnos.py
+        agnos-manifest = manifestFor b;
+        agnos-manifest-check = agnos.manifest-check (manifestFor b);
         # NixOS tests: the comma system and openpilot on the demo route in a container. CPU models (sandbox),
         # CUDA models (driver outside the sandbox, see README)
         sim-test = (simFor b).test { };
