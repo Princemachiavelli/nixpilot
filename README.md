@@ -37,6 +37,7 @@ nix build .#opendbc-src-ascent-2023          # patched opendbc source tree
 nix build .#openpilot-src-ascent-2023        # openpilot with all patched submodules
 nix build .#openpilot-host-ascent-2023       # openpilot built on the PC: daemons, cabana, replay, jotpluggler, tests
 nix build .#openpilot-host-minimal-ascent-2023  # only what openpilot needs to run (scons --minimal)
+nix build .#openpilot-device-ascent-2023        # comma device (aarch64), cross-compiled, without the models
 nix run .#deploy-ascent-2023 -- --dry-run    # show what deploy pushes
 nix run .#deploy-ascent-2023                 # push the installable branch
 nix build .#checks.x86_64-linux.opendbc-safety-tests-ascent-2023
@@ -72,6 +73,19 @@ Checks for each patchset:
   uses nixpkgs `arm-none-eabi-gcc`, which is newer than comma's 13.2.1 (see `TODO.md`).
 - Build: nixpkgs scons on the same Python, with its setup hook (`sconsFlags`).
 - Not built: the driving models. The `.onnx` files are LFS pointers, and modeld skips the compile without libLLVM.
+
+## openpilot device build
+
+`openpilot-device-<ps>` cross-compiles openpilot for the comma device (SConstruct arch `comma_arm64`) on x86_64.
+`nix/openpilot.nix` is one function for the host and device builds; the package set selects the platform
+(`pkgs.callPackage` or `pkgsCross.aarch64-multiplatform.callPackage`). A native aarch64 builder can use the
+same function.
+
+- Compiler: the stdenv clang for aarch64. Kernel headers: the uapi headers of the AGNOS kernel (camera, V4L2, ION).
+- scons runs on the x86 Python. The nixpkgs `sysconfigdata` hook gives the aarch64 Python headers and module suffix.
+- comma-deps: scons imports the aarch64 wheels' modules (`--site-dir`) for the library and header paths.
+- Code generators (capnpc, acados, rednose): x86 binaries, and the x86 host build first on `PYTHONPATH`.
+- Not built: the models (step 4), the `.pyi` type stubs.
 
 ## Deploy to the device
 

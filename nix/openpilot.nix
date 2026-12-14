@@ -1,0 +1,141 @@
+# openpilot built with scons, like a checkout after `scons`.
+#
+# One function for all targets, the platform comes from the package set:
+#   pkgs.callPackage                             PC build (x86_64-linux or aarch64-linux)
+#   pkgsCross.aarch64-multiplatform.callPackage  comma device, cross-compiled on x86_64 (device = true)
+#   <native aarch64 pkgs>.callPackage            comma device, built on an aarch64 builder (device = true)
+#
+# scons and the code generators (capnpc, acados, rednose/sympy) run on the build platform. The compiled code
+# uses the libraries and Python headers of the host platform.
+{
+  lib,
+  clangStdenv,
+  python312,
+  git,
+  gcc-arm-embedded,
+  libGL,
+  libdrm,
+  libgbm,
+  symlinkJoin,
+  opPackages,
+  src,
+  name,
+  pandaVersion,
+  minimal ? true,
+  # build for the comma device (SConstruct arch comma_arm64, camerad, V4L2 encoder, ION buffers)
+  device ? false,
+  # uapi headers of the AGNOS kernel (Qualcomm camera, video and ION interfaces), required for device builds
+  agnosKernelHeaders ? null,
+  # openpilot built for the build platform, required when cross-compiling. The code generators import
+  # its compiled Python modules (msgq, params).
+  buildPlatformBuild ? null,
+}:
+assert device -> clangStdenv.hostPlatform.isAarch64 && agnosKernelHeaders != null;
+assert !clangStdenv.buildPlatform.canExecute clangStdenv.hostPlatform -> buildPlatformBuild != null;
+let
+  stdenv = clangStdenv;
+  inherit (python312) sitePackages;
+
+  # runs scons and the code generators
+  buildPython = python312.pythonOnBuildForHost.withPackages opPackages.all;
+  buildDeps = buildPython.pkgs;
+  # comma-deps for the host platform. SConstruct imports their pure-Python modules for the paths to the
+  # libraries and headers. Only the scons process gets them (--site-dir), the tools it runs use the build Python.
+  hostCommaDeps = symlinkJoin { name = "comma-deps-${stdenv.hostPlatform.system}"; paths = opPackages.commaDeps python312.pkgs; };
+
+  canExecute = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
+in
+stdenv.mkDerivation {
+  inherit name src;
+
+  strictDeps = true;
+  # scons on the build Python, its setup hook gives the build phase
+  # arm-none-eabi-gcc: the same nixpkgs version as panda-fw
+  nativeBuildInputs = [ buildDeps.scons buildPython git gcc-arm-embedded ];
+  # python312: its setup hook sets _PYTHON_SYSCONFIGDATA_NAME, so the build Python gives the host
+  # EXT_SUFFIX and include dir.
+  # The other libraries are the system libraries that SConstruct allows (allowed_system_libs).
+  buildInputs = [ python312 libGL libdrm libgbm ] ++ lib.optional device agnosKernelHeaders;
+  # match the upstream compiler flags, the Nix wrapper adds fortify and format checks
+  hardeningDisable = [ "all" ];
+
+  postPatch = ''
+    patchShebangs --build .
+
+    # Platform from the Nix host platform, not from the build machine
+    substituteInPlace SConstruct \
+      --replace-fail "COMMA_HARDWARE = os.path.isfile('/AGNOS')" "COMMA_HARDWARE = ${if device then "True" else "False"}" \
+      --replace-fail 'arch = subprocess.check_output(["uname", "-m"], encoding='"'"'utf8'"'"').rstrip()' \
+                     'arch = "${stdenv.hostPlatform.uname.processor}"' \
+      --replace-fail "'/data/scons_cache'" "os.environ['TMPDIR'] + '/scons_cache'" \
+      --replace-fail "'/tmp/scons_cache'" "os.environ['TMPDIR'] + '/scons_cache'"
+    # Compiler from stdenv (target prefixed when cross-compiling), also on comma_arm64
+    substituteInPlace SConstruct \
+      --replace-fail 'env = Environment(' \
+                     'env = Environment(CC=os.environ["CC"], CXX=os.environ["CXX"], AR=os.environ["AR"], RANLIB=os.environ["RANLIB"],' \
+      --replace-fail 'env["CC"] = "clang"' "" \
+      --replace-fail 'env["CXX"] = "clang++"' ""
+    # The Nix compiler wrapper gets the paths of buildInputs from the environment (NIX_CFLAGS_COMPILE, ...).
+    # SConstruct gives the build commands only PATH and the Python variables.
+    substituteInPlace SConstruct --replace-fail '  ENV={' '  ENV={**os.environ,'
+    # libpanda (panda tests, also built on the device) has its own environment with the scons default compiler
+    substituteInPlace panda/tests/libpanda/SConscript --replace-fail 'env = Environment(' \
+      'env = Environment(CC=__import__("os").environ["CC"], ENV=__import__("os").environ,'
+    # Python headers and extension suffix of the host Python (sysconfigdata), not of the Python that runs scons
+    substituteInPlace SConstruct msgq_repo/SConscript \
+      --replace-fail "sysconfig.get_paths()['include']" "sysconfig.get_config_var('INCLUDEPY')"
+    substituteInPlace SConstruct \
+      --replace-fail "np.get_include()" "'${python312.pkgs.numpy}/${sitePackages}/numpy/_core/include'"
+    # acados code generation runs t_renderer, use the build platform binary
+    substituteInPlace SConstruct \
+      --replace-fail '"TERA_PATH": acados.TERA_PATH' '"TERA_PATH": os.environ["TERA_PATH"]'
+    # ION buffers on the device. Upstream checks /dev/ion of the machine that builds.
+    substituteInPlace msgq_repo/SConscript \
+      --replace-fail "File('/dev/ion').exists()" 'arch == "comma_arm64"'
+
+    # No .git in the sandbox, use the pinned revs for the panda version string
+    substituteInPlace panda/SConscript --replace-fail \
+      'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
+      'git = "${pandaVersion}"'
+  '' + lib.optionalString device ''
+    # The models are compiled on the device: tinygrad DEV=QCOM needs the device GPU
+    substituteInPlace openpilot/selfdrive/modeld/SConscript \
+      --replace-fail "if arch not in ('comma_arm64', 'Darwin') and" "if arch == 'comma_arm64' or arch != 'Darwin' and"
+  '' + lib.optionalString (!canExecute) ''
+    # The Python tools that scons runs (code generators) import the build platform tree first
+    substituteInPlace SConstruct --replace-fail \
+      '"PYTHONPATH": os.pathsep.join(submodule_python_paths),' \
+      '"PYTHONPATH": os.pathsep.join([p.replace(Dir("#").abspath, "${buildPlatformBuild}") for p in submodule_python_paths]),'
+
+    # No type stubs: nanobind.stubgen imports the compiled module, which cannot run on the build platform
+    substituteInPlace msgq_repo/SConscript --replace-fail "-m nanobind.stubgen" "-c pass"
+    substituteInPlace rednose_repo/rednose/SConscript --replace-fail '"-m", "nanobind.stubgen"' '"-c", "pass"'
+  '';
+
+  enableParallelBuilding = true;
+  dontAddPrefix = true;
+  sconsFlags = [
+    # glibc 2.44 sets _XOPEN_SOURCE 800, Python 3.12 pyconfig.h sets 700. Ubuntu's glibc
+    # sets the same value as Python, so upstream does not see this warning.
+    "--ccflags=-Wno-macro-redefined"
+    "--site-dir=${hostCommaDeps}/${sitePackages}"
+  ] ++ lib.optional minimal "--minimal";
+
+  preBuild = ''
+    export HOME=$TMPDIR
+    # The Python tools that scons runs with sys.executable import the build packages
+    export PYTHONPATH=$PYTHONPATH:${buildPython}/${sitePackages}
+    # Build platform binaries of the code generators
+    export TERA_PATH=${buildDeps."comma-deps-acados"}/${sitePackages}/acados/install/bin/t_renderer
+    export PATH=${buildDeps."comma-deps-capnproto"}/${sitePackages}/capnproto/install/bin:$PATH
+  '';
+
+  installPhase = ''
+    runHook preInstall
+    rm -rf .sconsign.dblite
+  '' + ''
+    cp -r . $out
+    runHook postInstall
+  '';
+  dontFixup = true;
+}

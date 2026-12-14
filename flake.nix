@@ -15,12 +15,25 @@
     teleoprtc = { url = "git+https://github.com/commaai/teleoprtc?rev=f19ceb4553d1d9ccd46cc86f47483564814423ec&shallow=1"; flake = false; };
     tinygrad = { url = "git+https://github.com/tinygrad/tinygrad?rev=9ae5c0bd3d41b172e156ad3298b7be17d9321afe&shallow=1"; flake = false; };
     # sync-pins: end
+
+    # Kernel of AGNOS 20.8 (openpilot's agnos.json): agnos-builder 65b6cbf5 pins this commit. For the uapi headers.
+    agnos-kernel = { url = "github:commaai/agnos-kernel-sdm845/17cbf506c481e84827f309d5f55f7df71a0694f7"; flake = false; };
   };
 
   outputs = { self, nixpkgs, ... }@inputs:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; overlays = [ self.overlays.default ]; };
+      # comma device: aarch64-linux, cross-compiled
+      pkgsDevice = pkgs.pkgsCross.aarch64-multiplatform.extend (final: prev: {
+        # Linux 4.9 has no `make headers` target (5.3+), use headers_install
+        agnosKernelHeaders = (final.makeLinuxHeaders { version = "4.9-agnos"; src = inputs.agnos-kernel; }).overrideAttrs {
+          buildPhase = ''
+            make mrproper "''${makeFlags[@]}"
+            make headers_install INSTALL_HDR_PATH=$PWD/usr "''${makeFlags[@]}"
+          '';
+        };
+      });
       lib = nixpkgs.lib;
 
       # opendbc requires Python < 3.13 (pycapnp)
@@ -34,8 +47,8 @@
       ]);
 
       components = import ./nix/components.nix;
-      opPython = import ./nix/openpilot-python.nix { inherit pkgs; };
-      stack = import ./nix/stack.nix { inherit pkgs lib python components opPython; };
+      opPackages = import ./nix/openpilot-python.nix;
+      stack = import ./nix/stack.nix { inherit pkgs pkgsDevice lib python components opPackages; };
       patchsets = import ./patchsets { inherit inputs lib pkgs components; };
 
       # One attrset of derivations for each patchset
@@ -56,6 +69,7 @@
         inherit (b) opendbc-src panda-fw openpilot-tree openpilot-src;
         openpilot-host-minimal = b.openpilot-host { };
         openpilot-host = b.openpilot-host { minimal = false; };
+        inherit (b) openpilot-device;
       }) // {
         default = built.ascent-2023.panda-fw;
       };

@@ -1,4 +1,4 @@
-{ pkgs, lib, python, components, opPython }:
+{ pkgs, pkgsDevice, lib, python, components, opPackages }:
 let
   applyPatches = name: comp: pkgs.applyPatches {
     name = "${name}-src";
@@ -84,55 +84,31 @@ in
         '';
         installPhase = "touch $out";
       };
+      openpilotArgs = {
+        src = openpilot-src;
+        inherit opPackages;
+        pandaVersion = "${shortRev ps.panda.src}-${shortRev ps.opendbc.src}-${psName}";
+      };
+      # openpilot built on the PC, like a developer checkout after `scons`.
+      # Models are not compiled: they are LFS pointers here and modeld skips them without libLLVM.
+      openpilot-host = { minimal ? true }: pkgs.callPackage ./openpilot.nix (openpilotArgs // {
+        name = "openpilot-host-${psName}${lib.optionalString minimal "-minimal"}";
+        inherit minimal;
+      });
     in
     {
       name = psName;
       inherit opendbc-src panda-src openpilot-tree openpilot-src;
 
-      # openpilot built on the PC (x86_64), like a developer checkout after `scons`.
-      # Models are not compiled: they are LFS pointers here and modeld skips them without libLLVM.
-      # upstream uses clang on the PC too, the flags in SConstruct are clang flags
-      openpilot-host = { minimal ? true }: pkgs.clangStdenv.mkDerivation {
-        name = "openpilot-host-${psName}${lib.optionalString minimal "-minimal"}";
-        src = openpilot-src;
-        # scons on the same Python as opPython, its setup hook gives the build phase
-        # arm-none-eabi-gcc: the same nixpkgs version as panda-fw
-        nativeBuildInputs = [ opPython.pkgs.scons opPython pkgs.git pkgs.gcc-arm-embedded ];
-        # system libraries that SConstruct allows (allowed_system_libs)
-        buildInputs = [ pkgs.libGL pkgs.libdrm pkgs.libgbm ];
-        # match the upstream compiler flags, the Nix wrapper adds fortify and format checks
-        hardeningDisable = [ "all" ];
+      inherit openpilot-host;
 
-        postPatch = ''
-          patchShebangs .
-          substituteInPlace SConstruct --replace-fail "'/tmp/scons_cache'" "os.environ['TMPDIR'] + '/scons_cache'"
-          # No .git in the sandbox, use the pinned revs for the panda version string
-          substituteInPlace panda/SConscript --replace-fail \
-            'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
-            'git = "${shortRev ps.panda.src}-${shortRev ps.opendbc.src}-${psName}"'
-        '';
-
-        enableParallelBuilding = true;
-        dontAddPrefix = true;
-        sconsFlags = [
-          # glibc 2.44 sets _XOPEN_SOURCE 800, Python 3.12 pyconfig.h sets 700. Ubuntu's glibc
-          # sets the same value as Python, so upstream does not see this warning.
-          "--ccflags=-Wno-macro-redefined"
-        ] ++ lib.optional minimal "--minimal";
-        # SConstruct and the Python tools it runs (sys.executable) import the build packages
-        preBuild = ''
-          export HOME=$TMPDIR
-          export PYTHONPATH=${opPython}/${opPython.sitePackages}
-        '';
-
-        installPhase = ''
-          runHook preInstall
-          rm -rf .sconsign.dblite
-          cp -r . $out
-          runHook postInstall
-        '';
-        dontFixup = true;
-      };
+      # openpilot for the comma device (comma_arm64), cross-compiled. Without the models (step 4).
+      openpilot-device = pkgsDevice.callPackage ./openpilot.nix (openpilotArgs // {
+        name = "openpilot-device-${psName}";
+        device = true;
+        inherit (pkgsDevice) agnosKernelHeaders;
+        buildPlatformBuild = openpilot-host { };
+      });
 
       deploy = pkgs.writeShellApplication {
         name = "deploy-${psName}";

@@ -32,7 +32,8 @@ let
       inherit (w) version;
       format = "wheel";
       src = final.fetchurl { inherit (w.${system}) url sha256; };
-      nativeBuildInputs = [ final.autoPatchelfHook ];
+      # a setup hook runs on the build platform
+      nativeBuildInputs = [ final.buildPackages.autoPatchelfHook ];
       buildInputs = wheelLibs;
       dependencies = deps;
       dontCheckRuntimeDeps = true;

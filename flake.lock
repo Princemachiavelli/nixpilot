@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "agnos-kernel": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796152089,
+        "narHash": "sha256-6o0FpjWxbNXCibd2Dl+6xu49IQt+GDEQt+QDpOTTfdY=",
+        "owner": "commaai",
+        "repo": "agnos-kernel-sdm845",
+        "rev": "17cbf506c481e84827f309d5f55f7df71a0694f7",
+        "type": "github"
+      },
+      "original": {
+        "owner": "commaai",
+        "repo": "agnos-kernel-sdm845",
+        "rev": "17cbf506c481e84827f309d5f55f7df71a0694f7",
+        "type": "github"
+      }
+    },
     "msgq": {
       "flake": false,
       "locked": {
@@ -108,6 +125,7 @@
     },
     "root": {
       "inputs": {
+        "agnos-kernel": "agnos-kernel",
         "msgq": "msgq",
         "nixpkgs": "nixpkgs",
         "opendbc": "opendbc",
