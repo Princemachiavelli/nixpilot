@@ -72,7 +72,9 @@ Checks for each patchset:
 - Compiler: clang (`clangStdenv`) for all host code, like the clang flags in `SConstruct`. The panda firmware
   uses nixpkgs `arm-none-eabi-gcc`, which is newer than comma's 13.2.1 (see `TODO.md`).
 - Build: nixpkgs scons on the same Python, with its setup hook (`sconsFlags`).
-- Not built: the driving models. The `.onnx` files are LFS pointers, and modeld skips the compile without libLLVM.
+- Models: compiled with tinygrad for `CPU:LLVM`. The LFS files (`nix/lfs.json`, made by `scripts/sync-lfs`) are
+  fixed-output fetches from comma's Hugging Face bucket: the LFS oid is the SHA-256 of the file. All LFS files
+  are fetched except the 729 MB big model for chestnut (comma's USB GPU).
 
 ## openpilot device build
 
@@ -85,7 +87,7 @@ same function.
 - scons runs on the x86 Python. The nixpkgs `sysconfigdata` hook gives the aarch64 Python headers and module suffix.
 - comma-deps: scons imports the aarch64 wheels' modules (`--site-dir`) for the library and header paths.
 - Code generators (capnpc, acados, rednose): x86 binaries, and the x86 host build first on `PYTHONPATH`.
-- Not built: the models (step 4), the `.pyi` type stubs.
+- Not built: the compiled models (tinygrad `DEV=QCOM` needs the device GPU, see `TODO.md`), the `.pyi` type stubs.
 - Output references: only runtime packages (aarch64 glibc, libstdc++, Python, numpy, comma-deps), 695 MB closure.
   Build-time paths (debug info header paths, generator inputs) are removed with `remove-references-to`, and
   `disallowedReferences` stops the build if one remains. Shebangs are the upstream ones (`#!/usr/bin/env python3`).

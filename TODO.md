@@ -53,12 +53,17 @@ Burn these down when the comma 4 hardware is available. Patchset: `ascent-2023`.
 - [ ] **Run it on the device.** Cross-compiled for comma_arm64, not run yet. It needs Nix on AGNOS (the binaries use the Nix glibc and `/nix/store` paths) and the runtime Python environment for aarch64 (not built yet; the scripts use `#!/usr/bin/env python3`, so PATH selects it).
 - [ ] **Kernel headers.** From `agnos-kernel-sdm845` 17cbf506, the commit that AGNOS 20.8 (agnos-builder 65b6cbf5) pins. Update the pin when `agnos.json` changes. Verify that comma 4 (mici) uses this kernel.
 - [ ] **ION buffers.** The build uses `visionbuf_ion.cc` for comma_arm64. Upstream decides with `/dev/ion` on the device. Verify that `/dev/ion` exists on the comma 4.
-- [ ] **Models (step 4).** Not compiled in the device build: tinygrad `DEV=QCOM` needs the device GPU. The big driving model has prebuilt `*_tinygrad.pkl` files in LFS; check whether they are QCOM builds that the device can use directly.
+- [ ] **Device models (QCOM).** The device build has the ONNX files but no compiled models. `compile_onnx.py` runs the model on the target device to capture the tinygrad JIT, so `DEV=QCOM` needs the comma's GPU (`--retargetable` only removes CPU programs). Options:
+  - Use the comma as a Nix remote builder (aarch64-linux, system feature `qcom-gpu`, with access to `/dev/kgsl-3d0`) for one derivation that compiles the models. The rest stays cross-compiled.
+  - Or let the device compile at first start, like upstream without `prebuilt`.
+- [x] **Big model.** `big_*_tinygrad.pkl` (729 MB) is compiled for chestnut (`USB+AMD:LLVM`), comma's external USB GPU. modeld uses it only with chestnut hardware, and `chestnut_compiled()` is `False` on master. Not in our builds, like upstream without `INCLUDE_BIG_MODEL`.
 - [ ] **Type stubs.** The cross build makes no `.pyi` files (nanobind stubgen imports the aarch64 module). They are for development only.
 
 ## Test without the device
 
 - [ ] **Models on an x86 NVIDIA GPU.** tinygrad has CUDA/NV backends. Compile the ONNX models with `DEV=CUDA` and run modeld on the PC.
+  - Done: the host build compiles the models for `CPU:LLVM` and they run (driving model: 396 ms per frame on the CPU, real time needs 50 ms).
+  - This PC has an RTX 3070 Ti (driver 595), it meets the Jetlink requirements too.
   - Use: batch process replay over recorded routes (model → planner → controls → CAN commands) to compare patchsets.
   - Limit: the device runs float16 on the Adreno GPU (`DEV=QCOM`). The PC outputs are close, not bit-exact. Compare with tolerances.
   - Nix: the build sandbox has no GPU. Run it as an app (`nix run`), or on NixOS allow GPU checks with `programs.nix-required-mounts` and `requiredSystemFeatures = [ "cuda" ]`.

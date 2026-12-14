@@ -1,0 +1,982 @@
+{
+  "docs/assets/favicon.svg": {
+    "oid": "9e019ed5af500e8820d05934d47e0380728e1b30e01a179f786dc4edb1eccbd7",
+    "size": 349
+  },
+  "docs/assets/icon-star-empty.svg": {
+    "oid": "3142658fa2782d266028dcab491e02ab329a2cadcf9efb1846a5f9631d64cac1",
+    "size": 1947
+  },
+  "docs/assets/icon-star-full.svg": {
+    "oid": "5fdcc85f3d8c9d0c2fb76b98ddd9f118c0e4a12c859a4281a04a0870d5de12c8",
+    "size": 1950
+  },
+  "docs/assets/icon-star-half.svg": {
+    "oid": "cdf5e7ae57626f4cda35973873a4696252babbbe473913fe0aafdd8ba39d7fc3",
+    "size": 2508
+  },
+  "docs/assets/icon-youtube.svg": {
+    "oid": "6cb64f9da10b818c56763a7c48347f6043da20a2a77fb14f6d60d9457c575b6b",
+    "size": 1278
+  },
+  "docs/assets/three-back.svg": {
+    "oid": "8a5245f9458982b608fee67fc689d899ca638a405ff62bf9db5e4978b177ef3e",
+    "size": 121394
+  },
+  "openpilot/common/hardware/comma/updater": {
+    "oid": "86d8e83be5e2c7a1e9a443a8bc0ddc706ea6c40a822f86aaf35fc09641082487",
+    "size": 41289720
+  },
+  "openpilot/selfdrive/assets/body/awake.gif": {
+    "oid": "a4b3f7e9bc5cf058c3daaca23f99c0aafe4324eb4b2e0f8ccb3759b252a8101d",
+    "size": 69319
+  },
+  "openpilot/selfdrive/assets/body/sleep.gif": {
+    "oid": "3481857356714833aa196a89c47de3246dd395a51fbfd9e0dff53058c109ced8",
+    "size": 400908
+  },
+  "openpilot/selfdrive/assets/emoji.npz": {
+    "oid": "af9b3abfec97714f2a79e066703a841c63d975596e21253f325db15da0ec4963",
+    "size": 4325737
+  },
+  "openpilot/selfdrive/assets/fonts/Inter-Black.ttf": {
+    "oid": "05f95cac81f1d97b3fad925cb03e835be1fa46b6fe1e8ef8160b01aca5f8c3a6",
+    "size": 294396
+  },
+  "openpilot/selfdrive/assets/fonts/Inter-Bold.ttf": {
+    "oid": "d597e753e78d8bf9db34c13343146545fb3be5a1c99a175bc381fe3f6f787f31",
+    "size": 293448
+  },
+  "openpilot/selfdrive/assets/fonts/Inter-ExtraBold.ttf": {
+    "oid": "d3f3fb6225a0eacaa537f65bbd8980136c7abaf7eb76e95ceac098d866b1b124",
+    "size": 294072
+  },
+  "openpilot/selfdrive/assets/fonts/Inter-ExtraLight.ttf": {
+    "oid": "a95896c2a2e7d4edfb5ce3e977b404e9e374e4ede57340f5cda4c0b1e5709a67",
+    "size": 288400
+  },
+  "openpilot/selfdrive/assets/fonts/Inter-Light.ttf": {
+    "oid": "d1c68fe19e331437dfcae5cbf37fd30db294ba80959f6bd824c239eee761e9ba",
+    "size": 288088
+  },
+  "openpilot/selfdrive/assets/fonts/Inter-Medium.ttf": {
+    "oid": "5249ae5f8ddfded34c98c6e3cf09e08f178f234e1bfa28a68f98f6f957628418",
+    "size": 292140
+  },
+  "openpilot/selfdrive/assets/fonts/Inter-Regular.ttf": {
+    "oid": "1041a8cf17dab7579acef0cc46b21f6497ec1ae01918ddc3495416efb81a4780",
+    "size": 287928
+  },
+  "openpilot/selfdrive/assets/fonts/Inter-SemiBold.ttf": {
+    "oid": "98542636e6c900d04e987ca7a37e160a407df344be073fb041fd88f2cd90085a",
+    "size": 293028
+  },
+  "openpilot/selfdrive/assets/fonts/Inter-Thin.ttf": {
+    "oid": "83be1891f3a7b9db4579ebdfe550741d0aebf45b2c845b6081d4c161924e7df1",
+    "size": 288568
+  },
+  "openpilot/selfdrive/assets/fonts/JetBrainsMono-Medium.ttf": {
+    "oid": "64708889e701acf7f2f43fd9c3696eb7f2c849ae67693ce581ad8f92433b3b24",
+    "size": 204140
+  },
+  "openpilot/selfdrive/assets/fonts/NotoSansCJKjp-Regular.otf": {
+    "oid": "80135e7ab71496c3b744047ef9100f5d24edaa275d248a3e0488bc769e453baa",
+    "size": 240500
+  },
+  "openpilot/selfdrive/assets/fonts/NotoSansCJKkr-Regular.otf": {
+    "oid": "e86fb33e127558b845aec3016d46c36118811a1e30fd9dacc374840ad3001221",
+    "size": 109356
+  },
+  "openpilot/selfdrive/assets/fonts/NotoSansCJKsc-Regular.otf": {
+    "oid": "71933d4233b691fb499524cbf9b3d74ccdf6465c81791687e661667aefa8e660",
+    "size": 196068
+  },
+  "openpilot/selfdrive/assets/fonts/NotoSansCJKtc-Regular.otf": {
+    "oid": "292f8ad096fd0a47e4016bd3607cb4edcd3b1f97634f67a115c0b0973ba5002f",
+    "size": 245884
+  },
+  "openpilot/selfdrive/assets/fonts/NotoSansThai-Regular.ttf": {
+    "oid": "8656eb9e4e182333e58c59cd07ae0dd82c913d31c29b0d2726887ffbbef137a2",
+    "size": 26536
+  },
+  "openpilot/selfdrive/assets/fonts/unifont.otf": {
+    "oid": "9712a9bc089af7ddc06e0826aa84f2ee23ed2f1a1dddaf2a89c2483e753a8475",
+    "size": 5321484
+  },
+  "openpilot/selfdrive/assets/icons/arrow-right.png": {
+    "oid": "0a999d5f3e616eeafc310689accdd26efb90769596604a62c460ef8acece18bc",
+    "size": 1734
+  },
+  "openpilot/selfdrive/assets/icons/backspace.png": {
+    "oid": "576da562df8eb513e64ccb614ec727b257cbca8b5507974d01efc0f64c5382c2",
+    "size": 6267
+  },
+  "openpilot/selfdrive/assets/icons/calibration.png": {
+    "oid": "0d68f2739bd1b8fc990e0d171923c58c382714c7d8ec6cd43f1f808ac87f963c",
+    "size": 8910
+  },
+  "openpilot/selfdrive/assets/icons/capslock-fill.png": {
+    "oid": "6872a1047f1a534a037be7b1367640fe1bfb205a6e1c50420a2d1a946cda78ed",
+    "size": 4397
+  },
+  "openpilot/selfdrive/assets/icons/checkmark.png": {
+    "oid": "dc472f0e575e314c4006cb6e9845fb9fb9a13cf08fe74fbe1593dee53c20d977",
+    "size": 4329
+  },
+  "openpilot/selfdrive/assets/icons/checkmark.svg": {
+    "oid": "17a135c18634647a73734300f5d0ad98082b07779b5553e72b99686857380ee7",
+    "size": 244
+  },
+  "openpilot/selfdrive/assets/icons/chevron_right.png": {
+    "oid": "d4909d776263e223853ee49d9101e18dd220909cc8667c45bb040ea1d213ddf4",
+    "size": 1420
+  },
+  "openpilot/selfdrive/assets/icons/chffr_wheel.png": {
+    "oid": "ed3225588c896efa7105778a5652962b18b2bc2d18e839b38a1753456671860d",
+    "size": 16884
+  },
+  "openpilot/selfdrive/assets/icons/circled_check.png": {
+    "oid": "fdb0be280ac3a78bf95f5b92fafe94de5084ecc06836459c3a9fe1912a5b2454",
+    "size": 10479
+  },
+  "openpilot/selfdrive/assets/icons/circled_check.svg": {
+    "oid": "5c88458f6326265965626cbc97c2219bd513b15a6468b08f80b43ef014b7904b",
+    "size": 372
+  },
+  "openpilot/selfdrive/assets/icons/circled_slash.png": {
+    "oid": "e2a992a83eaa87762e12dc226f36af48e1cdbfc3b83ef75b6a2fc4103e3697a0",
+    "size": 9120
+  },
+  "openpilot/selfdrive/assets/icons/circled_slash.svg": {
+    "oid": "4d91c86028af58cbe2770799d0fe7e55d143f9b3f67fdebcb47d328d6e410285",
+    "size": 223
+  },
+  "openpilot/selfdrive/assets/icons/close.png": {
+    "oid": "7c11f831c17080a8ffaa8469cf91a079a4abfb72e5238afe02b92bceb3442db0",
+    "size": 2656
+  },
+  "openpilot/selfdrive/assets/icons/close.svg": {
+    "oid": "a28a4dcaba33d800d109cc5f9a810065203d3bfccd104b2e503f6fe3fc5b6f91",
+    "size": 250
+  },
+  "openpilot/selfdrive/assets/icons/close2.png": {
+    "oid": "cbfed12ddb5731b7b568539fe59f382356b46fdd146a9e0a1b768d3e5efd0378",
+    "size": 4350
+  },
+  "openpilot/selfdrive/assets/icons/close2.svg": {
+    "oid": "7d2a7cd3913ab97a386e946969f6a684895adf5d641c38dfd8f5efa0197a6c58",
+    "size": 513
+  },
+  "openpilot/selfdrive/assets/icons/disengage_on_accelerator.png": {
+    "oid": "f23fabbf60fff6ef88ba6f27f2775b1ae6be172a994e41267983a9ec0f984bfc",
+    "size": 15059
+  },
+  "openpilot/selfdrive/assets/icons/disengage_on_accelerator.svg": {
+    "oid": "baac01efc894527c8234b774c89cc57b69460d60ad81691a6d50ce0904c60ba7",
+    "size": 3638
+  },
+  "openpilot/selfdrive/assets/icons/driver_face.png": {
+    "oid": "63a9d5027779d9f1e82da718628933eb31e5072097337c42b09bf368b642ecb7",
+    "size": 3769
+  },
+  "openpilot/selfdrive/assets/icons/eye_closed.png": {
+    "oid": "64d9dc106172d3a54088ef51a27a48145154ca040c43ecbc8d626fa42e38886e",
+    "size": 9352
+  },
+  "openpilot/selfdrive/assets/icons/eye_closed.svg": {
+    "oid": "fcb0db3b77d6057b94544b6d91b6078fbd91b8f2de189322b90feae3d1ac29da",
+    "size": 1054
+  },
+  "openpilot/selfdrive/assets/icons/eye_open.png": {
+    "oid": "94246db66e774cbaee618931f76ecc38ecb72eca097d1e6c20a8dec2a5f8cd29",
+    "size": 7087
+  },
+  "openpilot/selfdrive/assets/icons/eye_open.svg": {
+    "oid": "411774f4a80831833a344e58932c23a6ebd1db73a6327a63259deca2c6f53613",
+    "size": 597
+  },
+  "openpilot/selfdrive/assets/icons/eyes_crossed.png": {
+    "oid": "4def42b5faffc6a8f747c210d24c3a1a8a7f82891738ff7f3317091e63326ba5",
+    "size": 1083
+  },
+  "openpilot/selfdrive/assets/icons/eyes_open.png": {
+    "oid": "52019b72834e478588114584820313af866d2d7a737591a166c413ccaab6acf5",
+    "size": 931
+  },
+  "openpilot/selfdrive/assets/icons/fire.png": {
+    "oid": "d4ae6b5f666de71c8af94e8dcace3c4ca0259070cb6e8b2bbb9ba648c28a80e1",
+    "size": 5926
+  },
+  "openpilot/selfdrive/assets/icons/link.png": {
+    "oid": "a69514fe68dd1b4c73f28771640dcba10fc40989d1c7e771cb48bfd830fef206",
+    "size": 5713
+  },
+  "openpilot/selfdrive/assets/icons/lock_closed.png": {
+    "oid": "3b89b8803bb610515aef051c93b833dc62f8c847558873cfd50a0b240c968449",
+    "size": 4911
+  },
+  "openpilot/selfdrive/assets/icons/lock_closed.svg": {
+    "oid": "64e8fc90b79c725a8bf5bbc99643989ae885570997092762e216738805649ade",
+    "size": 492
+  },
+  "openpilot/selfdrive/assets/icons/menu.png": {
+    "oid": "ae8c4922909415dcf51cca6ac54790d3019cc934bf719bda112aa7a9cba8eae3",
+    "size": 635
+  },
+  "openpilot/selfdrive/assets/icons/metric.png": {
+    "oid": "f27f3dfeaa105c7757b5211cbee99b8e0c86cd059f13ac7e9a0807374f1633e7",
+    "size": 604
+  },
+  "openpilot/selfdrive/assets/icons/microphone.png": {
+    "oid": "9fc1f7f31d41f26ea7d6f52b3096f7a91844a3b897bc233a8489253c46f0403b",
+    "size": 6324
+  },
+  "openpilot/selfdrive/assets/icons/minus.png": {
+    "oid": "8d2c5640258911c94475615b9c4abc1485c74239f65bef70e0bab9ca84619772",
+    "size": 2577
+  },
+  "openpilot/selfdrive/assets/icons/monitoring.png": {
+    "oid": "0bcd5b336b2112f43a6f63937aedec4a85047f14a8c3f482e0f85988e1abbeea",
+    "size": 58679
+  },
+  "openpilot/selfdrive/assets/icons/network.png": {
+    "oid": "6eec8334979c2ba5751560a9b6b322d2a5852970b0f783b68112e92bb7c82826",
+    "size": 39872
+  },
+  "openpilot/selfdrive/assets/icons/road.png": {
+    "oid": "735fa47333bddaa91af6d120fd2f76dc562657962abdc55de810d9a77d6e5516",
+    "size": 6674
+  },
+  "openpilot/selfdrive/assets/icons/settings.png": {
+    "oid": "a522be46c662753063fce319bd29f252df1b2ec082eb4dbd6518d59bdf6a5fa4",
+    "size": 13369
+  },
+  "openpilot/selfdrive/assets/icons/shell.png": {
+    "oid": "c37ee59b9d273193cedae3408ce29b22d8b2d27732235c62065e78c5eca5812d",
+    "size": 42462
+  },
+  "openpilot/selfdrive/assets/icons/shift-fill.png": {
+    "oid": "e625ca991746abaaac375b095aa9a586601982232f4aae0fc2b17b2a524e9ce9",
+    "size": 3946
+  },
+  "openpilot/selfdrive/assets/icons/shift.png": {
+    "oid": "a93dd816bd0600ad47d10ebe530326bfa725dc31e4d5e1ee275f39b10f17a59d",
+    "size": 4931
+  },
+  "openpilot/selfdrive/assets/icons/speed_limit.png": {
+    "oid": "28a131696208124a61d08f49f2ad6f76e783a405354a8c52a7fa1b9d87fd4e51",
+    "size": 3321
+  },
+  "openpilot/selfdrive/assets/icons/triangle.png": {
+    "oid": "5f2745ce89c926e507888ea7c6df1884aab045887048cf0d813407396a2e6b18",
+    "size": 5894
+  },
+  "openpilot/selfdrive/assets/icons/triangle.svg": {
+    "oid": "a83c9a78673429caf16d02917be4c8afedadff17b6ceb8c248703ad1120116ed",
+    "size": 394
+  },
+  "openpilot/selfdrive/assets/icons/warning.png": {
+    "oid": "1535245dbb4e102e07edda7c41e3f993a521e8a18711c6c797ec82c2a94e7db8",
+    "size": 8002
+  },
+  "openpilot/selfdrive/assets/icons/wifi_strength_full.png": {
+    "oid": "8b7f0971cf612b905ccb338e40921932773538517fc9f0f7a4a847ad596287a9",
+    "size": 7171
+  },
+  "openpilot/selfdrive/assets/icons/wifi_strength_full.svg": {
+    "oid": "3c16c005d666dea64ba6f85de50dfcf161353176eca3d9f475677cbc04fd0382",
+    "size": 1161
+  },
+  "openpilot/selfdrive/assets/icons/wifi_strength_high.png": {
+    "oid": "a2afacf302bcdc3f5e0d2f734508e8fea6f803813098d52fa6b878c765ba7a58",
+    "size": 9360
+  },
+  "openpilot/selfdrive/assets/icons/wifi_strength_high.svg": {
+    "oid": "0f207b9a1f4ab6009e261f03edd1d05a9d485217415664cba0253d32381e3a03",
+    "size": 1164
+  },
+  "openpilot/selfdrive/assets/icons/wifi_strength_low.png": {
+    "oid": "7dfe50815c76d459dc104ce4a5e4b5dfd882e11b65e07706cacd336e69e788f4",
+    "size": 9756
+  },
+  "openpilot/selfdrive/assets/icons/wifi_strength_low.svg": {
+    "oid": "6835937483e5a539618a94e3ec8fad661ae2f7afb39c958e6c8b007b8f4b9b2c",
+    "size": 1198
+  },
+  "openpilot/selfdrive/assets/icons/wifi_strength_medium.png": {
+    "oid": "304ab97ac9724a7a133a36c2d14da9fe8ab660c9a29abb99cc0a4828f94d8801",
+    "size": 9627
+  },
+  "openpilot/selfdrive/assets/icons/wifi_strength_medium.svg": {
+    "oid": "7ebb1fb5539d9f8ea9899acf4f9cb359503dbe22cd38a3461ad43936348475b9",
+    "size": 1167
+  },
+  "openpilot/selfdrive/assets/icons/wifi_uploading.png": {
+    "oid": "8eac201013322db1580649a253da7ae38eb9f16f6089234e769b746951e874ee",
+    "size": 7171
+  },
+  "openpilot/selfdrive/assets/icons/wifi_uploading.svg": {
+    "oid": "e7cfefbda22b53f7eb72a25893ab41c00dabea49f690cafb1d224375a669e608",
+    "size": 1170
+  },
+  "openpilot/selfdrive/assets/icons/yellow_warning.png": {
+    "oid": "a3f14ff386f5e3e8e01ac64231b77154729516aa96a8baf85fdd98fa6be20839",
+    "size": 2341
+  },
+  "openpilot/selfdrive/assets/icons_mici/adb_short.png": {
+    "oid": "263598da73c577c01cebd31ae78f45969ef8b335be1a5f55d54a696bb2982c0a",
+    "size": 2062
+  },
+  "openpilot/selfdrive/assets/icons_mici/alerts_bell.png": {
+    "oid": "4ce1d357acadd798939b398cce1761ceb05564b44f2a5bc6865c7842e60e79f2",
+    "size": 1474
+  },
+  "openpilot/selfdrive/assets/icons_mici/alerts_pill.png": {
+    "oid": "b3fe73cd1a24c05346a9b4a02e4f900a314c83a422beb38b0f88f91389582cd4",
+    "size": 3960
+  },
+  "openpilot/selfdrive/assets/icons_mici/body.png": {
+    "oid": "6b45f88128430fb50ef51c8e08b8e2a1c8fbe0b5c3a08de9f5d9d59bc1edc82e",
+    "size": 4545
+  },
+  "openpilot/selfdrive/assets/icons_mici/buttons/button_circle.png": {
+    "oid": "f92e5f0b7fc50c3b64bd18ecee8a8d518017b5461104de76dee6feb0f4f0d70d",
+    "size": 7496
+  },
+  "openpilot/selfdrive/assets/icons_mici/buttons/button_circle_disabled.png": {
+    "oid": "947aa3beb7eff6afb44101daf0aeaae7b7f31961c273df00eec0ca8359233c56",
+    "size": 5175
+  },
+  "openpilot/selfdrive/assets/icons_mici/buttons/button_circle_pressed.png": {
+    "oid": "70d4236bcfd3aa8f100b81179c1e0f193c6ffbd84769c4a516be4381e62b270a",
+    "size": 18666
+  },
+  "openpilot/selfdrive/assets/icons_mici/buttons/button_circle_red.png": {
+    "oid": "b48d8a191979f27dae8a336f99d944008e2536f698c58cffa5f3dddc17429b45",
+    "size": 11451
+  },
+  "openpilot/selfdrive/assets/icons_mici/buttons/button_circle_red_pressed.png": {
+    "oid": "ed07f72339cf1c3926a2cb7314f9baa099bcdb3f8bc89a9084661b71334b0526",
+    "size": 32599
+  },
+  "openpilot/selfdrive/assets/icons_mici/buttons/button_rectangle.png": {
+    "oid": "5dedb4139a7ddeafcdaf050144769e490643820db726201a15250e1042eb6d15",
+    "size": 7982
+  },
+  "openpilot/selfdrive/assets/icons_mici/buttons/button_rectangle_disabled.png": {
+    "oid": "d527dcff61fa66902681706b4916586244b8cf0520086ac980ff782ab2d99ce7",
+    "size": 4778
+  },
+  "openpilot/selfdrive/assets/icons_mici/buttons/button_rectangle_pressed.png": {
+    "oid": "c6b1b0f1270a596b5ac150dee8ade54794de55b2033a529d4a17176f688aa6f0",
+    "size": 56738
+  },
+  "openpilot/selfdrive/assets/icons_mici/buttons/slider_bg.png": {
+    "oid": "1ca620a05e9e69351b9bbcfcf021dae11fde26be50d7f1a39257d319f6303616",
+    "size": 9779
+  },
+  "openpilot/selfdrive/assets/icons_mici/buttons/toggle_dot_disabled.png": {
+    "oid": "89ac033d879beeb0a7fa1919838e0ec64b1a625a4aafc14f7b990c607a79b676",
+    "size": 2220
+  },
+  "openpilot/selfdrive/assets/icons_mici/buttons/toggle_dot_enabled.png": {
+    "oid": "532bf0e8535e3f9bc13af13029a27d6c14ae788d52224b6c65623334f62fada0",
+    "size": 6048
+  },
+  "openpilot/selfdrive/assets/icons_mici/buttons/toggle_pill_disabled.png": {
+    "oid": "7891a628bd9cedc1097114e89fcec4a50a88021c7d6c63f1329d087be9e1783e",
+    "size": 3065
+  },
+  "openpilot/selfdrive/assets/icons_mici/buttons/toggle_pill_enabled.png": {
+    "oid": "ad31da78544edd18d0ac154670f22d1cd1ac57f50576002f04701d22c59502a8",
+    "size": 8257
+  },
+  "openpilot/selfdrive/assets/icons_mici/chestnut.png": {
+    "oid": "d05f85ba6e53417260335bb52e2f4c492311a1eb4136e7fa1fc49aa14095bcaf",
+    "size": 1914
+  },
+  "openpilot/selfdrive/assets/icons_mici/chestnut_green.png": {
+    "oid": "336230790162965fb0b1c88551c4715fe6adea0d7b39940205d7f7b871865ed7",
+    "size": 10911
+  },
+  "openpilot/selfdrive/assets/icons_mici/chestnut_orange.png": {
+    "oid": "bf97a6738b294ac0aed9b2d075916cee0b7d3215bcd23381760900ede6a92748",
+    "size": 13256
+  },
+  "openpilot/selfdrive/assets/icons_mici/longitudinal/car.png": {
+    "oid": "e0936a3d890a3ad68ffe021e4905b9b9e59ffc2ae19ee9c703daa3e7c92e7c78",
+    "size": 1793
+  },
+  "openpilot/selfdrive/assets/icons_mici/longitudinal/distance_1.png": {
+    "oid": "11cb414145582a5738c038b09c61b6bbd60a7b3255c96664f4f69adda41b8252",
+    "size": 312
+  },
+  "openpilot/selfdrive/assets/icons_mici/longitudinal/distance_2.png": {
+    "oid": "fb3c2ea747e4aa7a1ad23df2776589886b1f89acb12dcd701469176607f9f82c",
+    "size": 338
+  },
+  "openpilot/selfdrive/assets/icons_mici/longitudinal/distance_3.png": {
+    "oid": "aa4ccc0d4d7f52a55772675f42bd53071a750d5dcefef2f9d4c8266b4959f2c5",
+    "size": 371
+  },
+  "openpilot/selfdrive/assets/icons_mici/longitudinal/speed_dial.png": {
+    "oid": "53b616fcfaaa05d6d5ac405b3a5da70525ddf65fc70ed01cdcf8e13420936bd2",
+    "size": 2460
+  },
+  "openpilot/selfdrive/assets/icons_mici/microphone.png": {
+    "oid": "744dbaa68ee74e300cd46439bad79449c860e1c5c027304b0f382bd5383fba77",
+    "size": 6817
+  },
+  "openpilot/selfdrive/assets/icons_mici/offroad_alerts/green_wheel.png": {
+    "oid": "3b11ee84d48972a2499cb29f01594d77a1a39692f6424a315a3f83262bc16087",
+    "size": 13481
+  },
+  "openpilot/selfdrive/assets/icons_mici/offroad_alerts/orange_warning.png": {
+    "oid": "d548405a65ba4d4590c55866612dc6aa0e78d9278fc864ef60fe3e463edf4a68",
+    "size": 12169
+  },
+  "openpilot/selfdrive/assets/icons_mici/offroad_alerts/red_warning.png": {
+    "oid": "b6fc63326d34fbe72f6daf104d101ce19e547dbfe134427c067c957a7179df74",
+    "size": 12124
+  },
+  "openpilot/selfdrive/assets/icons_mici/onroad/blind_spot_left.png": {
+    "oid": "77b20a8c478d982412d556afb3a035b80b4aa9fe7a86aea761af4a42147d9435",
+    "size": 45297
+  },
+  "openpilot/selfdrive/assets/icons_mici/onroad/bookmark.png": {
+    "oid": "92431d37a844206570d73d48f39dd8d934539a89668fe8d5f4cccae38f7b301b",
+    "size": 11530
+  },
+  "openpilot/selfdrive/assets/icons_mici/onroad/bookmark_fill.png": {
+    "oid": "3efe7d12ae82e0f5a1bd773129cf1eafe3c8c36ff5cba43a6c95f295706062b5",
+    "size": 19724
+  },
+  "openpilot/selfdrive/assets/icons_mici/onroad/driver_monitoring/dm_background.png": {
+    "oid": "cb89d9f11cf44992f92142aa5ad84e1ac700a2601aff2abab373e2a822af149e",
+    "size": 11678
+  },
+  "openpilot/selfdrive/assets/icons_mici/onroad/driver_monitoring/dm_cone.png": {
+    "oid": "5f5d4b7bd406114945e53f4d56089102ee83ba7d0a4590a371f7acab90c7ad53",
+    "size": 1862
+  },
+  "openpilot/selfdrive/assets/icons_mici/onroad/driver_monitoring/dm_person.png": {
+    "oid": "e2772c6a9fe9c57099d347ad49f0cb7c906593f1fdf0e6dde96d104baf0200b0",
+    "size": 1365
+  },
+  "openpilot/selfdrive/assets/icons_mici/onroad/driver_monitoring/eye.png": {
+    "oid": "f4d7d1da92f54a9c769b8ffb364683e0a574f5ff77135560f7ecb83d95f7291b",
+    "size": 2020
+  },
+  "openpilot/selfdrive/assets/icons_mici/onroad/driver_monitoring/phone.png": {
+    "oid": "b1ad1b9ddb5de46d7503c4ae1478fa4b4b3215f8718981bb60dc3fac780c1e0c",
+    "size": 1488
+  },
+  "openpilot/selfdrive/assets/icons_mici/onroad/onroad_fade.png": {
+    "oid": "2aa6d04ba038f15a92868de6e6c7b04f624b4fe89d03bc3e9c4cd44cb729b24e",
+    "size": 38317
+  },
+  "openpilot/selfdrive/assets/icons_mici/onroad/turn_signal_left.png": {
+    "oid": "f9f7d0554c0c79ab605c1119ffdef0a4f55196e53b75a65b6ac5218911e24a02",
+    "size": 45701
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings.png": {
+    "oid": "14b457d2dc19d8658f525cc6989c9cfcf0edaf695b18767514242acbdbe2a6dd",
+    "size": 2198
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/comma_icon.png": {
+    "oid": "7ad4ee47ec6470f788a026f95ed86bf344f64f9cf3186c9c78927233d2694a1d",
+    "size": 1388
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/developer/ssh.png": {
+    "oid": "b26133bee089627202d5e89a4e939ad23aaceb5d8e26d7381b1aea3ef892f2ee",
+    "size": 2620
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/developer_icon.png": {
+    "oid": "ebb4f7ad9fd2f9fb3c69a38fbc00cbe690809b0ff202ffd4768ae5b699acc035",
+    "size": 1759
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/apple.png": {
+    "oid": "dfb645e59636687d61d20283bae65b68ddda6f7b2d4fda01a6e613a842e3b41f",
+    "size": 823
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/cameras.png": {
+    "oid": "5f47e636025e044977f278a35546e0fc971f48fd53c2eeafd3508e95c35f378f",
+    "size": 3117
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/commacare.png": {
+    "oid": "df07383a6ddfe8cd7eeb2f22271cbd13068327ca0978873f8d10368860562e40",
+    "size": 111083
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/fcc_logo.png": {
+    "oid": "3cac8546d19e75a9edcbc0721a887fd74c8a3c41bfe19e36186b2b2bcabdae98",
+    "size": 1817
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/github.png": {
+    "oid": "f7518f3409e2ff8f7e99fb7f0c06afa8bdf0b0a506147b5cf9d4931b820a1a75",
+    "size": 1107
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/google.png": {
+    "oid": "8a18e3de5f455b4089a824da8d5d78d5d532ef71facb05cc75c178b24d5beeb7",
+    "size": 920
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/green_cell.png": {
+    "oid": "710e74b526adb5bbac15cd8915a828dd673dd8ce15b2fd694c64c182eef6f56f",
+    "size": 13744
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/green_settings.png": {
+    "oid": "25db08a9038b5faa3b200ef5625cb216d7f4b31ea3d49fb0395f9b726bfaf8e6",
+    "size": 13135
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/info.png": {
+    "oid": "66858a5d3302333485fa391f7a9bb3a9b1ab4ae881e7fb47b04c3a4507011c94",
+    "size": 2613
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/lkas.png": {
+    "oid": "a05a41e66c7a24d461a4bbcdab0979031e5900e1db270af52ca363f0bed521f5",
+    "size": 2028
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/pair.png": {
+    "oid": "678483230831d0a7d3dcad5f067a7b641e5d2ae0db477665dfc6c53a675eba18",
+    "size": 1779
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/paired_apple.png": {
+    "oid": "547f466cc59d29647f3bf131d8444d7f22b63b186bcea55ceb8109c68ca74fe8",
+    "size": 2345
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/paired_github.png": {
+    "oid": "55050096cd98e7f4ea3e843d927c18815e458dfbd5e7d100b503db92075d061b",
+    "size": 2373
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/paired_google.png": {
+    "oid": "f9c439ed89bc0357e86c005d5dbb6f1ad2b8d72cdc0890e3201d842d8c3928f1",
+    "size": 2443
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/phone.png": {
+    "oid": "7aeccd3e0d8517f74eb34f7d73632c0b29b0ad5df5b9686c0f509bb6b136561e",
+    "size": 1728
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/power.png": {
+    "oid": "a34885e79f42d19b7777dd07e7ab51df344880cb770c48e0baaddb177c2ae938",
+    "size": 2228
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/reboot.png": {
+    "oid": "1356fe3ddda14568e9be1dca4e16ca9048852e3a27a3f531cd58d7d368485a82",
+    "size": 2362
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/uninstall.png": {
+    "oid": "50a8ce4fa8ff7f5b0f56ba0dc65b4802dc0be2dc0967b5cb3a15e3b79a4e513e",
+    "size": 2424
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/up_to_date.png": {
+    "oid": "61bc44b6e0f99640434d6abcb64880c7bf575eda5cdcf7d74cba7d73307dd39a",
+    "size": 2739
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device/update.png": {
+    "oid": "f28cdeaba9146521335bc11ad60a8e0368eb0ed1381e88b35a12a6138ba22ed6",
+    "size": 2409
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/device_icon.png": {
+    "oid": "2273629450aa870f0964dd285721c35d3d313fb8b4684122215a65844ae744d0",
+    "size": 1888
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/firehose.png": {
+    "oid": "416656861380981acc114e5285b448d6e4dc42b98539d0ba16821cbc3db89208",
+    "size": 1364
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/horizontal_scroll_indicator.png": {
+    "oid": "af8d5ecb6468442361462aa838a2d234b1256b8139418be8ef2962e4350cfbef",
+    "size": 2176
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/keyboard/backspace.png": {
+    "oid": "69bb4a401429c3fdf473778f751288b2aafea27eb13f09b20e83d55212f084ba",
+    "size": 1963
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/keyboard/caps_lock.png": {
+    "oid": "563c211fd98018e24418235602e596f3a481f04fddde0a14590e563474fcffd2",
+    "size": 1423
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/keyboard/caps_lower.png": {
+    "oid": "6f81811ea9cdc409d5549035ca928c76e22396193e1cefb6cacab3747ee0c297",
+    "size": 1142
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/keyboard/caps_upper.png": {
+    "oid": "60875e73dd9659122c9248d8e99d5cfd301d68dabeec2cb42cebce812c9baae9",
+    "size": 1102
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/keyboard/enter.png": {
+    "oid": "3dd956d5ccfce01a01bea74ef59c9e73dfca406a5ff9ac62417203afa6027fba",
+    "size": 5620
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/keyboard/enter_disabled.png": {
+    "oid": "1dd1c2308872729d58adab390030ae9c987dc7908f0c39391651ea2b6cb620c5",
+    "size": 2445
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/keyboard/keyboard_background.png": {
+    "oid": "399e7ff9dea6710244827c91014f1a08d8ae989dce922928d6b7f7504b15ba79",
+    "size": 11321
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/keyboard/space.png": {
+    "oid": "f431e428772991323ee3ce662479e1ab29c3d80a72b93cf9c9673716ba245d5f",
+    "size": 654
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/cell_strength_full.png": {
+    "oid": "fb7af523411c5ed75c6e1418dfc2a379486f6dbd7f2f1c281d3ff54e1ea7810e",
+    "size": 777
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/cell_strength_high.png": {
+    "oid": "db86e176e016458fcff00d40e37636a808977e0cc01bcc9c04b31a1001562de8",
+    "size": 936
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/cell_strength_low.png": {
+    "oid": "1cd0b3a00db36ee7eacf5887d07d40e5351fb441d98643a02df4c742cd1e935d",
+    "size": 945
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/cell_strength_medium.png": {
+    "oid": "25724acfe0c261070b103ef5933053d5dd8b726ece42d0e5f715f05c67be2294",
+    "size": 956
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/cell_strength_none.png": {
+    "oid": "cb0aeb6260bcd0642204f842112479f4b19b350db9addae5e14c9c5131bcf956",
+    "size": 781
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/new/forget_button.png": {
+    "oid": "6ccb5f2298389ae36df87de84d85440ee5a82c50e803c9bd362c9b89ea45aa69",
+    "size": 6611
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/new/forget_button_pressed.png": {
+    "oid": "d9f17c82b2f349d107d27c69418f054be1f1753f970c7d3d3520c1e65de00511",
+    "size": 12894
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/new/lock.png": {
+    "oid": "7488c1aa69b728387b2cf300a614cc64e3c2305d2b509c14cf44cad65d20d85c",
+    "size": 2509
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/new/trash.png": {
+    "oid": "9074162bf0469fc5ab0b5711a121289a983c887161df269ac120edd8fd024499",
+    "size": 1533
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/tethering.png": {
+    "oid": "b1e322ea6e57b05b3515fcd4e9100f890e6ff80607c11360b7927fa5a9765beb",
+    "size": 2752
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/wifi_strength_full.png": {
+    "oid": "73c76e5240bdff64c1d1ed0ac2bb9c3fadb2fd61fbf8dc710b812757af8bcf6c",
+    "size": 2026
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/wifi_strength_low.png": {
+    "oid": "e66cc6174a54177793c42ef3525a9aa1592e05b0abb677442c7226269d1371a5",
+    "size": 2196
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/wifi_strength_medium.png": {
+    "oid": "7948a9234f2bc996aefb3a9e58a37c06ebbf54e8e4596e47800f78ef7e81961f",
+    "size": 2231
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/wifi_strength_none.png": {
+    "oid": "a57ea402448dacc2026631174e448b6254698fe92309221576400cbf28196936",
+    "size": 2195
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/network/wifi_strength_slash.png": {
+    "oid": "7e6d166bdbbcdc106e7cd4a44ba85848888f18a6ef34e86daac8e12a3f519443",
+    "size": 2318
+  },
+  "openpilot/selfdrive/assets/icons_mici/settings/software.png": {
+    "oid": "190e196eba6feffec125ac66cf7e77620b759e346fa69b80e3a3884a5694cb15",
+    "size": 3225
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/cancel.png": {
+    "oid": "a6892bd4d9b14b587fa491a6d608562e38819b4c618b1d7a3e8c384f05d52a2b",
+    "size": 1245
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/continue.png": {
+    "oid": "3428d8fcf2ecf9542c524706124f82b7fc809453c63418c9234ac9df5d85bd24",
+    "size": 10074
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/continue_disabled.png": {
+    "oid": "b2810add4943dd4f20a984ed6011b520925919a58d5c0dd0d846fc4d7f8a1d02",
+    "size": 7109
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/continue_pressed.png": {
+    "oid": "3a3a87454a3d2f1ebb327211062c52480de945673dcfd137c5da3df8fa98d731",
+    "size": 22400
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/driver_monitoring/dm_check.png": {
+    "oid": "2290105f9b055b3c3d482d883d148de3418cad07b653133b0f61137e1976c407",
+    "size": 1412
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/driver_monitoring/dm_question.png": {
+    "oid": "ec9691d2572e2e084f0b3c99a1dcd0daadf5040d16c02347ffec9dd5466c061a",
+    "size": 1438
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/factory_reset.png": {
+    "oid": "122a614d1aa26187507951f932160eebfddfebcb4293e78f8d23e350fc97bc0f",
+    "size": 11489
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/green_dm.png": {
+    "oid": "8b6d7747dd6bbf47d9782fc0d847c224b933f6616218ade1f9220018aa9d6acc",
+    "size": 15052
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/green_info.png": {
+    "oid": "5055bc385a1de674e6f3cbafdb611ee4b1088de2a3c357bce76f6a192226c952",
+    "size": 14154
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/orange_dm.png": {
+    "oid": "9c45ab0b949c1c71651f9f48cf6ff10196d64eb85e042b063e92b1d7ca02dcb5",
+    "size": 13155
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/red_warning.png": {
+    "oid": "e8e8bc3c15df7512a81b902e47fb069eff1370c833095d3b25f3866efb815fff",
+    "size": 11123
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/reset_failed.png": {
+    "oid": "8d5b8f76e5f47e77e5af3016ebdbe548ad3bc9af83a1111b3214bf4017c95a28",
+    "size": 11792
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/restore.png": {
+    "oid": "63c1499106621a4d927c21b2b04c87235a927216d9f513a0205f0fe03b8c799b",
+    "size": 12320
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/small_button.png": {
+    "oid": "13919cf5df3137fdffdb8cc53a1215f13bf478a780ca8614234b7af0cdc0e766",
+    "size": 5409
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/small_button_disabled.png": {
+    "oid": "6ed258d8e0531c19705953ded065c6d5e14929728a2909d8d4e335898fa5d080",
+    "size": 4056
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/small_button_pressed.png": {
+    "oid": "c032fd71ccfebe161827de420771e7927fe1ed799e615e24d458cfd79fead7f7",
+    "size": 7875
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/small_slider/slider_arrow.png": {
+    "oid": "75a6557935075a646b17d083202832daafb263d4cfa38aea2af407afc04e2ef4",
+    "size": 1312
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/small_slider/slider_bg_larger.png": {
+    "oid": "950d55fd7294fb05c10ba9944537c02637776497c159e1b7d145c73f0f9d3253",
+    "size": 7119
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/small_slider/slider_black_rounded_rectangle.png": {
+    "oid": "61281d3e3ef5ac5a8fe75405a93c2096bf235f090b27832e986444e3fb85715e",
+    "size": 7427
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/small_slider/slider_black_rounded_rectangle_pressed.png": {
+    "oid": "d1dd642ae4708cc7a837e8ef8b4c75f578654d241f8c854249c2b1ade640ceca",
+    "size": 14058
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/small_slider/slider_green_rounded_rectangle.png": {
+    "oid": "5ba98ab2b75f0c1f8fdffb9eab0a742645b80ef4ca404c007f374a5e0fd48d8c",
+    "size": 10254
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/small_slider/slider_green_rounded_rectangle_pressed.png": {
+    "oid": "4545fdbaf67402b28b18644a7353a0620250ece6416c1b0ce0e27c758817b042",
+    "size": 26729
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/start_button.png": {
+    "oid": "5e993247160edcbc9c3cba3efa93169028568d484bcfd0bf64f3e3a7ec7556c0",
+    "size": 18608
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/start_button_pressed.png": {
+    "oid": "1c4f1002ecde9a2b33779c2e784a39b492b4c8d76abc063e935ce0aa971925dd",
+    "size": 65513
+  },
+  "openpilot/selfdrive/assets/icons_mici/setup/warning.png": {
+    "oid": "7584d32ac0231381e38646fdac2f71b4517905ef22024f01bd9e124d3918f33a",
+    "size": 9194
+  },
+  "openpilot/selfdrive/assets/icons_mici/ssh_short.png": {
+    "oid": "ef1735e6effcb625ea618fa35a6b908b28ca483d5997e15241d48e2d3d29819e",
+    "size": 1433
+  },
+  "openpilot/selfdrive/assets/icons_mici/usb.png": {
+    "oid": "07bda2fe5d6be0b2854044053c384fe002e96406da119863a443b9344258b500",
+    "size": 1544
+  },
+  "openpilot/selfdrive/assets/icons_mici/wheel.png": {
+    "oid": "8cf9c6361ed82551eb99e028e0a75ff56b72ca856ccf7c9a76afe6745434980a",
+    "size": 2720
+  },
+  "openpilot/selfdrive/assets/images/button_continue_triangle.png": {
+    "oid": "b9218e02c42b0f80858477255e24a97da4cf0b2898fc76f3806409d65b104668",
+    "size": 4510
+  },
+  "openpilot/selfdrive/assets/images/button_continue_triangle.svg": {
+    "oid": "8084e5a8bbc16956a98b010092ae1c4e32b3391b0551fa1cd65cb1e2bb59d3df",
+    "size": 169
+  },
+  "openpilot/selfdrive/assets/images/button_flag.png": {
+    "oid": "cd1528167f0cd22cb9a16f2f04e914b2bff78ffca26be8157b9ad208b485d8ea",
+    "size": 1611
+  },
+  "openpilot/selfdrive/assets/images/button_home.png": {
+    "oid": "3fca2a1f675cad4f454f3ba56d6e7f090a352321b61f241fc2ffcbede7a7593a",
+    "size": 1501
+  },
+  "openpilot/selfdrive/assets/images/button_settings.png": {
+    "oid": "9ec603a5e8f08eb46512c8f0fbb684ff93533964b13a8a8ce45aec95b85e3800",
+    "size": 957
+  },
+  "openpilot/selfdrive/assets/images/spinner_comma.png": {
+    "oid": "78d140abe572b00765a7ece46bd990cff1287c2e8705a5f551b74461ab307b6b",
+    "size": 15713
+  },
+  "openpilot/selfdrive/assets/images/spinner_track.png": {
+    "oid": "49e9bad844598b0aa13c75fad7685f89f7ab190932963a8c70014553b9da37ae",
+    "size": 41523
+  },
+  "openpilot/selfdrive/assets/sounds/critical.wav": {
+    "oid": "ca29ff46fbd6d00cc02596de8c9abfbf1cacdc6a7b2f98b27a74d24c790da004",
+    "size": 52374
+  },
+  "openpilot/selfdrive/assets/sounds/critical_max.wav": {
+    "oid": "5d02369e21d3c78a3a5ece7e78deedb82343bc3228a28db73da48b5c27860004",
+    "size": 52374
+  },
+  "openpilot/selfdrive/assets/sounds/disengage.wav": {
+    "oid": "6f47633b5082b911e79dd13fc2d1f4c2a9d44d2fe0860f3d390ffc4e3d772f7d",
+    "size": 97120
+  },
+  "openpilot/selfdrive/assets/sounds/dm_critical.wav": {
+    "oid": "538271820d618046009bb456e930598f2736dd1a6174c11925ec3912581b05c1",
+    "size": 52374
+  },
+  "openpilot/selfdrive/assets/sounds/dm_critical_max.wav": {
+    "oid": "3bef898e4e784baf98f3ceca53cbe95b1020da5e01162cdaa14b79b1ce0b1340",
+    "size": 52374
+  },
+  "openpilot/selfdrive/assets/sounds/dm_warning.wav": {
+    "oid": "634fad6590295ef2e73d5f7e5aecbb5dd245a0f7692f1e300c2ebac95aabb8e3",
+    "size": 73026
+  },
+  "openpilot/selfdrive/assets/sounds/engage.wav": {
+    "oid": "a380fe0a022856b302841a0dd19b71eab318c6b08ec851f128942758a7f1631a",
+    "size": 97120
+  },
+  "openpilot/selfdrive/assets/sounds/pre_alert.wav": {
+    "oid": "cc9e67cfaba77e8e4f4049f0add9238660e4cf8f886c6915600d8f47a30c98db",
+    "size": 97120
+  },
+  "openpilot/selfdrive/assets/sounds/refuse.wav": {
+    "oid": "081d64ca28a84a59ff5e6aea4732865b8687585938b8a287bc7e6a49d0646508",
+    "size": 97120
+  },
+  "openpilot/selfdrive/assets/sounds/warning.wav": {
+    "oid": "884e828e5c51d980d41b6e2400fcb4f4a926275018a00674d8239184e1eb96db",
+    "size": 73026
+  },
+  "openpilot/selfdrive/assets/training/bg_finish.png": {
+    "oid": "02b6789e9c05eff8b02bd74a48cf2175d73720c85e91f4caf87d62fe8334acc8",
+    "size": 1963310
+  },
+  "openpilot/selfdrive/assets/training/bg_welcome.png": {
+    "oid": "a13b28f8b94e06d28f7d0f9177f50057f8b053714a11814896eef0864c5b3f0a",
+    "size": 1592395
+  },
+  "openpilot/selfdrive/assets/training/check.png": {
+    "oid": "35a9280706245e5c1cf875cba1a10b5b550d3c119197e2e9ec98a165ecca6b25",
+    "size": 587
+  },
+  "openpilot/selfdrive/assets/training/chevron.png": {
+    "oid": "359f691e052eb2f3ec08dca9d5c2fbedf7360a9286307c5f09b63e7c8e8888b2",
+    "size": 1123
+  },
+  "openpilot/selfdrive/assets/training/cross.png": {
+    "oid": "6bee3a5a909e8c1f1d14a2148e54a4b7356b334a86c5a3273d5793b152b5646c",
+    "size": 776
+  },
+  "openpilot/selfdrive/assets/training/icon_disengage.png": {
+    "oid": "cf2c9030349d352654d27d2bdc598cb63b9acf9c33d37cfcd1906216514d357e",
+    "size": 4554
+  },
+  "openpilot/selfdrive/assets/training/icon_distracted.png": {
+    "oid": "2dfd423a1caefda3a86904d4738e5bcf535e81430b49a596bd76b0d7adcd6d06",
+    "size": 2704
+  },
+  "openpilot/selfdrive/assets/training/icon_driver.png": {
+    "oid": "bfd580559fd4c0aaea2e974d83bb71f8766cfeb2928a5028e1a0d577bfe792eb",
+    "size": 2990
+  },
+  "openpilot/selfdrive/assets/training/icon_engage.png": {
+    "oid": "abdd965ba3474ac9f5d9d74b2806195cf33addc2ebded13f13050817736b13f3",
+    "size": 3401
+  },
+  "openpilot/selfdrive/assets/training/icon_lane_change.png": {
+    "oid": "04af8bc5dbaec1001a891aafd894d769dc4114766ecb23a7a8a7240a0dfa750c",
+    "size": 1317
+  },
+  "openpilot/selfdrive/assets/training/icon_lead.png": {
+    "oid": "7c1cd9b63a31a7bb7e8db51cf724da3fcf8482180e2b4334c6b8b0e7e58b3672",
+    "size": 1939
+  },
+  "openpilot/selfdrive/assets/training/icon_limited.png": {
+    "oid": "b9b9aaec73fad5af9a6352dfef862b0e1e4ba8ad4e6238165437ecf657504d36",
+    "size": 3264
+  },
+  "openpilot/selfdrive/assets/training/icon_max_speed.png": {
+    "oid": "d06ada8bd9269a706439cb36eec477452cbcffe234357ef240570752f33ecd07",
+    "size": 2705
+  },
+  "openpilot/selfdrive/assets/training/icon_path.png": {
+    "oid": "4b8edb5a5ee1bde859d9aa3a9886eebd363cb1c90f3b198234e386313bf7aee6",
+    "size": 2161
+  },
+  "openpilot/selfdrive/assets/training/photo_alert.png": {
+    "oid": "d89987bd83a7bca95c261bf5b8be159f76127068c1e54d563d325fadf99b30cc",
+    "size": 634038
+  },
+  "openpilot/selfdrive/assets/training/photo_driver.png": {
+    "oid": "51671738ef1e9b03855d633b42b7fb34aaefe0dde20341d5236db123c51c5fee",
+    "size": 674850
+  },
+  "openpilot/selfdrive/assets/training/photo_driver_cam.png": {
+    "oid": "dca805970a757500f3b09edec86c26c51535bed49a8c1dff3776d1ec4a243396",
+    "size": 734096
+  },
+  "openpilot/selfdrive/assets/training/photo_lead.png": {
+    "oid": "e5e10fbff8880f52632e7d0632e3993bcf30527646dee4d344e78126b0ab156d",
+    "size": 931021
+  },
+  "openpilot/selfdrive/assets/training/photo_max_speed.png": {
+    "oid": "a5123b11ab05cc27244b3f6f502cc95c926deeafc9ffeb3879ce34d602fb14ce",
+    "size": 766850
+  },
+  "openpilot/selfdrive/assets/training/photo_path.png": {
+    "oid": "bc090b7876595f802d04f7b6d0c327e5e49cb82bfab03d05dacad681ef848197",
+    "size": 721254
+  },
+  "openpilot/selfdrive/assets/training/photo_pedal.png": {
+    "oid": "c77a7cd8d595ef848d1cc96d62697c7c0baa0a3cc2f1bcb9ffbe44f0a3814328",
+    "size": 823562
+  },
+  "openpilot/selfdrive/assets/training/photo_set.png": {
+    "oid": "8f188c14da701484cfd500c5877e878342db1b1d07e3660a05f1c4be6eea723e",
+    "size": 899209
+  },
+  "openpilot/selfdrive/assets/training/photo_wheel.png": {
+    "oid": "ce7d58940593e36c43b0963daa95763a1ab9ba6c7bac76013d4f9a48003d3745",
+    "size": 824534
+  },
+  "openpilot/selfdrive/modeld/models/big_driving_tinygrad.pkl": {
+    "oid": "165e00a350b6361bf8fb06c296fb8e5f1f5b65464b48836bb88080f32d2b1ed0",
+    "size": 764648487
+  },
+  "openpilot/selfdrive/modeld/models/big_driving_warp_1344x760_tinygrad.pkl": {
+    "oid": "03e239d1ab9775c3e329a181199b0f9e5b0e905c0e891c67e86722827308c879",
+    "size": 463324
+  },
+  "openpilot/selfdrive/modeld/models/big_driving_warp_1928x1208_tinygrad.pkl": {
+    "oid": "1e8b4e7be07b2b3040a33c0abdd9798b55514ee9bae2069c9babdec506cdd360",
+    "size": 463325
+  },
+  "openpilot/selfdrive/modeld/models/dmonitoring_model.onnx": {
+    "oid": "107163fb8f7846310db4e4b1a2354dd9cd19ef707647463225c8049c3b5c2af0",
+    "size": 7844470
+  },
+  "openpilot/selfdrive/modeld/models/driving_supercombo.onnx": {
+    "oid": "962396e7909556af6a9c7bfb7ad6db01a8d2c8da0760379eb71efda004cb3548",
+    "size": 69699272
+  },
+  "openpilot/selfdrive/ui/installer/inter-ascii.ttf": {
+    "oid": "1ef26a4099ef867f3493389379d882381a2491cdbfa41a086be8899a2154dcb3",
+    "size": 26160
+  }
+}

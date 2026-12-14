@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Write nix/lfs.json from the LFS pointer files of the pinned openpilot input.
+#
+# Usage: scripts/sync-lfs
+#
+# openpilot keeps the LFS objects in the Hugging Face bucket commaai/openpilot-lfs (see lfs.py). The oid of a
+# pointer is the SHA-256 of the file, Nix uses it as the hash of a fixed-output fetch.
+# Run it after scripts/sync-pins.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+src=$(nix eval --raw --impure --expr "(builtins.getFlake \"git+file://$root\").inputs.openpilot.outPath")
+
+nix shell nixpkgs#python312 -c python3 -I - "$src" "$root/nix/lfs.json" <<'EOF'
+import json
+import os
+import re
+import sys
+
+# same format as POINTER_RE in openpilot's lfs.py
+POINTER_RE = re.compile(rb"\Aversion https://git-lfs.github.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize ([0-9]+)\n\Z")
+
+src, out = sys.argv[1], sys.argv[2]
+files = {}
+for d, _, names in os.walk(src):
+  for n in names:
+    path = os.path.join(d, n)
+    if os.path.islink(path) or os.path.getsize(path) > 200:
+      continue
+    with open(path, "rb") as f:
+      m = POINTER_RE.match(f.read())
+    if m:
+      files[os.path.relpath(path, src)] = {"oid": m[1].decode(), "size": int(m[2])}
+
+json.dump(files, open(out, "w"), indent=2, sort_keys=True)
+print(f"{len(files)} LFS files, {sum(f['size'] for f in files.values()) / 2**20:.1f} MB")
+EOF

@@ -88,6 +88,14 @@ in
         src = openpilot-src;
         inherit opPackages;
         pandaVersion = "${shortRev ps.panda.src}-${shortRev ps.opendbc.src}-${psName}";
+        # all LFS files except the big model for chestnut (comma's USB GPU), like upstream without INCLUDE_BIG_MODEL
+        lfsFiles = lib.mapAttrs
+          (path: f: pkgs.fetchurl {
+            name = lib.strings.sanitizeDerivationName (baseNameOf path);
+            url = "https://huggingface.co/buckets/commaai/openpilot-lfs/resolve/sha256/${f.oid}";
+            sha256 = f.oid;
+          })
+          (lib.filterAttrs (path: _: !lib.hasPrefix "openpilot/selfdrive/modeld/models/big_" path) (lib.importJSON ./lfs.json));
       };
       # openpilot built on the PC, like a developer checkout after `scons`.
       # Models are not compiled: they are LFS pointers here and modeld skips them without libLLVM.

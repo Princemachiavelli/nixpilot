@@ -31,6 +31,8 @@
   # openpilot built for the build platform, required when cross-compiling. The code generators import
   # its compiled Python modules (msgq, params).
   buildPlatformBuild ? null,
+  # LFS files: path in the tree -> fetched file. Replaces the pointer files.
+  lfsFiles ? { },
 }:
 assert device -> clangStdenv.hostPlatform.isAarch64 && agnosKernelHeaders != null;
 assert !clangStdenv.buildPlatform.canExecute clangStdenv.hostPlatform -> buildPlatformBuild != null;
@@ -81,6 +83,13 @@ stdenv.mkDerivation {
 
   postPatch = ''
     patchShebangs --build .
+
+    ${lib.concatStrings (lib.mapAttrsToList (path: file: ''
+      cp --remove-destination ${file} ${lib.escapeShellArg path}
+    '') lfsFiles)}
+    # tinygrad finds libLLVM with LLVM_PATH, find_library does not work in the Nix sandbox
+    substituteInPlace openpilot/selfdrive/modeld/SConscript \
+      --replace-fail "ctypes.util.find_library('LLVM') is None" "not os.environ.get('LLVM_PATH')"
 
     # Platform from the Nix host platform, not from the build machine
     substituteInPlace SConstruct \
@@ -146,6 +155,10 @@ stdenv.mkDerivation {
     # The Python tools that scons runs with sys.executable import the build packages
     export PYTHONPATH=$PYTHONPATH:${buildPython}/${sitePackages}
     # Build platform binaries of the code generators
+    # models on the PC: tinygrad CPU:LLVM (the compiler runs on the build platform).
+    # tinygrad loads its libraries with these paths, find_library does not work in the Nix sandbox.
+    export LLVM_PATH=${buildPackages.llvmPackages.libllvm.lib}/lib/libLLVM.so
+    export LIBC_PATH=${buildPackages.stdenv.cc.libc}/lib/libc.so.6
     export TERA_PATH=${buildDeps."comma-deps-acados"}/${sitePackages}/acados/install/bin/t_renderer
     export PATH=${buildDeps."comma-deps-capnproto"}/${sitePackages}/capnproto/install/bin:$PATH
   '';
