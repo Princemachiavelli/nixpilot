@@ -305,7 +305,7 @@ Found by the tests:
     0.12 m/s^2, mean diff +0.05 m/s^2.
   - The controls accel differs only by LongControl's PID integral (ki 0.5 on `aTarget - aEgo`). In the replay aEgo
     is the recorded value, so the car does not follow the request and the integral runs open-loop: the +0.05
-    plan bias of the newer model, integrated over the run, gives about 1.6 (live integral 1.6-2.0 from frame 2100;
+    plan bias of the newer model, integrated over the run, gives 3.0 (ki x sum of the diff; the live integral is 1.6-2.0 from frame 2100;
     recorded -0.08-0.07). With the recorded plan, the same LongControl offline gives an integral of 0.05 in the
     window from any start frame. So this difference comes from the test method, not from the build. Do not compare
     the controls accel of an open-loop replay; compare the plan. A closed loop needs a simulator (openpilot's
