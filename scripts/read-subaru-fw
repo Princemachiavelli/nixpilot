@@ -59,6 +59,12 @@ class Elm327:
     self.log = log
     self.buf = ""
     self.prompt = asyncio.Event()
+    # Resolve in service FFF0. Some adapters use the same UUIDs in other services.
+    service = client.services.get_service(SERVICE)
+    if service is None:
+      sys.exit(f"Adapter has no service {SERVICE}")
+    self.write_char = service.get_characteristic(WRITE_CHAR)
+    self.notify_char = service.get_characteristic(NOTIFY_CHAR)
 
   def _on_notify(self, _sender, data: bytearray):
     self.buf += data.decode("ascii", errors="replace")
@@ -66,14 +72,14 @@ class Elm327:
       self.prompt.set()
 
   async def start(self):
-    await self.client.start_notify(NOTIFY_CHAR, self._on_notify)
+    await self.client.start_notify(self.notify_char, self._on_notify)
 
   async def cmd(self, line: str, timeout: float = 5.0) -> list[str]:
     self.buf = ""
     self.prompt.clear()
     data = (line + "\r").encode()
     for i in range(0, len(data), 20):
-      await self.client.write_gatt_char(WRITE_CHAR, data[i:i + 20], response=False)
+      await self.client.write_gatt_char(self.write_char, data[i:i + 20], response=False)
     try:
       await asyncio.wait_for(self.prompt.wait(), timeout)
     except TimeoutError:
