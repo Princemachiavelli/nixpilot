@@ -21,6 +21,9 @@
     # AGNOS 20.8 itself: build scripts, systemd units, comma scripts, boot.img parameters and signing key.
     # The vendor blobs in it are LFS pointers, they come from the AGNOS system image (nix/agnos).
     agnos-builder = { url = "github:commaai/agnos-builder/65b6cbf5"; flake = false; };
+    # systemd 257 (the last version with cgroup v1 and Linux 4.9 support) for the NixOS image on the AGNOS kernel:
+    # its package from the last NixOS release with it (GOAL.md, "systemd vs Linux 4.9")
+    nixpkgs-systemd257 = { url = "github:NixOS/nixpkgs/nixos-25.05"; flake = false; };
   };
 
   outputs = { self, nixpkgs, ... }@inputs:
@@ -89,7 +92,7 @@
       inherit patchsets;
 
       # Package changes against nixpkgs, also for use in other flakes
-      overlays.default = import ./overlays { inherit (inputs) agnos-kernel; };
+      overlays.default = import ./overlays { inherit (inputs) agnos-kernel nixpkgs-systemd257; };
 
       packages.${system} = flatten (b: {
         inherit (b) opendbc-src panda-fw openpilot-tree openpilot-src;
@@ -110,6 +113,8 @@
         # CUDA models (driver outside the sandbox, see README)
         sim-test = (simFor b).test { };
         sim-test-cuda = (simFor b).test { modelDevice = "CUDA:PTX"; };
+        # current NixOS modules with systemd 257 (the version for the AGNOS 4.9 kernel), cgroup v1, in a VM
+        agnos-systemd257-test = (simFor b).systemd257-test;
       }) // {
         default = built.ascent-2023.panda-fw;
         # Python for the openpilot processes on the comma device (aarch64), cross-compiled

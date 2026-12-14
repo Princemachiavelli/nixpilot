@@ -177,7 +177,22 @@ the same work.
 - So a NixOS that boots the AGNOS kernel needs **systemd 257 or older**:
   1. The OS layer from nixos-25.05 (the last release with systemd 257, end of life) while openpilot stays on
      current nixpkgs. Simple, but an old OS layer.
-  2. systemd 257 as an overlay in current NixOS. The NixOS modules expect newer systemd: probable breakage.
+  2. systemd 257 as an overlay in current NixOS. **Chosen, done (2026-12-14).**
+- The overlay (`pkgs.systemd257`, `overlays/default.nix`): the systemd package of nixos-25.05 (257.10 and its
+  patches) built with current nixpkgs. Changes: no separateDebugInfo (current stdenv needs `__structuredAttrs`
+  with it), `-Wno-error=override-init` (the current kernel headers alias EFSBADCRC and EFSCORRUPTED), no man
+  pages (current lxml), the `with*` feature flags of the current package in passthru (the modules read them),
+  empty user units and `factory-reset.target.wants` for the fixed unit lists of the modules.
+- The module (`nix/agnos/systemd257.nix`, in the device NixOS): `systemd.package` and `suppressedSystemUnits` for
+  the upstream units that only 258 and newer have.
+- Initrd: the device has none (ABL boots the kernel, the kernel mounts `system_<slot>` and starts `/sbin/init`;
+  `boot.initrd.enable = false`). So the removal of the scripted initrd does not matter for the device. Only the VM
+  test boots with an initrd: the systemd initrd with the current systemd, then 257 after switch-root. A 257
+  initrd needs more work (missing binaries such as systemd-factory-reset), not needed now.
+- Test: `nix build .#agnos-systemd257-test-<patchset>` (VM, Linux 6.1, the oldest in nixpkgs, with cgroup v1
+  forced): multi-user.target, `systemd 257`, cgroup v1 hierarchies, the comma user and paths, comma's units load,
+  no failed units except the ones that need the hardware. Passes. Not tested: the 4.9 kernel (needs the device).
+- `agnos-nixos-<patchset>` (aarch64) builds with it.
 - With the mainline kernel (vamOS), current NixOS works without changes.
 
 ## Recommended path
@@ -185,7 +200,7 @@ the same work.
 1. **Done: static proof of concept** (`nix/agnos`). The AGNOS kernel (Nix, gcc 16), a boot.img with the AGNOS
    header and command line, the vendor blobs from the AGNOS image, comma's scripts and units, NixOS for the
    device (cross-compiled), its ext4 image, and the comparison report.
-2. **First boot on 4.9, slot B** (needs the device): the OS layer with systemd 257 (option 1 above), flash
+2. **First boot on 4.9, slot B** (needs the device): the image with the systemd 257 overlay (option 2 above), flash
    `boot_b` + `system_b` with `qdl`, keep AGNOS in slot A as the fallback. Disable the AGNOS updater in the
    patchset. Check: ABL accepts the image, `/sbin/init`, the blobs, firmware loading, camerad, the UI, the modem.
 3. **Tooling**: `nix run .#flash-<patchset>` (qdl), slot switching (`qbootctl`), a deploy that starts the Nix
@@ -320,7 +335,7 @@ Found by the tests:
   they fail in the NixOS container. Map the name in `comma-userspace.nix`.
 
 For the device (2):
-- **Boot blocker:** systemd 257 or older for the 4.9 kernel (see above), or the mainline kernel.
+- **Boot blocker, resolved without a device:** systemd 257 overlay (see above). The first boot on 4.9 is open.
 - Done, tested without a device (2026-12-14):
   - `agnos-manifest-<patchset>`: `agnos.json` (stock firmware entries, then the Nix boot.img and the system image
     as a sparse image with RAW and FILL chunks only: agnos.py writes no bytes for DONT_CARE chunks), the

@@ -1,6 +1,6 @@
 # All package changes against nixpkgs. Use the nixpkgs version (also when it is newer) unless there is
 # a reason to change it, and write the reason next to the change.
-{ agnos-kernel }:
+{ agnos-kernel, nixpkgs-systemd257 }:
 final: prev:
 let
   lib = prev.lib;
@@ -50,6 +50,44 @@ let
     };
 in
 {
+  # systemd 257 for the NixOS image on the AGNOS kernel (Linux 4.9): systemd 258 removed cgroup v1 and needs Linux
+  # 5.4, 260 needs 5.10. The package of nixos-25.05 (257.x with its patches), built with current nixpkgs.
+  # separateDebugInfo off: current stdenv needs __structuredAttrs with it and the reference limits (overrideAttrs
+  # is too late, the check runs on the first evaluation); the image has no debug outputs.
+  systemd257 = final.callPackage "${nixpkgs-systemd257}/pkgs/os-specific/linux/systemd" {
+    stdenv = final.stdenv // {
+      mkDerivation = f: final.stdenv.mkDerivation (fa: let a = if lib.isFunction f then f fa else f; in a // {
+        separateDebugInfo = false;
+        # the current kernel headers define EFSBADCRC and EFSCORRUPTED as aliases: the errno table of 257 sets the
+        # entry twice (same value)
+        env = (a.env or { }) // { NIX_CFLAGS_COMPILE = toString [ (a.env.NIX_CFLAGS_COMPILE or "") "-Wno-error=override-init" ]; };
+        # the man pages of 257 do not build with the current lxml; the image has no documentation. The man output
+        # stays (NixOS refers to it), empty.
+        mesonFlags = map (f: if f == "-Dman=enabled" then "-Dman=disabled" else f) a.mesonFlags;
+        # The user units that current NixOS lists (nixos/modules/system/boot/systemd/user.nix) and 257 does not have
+        # (258 and newer; that list has no option to skip units): inert units with a false condition.
+        postInstall = (a.postInstall or "") + ''
+          mkdir -p $man/share/man
+          user=$out/example/systemd/user
+          mkdir -p $user/portable $user/sockets.target.wants
+          # upstreamSystemWants of nixos/modules/system/boot/systemd.nix (no option to skip it)
+          mkdir -p $out/example/systemd/system/factory-reset.target.wants
+          for u in systemd-ask-password@.service systemd-ask-password.socket systemd-journalctl@.service \
+              systemd-journalctl.socket dbus-org.freedesktop.import1.service systemd-importd.service \
+              systemd-importd.socket machine.slice machines.target dbus-org.freedesktop.machine1.service \
+              systemd-machined.service systemd-machined.socket systemd-nspawn@.service \
+              dbus-org.freedesktop.portable1.service systemd-portabled.service systemd-storage-fs@.service \
+              systemd-storage-fs.socket systemd-vmspawn@.service; do
+            [ -e "$user/$u" ] || printf '[Unit]\nDescription=%s (not in systemd 257)\nConditionPathExists=/systemd-257-has-no-%s\n' "$u" "$u" > "$user/$u"
+          done
+        '';
+        # current NixOS modules read more feature flags (withLogind, ...) from the package than 257 exports: the
+        # flags of the current systemd package (the same defaults), then those of 257
+        passthru = lib.filterAttrs (n: v: lib.hasPrefix "with" n && lib.isBool v) prev.systemd.passthru // (a.passthru or { });
+      });
+    };
+  };
+
   # uapi headers of the AGNOS kernel (Qualcomm camera, video and ION interfaces) for the device build.
   # Linux 4.9 has no `make headers` target (5.3+), use headers_install.
   agnosKernelHeaders = (final.makeLinuxHeaders { version = "4.9-agnos"; src = agnos-kernel; }).overrideAttrs {

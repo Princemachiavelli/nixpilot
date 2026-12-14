@@ -78,6 +78,46 @@ let
     '';
   };
 
+  # The comma system (system.nix, without openpilot's units) with systemd 257, the version for the AGNOS 4.9 kernel
+  # (hardware.nix), in a VM: boots with cgroup v1 forced (the mode that systemd 258 removed) on the oldest kernel of
+  # nixpkgs. Tests current NixOS modules with systemd 257; not the 4.9 kernel itself.
+  systemd257-test = pkgs.testers.runNixOSTest {
+    name = "agnos-systemd257";
+    nodes.comma = { lib, pkgs, ... }: {
+      imports = [ ../agnos/system.nix ../agnos/systemd257.nix ];
+      agnos = { inherit commaUserspace python; openpilot = tree; };
+      boot.kernelPackages = pkgs.linuxPackages_6_1;
+      # the VM boots with an initrd (the device does not): the current systemd there, 257 after switch-root
+      boot.initrd.systemd.package = lib.mkForce pkgs.systemd;
+      boot.kernelParams = [ "systemd.unified_cgroup_hierarchy=0" "SYSTEMD_CGROUP_ENABLE_LEGACY_FORCE=1" ];
+      networking.networkmanager.enable = false;
+      services.timesyncd.enable = false;
+      virtualisation.memorySize = 2048;
+      system.stateVersion = "26.11";
+    };
+    testScript = ''
+      comma.wait_for_unit("multi-user.target")
+      version = comma.succeed("systemctl --version | head -1")
+      print(version)
+      assert "systemd 257" in version, version
+      # cgroup v1: /sys/fs/cgroup is a tmpfs with one hierarchy per controller
+      assert comma.succeed("stat -fc %T /sys/fs/cgroup").strip() == "tmpfs"
+      comma.succeed("test -d /sys/fs/cgroup/cpu,cpuacct -o -d /sys/fs/cgroup/cpu")
+      print(comma.succeed("systemctl list-units --failed --no-legend --plain || true"))
+      # the comma user and its paths (system.nix)
+      comma.succeed("id comma")
+      comma.succeed("test -L /usr/comma -a -L /usr/local/venv")
+      # comma's units: loaded from commaUserspace
+      comma.succeed("systemctl cat comma.service > /dev/null")
+      # failed units, except comma's units without the hardware (ssh-param-watcher: no params yet) and the AF_VSOCK
+      # ssh socket that systemd-ssh-generator adds in a VM (the device has no vsock)
+      comma.execute("systemctl is-system-running --wait")
+      failed = [l for l in comma.succeed("systemctl --failed --no-legend --plain").splitlines()
+                if l.strip() and not any(k in l for k in ["comma", "ssh-param", "avahi-ssh", "sshd-vsock"])]
+      assert not failed, failed
+    '';
+  };
+
   # The test derivation of runNixOSTest, with one change: sandbox-paths of the host under /var (here
   # /var/cache/ccache) make /var in the sandbox owned by the real root, and the test driver cannot make /var/run
   # for systemd-nspawn. A tmpfs on /var (own mount namespace of the sandbox) hides them.
@@ -104,5 +144,5 @@ let
   };
 in
 {
-  inherit route module test runTest check;
+  inherit route module test runTest check systemd257-test;
 }
