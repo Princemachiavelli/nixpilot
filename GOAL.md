@@ -308,8 +308,12 @@ Found by the tests:
     plan bias of the newer model, integrated over the run, gives 3.0 (ki x sum of the diff; the live integral is 1.6-2.0 from frame 2100;
     recorded -0.08-0.07). With the recorded plan, the same LongControl offline gives an integral of -0.16 to 0.05
     in the window, for start frames 0 to 3791. So this difference comes from the test method, not from the build. Do not compare
-    the controls accel of an open-loop replay; compare the plan. A closed loop needs a simulator (openpilot's
-    `tools/sim`) or a route recorded with the pinned version.
+    the controls accel of an open-loop replay; compare the plan.
+  - Closed loop (`nix/sim/longcontrol_closed_loop.py`): controlsd's LongControl on the live plan of the Nix build,
+    the car following the command with a first-order lag (tau 0.3-1.0 s): in the window, accel mean -0.055
+    (recorded -0.092), p95 0.50-0.59 (recorded 0.31), integral mean 0.003 (recorded -0.048; open-loop replay 1.68).
+    The remaining p95 difference is the plan of the newer model (0.11.3 against the 0.10.4 recording). A full
+    vehicle simulation (openpilot's `tools/sim`) is still open.
 - The frame skip before the first calibration in `model-runner run` is removed: the NaN on those frames came from
   the wrong weights too.
 - comma's units `ssh-param-watcher` and `avahi-ssh-publish` use the Ubuntu name `ssh.socket` (NixOS: `sshd`):
