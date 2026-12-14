@@ -287,14 +287,20 @@ Found by the tests:
   | engaged, latActive | 1.0, 1.0 | 1.0, 1.0 |
   | alerts | none | none |
   | curvature abs mean / p95 | 0.0011 / 0.0029 | 0.0009 / 0.0020 |
-  | accel mean / p95 | 0.43 / 0.91 | -0.09 / 0.32 |
+  | model desiredAcceleration mean | -0.10 | -0.04 |
+  | plan aTarget mean / p95 | -0.057 / 0.46 | -0.044 / 0.35 |
+  | lead dRel mean, hasLead | 32.9 m, 1.0 | 32.9 m, 1.0 |
+  | LongControl feedforward mean | -0.057 | -0.044 |
+  | LongControl integral mean | 0.45 | -0.05 |
+  | controls accel mean / p95 | 0.39-0.43 / 0.87-0.91 | -0.09 / 0.31 |
 
   The CUDA models equal the CPU reference in process replay (`model-runner replay`, 3058 modelV2 messages:
-  desiredCurvature max diff 5.7e-5, desiredAcceleration 2.5e-3), so the differences do not come from the GPU.
-  Steering is close. **Open:** the live longitudinal request is higher than the recorded one (0.43 against
-  -0.09 m/s^2). Possible causes: the demo route is from an older model and openpilot version (other planner, other
-  cruise state); in the replay the car does not follow the request. Next: a route recorded with the pinned
-  openpilot, and a CPU live run on the same frames.
+  desiredCurvature max diff 5.7e-5, desiredAcceleration 2.5e-3), so no difference comes from the GPU. The
+  decisions match: steering, the model and planner accel, the lead. The only difference is the integral of
+  LongControl's PID (`aTarget - aEgo`): in the replay the car does not follow the request (aEgo is the recorded
+  value), so the integral of a closed-loop controller runs open-loop. That is a limit of replay, not of the build;
+  compare the feedforward (the plan), not the controls accel. A closed loop needs a simulator (MetaDrive, openpilot's
+  `tools/sim`) instead of a recorded drive.
 - The frame skip before the first calibration in `model-runner run` is removed: the NaN on those frames came from
   the wrong weights too.
 - comma's units `ssh-param-watcher` and `avahi-ssh-publish` use the Ubuntu name `ssh.socket` (NixOS: `sshd`):

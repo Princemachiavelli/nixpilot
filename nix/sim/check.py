@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 
 SERVICES = ["modelV2", "driverStateV2", "driverMonitoringState", "radarState", "longitudinalPlan", "controlsState",
-            "carControl", "selfdriveState"]
+            "carControl", "selfdriveState", "carState"]
 
 
 def live(seconds: float) -> dict:
@@ -66,11 +66,26 @@ class Values:
   def __init__(self):
     self.exec_ms, self.dm_ms, self.face, self.dm_alert, self.force_decel, self.enabled = [], [], [], [], [], []
     self.lat_active, self.curvature, self.accel = [], [], []
+    self.ui_accel, self.uf_accel = [], []
+    self.model_accel, self.a_target, self.has_lead, self.lead_d, self.v_ego, self.v_cruise = [], [], [], [], [], []
     self.alerts: dict[str, int] = {}
 
   def add(self, service, msg):
     if service == "modelV2":
       self.exec_ms.append(msg.modelExecutionTime * 1e3)
+      self.model_accel.append(msg.action.desiredAcceleration)
+    elif service == "controlsState":
+      self.ui_accel.append(msg.uiAccelCmd)
+      self.uf_accel.append(msg.ufAccelCmd)
+    elif service == "longitudinalPlan":
+      self.a_target.append(msg.aTarget)
+      self.has_lead.append(msg.hasLead)
+    elif service == "radarState":
+      if msg.leadOne.present:
+        self.lead_d.append(msg.leadOne.dRel)
+    elif service == "carState":
+      self.v_ego.append(msg.vEgo)
+      self.v_cruise.append(msg.cruiseState.speed)
     elif service == "driverStateV2":
       self.dm_ms.append(msg.modelExecutionTime * 1e3)
       self.face.append(msg.leftDriverData.faceProb)
@@ -103,6 +118,16 @@ class Values:
       "alerts": dict(sorted(self.alerts.items(), key=lambda a: -a[1])[:5]),
       "curvature": stats(np.abs(self.curvature)),
       "accel": stats(self.accel),
+      # the inputs of the longitudinal decision
+      "model_desiredAcceleration": stats(self.model_accel),
+      "plan_aTarget": stats(self.a_target),
+      "plan_hasLead_fraction": fraction(self.has_lead),
+      "lead_dRel": stats(self.lead_d),
+      "vEgo": stats(self.v_ego),
+      "cruiseSpeed": stats(self.v_cruise),
+      # LongControl PID: integral and feedforward parts of the accel output
+      "long_integral": stats(self.ui_accel),
+      "long_feedforward": stats(self.uf_accel),
     }
 
 
