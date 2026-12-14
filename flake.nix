@@ -34,7 +34,8 @@
       ]);
 
       components = import ./nix/components.nix;
-      stack = import ./nix/stack.nix { inherit pkgs lib python components; };
+      opPython = import ./nix/openpilot-python.nix { inherit pkgs lib; };
+      stack = import ./nix/stack.nix { inherit pkgs lib python components opPython; };
       patchsets = import ./patchsets { inherit inputs lib pkgs components; };
 
       # One attrset of derivations for each patchset
@@ -48,7 +49,11 @@
     {
       inherit patchsets;
 
-      packages.${system} = flatten (b: { inherit (b) opendbc-src panda-fw openpilot-tree openpilot-src; }) // {
+      packages.${system} = flatten (b: {
+        inherit (b) opendbc-src panda-fw openpilot-tree openpilot-src;
+        openpilot-host-minimal = b.openpilot-host { };
+        openpilot-host = b.openpilot-host { minimal = false; };
+      }) // {
         default = built.ascent-2023.panda-fw;
       };
 

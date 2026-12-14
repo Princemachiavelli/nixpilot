@@ -1,4 +1,4 @@
-{ pkgs, lib, python, components }:
+{ pkgs, lib, python, components, opPython }:
 let
   applyPatches = name: comp: pkgs.applyPatches {
     name = "${name}-src";
@@ -6,6 +6,13 @@ let
   };
 
   shortRev = src: lib.substring 0 8 (src.rev or "dirty");
+
+  # sconsBuildPhase etc. without the nixpkgs scons, which runs on a different Python
+  sconsHook = pkgs.makeSetupHook { name = "scons-hook"; } pkgs.scons.setupHook;
+
+  # The scons script of the wheel runs on the base Python, so sys.executable has no packages.
+  # The build calls sys.executable, use the environment's Python.
+  opScons = pkgs.writeShellScriptBin "scons" ''exec ${opPython}/bin/python -m SCons "$@"'';
 in
 {
   mkStack = psName: ps:
@@ -87,6 +94,49 @@ in
     {
       name = psName;
       inherit opendbc-src panda-src openpilot-tree openpilot-src;
+
+      # openpilot built on the PC (x86_64), like a developer checkout after `scons`.
+      # Models are not compiled: they are LFS pointers here and modeld skips them without libLLVM.
+      # upstream uses clang on the PC too, the flags in SConstruct are clang flags
+      openpilot-host = { minimal ? true }: pkgs.clangStdenv.mkDerivation {
+        name = "openpilot-host-${psName}${lib.optionalString minimal "-minimal"}";
+        src = openpilot-src;
+        # scons from opPython (SConstruct imports the build packages), build phase from the nixpkgs scons hook
+        nativeBuildInputs = [ opScons opPython pkgs.git sconsHook ];
+        # system libraries that SConstruct allows (allowed_system_libs)
+        buildInputs = [ pkgs.libGL pkgs.libdrm pkgs.libgbm ];
+        # match the upstream compiler flags, the Nix wrapper adds fortify and format checks
+        hardeningDisable = [ "all" ];
+
+        postPatch = ''
+          patchShebangs .
+          substituteInPlace SConstruct --replace-fail "'/tmp/scons_cache'" "os.environ['TMPDIR'] + '/scons_cache'"
+          # No .git in the sandbox, use the pinned revs for the panda version string
+          substituteInPlace panda/SConscript --replace-fail \
+            'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
+            'git = "${shortRev ps.panda.src}-${shortRev ps.opendbc.src}-${psName}"'
+          # libpanda uses the scons defaults: compiler `gcc` and PATH /usr/bin. Use the stdenv compiler.
+          substituteInPlace panda/tests/libpanda/SConscript --replace-fail \
+            'env = Environment(' 'env = Environment(CC=__import__("os").environ["CC"], ENV={"PATH": __import__("os").environ["PATH"]},'
+        '';
+
+        enableParallelBuilding = true;
+        dontAddPrefix = true;
+        sconsFlags = [
+          # glibc 2.44 sets _XOPEN_SOURCE 800, Python 3.12 pyconfig.h sets 700. Ubuntu's glibc
+          # sets the same value as Python, so upstream does not see this warning.
+          "--ccflags=-Wno-macro-redefined"
+        ] ++ lib.optional minimal "--minimal";
+        preBuild = "export HOME=$TMPDIR";
+
+        installPhase = ''
+          runHook preInstall
+          rm -rf .sconsign.dblite
+          cp -r . $out
+          runHook postInstall
+        '';
+        dontFixup = true;
+      };
 
       deploy = pkgs.writeShellApplication {
         name = "deploy-${psName}";

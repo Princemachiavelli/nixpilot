@@ -39,7 +39,9 @@ Burn these down when the comma 4 hardware is available. Patchset: `ascent-2023`.
 ## Build and deployment
 
 - [ ] **Panda firmware.** The Nix build is a compile check only. On the device, `pandad` builds and flashes its own firmware. Confirm that the device build uses `-DALLOW_DEBUG` (no `RELEASE` env), because the angle LKAS safety needs it.
-- [ ] **Compiler.** nixpkgs `gcc-arm-embedded` is not the version that comma pins. Pin the same version before the Nix firmware is used on the device.
+- [ ] **Compiler.** The `panda-fw-<ps>` package uses nixpkgs `gcc-arm-embedded` (15.x). comma pins 13.2.1 (`comma-deps-gcc-arm-none-eabi`). The openpilot host build already uses comma's wheel; move `panda-fw` to it too.
+- [ ] **uv2nix.** The host build uses the lock wheels for native and version-sensitive packages, other packages come from nixpkgs. Move to uv2nix for all 64 lock packages at exact versions (runtime and tests).
+- [ ] **One host compiler.** The openpilot host build uses clang (`clangStdenv`). The opendbc test checks still use the stdenv gcc, the same as upstream CI, because the coverage gate uses gcov. Decide whether to move them to clang (`llvm-cov gcov`).
 - [x] **Submodule URLs.** `nix run .#deploy-<patchset>` points changed submodules to the forks. Verified with a fresh `git clone --recurse-submodules`.
 - [ ] **Mutation tests.** `opendbc/safety/tests/misra/test_mutation.py` does not run in `nix flake check`. Add it if we want to match the upstream checks.
 - [ ] **Upstream progress.** Watch commaai/opendbc #3945-#3949. When they merge, remove the fetched commits, the vendored safety commit, and `local/0003`/`0004` where upstream has the same change.
