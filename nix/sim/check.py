@@ -4,7 +4,7 @@ Usage: check.py <route dir> [--seconds 30] [--expect-engaged]
 
 Subscribes for --seconds: rate of the outputs of this build, model execution time, selfdrived state and the
 controls output. Then the same values of the recorded drive (rlog of the route dir, the comma device that drove
-it). Prints JSON. Exit code 1 when a process sends nothing, or with --expect-engaged when selfdrived does not
+it), for the same camera frames. Prints JSON. Exit code 1 when a process sends nothing, or with --expect-engaged when selfdrived does not
 engage.
 """
 import argparse
@@ -24,33 +24,39 @@ def live(seconds: float) -> dict:
   sm = messaging.SubMaster(SERVICES)
   counts = dict.fromkeys(SERVICES, 0)
   v = Values()
+  frames = []
   end = time.monotonic() + seconds
   while time.monotonic() < end:
     sm.update(100)
     for s in SERVICES:
       if sm.updated[s]:
         counts[s] += 1
-    for s in SERVICES:
-      if sm.updated[s]:
         v.add(s, sm[s])
-  return v.summary({s: c / seconds for s, c in counts.items()})
+    if sm.updated["modelV2"]:
+      frames.append(sm["modelV2"].frameId)
+  return v.summary({s: c / seconds for s, c in counts.items()}), (min(frames), max(frames)) if frames else None
 
 
-def recorded(route_dir: Path) -> dict:
+def recorded(route_dir: Path, frames: tuple[int, int] | None) -> dict:
+  # frames: the camera frame ids of the live window (modelV2.frameId; replay sends the recorded frames). Only the
+  # recorded messages from the same part of the drive count. None: the full drive.
   from openpilot.tools.lib.logreader import LogReader
   counts = dict.fromkeys(SERVICES, 0)
   v = Values()
   t0 = t1 = None
+  frame = None
   for rlog in sorted(route_dir.glob("*/rlog.zst")):
     for m in LogReader(str(rlog)):
       w = m.which()
+      if w == "modelV2":
+        frame = m.modelV2.frameId
+      if w not in counts or (frames and (frame is None or not frames[0] <= frame <= frames[1])):
+        continue
       # the time span of the outputs (initData and other first messages have older times)
-      if w in counts:
-        t0 = m.logMonoTime if t0 is None else t0
-        t1 = m.logMonoTime
-      if w in counts:
-        counts[w] += 1
-        v.add(w, getattr(m, w))
+      t0 = m.logMonoTime if t0 is None else t0
+      t1 = m.logMonoTime
+      counts[w] += 1
+      v.add(w, getattr(m, w))
   seconds = (t1 - t0) / 1e9
   # older logs have driverMonitoringStateDEPRECATED: its rate is 0 here
   return v.summary({s: c / seconds for s, c in counts.items()})
@@ -107,7 +113,8 @@ def main():
   parser.add_argument("--expect-engaged", action="store_true")
   args = parser.parse_args()
 
-  result = {"live": live(args.seconds), "recorded": recorded(args.route_dir)}
+  measured, frames = live(args.seconds)
+  result = {"live": measured, "frames": frames, "recorded": recorded(args.route_dir, frames)}
   print(json.dumps(result, indent=2))
   silent = [s for s, r in result["live"]["rate_hz"].items() if r == 0]
   if silent:

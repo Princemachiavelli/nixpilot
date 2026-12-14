@@ -66,7 +66,8 @@ let
       nan = comma.execute("journalctl -u openpilot-modeld -o cat | grep nan-debug: | head -n 3")[1]
       if nan:
           print(nan)
-          comma.copy_from_machine("/var/cache/openpilot/nan-dump.npz")
+          if comma.execute("test -e /var/cache/openpilot/nan-dump.npz")[0] == 0:
+              comma.copy_from_machine("/var/cache/openpilot/nan-dump.npz")
       # as the user of the openpilot units: msgq makes its shared memory files for that user
       status, out = comma.execute("setpriv --reuid=comma --regid=comma --init-groups openpilot-sim-check --seconds 30 ${lib.optionalString cuda "--expect-engaged"}")
       print(out)

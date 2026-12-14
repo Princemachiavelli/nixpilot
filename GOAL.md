@@ -276,23 +276,25 @@ Found by the tests:
   (or wrong values) for the life of the process. `model-runner` now reads the file with numpy and copies from host
   memory; with `NIXPILOT_NAN_DEBUG` it compares the device weights with the file. On the device, openpilot's own
   `helpers.load_oob` (QCOM) is used, not this path. Report upstream (tinygrad DISK -> CUDA copy).
-- **GPU sim-test result** (RTX host, CUDA:PTX, 3 of 3 runs pass, 30 s, demo route segment):
+- **GPU sim-test result** (RTX host, CUDA:PTX, 4 of 4 runs pass; host `ui-replay --live`: 3 of 3 runs without
+  NaN). check.py compares the same camera frames (here 3792-4391, 30 s) of the live run and the recording:
 
   | Value | Live (Nix build) | Recorded |
   |---|---|---|
-  | modelExecutionTime | 12.6-13.1 ms | 29.5 ms (device) |
-  | dmExecutionTime | 4.0-4.1 ms | 14.1 ms (device) |
+  | modelExecutionTime | 12.6-13.6 ms | 29.7 ms (device) |
+  | dmExecutionTime | 4.0-4.3 ms | 14.3 ms (device) |
   | faceProb mean | 0.941 | 0.953 |
   | engaged, latActive | 1.0, 1.0 | 1.0, 1.0 |
   | alerts | none | none |
-  | curvature abs mean / p95 | 0.0011 / 0.0029 | 0.0005 / 0.0017 |
-  | accel mean / p95 | 0.36-0.43 / 0.84-0.93 | 0.014 / 0.47 |
+  | curvature abs mean / p95 | 0.0011 / 0.0029 | 0.0009 / 0.0020 |
+  | accel mean / p95 | 0.43 / 0.91 | -0.09 / 0.32 |
 
   The CUDA models equal the CPU reference in process replay (`model-runner replay`, 3058 modelV2 messages:
-  desiredCurvature max diff 5.7e-5, desiredAcceleration 2.5e-3). So the curvature and accel differences against the
-  recording do not come from the GPU. Possible causes: the recording is from an older model (the demo route is
-  old), and the live loop is not the recorded loop (selfdrived and the planners start mid-route). Open: compare a
-  CPU live run with the same window, or use a route recorded with the pinned model.
+  desiredCurvature max diff 5.7e-5, desiredAcceleration 2.5e-3), so the differences do not come from the GPU.
+  Steering is close. **Open:** the live longitudinal request is higher than the recorded one (0.43 against
+  -0.09 m/s^2). Possible causes: the demo route is from an older model and openpilot version (other planner, other
+  cruise state); in the replay the car does not follow the request. Next: a route recorded with the pinned
+  openpilot, and a CPU live run on the same frames.
 - The frame skip before the first calibration in `model-runner run` is removed: the NaN on those frames came from
   the wrong weights too.
 - comma's units `ssh-param-watcher` and `avahi-ssh-publish` use the Ubuntu name `ssh.socket` (NixOS: `sshd`):
