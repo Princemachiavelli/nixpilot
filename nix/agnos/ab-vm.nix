@@ -15,7 +15,7 @@
 # boot_b and system_b must hold the images, the kernel comes from the flashed boot_b (Android boot image v0).
 # Boot 2: that kernel with root on system_b (sda7), androidboot.slot_suffix=_b; the checks of vm.nix.
 { lib, runCommand, qemu, python3, android-tools, e2fsprogs, closureInfo, mkBinaryCache, tfa, reference, kernel
-, osBranch, manifest, nixosCmdline, version }:
+, osBranch, manifest, nixosCmdline, hardwareUnits, version }:
 let
   cache = mkBinaryCache { rootPaths = [ osBranch.runtime ]; };
   closure = closureInfo { rootPaths = [ osBranch.runtime ]; };
@@ -48,9 +48,11 @@ let
       runuser -u comma -- tmux capture-pane -p -J -S -200 -t comma 2> /dev/null | grep -v '^$' | tail -3 | cut -c1-200 \
         | lines nixpilot-ab-tmux:
     }
-    # launch_chffrplus.sh: AGNOS_VERSION of the branch is not /VERSION, the updater UI starts
-    for i in $(seq 40); do pgrep -f hardware/comma/updater > /dev/null && break; progress; sleep 30; done
-    say updater $(pgrep -f hardware/comma/updater > /dev/null && echo started || echo none) after $SECONDS s
+    # launch_chffrplus.sh: AGNOS_VERSION of the branch is not /VERSION, the updater UI starts: openpilot's binary
+    # (common/hardware/comma/updater), or StarPilot's Python UI (python3 -m openpilot.system.ui.updater)
+    updater='hardware/comma/updater|openpilot\.system\.ui\.updater'
+    for i in $(seq 40); do pgrep -f "$updater" > /dev/null && break; progress; sleep 30; done
+    say updater $(pgrep -f "$updater" > /dev/null && echo started || echo none) after $SECONDS s
     # the guest RAM as the kernel took it (not the secure RAM of QEMU: tfa.nix, deviceDtb)
     say iomem $(grep 'System RAM' /proc/iomem | tr -d ' ' | tr '\n' ' ')
     # the command of the UI (system/ui/tici_updater.py), with the environment of the launcher, as the comma user in
@@ -86,9 +88,10 @@ let
   # one SCSI target per LUN of the device: the kernel scans the targets in order (LUN n is sd<a+n>, abctl uses sdb,
   # sdc, sde); the LUNs of one target came in reverse order
   qemuRun = kernelImage: append: ''
-    # the device tree with the model of the comma 4 (openpilot's device type)
-    timeout 3600 qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernelImage)} -smp 4 -m 4096 -nographic -no-reboot \
-      -dtb ${tfa.deviceDtb { }} \
+    # the device tree with the model of the comma 4 (openpilot's device type). 8 CPUs as the SDM845: the forks pin
+    # processes to fixed cores (StarPilot's UI to 0-2 and 7, without a fallback: EINVAL with 4 CPUs)
+    timeout 3600 qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernelImage)} -smp 8 -m 4096 -nographic -no-reboot \
+      -dtb ${tfa.deviceDtb { smp = 8; }} \
       -kernel ${kernelImage} -append ${lib.escapeShellArg append} \
       -device virtio-scsi-device,id=scsi \
       ${lib.concatMapStrings (n: "-drive file=disks/lun${toString n}.img,if=none,id=lun${toString n},format=raw -device scsi-hd,drive=lun${toString n},bus=scsi.0,channel=0,scsi-id=${toString n},lun=0,logical_block_size=4096,physical_block_size=4096 ") (lib.range 0 5)} \
@@ -156,21 +159,31 @@ runCommand "agnos-ab-vm-test-${osBranch.name}" {
       out[r[56:128].decode("utf-16le").rstrip("\0")] = (lun, first, attr)
     return out
   p = {k: v for lun in range(6) for k, v in parts(lun).items()}
-  ACTIVE = 1 << 50
-  active = [s for s in "ab" if p[f"boot_{s}"][2] & ACTIVE]
-  print("active", "".join(active))
+  # ABL's choice: of the slots that are not unbootable, the highest priority (abctl --set_active only lowers the
+  # old slot's priority, both keep ACTIVE), ACTIVE on a tie
+  attr = lambda s: p[f"boot_{s}"][2]
+  key = lambda s: ((attr(s) >> 48) & 3, (attr(s) >> 50) & 1)
+  bootable = [s for s in "ab" if not attr(s) & (1 << 55)]
+  print("priority", " ".join(f"{s}={key(s)[0]}" for s in "ab"))
+  print("active", max(bootable, key=key) if bootable else "none")
   for name in ("boot", "system"):
     m = next(x for x in manifest if x["name"] == name)
     lun, first, _ = p[f"{name}_b"]
     d = open(f"{disks}/lun{lun}.img", "rb"); d.seek(first * S)
     print(name + "_b", "ok" if hashlib.sha256(d.read(m["size"])).hexdigest() == m["hash_raw"] else "differs")
-  # the kernel of boot_b (Android boot image v0: kernel_size at 8, page_size at 36, the kernel at one page)
+  # the kernel of boot_b (Android boot image v0: kernel_size at 8, page_size at 36, the kernel at one page). AGNOS's
+  # Image-dtb is Qualcomm's UNCOMPRESSED_IMG: the magic, the size of the Image (u32), the Image, the device trees;
+  # ABL starts the Image (the VM has QEMU's device tree)
   lun, first, _ = p["boot_b"]
   d = open(f"{disks}/lun{lun}.img", "rb"); d.seek(first * S); hdr = d.read(48)
   assert hdr[:8] == b"ANDROID!", hdr[:8]
   ksize, page = struct.unpack_from("<I", hdr, 8)[0], struct.unpack_from("<I", hdr, 36)[0]
-  d.seek(first * S + page); open("boot_b-kernel", "wb").write(d.read(ksize))
-  print("kernel", ksize)
+  d.seek(first * S + page); k = d.read(ksize)
+  if k[:16] == b"UNCOMPRESSED_IMG":
+    k = k[20:20 + struct.unpack_from("<I", k, 16)[0]]
+  assert k[56:60] == b"ARM\x64", "not an arm64 Image"
+  open("boot_b-kernel", "wb").write(k)
+  print("kernel", len(k))
   EOF
   cat abl.txt
   check "active b" abl.txt
@@ -182,6 +195,12 @@ runCommand "agnos-ab-vm-test-${osBranch.name}" {
   grep -a "nixpilot-vm" console2.log || true
   check "nixpilot-vm: kernel 4.9.103" console2.log
   check "nixpilot-vm: systemd 257 " console2.log
+  check "nixpilot-vm: cgroup cgroup2fs unified-dir no" console2.log
+  check "nixpilot-vm: cpusets cgroupfs cpus 0-1 pid1 1" console2.log
+  check "nixpilot-vm: jobs-running 0" console2.log
+  # failed units: only those that need the device (vm.nix)
+  unexpected=$(grep -a "nixpilot-vm-failed:" console2.log | grep -avE "failed:(${lib.concatStringsSep "|" hardwareUnits})\.service " || true)
+  [ -z "$unexpected" ] || { echo "unexpected failed units: $unexpected" >&2; exit 1; }
   check "nixpilot-vm: version ${version}" console2.log
   check "nixpilot-vm: done" console2.log
   mkdir $out

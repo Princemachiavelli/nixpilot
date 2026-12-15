@@ -38,7 +38,7 @@ let
     "systemd.wants=kernel-command-line.service"
   ];
 in
-runCommand "agnos-vm-test-systemd${lib.versions.major systemdVersion}" { nativeBuildInputs = [ qemu ]; passthru = { inherit tfa cmdline; }; } ''
+runCommand "agnos-vm-test-systemd${lib.versions.major systemdVersion}" { nativeBuildInputs = [ qemu ]; passthru = { inherit tfa cmdline hardwareUnits; }; } ''
   # BL1 loads BL2 and BL31 from the current directory (semihosting)
   cp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin .
   timeout 3000 qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernel)} -smp 4 -m 3072 -nographic -no-reboot \

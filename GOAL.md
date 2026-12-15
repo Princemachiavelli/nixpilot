@@ -454,3 +454,39 @@ Tests that exist now (`README.md`):
   processes as systemd units, CUDA models, check against the recorded drive. Container, so the PC kernel: it does
   not test the device boot.
 - Next test step: the same module in an aarch64 VM (Mac, HVF, CPU models) to cover the aarch64 closure.
+
+# VM and container test results (2026-12-14)
+
+All tests run on the PC (x86_64, RTX 3070 Ti on VFIO), without a device.
+
+| Test | What it does | Result |
+|---|---|---|
+| `agnos-stock-vm-test-<patchset>` | Method (1): stock AGNOS on the 4.9 kernel in QEMU, the nix branch installed as a fork, `launch_openpilot.sh` starts manager.py with the Nix Python | openpilot and StarPilot pass |
+| `agnos-ab-vm-test-<patchset>` | Method (2): stock AGNOS on slot a runs openpilot's own `agnos.py --swap` with the Nix `agnos.json`; the host does ABL's work (slot by priority, the kernel of `boot_b`); boot 2 is the NixOS image from `system_b` with the checks of `vm.nix` | openpilot and StarPilot pass |
+| `agnos-vm-test-systemd257` | The NixOS image on the 4.9 kernel | passes |
+| `mapd-preflight-starpilot` | StarPilot's own launch check of the Nix-built mapd | passes |
+| `gpu-vm-test`, `gpu-vm-model-test-<patchset>` | The GPU in a KVM guest (VFIO): nvidia-smi, saxpy, `model-runner bench` | pass; driving 10.0 ms/frame (host 9.2), DM 2.2 ms (host 2.0), the same output errors as the host |
+| `sim-test-<patchset>` (host CUDA) | The comma system in a NixOS container on the demo route, CUDA models | passes; modelExecutionTime 12.9 ms, dmExecutionTime 4.0 ms, faceProb 0.941, engaged 1.0, lead dRel 32.6 m (recorded 32.6 m). The same values as the runs above |
+
+Bugs found by these tests (fixed):
+- StarPilot: its `PATH` in the launcher; `stat` of LFS files that the tree does not have (mode fallback 444).
+- ABL emulation: `abctl --set_active` keeps ACTIVE on both slots and lowers only the old priority, so ABL selects
+  by priority. AGNOS's `Image-dtb` is Qualcomm's `UNCOMPRESSED_IMG` (16-byte magic, u32 size, Image, device
+  trees): ABL starts the Image.
+- The LUN order: one SCSI target for each LUN (the LUNs of one target came in reverse order; abctl uses
+  `/dev/sdb`, `sdc`, `sde` and the UFS boot LUN ioctl on the sg node of sdb, emulated in `abctl_vm.py`).
+- AGNOS gives every service `MemoryMax=128M` (`service.d/background.conf`) except the app units: the swap unit
+  of the test masks it, as comma.service does.
+- QEMU `secure=on` adds a secure RAM node with `status = "disabled"`; Linux 4.9 does not read the status and
+  used it as RAM (external abort on flash). The DTB has the node removed.
+- `mkfs.ext4` takes 1 KiB blocks for small images: the 4096-byte-sector LUNs need `-b 4096`.
+- 8 CPUs as the SDM845: StarPilot's UI pins itself to cores 0-2 and 7 without a fallback (EINVAL with 4 CPUs).
+- StarPilot starts the updater UI as `python3 -m openpilot.system.ui.updater` (openpilot: the binary).
+- GPU guest: a serial getty hangs up ttyS0 (vhangup) and the test output stopped; `nixos-qemu-vm` sets the video
+  driver with mkVMOverride (`mkOverride 9`). Host CUDA needs the GSP firmware of the open module
+  (`hardware.firmware`) and the driver switch (`gpu-nvidia`, `gpu-vfio`) in the host configuration.
+- mapd: built by Nix (`buildGoModule`, static with cgo from `pkgsStatic`, nixpkgs Go); StarPilot's checks of
+  the Go version follow the build.
+
+Open (needs the device): ABL and the Qualcomm blobs, camerad, the modem, the panda, the first `deploy-os` or
+`flash`, and a binary cache for the fork.

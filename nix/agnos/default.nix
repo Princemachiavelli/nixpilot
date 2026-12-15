@@ -126,6 +126,7 @@ in
   ab-vm-test = { system, osBranch, manifest, kernel }: pkgs.callPackage ./ab-vm.nix {
     inherit tfa reference kernel osBranch manifest;
     nixosCmdline = (vm-test system).cmdline;
+    inherit ((vm-test system)) hardwareUnits;
     inherit (system.config.agnos) version;
   };
   # stock AGNOS (the reference system image) on the 4.9 kernel in QEMU, with a nix branch installed (stock-vm.nix)
