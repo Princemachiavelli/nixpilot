@@ -1,0 +1,182 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index ba0479b..5e1f636 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -20,135 +20,8 @@ message(STATUS "Dependencies directory: ${DEPS_DIR}")
+ find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
+ find_package(nanobind CONFIG REQUIRED)
+ 
+-# 依存関係用の ExternalProject
+-include(ExternalProject)
+-
+-# JSON から依存関係のバージョンを読み込み
+-file(READ ${CMAKE_CURRENT_SOURCE_DIR}/deps.json DEPS_JSON)
+-
+-# MbedTLS の設定を解析
+-string(JSON MBEDTLS_TAG GET ${DEPS_JSON} mbedtls tag)
+-string(JSON MBEDTLS_GIT_URL GET ${DEPS_JSON} mbedtls url)
+-set(MBEDTLS_GIT_TAG "${MBEDTLS_TAG}")
+-
+-# libdatachannel の設定を解析
+-string(JSON LIBDATACHANNEL_TAG GET ${DEPS_JSON} libdatachannel tag)
+-string(JSON LIBDATACHANNEL_GIT_URL GET ${DEPS_JSON} libdatachannel url)
+-set(LIBDATACHANNEL_GIT_TAG "${LIBDATACHANNEL_TAG}")
+-
+-# ExternalProject ビルド用の並列ビルドジョブ数を決定
+-if(DEFINED ENV{CMAKE_BUILD_PARALLEL_LEVEL})
+-  set(PARALLEL_JOBS "$ENV{CMAKE_BUILD_PARALLEL_LEVEL}")
+-else()
+-  include(ProcessorCount)
+-  ProcessorCount(NCORES)
+-  if(NOT NCORES OR NCORES EQUAL 0)
+-    set(NCORES 2)
+-  endif()
+-  set(PARALLEL_JOBS "${NCORES}")
+-endif()
+-
+-# ========== MbedTLS ==========
+-message(STATUS "Setting up MbedTLS...")
+-set(MBEDTLS_SOURCE_DIR "${DEPS_DIR}/mbedtls/${MBEDTLS_TAG}/source")
+-set(MBEDTLS_BUILD_DIR "${DEPS_DIR}/mbedtls/${MBEDTLS_TAG}/build")
+-set(MBEDTLS_INSTALL_DIR "${DEPS_DIR}/mbedtls/${MBEDTLS_TAG}/install")
+-
+-# Windows では .lib、それ以外では .a
+-if(WIN32)
+-  set(MBEDTLS_LIB ${MBEDTLS_INSTALL_DIR}/lib/mbedtls.lib)
+-else()
+-  set(MBEDTLS_LIB ${MBEDTLS_INSTALL_DIR}/lib/libmbedtls.a)
+-endif()
+-
+-# ビルド済みかチェック
+-if(EXISTS ${MBEDTLS_LIB})
+-  message(STATUS "MbedTLS already built: ${MBEDTLS_LIB}")
+-  add_custom_target(mbedtls_build)
+-else()
+-  message(STATUS "Building MbedTLS...")
+-  ExternalProject_Add(
+-    mbedtls_build
+-    GIT_REPOSITORY ${MBEDTLS_GIT_URL}
+-    GIT_TAG ${MBEDTLS_GIT_TAG}
+-    GIT_SHALLOW TRUE
+-    SOURCE_DIR ${MBEDTLS_SOURCE_DIR}
+-    BINARY_DIR ${MBEDTLS_BUILD_DIR}
+-    STAMP_DIR ${MBEDTLS_BUILD_DIR}/stamp
+-    TMP_DIR ${MBEDTLS_BUILD_DIR}/tmp
+-    UPDATE_COMMAND ""
+-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+-    CONFIGURE_COMMAND ${CMAKE_COMMAND} -E chdir ${MBEDTLS_SOURCE_DIR} ${Python_EXECUTABLE} scripts/config.py set MBEDTLS_SSL_DTLS_SRTP
+-      COMMAND ${CMAKE_COMMAND}
+-        -S ${MBEDTLS_SOURCE_DIR}
+-        -B ${MBEDTLS_BUILD_DIR}
+-        -DCMAKE_INSTALL_PREFIX=${MBEDTLS_INSTALL_DIR}
+-        -DCMAKE_BUILD_TYPE=Release
+-        -DENABLE_TESTING=OFF
+-        -DENABLE_PROGRAMS=OFF
+-        -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+-    BUILD_COMMAND ${CMAKE_COMMAND} --build ${MBEDTLS_BUILD_DIR} --config Release --parallel ${PARALLEL_JOBS}
+-    INSTALL_COMMAND ${CMAKE_COMMAND} --build ${MBEDTLS_BUILD_DIR} --config Release --target install
+-    BUILD_BYPRODUCTS
+-      ${MBEDTLS_LIB}
+-      ${MBEDTLS_INSTALL_DIR}/lib/libmbedx509.a
+-      ${MBEDTLS_INSTALL_DIR}/lib/libmbedcrypto.a
+-  )
+-endif()
+-
+-# ========== libdatachannel ==========
+-message(STATUS "Setting up libdatachannel...")
+-set(LIBDATACHANNEL_SOURCE_DIR "${DEPS_DIR}/libdatachannel/${LIBDATACHANNEL_TAG}/source")
+-set(LIBDATACHANNEL_BUILD_DIR "${DEPS_DIR}/libdatachannel/${LIBDATACHANNEL_TAG}/build")
+-set(LIBDATACHANNEL_INSTALL_DIR "${DEPS_DIR}/libdatachannel/${LIBDATACHANNEL_TAG}/install")
+-
+-# Windows では .lib、それ以外では .a
+-if(WIN32)
+-  set(LIBDATACHANNEL_LIB ${LIBDATACHANNEL_INSTALL_DIR}/lib/datachannel.lib)
+-else()
+-  set(LIBDATACHANNEL_LIB ${LIBDATACHANNEL_INSTALL_DIR}/lib/libdatachannel.a)
+-endif()
+-
+-# ビルド済みかチェック
+-if(EXISTS ${LIBDATACHANNEL_LIB})
+-  message(STATUS "libdatachannel already built: ${LIBDATACHANNEL_LIB}")
+-  add_custom_target(libdatachannel_build)
+-else()
+-  message(STATUS "Building libdatachannel...")
+-  ExternalProject_Add(
+-    libdatachannel_build
+-    GIT_REPOSITORY ${LIBDATACHANNEL_GIT_URL}
+-    GIT_TAG ${LIBDATACHANNEL_GIT_TAG}
+-    GIT_SHALLOW TRUE
+-    GIT_SUBMODULES_RECURSE TRUE
+-    SOURCE_DIR ${LIBDATACHANNEL_SOURCE_DIR}
+-    BINARY_DIR ${LIBDATACHANNEL_BUILD_DIR}
+-    STAMP_DIR ${LIBDATACHANNEL_BUILD_DIR}/stamp
+-    TMP_DIR ${LIBDATACHANNEL_BUILD_DIR}/tmp
+-    UPDATE_COMMAND ""
+-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+-    CMAKE_ARGS
+-      -DCMAKE_INSTALL_PREFIX=${LIBDATACHANNEL_INSTALL_DIR}
+-      -DCMAKE_BUILD_TYPE=Release
+-      -DBUILD_SHARED_LIBS=OFF
+-      -DUSE_MBEDTLS=ON
+-      -DMbedTLS_ROOT=${MBEDTLS_INSTALL_DIR}
+-      -DUSE_GNUTLS=OFF
+-      -DUSE_NICE=OFF
+-      -DNO_TESTS=ON
+-      -DNO_EXAMPLES=ON
+-      -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+-      -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+-    BUILD_COMMAND ${CMAKE_COMMAND} --build ${LIBDATACHANNEL_BUILD_DIR} --config Release --parallel ${PARALLEL_JOBS}
+-    INSTALL_COMMAND ${CMAKE_COMMAND} --build ${LIBDATACHANNEL_BUILD_DIR} --config Release --target install
+-    BUILD_BYPRODUCTS
+-      ${LIBDATACHANNEL_LIB}
+-      ${LIBDATACHANNEL_INSTALL_DIR}/lib/libjuice.a
+-      ${LIBDATACHANNEL_INSTALL_DIR}/lib/libsrtp2.a
+-      ${LIBDATACHANNEL_INSTALL_DIR}/lib/libusrsctp.a
+-    DEPENDS mbedtls_build
+-  )
+-endif()
++# Nix: libdatachannel (and its libraries) from nixpkgs, in place of the ExternalProject builds of deps.json
++find_package(LibDataChannel CONFIG REQUIRED)
+ 
+ # nanobind モジュール
+ nanobind_add_module(libdatachannel_ext
+@@ -158,38 +31,7 @@ nanobind_add_module(libdatachannel_ext
+   src/libdatachannel_ext.cpp
+ )
+ 
+-# ビルド順序を保証するため依存関係を追加
+-add_dependencies(libdatachannel_ext mbedtls_build libdatachannel_build)
+-
+-# インクルードディレクトリ
+-target_include_directories(libdatachannel_ext PRIVATE
+-  ${LIBDATACHANNEL_INSTALL_DIR}/include
+-  ${LIBDATACHANNEL_SOURCE_DIR}/deps/plog/include
+-)
+-
+-# ライブラリをリンク
+-# libdatachannel とその依存ライブラリ、MbedTLS とその依存ライブラリをリンク
+-if(WIN32)
+-  target_link_libraries(libdatachannel_ext PRIVATE
+-    "${LIBDATACHANNEL_LIB}"
+-    "${LIBDATACHANNEL_INSTALL_DIR}/lib/libjuice.lib"
+-    "${LIBDATACHANNEL_INSTALL_DIR}/lib/srtp2.lib"
+-    "${LIBDATACHANNEL_INSTALL_DIR}/lib/usrsctp.lib"
+-    "${MBEDTLS_LIB}"
+-    "${MBEDTLS_INSTALL_DIR}/lib/mbedx509.lib"
+-    "${MBEDTLS_INSTALL_DIR}/lib/mbedcrypto.lib"
+-  )
+-else()
+-  target_link_libraries(libdatachannel_ext PRIVATE
+-    ${LIBDATACHANNEL_LIB}
+-    ${LIBDATACHANNEL_INSTALL_DIR}/lib/libjuice.a
+-    ${LIBDATACHANNEL_INSTALL_DIR}/lib/libsrtp2.a
+-    ${LIBDATACHANNEL_INSTALL_DIR}/lib/libusrsctp.a
+-    ${MBEDTLS_LIB}
+-    ${MBEDTLS_INSTALL_DIR}/lib/libmbedx509.a
+-    ${MBEDTLS_INSTALL_DIR}/lib/libmbedcrypto.a
+-  )
+-endif()
++target_link_libraries(libdatachannel_ext PRIVATE LibDataChannel::LibDataChannel)
+ 
+ # プラットフォーム固有の設定
+ if(APPLE)

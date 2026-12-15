@@ -6,48 +6,6 @@ let
   lib = prev.lib;
   system = prev.stdenv.hostPlatform.system;
 
-  # Wheels from openpilot's uv.lock, made by scripts/sync-wheels
-  wheels = lib.importJSON ./wheels.json;
-
-  # Libraries that the manylinux wheels link against
-  wheelLibs = with final; [
-    stdenv.cc.cc.lib
-    zlib
-    libGL
-    libdrm
-    libgbm
-    libx11
-    libxcursor
-    libxi
-    libxinerama
-    libxrandr
-    wayland
-    libxkbcommon
-    alsa-lib
-  ];
-
-  mkWheel = py: name: deps:
-    let w = wheels.${name}; in
-    py.buildPythonPackage {
-      pname = name;
-      inherit (w) version;
-      format = "wheel";
-      src = final.fetchurl { inherit (w.${system}) url sha256; };
-      # a setup hook runs on the build platform
-      nativeBuildInputs = [ final.buildPackages.autoPatchelfHook ];
-      buildInputs = wheelLibs;
-      # raylib's window backend (RGFW) opens libXcursor, libXext and libXi with dlopen and closes them with the
-      # window. openpilot opens a window twice (screen size query, then the UI): when nothing else holds these
-      # libraries they are unmapped, and the second window calls stale function pointers (segfault). As NEEDED
-      # they stay loaded, and autoPatchelf finds them in buildInputs.
-      preFixup = lib.optionalString (name == "comma-deps-raylib") ''
-        for f in $(find $out -name '_raylib*desktop*.so'); do
-          patchelf --add-needed libXcursor.so.1 --add-needed libXext.so.6 --add-needed libXi.so.6 "$f"
-        done
-      '';
-      dependencies = deps;
-      dontCheckRuntimeDeps = true;
-    };
   olderSystemd = src: extraPatches: final.callPackage "${src}/pkgs/os-specific/linux/systemd" {
     stdenv = final.stdenv // {
       mkDerivation = f: final.stdenv.mkDerivation (fa: let a = if lib.isFunction f then f fa else f; in a // {
@@ -96,6 +54,47 @@ in
   # reference fails). Test: agnos-vm-test-systemd258-<patchset>.
   systemd258 = olderSystemd nixpkgs-systemd258 [ ./systemd258-pidfd-fallback.patch ];
 
+
+  # newer than nixpkgs (4.3.1): StarPilot's BlueALSA runtime requires 5.0.0 (soloist/bluealsa_runtime.py). Also
+  # cross: gdbus-codegen runs on the build platform (glib of buildPackages); systemd is a library, not a build tool
+  # (UPSTREAM.md)
+  bluez-alsa = prev.bluez-alsa.overrideAttrs (o: {
+    version = "5.0.0";
+    src = final.fetchFromGitHub {
+      owner = "Arkq";
+      repo = "bluez-alsa";
+      tag = "v5.0.0";
+      hash = "sha256-g4HLurGkNSysHXyGArvOrsbOCdLB7uHYLvcWp+HveSI=";
+    };
+    # 5.0.0 moved the code generator to src/dbus/
+    postPatch = "patchShebangs --build src/dbus/dbus-codegen.py";
+    nativeBuildInputs = lib.remove final.systemdLibs o.nativeBuildInputs ++ [ final.buildPackages.glib ];
+    buildInputs = o.buildInputs ++ [ final.systemdLibs ];
+    # 5.0.0 installs the D-Bus interface XML, by default to the interfaces_dir of dbus-1 (/etc)
+    configureFlags = o.configureFlags ++ [ "--with-dbus-iface-xml=${placeholder "out"}/share/dbus-1/interfaces" ];
+  });
+
+  # cross: the dashboard (web assets, platform-independent) is built with the Node.js of the host platform, so a
+  # cross build compiles Node.js for the target. Use the dashboard of the build platform (UPSTREAM.md)
+  frp = if prev.stdenv.buildPlatform.canExecute prev.stdenv.hostPlatform then prev.frp else prev.frp.overrideAttrs {
+    preBuild = ''
+      cp -r ${final.buildPackages.frp.web.frpc} web/frpc/dist
+      cp -r ${final.buildPackages.frp.web.frps} web/frps/dist
+    '';
+  };
+
+  # arm-none-eabi-gcc for the panda firmware, built from source: the nixpkgs package is Arm's prebuilt toolchain.
+  # The GCC and binutils of nixpkgs for arm-none-eabi (pkgsCross.arm-embedded, with newlib); newer than Arm's 15.3
+  # and comma's 13.2.1. The firmware links with -nostdlib.
+  gcc-arm-embedded = final.symlinkJoin {
+    name = "arm-none-eabi-gcc-${final.pkgsCross.arm-embedded.buildPackages.gcc.version}";
+    paths = with final.pkgsCross.arm-embedded.buildPackages; [ gcc binutils ];
+    inherit (final.pkgsCross.arm-embedded.buildPackages.gcc) version;
+    meta.mainProgram = "arm-none-eabi-gcc";
+  };
+
+  # not in nixpkgs: openpilot's JSON library (comma-deps-json11, UPSTREAM.md)
+  json11 = final.callPackage ../nix/json11.nix { };
 
   # uapi headers of the AGNOS kernel (Qualcomm camera, video and ION interfaces) for the device build.
   # Linux 4.9 has no `make headers` target (5.3+), use headers_install.
@@ -161,19 +160,14 @@ in
 
   pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
     (pyFinal: pyPrev:
-      # openpilot requires Python 3.12 (pycapnp), the cp312 wheels only fit this version
+      # openpilot requires Python 3.12 (pycapnp)
       lib.optionalAttrs (pyPrev.python.pythonVersion == "3.12") (
-        # comma's prebuilt native dependencies (acados, capnproto, ffmpeg, ...). Not in nixpkgs.
-        lib.genAttrs (lib.filter (lib.hasPrefix "comma-deps-") (lib.attrNames wheels))
-          (name: mkWheel pyFinal name [ pyFinal.numpy ])
+        # comma's native dependencies (comma-deps-* of uv.lock): built by Nix, with the modules of comma's wheels
+        # (nix/comma-deps.nix). pyFinal.pkgs: the package set of this Python's platform
+        import ../nix/comma-deps.nix { inherit lib; pkgs = pyFinal.pkgs; python = pyFinal; }
+        # nanobind, pycapnp, inputs, libdatachannel-py: from source, with the versions of uv.lock
+        // import ../nix/python { inherit lib pyFinal pyPrev; pkgs = pyFinal.pkgs; }
         // {
-          # newer than nixpkgs (2.x): SConstruct compiles nanobind 3.x sources
-          nanobind = mkWheel pyFinal "nanobind" [ ];
-          # older than nixpkgs: upstream pins 2.1.0, 2.2 has a memory leak (cyclic references)
-          pycapnp = mkWheel pyFinal "pycapnp" [ ];
-          # not in nixpkgs: joystickd, teleoprtc (webrtcd)
-          inputs = mkWheel pyFinal "inputs" [ ];
-          libdatachannel-py = mkWheel pyFinal "libdatachannel-py" [ ];
           # nixpkgs scons (setup hook, env.patch: uses the build PATH) as a module of this Python,
           # SConstruct imports numpy and the comma-deps modules
           scons = pyFinal.toPythonModule (final.scons.override { python3Packages = pyFinal; });

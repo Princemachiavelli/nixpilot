@@ -13,8 +13,10 @@ Next steps: openpilot host build, openpilot userspace for AGNOS, then a Nix-base
 | `nix/components.nix` | openpilot and its submodules: upstream repo and submodule path |
 | `nix/stack.nix` | `mkStack`: the derivations for one patchset |
 | `nix/openpilot-python.nix` | Python environment for the openpilot host build |
-| `overlays/default.nix` | All package changes and additions against nixpkgs (wheels, AGNOS kernel headers), each with its reason. Default: use the nixpkgs version. |
-| `overlays/wheels.json` | Wheels from openpilot's `uv.lock` (comma-deps-*, nanobind, pycapnp), made by `scripts/sync-wheels` |
+| `overlays/default.nix` | All package changes and additions against nixpkgs (comma-deps, AGNOS kernel headers), each with its reason. Default: use the nixpkgs version. |
+| `nix/comma-deps.nix` | comma's native dependencies (`comma-deps-*` of `uv.lock`) built by Nix, with the Python modules of comma's wheels |
+| `nix/python/` | Python packages at the versions of `uv.lock` that nixpkgs does not have, from source |
+| `UPSTREAM.md` | nixpkgs problems found here (cross-compiling and others), with the local workaround |
 | `nix/deploy.sh` | Pushes a patchset as an installable openpilot branch |
 | `nix/ui_replay.sh` | `ui-replay`: the UI on a recorded drive, optionally as a web page and with this build's decisions |
 | `nix/agnos/` | NixOS for the comma device: `system.nix` (comma system), `hardware.nix` (device), proof of concept |
@@ -75,11 +77,13 @@ Checks for each patchset:
 
 `openpilot-host-<ps>` builds openpilot on the PC like a developer checkout after `scons`:
 
-- Python: `nix/openpilot-python.nix`. comma's prebuilt native dependencies (`comma-deps-*` wheels), nanobind and
-  pycapnp come from the wheels in openpilot's `uv.lock` (`overlays/wheels.json`, made by `scripts/sync-wheels`).
-  The other packages come from nixpkgs.
+- Python: `nix/openpilot-python.nix`. No prebuilt wheels: comma's native dependencies (`comma-deps-*`) are
+  nixpkgs packages or source builds at comma's commits (acados, raylib, ImGui) with the modules of comma's wheels
+  (`nix/comma-deps.nix`). nanobind, pycapnp, inputs and libdatachannel-py are source builds at the versions of
+  `uv.lock` (`nix/python/`). The other packages come from nixpkgs.
 - Compiler: clang (`clangStdenv`) for all host code, like the clang flags in `SConstruct`. The panda firmware
-  uses nixpkgs `arm-none-eabi-gcc`, which is newer than comma's 13.2.1 (see `TODO.md`).
+  uses `arm-none-eabi-gcc` built from source (nixpkgs GCC for `pkgsCross.arm-embedded`), which is newer than
+  comma's 13.2.1 (see `TODO.md`).
 - Build: nixpkgs scons on the same Python, with its setup hook (`sconsFlags`).
 - Models: compiled with tinygrad for `CPU:LLVM`. The LFS files (`nix/lfs.json`, made by `scripts/sync-lfs`) are
   fixed-output fetches from comma's Hugging Face bucket: the LFS oid is the SHA-256 of the file. All LFS files
@@ -94,7 +98,7 @@ same function.
 
 - Compiler: the stdenv clang for aarch64. Kernel headers: the uapi headers of the AGNOS kernel (camera, V4L2, ION).
 - scons runs on the x86 Python. The nixpkgs `sysconfigdata` hook gives the aarch64 Python headers and module suffix.
-- comma-deps: scons imports the aarch64 wheels' modules (`--site-dir`) for the library and header paths.
+- comma-deps: scons imports the aarch64 comma-deps modules (`--site-dir`) for the library and header paths.
 - Code generators (capnpc, acados, rednose): x86 binaries, and the x86 host build first on `PYTHONPATH`.
 - Not built: the compiled models (tinygrad `DEV=QCOM` needs the device GPU, see `TODO.md`), the `.pyi` type stubs.
 - Output references: only runtime packages (aarch64 glibc, libstdc++, Python, numpy, comma-deps), 695 MB closure.
@@ -104,7 +108,7 @@ same function.
 ## Device runtime Python
 
 `openpilot-device-python` is Python 3.12 for aarch64 with the runtime packages of openpilot and its submodules
-(`run` in `nix/openpilot-python.nix`), cross-compiled. Packages come from nixpkgs; the lock wheels only where
+(`run` in `nix/openpilot-python.nix`), cross-compiled. Packages come from nixpkgs, or from source builds where
 nixpkgs has none or a different version is required (`overlays/default.nix`). The device tree uses
 `#!/usr/bin/env python3`, so this environment must be first on `PATH`.
 

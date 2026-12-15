@@ -11,13 +11,17 @@ rec {
     p."comma-deps-zstd"
   ];
 
-  # all comma-deps. SConstruct reads their INCLUDE_DIR and LIB_DIR.
+  # the comma-deps of every build. SConstruct reads their INCLUDE_DIR and LIB_DIR.
   commaDeps = p: commaDepsRun p ++ [
-    p."comma-deps-bootstrap-icons"
     p."comma-deps-eigen"
-    p."comma-deps-imgui"
     p."comma-deps-libusb"
     p."comma-deps-ncurses"
+  ];
+
+  # the desktop tools (cabana, jotpluggler): SConstruct does not build them for the device
+  commaDepsTools = p: [
+    p."comma-deps-bootstrap-icons"
+    p."comma-deps-imgui"
   ];
 
   # the openpilot processes on the device or PC
