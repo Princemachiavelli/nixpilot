@@ -119,6 +119,8 @@ in
         after = lib.mkForce [ ];
         serviceConfig = { Type = "oneshot"; RemainAfterExit = true; Restart = lib.mkForce "no"; };
         script = ''
+          # the IPC directory of the prefix (openpilot's OpenpilotPrefix makes it)
+          mkdir -p /dev/shm/msgq_$OPENPILOT_PREFIX
           ${python} - <<'EOF'
           from openpilot.common.params import Params
           from openpilot.common.version import terms_version, training_version

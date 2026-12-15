@@ -59,6 +59,31 @@ def compile_model(onnx: Path, out: Path, dev: str, float16: bool):
   compile_tinygrad(out, dev, float16, [str(COMPILER), str(onnx), "{out}", "--out-of-band", "--benchmark-runs", "1"])
 
 
+# StarPilot: the bundled driving model ch3 is an artifact of StarPilot's compiler (with its warps), as the host
+# build makes it for CPU:LLVM (nix/starpilot/compile_pc.py: the tinygrad of the tree, not its legacy runtime)
+STARPILOT_COMPILER = TREE / "openpilot/starpilot/models/compile.py"
+STARPILOT_COMPILE = """import sys
+from openpilot.starpilot.models.runtime_bridge import runtime
+runtime.require_compiler = lambda: None
+from openpilot.starpilot.models import compile
+sys.exit(compile.main())"""
+
+
+def compile_starpilot(cache: Path, dev: str, float16: bool):
+  out = cache / "ch3_driving_tinygrad.pkl"
+  if out.exists():
+    return
+  # tinygrad's disk device opens the ONNX file for writing: a copy, the tree is read-only
+  onnx = cache / "driving_supercombo.onnx"
+  cache.mkdir(parents=True, exist_ok=True)
+  onnx.write_bytes((MODELS / onnx.name).read_bytes())
+  compile_tinygrad(out, dev, float16, ["-c", STARPILOT_COMPILE, "--model-type", "supercombo", "--model-size", "512x256",
+                                       "--camera-resolutions", "1928x1208", "1344x760", "--behavior-version", "v16",
+                                       "--output", "{out}", "--out-of-band", "--image-history-pipeline", "policy",
+                                       "--supercombo-onnx", str(onnx)])
+  onnx.unlink()
+
+
 def compile_warps(cache: Path, dev: str, float16: bool):
   # the camera frame warps of modeld and dmonitoringmodeld, as in the modeld SConscript. modeld puts the
   # frames on the device of the model, so the warps must be compiled for the same device.
@@ -144,6 +169,8 @@ def compile_all(args) -> Path:
   print(f"tree: {TREE}\ncache: {cache}")
   for onnx, pkl in MODEL_FILES.values():
     compile_model(MODELS / onnx, cache / pkl, args.dev, args.float16)
+  if STARPILOT_COMPILER.exists():
+    compile_starpilot(cache, args.dev, args.float16)
   return cache
 
 

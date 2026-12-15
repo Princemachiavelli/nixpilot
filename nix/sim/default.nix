@@ -13,7 +13,11 @@ let
   route = pkgs.callPackage ./demo-route.nix { };
   tree = stack.openpilot-host-full;
   python = stack.runPython;
-  env = stack.hostEnvVars tree;
+  env = stack.hostEnvVars tree // {
+    # own params and IPC namespace, for the units and the check; StarPilot's replay writes CarParams (modeld,
+    # radard and plannerd wait for it) only in a replay- prefix
+    OPENPILOT_PREFIX = "replay-sim";
+  };
   commaUserspace = pkgs.callPackage ../agnos/comma-userspace.nix { inherit (agnos) reference; inherit python; };
 
   check = pkgs.writeShellScriptBin "openpilot-sim-check" ''

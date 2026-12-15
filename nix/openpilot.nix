@@ -47,7 +47,10 @@ let
   buildDeps = buildPython.pkgs;
   # comma-deps for the host platform. SConstruct imports their pure-Python modules for the paths to the
   # libraries and headers. Only the scons process gets them (--site-dir), the tools it runs use the build Python.
-  hostCommaDeps = symlinkJoin { name = "comma-deps-${stdenv.hostPlatform.system}"; paths = opPackages.commaDeps python312.pkgs; };
+  hostCommaDeps = symlinkJoin {
+    name = "comma-deps-${stdenv.hostPlatform.system}";
+    paths = opPackages.commaDeps python312.pkgs ++ lib.optionals (!device) (opPackages.commaDepsTools python312.pkgs);
+  };
 
   canExecute = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
 
@@ -136,6 +139,13 @@ stdenv.mkDerivation {
     # The models are compiled on the device: tinygrad DEV=QCOM needs the device GPU
     substituteInPlace openpilot/selfdrive/modeld/SConscript \
       --replace-fail "if arch not in ('comma_arm64', 'Darwin') and" "if arch == 'comma_arm64' or arch != 'Darwin' and"
+  '' + lib.optionalString (!device) ''
+    # StarPilot on the PC: its committed models are compiled for the comma GPU (QCOM), and the chunks would take
+    # precedence over the built files (common/file_chunker.py). Compile both for the PC: the driver monitoring
+    # model (its SConscript does) and the bundled driving model ch3 (postBuild)
+    if [ -f openpilot/starpilot/models/catalog.py ]; then
+      rm openpilot/selfdrive/modeld/models/{dmonitoring_model,ch3_driving}_tinygrad.pkl.chunk*
+    fi
   '' + lib.optionalString (!canExecute) ''
     # The Python tools that scons runs (code generators) import the build platform tree first. The list is
     # submodule_python_paths upstream, dependency_python_paths in StarPilot.
@@ -177,6 +187,27 @@ stdenv.mkDerivation {
     export PATH=${buildDeps."comma-deps-capnproto"}/${sitePackages}/capnproto/install/bin:$PATH
   '';
 
+  # StarPilot on the PC: the bundled driving model ch3 ("Crumbly Cheddar"). Its source is openpilot's
+  # driving_supercombo.onnx (its catalog: the same SHA-256, an LFS file of the tree). StarPilot loads only
+  # artifacts of its own compiler (starpilot/models/compile.py), with the arguments of scripts/model_compiler.py
+  # and the device of the PC. On the device, the compiler and modeld use the legacy tinygrad runtime 9d0446a
+  # (tinygrad_model_runtime); on the PC, modeld loads with the tinygrad of the tree (runtime_bridge prepare():
+  # AGNOS only), so the compiler runs with that tinygrad (compile_pc.py). It writes temporary files in the current directory, and opens the ONNX file for writing
+  # (tinygrad's disk device): a copy, the LFS files are read-only.
+  postBuild = lib.optionalString (!device) ''
+    if [ -f openpilot/starpilot/models/catalog.py ]; then
+      root=$PWD
+      mkdir -p $TMPDIR/ch3 && pushd $TMPDIR/ch3
+      install -m644 $root/openpilot/selfdrive/modeld/models/driving_supercombo.onnx .
+      DEV=CPU:LLVM PYTHONPATH=$root:$root/tinygrad_repo:$PYTHONPATH python3 ${./starpilot/compile_pc.py} \
+        --model-type supercombo --model-size 512x256 --camera-resolutions 1928x1208 1344x760 \
+        --behavior-version v16 --output $root/openpilot/selfdrive/modeld/models/ch3_driving_tinygrad.pkl --out-of-band \
+        --image-history-pipeline policy --supercombo-onnx driving_supercombo.onnx
+      popd
+      rm -r $TMPDIR/ch3
+    fi
+  '';
+
   installPhase = ''
     runHook preInstall
     rm -rf .sconsign.dblite
@@ -187,6 +218,21 @@ stdenv.mkDerivation {
   postInstall = ''
     # build.json, as release builds write it (common/version.py reads it when there is no .git)
     python3 ${./build_metadata.py} $out ${lib.escapeShellArg (builtins.toJSON buildMetadata)}
+    # StarPilot on the PC: the bundled driving model is the one compiled above, not the QCOM artifact
+    if [ -f $out/openpilot/starpilot/models/catalog.py ] && [ -f $out/openpilot/selfdrive/modeld/models/ch3_driving_tinygrad.pkl ]; then
+      m=$out/openpilot/selfdrive/modeld/models/ch3_driving_tinygrad.pkl
+      substituteInPlace $out/openpilot/starpilot/models/catalog.py \
+        --replace-fail 'DEFAULT_SMALL_SHA256 = "84905ee2bbbbb0429b8a1dec1becdd49e0c766dc0139642e291da1ff17e9b019"' \
+          "DEFAULT_SMALL_SHA256 = \"$(sha256sum $m | cut -d' ' -f1)\"" \
+        --replace-fail 'DEFAULT_SMALL_SIZE = 85979859' "DEFAULT_SMALL_SIZE = $(stat -c %s $m)"
+    fi
+    # Chunked models (on the device, StarPilot's committed QCOM models): common/file_chunker.py joins the chunks
+    # into <model>.unchunked beside them and uses that file when its size and digest match. The tree is
+    # read-only at runtime, so join them here.
+    find $out -name '*.chunkmanifest' | while read -r m; do
+      base=''${m%.chunkmanifest}
+      cat $(ls "$base".chunk[0-9]*of[0-9]* | sort) > "$base.unchunked"
+    done
     # Upstream shebangs (#!/usr/bin/env python3): the build platform interpreters were for the build only,
     # the runtime Python comes from PATH
     find $out -type f -perm -u+x | while read -r f; do

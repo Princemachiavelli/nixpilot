@@ -13,7 +13,7 @@
 #                radard, plannerd, controlsd and selfdrived; this build runs them on the recorded camera frames,
 #                CAN, carState and localizer outputs. Open loop: the controls do not move the recorded car.
 #                Models on CUDA (LIVE_DEV=<tinygrad device> for another one).
-#                Process logs: $XDG_RUNTIME_DIR/nixpilot-ui-<pid>/<process>.log
+#                Process logs: $XDG_RUNTIME_DIR/replay-nixpilot-ui-<pid>/<process>.log
 #   replay options: default --demo (the public demo route). See replay --help.
 set -euo pipefail
 
@@ -51,8 +51,8 @@ ui_dir="$OPENPILOT_TREE/openpilot/selfdrive/ui"
 replay="$OPENPILOT_TREE/openpilot/tools/replay/replay"
 
 # Own params and IPC namespace per run, with the first start (terms, training) done, as openpilot's UI tests do.
-# The params of a prefix are in ~/.comma<prefix>.
-export OPENPILOT_PREFIX=nixpilot-ui-$$
+# The params of a prefix are in ~/.comma<prefix>. StarPilot's replay writes CarParams only in a replay- prefix.
+export OPENPILOT_PREFIX=replay-nixpilot-ui-$$
 # the IPC directory of the prefix (openpilot's OpenpilotPrefix makes it)
 mkdir -p "/dev/shm/msgq_$OPENPILOT_PREFIX"
 python - <<'EOF'
