@@ -108,6 +108,9 @@
       } // lib.optionalAttrs (b ? mapd) {
         # StarPilot's map service, built by Nix (nix/starpilot/mapd.nix), and its launch check
         inherit (b) mapd mapd-preflight;
+      } // lib.optionalAttrs (b ? bundles) {
+        # StarPilot's vendored runtime programs, built by Nix (nix/starpilot/bundles.nix), and their checks
+        inherit (b) bundles bundles-preflight;
       } // {
         openpilot-host-minimal = b.openpilot-host { };
         openpilot-host = b.openpilot-host { minimal = false; };
@@ -163,7 +166,8 @@
       };
 
       checks.${system} = flatten (b: { inherit (b) opendbc-safety-tests opendbc-misra opendbc-car-tests panda-fw openpilot-src; }
-        // lib.optionalAttrs (b ? mapd-preflight) { inherit (b) mapd-preflight; });
+        // lib.optionalAttrs (b ? mapd-preflight) { inherit (b) mapd-preflight; }
+        // lib.optionalAttrs (b ? bundles-preflight) { inherit (b) bundles-preflight; });
 
       # nix run .#deploy-<patchset> [-- --dry-run]: push the patchset as an installable openpilot branch
       apps.${system} = flatten (b: {

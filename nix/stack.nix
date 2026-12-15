@@ -11,7 +11,7 @@ in
 {
   mkStack = psName: ps:
     let
-      comps = removeAttrs ps [ "fork" "nixCache" "vendored" "mapd" "pythonPackages" "agnosManifest" ];
+      comps = removeAttrs ps [ "fork" "nixCache" "vendored" "mapd" "bundles" "pythonPackages" "agnosManifest" ];
       # the Python packages of the tree: openpilot's (openpilot-python.nix) and those that the fork adds
       withExtra = set: p: set p ++ ps.pythonPackages p;
       srcs = lib.mapAttrs (n: c: applyPatches "${n}-${psName}" c) comps;
@@ -27,19 +27,26 @@ in
 
       # StarPilot's map service from the tree's mapd_repo (static linux-arm64, cgo)
       mapd = pkgsDevice.pkgsStatic.callPackage ./starpilot/mapd.nix { src = srcs.openpilot; inherit (comps.openpilot.src) rev; };
+      # StarPilot's vendored runtime programs (frpc, hev-socks5-tunnel, hostapd, BlueALSA, PulseAudio) for the device
+      bundles = pkgsDevice.callPackage ./starpilot/bundles.nix { src = srcs.openpilot; };
 
       # openpilot without submodules, .gitmodules points the changed submodules to the forks
       openpilot-tree = pkgs.runCommand "openpilot-tree-${psName}" { nativeBuildInputs = [ pkgs.git ]; } ''
         cp -r ${srcs.openpilot} $out
         chmod -R u+w $out
         ${lib.optionalString ps.vendored ''
-          # a prebuilt branch (StarPilot): Nix builds every binary that scons builds. The vendored runtime bundles
-          # stay: the Qualcomm SNPE and DSP blobs (vision_models), soloist's audio daemons (pulseaudio, bluealsa:
-          # binaries with their libraries, built for Ubuntu in a container), the GPU raylib backend of the UI
-          # (ui/native/accelerated, built outside scons)
+          # a prebuilt branch (StarPilot): Nix builds every binary that scons builds. Not here: the vendored runtime
+          # programs (galaxy/bin, soloist: `bundles`), the Qualcomm SNPE and DSP blobs (vision_models) and the GPU
+          # raylib backend of the UI (ui/native/accelerated, built outside scons)
           rm -f $out/prebuilt $out/prebuilt.json
           find $out -name '*.so' -not -path '*/vision_models/*' -not -path '*/soloist/*' \
             -not -path '*/ui/native/accelerated/*' -delete
+        ''}
+        ${lib.optionalString ps.bundles ''
+          # the committed runtime programs: the device build adds the Nix builds (bundles, openpilot-device)
+          sp=$out/openpilot/starpilot
+          rm -f $sp/galaxy/bin/*_linux_arm64 $sp/galaxy/bin/*.sha256
+          rm -rf $sp/soloist/pulseaudio/{bin,lib,modules} $sp/soloist/bluealsa/{bin,lib}
         ''}
         ${lib.optionalString ps.mapd ''
           # the Nix build of the map service and its manifest in place of the committed ones; the runtime checks
@@ -159,10 +166,21 @@ in
       openpilot-host-full = openpilot-host { minimal = false; };
 
       # openpilot for the comma device (comma_arm64), cross-compiled. Without the models (step 4).
-      openpilot-device = pkgsDevice.callPackage ./openpilot.nix (openpilotArgs // {
+      openpilot-device = (pkgsDevice.callPackage ./openpilot.nix (openpilotArgs // {
         name = "openpilot-device-${psName}";
         device = true;
         buildPlatformBuild = openpilot-host { };
+      })).overrideAttrs (o: lib.optionalAttrs ps.bundles {
+        # StarPilot's runtime programs, built by Nix (bundles.nix); frpc_asset.py starts only the file with its digest
+        postInstall = o.postInstall + ''
+          sp=$out/openpilot/starpilot
+          cp -r --no-preserve=mode ${bundles}/galaxy ${bundles}/soloist $sp/
+          chmod 755 $sp/galaxy/bin/*_linux_arm64 $sp/soloist/bluealsa/bin/* $sp/soloist/bluealsa/lib/*
+          substituteInPlace $sp/galaxy/frpc_asset.py \
+            --replace-fail 'FRPC_BINARY_SHA256 = "3cac9073e39f5c3044b291dcb9f96b4d4af4788db95ad763872dde4eb0a2f25b"' \
+              "FRPC_BINARY_SHA256 = \"$(< ${bundles}/frpc-sha256)\"" \
+            --replace-fail 'FRPC_VERSION = "0.67.0"' "FRPC_VERSION = \"$(< ${bundles}/frpc-version)\""
+        '';
       });
 
       nixBranchArgs = {
@@ -182,6 +200,15 @@ in
     {
       name = psName;
       inherit opendbc-src panda-src openpilot-tree openpilot-src;
+    } // lib.optionalAttrs ps.bundles {
+      inherit bundles;
+      # StarPilot's own checks of the Nix-built runtime programs on the device tree, and the ABI of the PulseAudio
+      # client libraries for Soloist (nix/starpilot/bundles_preflight.py)
+      bundles-preflight = pkgs.runCommand "bundles-preflight-${psName}" {
+        nativeBuildInputs = [ (pkgs.python312.withPackages (p: [ p.pyelftools ])) ];
+      } ''
+        python3 -I ${./starpilot/bundles_preflight.py} ${openpilot-device} | tee $out
+      '';
     } // lib.optionalAttrs ps.mapd {
       inherit mapd;
       # StarPilot's launch check of the map service (preflight) on the tree: it starts the Nix build of mapd
