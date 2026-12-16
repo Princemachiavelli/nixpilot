@@ -1,23 +1,25 @@
-* Finish AGNOS -> NixOS Replacement.
-* * Start with raw AGNOS builder sourced Qualcomm SOC and board BSP but try to migrate to actual public Qualcomm BSP (latest version ideally).
-* * Look at existing flash/install tooling -> then plan and replace with Nix packaged Qualcomm tooling.
-* * Can we use systemd-repart to re-partition the disk and implement A/B partitioning?
-* * * Ideally we can configure it such that stock AGNOS can we installed in the B partition or similar.
-* * Does AGNOS include a u-boot or EDK2 build?
-* * Once we package the Qualcomm drivers ourselves, I think we can link against them much like how programs target CUDA but load it at runtime (unsure here).
-* Running a newer, mainline kernel would be awesome but not a primary/first goal unless it is easy.
+# Goal
+
+- Finish AGNOS -> NixOS Replacement.
+- Start with raw AGNOS builder sourced Qualcomm SOC and board BSP but try to migrate to actual public Qualcomm BSP (latest version ideally).
+- Look at existing flash/install tooling -> then plan and replace with Nix packaged Qualcomm tooling.
+- Can we use systemd-repart to re-partition the disk and implement A/B partitioning?
+- Ideally we can configure it such that stock AGNOS can we installed in the B partition or similar.
+- Does AGNOS include a u-boot or EDK2 build?
+- Once we package the Qualcomm drivers ourselves, I think we can link against them much like how programs target CUDA but load it at runtime (unsure here).
+- Running a newer, mainline kernel would be awesome but not a primary/first goal unless it is easy.
 
 ---
 
-# Findings and path (2026-12-13)
+## Findings and path (2026-12-13)
 
 The sources: AGNOS 20.8 (agnos-builder 65b6cbf5, the release in openpilot's `agnos.json`), its images unpacked by
 `nix build .#agnos-reference`, the GPT images in agnos-builder `firmware/`, and the static proof of concept in
 `nix/agnos` (comparison: `nix build .#agnos-compare-<patchset>`).
 
-## How the comma device boots
+### How the comma device boots
 
-```
+```text
 PBL (ROM) -> xbl_<slot> (LUN 1/2) -> tz, hyp, aop, devcfg -> abl_<slot> -> boot_<slot> -> system_<slot>: /sbin/init
 ```
 
@@ -41,9 +43,9 @@ PBL (ROM) -> xbl_<slot> (LUN 1/2) -> tz, hyp, aop, devcfg -> abl_<slot> -> boot_
 
   The AGNOS system image is a 2 GiB file system (1.8 GiB used) in an 11.6 GiB partition.
 
-## Answers
+### Answers
 
-### A/B and systemd-repart
+#### A/B and systemd-repart
 
 - **The device already has A/B** for every boot partition and for `system`. The slot is selected with the
   Qualcomm GPT attribute bits (active, successful, unbootable, retry count) in LUN 4. Tools: AGNOS `abctl`,
@@ -62,7 +64,7 @@ PBL (ROM) -> xbl_<slot> (LUN 1/2) -> tz, hyp, aop, devcfg -> abl_<slot> -> boot_
     firmware partitions. Use the same firmware versions in `_a` and `_b` (agnos-builder `flash_all.sh` writes
     both).
 
-### Flash and install tooling
+#### Flash and install tooling
 
 | AGNOS today | Nix (nixpkgs) |
 |---|---|
@@ -76,7 +78,7 @@ Plan: `nix run .#flash-<patchset>`: `qdl` with the comma firehose programmer, wr
 `system_b` (and optionally `setactiveslot b`). No firmware partitions, no GPT. Open item: a Nix fetch for the
 programmer (from commaai/flash).
 
-### The Qualcomm drivers: "link like CUDA, load at run time"
+#### The Qualcomm drivers: "link like CUDA, load at run time"
 
 Yes, and the PoC does it (`nix/agnos/vendor.nix`):
 
@@ -92,7 +94,7 @@ Yes, and the PoC does it (`nix/agnos/vendor.nix`):
   (`libCB.so`). The blobs are for the UI (EGL/GLES), the modem and DSP daemons (QMI, rmt_storage, tftp_server,
   pdmappersvc, cnss_daemon) and the firmware files.
 
-### Where the Qualcomm blobs come from
+#### Where the Qualcomm blobs come from
 
 - **Origin: Qualcomm's SDA845 Linux Embedded BSP, release family LE.UM.2.3.x** (Yocto "Rocko", glibc, kernel
   msm-4.9). SDA845 is the IoT/robotics name of SDM845. The evidence:
@@ -141,7 +143,7 @@ Yes, and the PoC does it (`nix/agnos/vendor.nix`):
   same prebuilt binaries, not source. The only path to an open GPU stack is mainline (msm DRM + Mesa
   freedreno), below.
 
-### Public BSP instead of the AGNOS blobs
+#### Public BSP instead of the AGNOS blobs
 
 | AGNOS blob | public replacement | works with the 4.9 kernel? |
 |---|---|---|
@@ -159,7 +161,7 @@ The CodeLinaro msm-4.9 kernel (LA.UM.7.3 tags) is the public source of the downs
 the mainline kernel with the open daemons**; the migration away from the blobs and the move to mainline are
 the same work.
 
-### Mainline kernel
+#### Mainline kernel
 
 - **comma is doing it: [commaai/vamOS](https://github.com/commaai/vamOS)**, "a new operating system for comma
   3X and comma four". It uses Linux 7.2 plus about 18 patches, with device trees `sdm845-comma-tizi` (3X) and
@@ -170,7 +172,7 @@ the same work.
   OS04C10). comma plans a thin kernel layer with the ISP and sensor setup in camerad (vamOS #92, #99). This is
   the long pole.
 
-## The main constraint: systemd vs Linux 4.9
+### The main constraint: systemd vs Linux 4.9
 
 - **systemd 258 removed cgroup v1 and needs Linux 5.4 or newer. systemd 260 needs 5.10 or newer.** nixpkgs has
   systemd 262. The AGNOS kernel is 4.9.103 (AGNOS runs Ubuntu's systemd 255 on it).
@@ -227,7 +229,7 @@ the same work.
   800 MB xz) and `agnos-manifest-check-<patchset>` (agnos.py flashes slot b, hashes match) build with it.
 - With the mainline kernel (vamOS), current NixOS works without changes.
 
-## Recommended path
+### Recommended path
 
 1. **Done: static proof of concept** (`nix/agnos`). The AGNOS kernel (Nix, gcc 16), a boot.img with the AGNOS
    header and command line, the vendor blobs from the AGNOS image, comma's scripts and units, NixOS for the
@@ -245,12 +247,12 @@ the same work.
 
 Unknowns that only the device answers are in the "Not verified" part of `nix build .#agnos-compare-<patchset>`.
 
-# Install paths (plan, 2026-12-14)
+## Install paths (plan, 2026-12-14)
 
 Two ways to put Nix builds on a device. Both must work with the normal openpilot install (installer URL on the
 setup screen, then the updater), so that a user can also go back to stock.
 
-## How openpilot installs and updates the OS
+### How openpilot installs and updates the OS
 
 - Install: `installer.comma.ai/<owner>/<branch>` clones the branch to `/data/openpilot` and starts
   `launch_openpilot.sh`. Release branches (`release3`, StarPilot's prebuilt branch) contain compiled files and a
@@ -262,7 +264,7 @@ setup screen, then the updater), so that a user can also go back to stock.
   and reboots. Images with the same `hash_raw` are skipped. ABL falls back to the old slot if the new one does not
   boot. StarPilot uses this path for its own AGNOS 20.8.3.
 
-## (1) Nix-built openpilot and StarPilot on stock AGNOS
+### (1) Nix-built openpilot and StarPilot on stock AGNOS
 
 Today `deploy-<patchset>` pushes a **source** branch; the device builds it with scons. The goal is the Nix
 build (`openpilot-device`), installable with the installer URL, on stock AGNOS.
@@ -277,6 +279,7 @@ root, glibc 2.39 (Ubuntu 24.04) and its Python in `/usr/local/venv`.
 | c. Bundle (proot or user namespace) | `nix bundle` style | Overhead and real-time risk in the control processes. No. |
 
 Work for option b:
+
 1. **Mount point.** The AGNOS root is read-only and has no `/nix`. The branch's `launch_openpilot.sh` (comma user,
    sudo without password) does once per boot: if `/nix` is missing, `mount -o remount,rw /`, `mkdir /nix`,
    `mount -o remount,ro /` (an AGNOS update removes `/nix` again; the next start makes it again); then
@@ -334,7 +337,7 @@ Work for option b:
    - **Own AGNOS** (20.8.3, TODO.md): for (1) on stock AGNOS the branch must accept comma's AGNOS or install
      StarPilot's; for (2) our NixOS image replaces it (`agnos.json` of the patchset).
 
-## (2) The Nix-built NixOS image in an A/B slot
+### (2) The Nix-built NixOS image in an A/B slot
 
 | Method | How | Assessment |
 |---|---|---|
@@ -342,6 +345,7 @@ Work for option b:
 | b. Nix-native flash | `nix run .#flash-<patchset>`: `qdl` over USB (EDL) or `ssh` + `dd` to `boot_<x>`/`system_<x>`, then `qbootctl -s <x>` | **For development**: no hosting, fast loop, also for a broken device. |
 
 Requirements of the NixOS image for method a (so that the next update and the way back work):
+
 - `/VERSION` (the `AGNOS_VERSION` of the branch), `/AGNOS`, `abctl` (closed AGNOS program: the blob, or a
   `qbootctl` wrapper with the same options), and marking the slot successful after a good boot.
 - comma's start path: `comma.service` -> `comma.sh` -> `/data/openpilot/launch_openpilot.sh`, so the installed
@@ -351,9 +355,10 @@ Requirements of the NixOS image for method a (so that the next update and the wa
   HTTPS URL.
 - Nix: `agnos-manifest-<patchset>` (the images and `agnos.json`), `deploy-<patchset> --os` adds them to the branch.
 
-## What is missing
+### What is missing
 
 Found by the tests:
+
 - **Fixed: NaN from the CUDA models in live runs.** Cause: tinygrad's `load_pickle` copies the weights from a DISK
   tensor of the `.pkl` file to the CUDA device; that copy was sometimes wrong (about 30 KB of the 68 MB driving
   weights, 450 KB of the DM weights differed from the file, also after a synchronize). The models then gave NaN
@@ -414,6 +419,7 @@ Found by the tests:
   they fail in the NixOS container. Map the name in `comma-userspace.nix`.
 
 For the device (2):
+
 - **Boot blocker, resolved without a device:** systemd 257 overlay (see above). The first boot on 4.9 is open.
 - Done, tested without a device (2026-12-14):
   - `agnos-manifest-<patchset>`: `agnos.json` (stock firmware entries, then the Nix boot.img and the system image
@@ -434,6 +440,7 @@ For the device (2):
   units, the panda (Renode for the STM32H7 firmware is a later option).
 
 For (1):
+
 - Done, tested without a device (2026-12-14): `nix-branch-<patchset>` (the prebuilt device tree, `prebuilt`,
   `launch_openpilot.sh` and `.nixpilot/`: setup.sh, a static aarch64 nix, the runtime store path, the cache URL),
   `deploy-nix-<patchset>` (branch `<patchset>-nix`, the closure to `nixCache`, default `https://<fork>.cachix.org`).
@@ -447,6 +454,7 @@ For (1):
   path fails on the device.
 
 Tests that exist now (`README.md`):
+
 - `model-runner process-test`: openpilot's process replay against upstream CI references (all brands, no diffs).
 - `model-runner replay`: the driving and DM models on the demo route, CPU and CUDA, patchset comparison.
 - `ui-replay --live`: this build's decisions in the UI on a recorded drive.
@@ -455,7 +463,7 @@ Tests that exist now (`README.md`):
   not test the device boot.
 - Next test step: the same module in an aarch64 VM (Mac, HVF, CPU models) to cover the aarch64 closure.
 
-# VM and container test results (2026-12-14)
+## VM and container test results (2026-12-14)
 
 All tests run on the PC (x86_64, RTX 3070 Ti on VFIO), without a device.
 
@@ -469,6 +477,7 @@ All tests run on the PC (x86_64, RTX 3070 Ti on VFIO), without a device.
 | `sim-test-<patchset>` (host CUDA) | The comma system in a NixOS container on the demo route, CUDA models | passes; modelExecutionTime 12.9 ms, dmExecutionTime 4.0 ms, faceProb 0.941, engaged 1.0, lead dRel 32.6 m (recorded 32.6 m). The same values as the runs above |
 
 Bugs found by these tests (fixed):
+
 - StarPilot: its `PATH` in the launcher; `stat` of LFS files that the tree does not have (mode fallback 444).
 - ABL emulation: `abctl --set_active` keeps ACTIVE on both slots and lowers only the old priority, so ABL selects
   by priority. AGNOS's `Image-dtb` is Qualcomm's `UNCOMPRESSED_IMG` (16-byte magic, u32 size, Image, device

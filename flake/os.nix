@@ -1,0 +1,51 @@
+# Native NixOS OS layer: exported NixOS modules, shared kernel/blob artifacts, and per-patchset OS images.
+{
+  flake.nixosModules = {
+    device = ../os/modules/device.nix;
+    comma-system = ../os/modules/comma-system.nix;
+    hardware = ../os/modules/hardware.nix;
+    isolation = ../os/modules/isolation.nix;
+    systemd-legacy = ../os/modules/systemd-legacy.nix;
+  };
+
+  perSystem =
+    {
+      pkgs,
+      pkgsDevice,
+      osFor,
+      nixosFor,
+      manifestFor,
+      osBranchFor,
+      flatten,
+      ...
+    }:
+    {
+      packages =
+        flatten (b: {
+          # Native NixOS system image, OTA manifest, and Method (2) os-branch matching this patchset's kernel/camera
+          os-system-img = osFor.${b.name}.system-img (nixosFor b);
+          os-manifest = manifestFor b;
+          os-branch = osBranchFor b;
+        })
+        // {
+          # Downstream AGNOS 4.9 kernel, boot image, Qualcomm blobs, and comma userspace
+          agnos-kernel = pkgsDevice.agnosKernel;
+          agnos-boot-img = osFor.upstream.boot-img;
+          agnos-vendor = osFor.upstream.vendor;
+          agnos-comma-userspace = osFor.upstream.commaUserspace;
+
+          # vamOS mainline kernel (Linux 7.3) with selectable camera paths and boot image
+          vamos-kernel = pkgsDevice.vamosKernel;
+          vamos-kernel-spectra = pkgsDevice.vamosKernelFor "spectra";
+          vamos-kernel-camss = pkgsDevice.vamosKernelFor "camss";
+          vamos-spectra-camera = (pkgsDevice.vamosKernelPackagesFor "spectra").spectra-camera;
+          vamos-boot-img = osFor.upstream.vamos-boot-img;
+
+          # Stock AGNOS comparison: comma's release (upstream pin) vs StarPilot's
+          agnos-reference-diff = pkgs.callPackage ../os/agnos/reference-diff.nix {
+            a = osFor.upstream.reference;
+            b = osFor.starpilot.reference;
+          };
+        };
+    };
+}

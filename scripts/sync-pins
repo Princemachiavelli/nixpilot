@@ -15,16 +15,33 @@ git init -q --bare "$GIT_DIR"
 git fetch -q --depth=1 --filter=blob:none https://github.com/commaai/openpilot.git "$rev"
 rev=$(git rev-parse FETCH_HEAD)
 
-# input name -> submodule path, same as nix/components.nix
+# input name -> submodule path, same as openpilot/components.nix
 declare -A paths=(
-  [opendbc]=opendbc_repo [panda]=panda [msgq]=msgq_repo
-  [rednose]=rednose_repo [teleoprtc]=teleoprtc_repo [tinygrad]=tinygrad_repo
+  [opendbc]=opendbc_repo
+  [panda]=panda
+  [msgq]=msgq_repo
+  [rednose]=rednose_repo
+  [teleoprtc]=teleoprtc_repo
+  [tinygrad]=tinygrad_repo
 )
 
 set_rev() {
-  sed -i -E "s|^(    $1 = \{ url = \"git\+https://[^?]+\?rev=)[0-9a-f]{40}|\1$2|" "$flake"
-  grep -q "$1 = { url = \"git+https://[^?]*?rev=$2" "$flake" || { echo "error: cannot set input $1" >&2; exit 1; }
-  echo "$1 $2"
+  local name=$1 new_rev=$2
+  nix shell nixpkgs#python312 -c python3 - "$flake" "$name" "$new_rev" <<'EOF'
+import re, sys
+
+flake_path, name, new_rev = sys.argv[1:]
+text = open(flake_path).read()
+pattern = re.compile(
+    rf"(^\s*{re.escape(name)}\s*=\s*\{{[^{{}}]*?url\s*=\s*\"git\+https://[^?\" ]+\?rev=)[0-9a-f]{{40}}",
+    re.MULTILINE | re.DOTALL,
+)
+updated, count = pattern.subn(rf"\g<1>{new_rev}", text, count=1)
+if count != 1:
+    sys.exit(f"error: cannot set input {name} in {flake_path}")
+open(flake_path, "w").write(updated)
+EOF
+  echo "$name $new_rev"
 }
 
 set_rev openpilot "$rev"

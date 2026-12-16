@@ -1,0 +1,13 @@
+# Native NixOS for the comma device: the shared comma system (comma-system.nix) on device hardware
+# (hardware.nix), with Linux 4.9 systemd compatibility (systemd-legacy.nix).
+# tests/sim-container runs comma-system.nix alone in a container on the PC.
+{ modulesPath, ... }:
+{
+  imports = [
+    "${modulesPath}/profiles/minimal.nix"
+    ./comma-system.nix
+    ./hardware.nix
+    ./systemd-legacy.nix
+  ];
+  system.stateVersion = "26.11";
+}

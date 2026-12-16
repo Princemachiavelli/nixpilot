@@ -1,0 +1,184 @@
+# Core package sets, overlay export, and shared per-system evaluation of patchsets, stacks, OS, and test harnesses.
+{
+  config,
+  inputs,
+  lib,
+  withSystem,
+  ...
+}:
+{
+  flake = {
+    # Package changes against nixpkgs, also usable by downstream flakes.
+    overlays.default = import ../overlays {
+      inherit (inputs)
+        agnos-kernel
+        nixpkgs-systemd257
+        nixpkgs-systemd258
+        vamos
+        vamos-spectra
+        vamos-camss
+        ;
+    };
+
+    lib.patchsets = withSystem "x86_64-linux" ({ patchsets, ... }: patchsets);
+  };
+
+  perSystem =
+    { system, ... }:
+    let
+      pkgs = import inputs.nixpkgs {
+        inherit system;
+        overlays = [ config.flake.overlays.default ];
+        # only the Qualcomm blobs of AGNOS (os/agnos/vendor.nix)
+        config.allowUnfreePredicate = p: lib.getName p == "agnos-vendor";
+      };
+
+      # comma device: aarch64-linux, always cross-compiled from x86_64-linux
+      pkgsDevice = pkgs.pkgsCross.aarch64-multiplatform;
+
+      # aarch64-linux package set solely for running KVM VM test harnesses on an arm64 builder
+      # (device images themselves stay cross-compiled from x86_64-linux)
+      pkgsKvm = import inputs.nixpkgs { system = "aarch64-linux"; };
+
+      # opendbc requires Python < 3.13 (pycapnp)
+      python = pkgs.python312.withPackages (
+        ps: with ps; [
+          cffi
+          numpy
+          pycapnp
+          pycryptodome
+          tqdm
+          zstandard
+        ]
+      );
+
+      components = import ../openpilot/components.nix;
+      opPackages = import ../openpilot/python-env.nix;
+      stackLib = import ../openpilot/stack.nix {
+        inherit
+          pkgs
+          pkgsDevice
+          lib
+          python
+          components
+          opPackages
+          ;
+      };
+      patchsets = import ../patchsets {
+        inherit
+          inputs
+          lib
+          pkgs
+          components
+          ;
+      };
+
+      # One attrset of openpilot build derivations per patchset
+      stacks = lib.mapAttrs (name: ps: stackLib.mkStack name ps) patchsets;
+
+      # Native NixOS OS layer per patchset (uses the patchset's agnos.json, kernel, and camera)
+      osFor = lib.mapAttrs (
+        name: b:
+        import ../os {
+          inherit
+            pkgs
+            pkgsDevice
+            lib
+            opPackages
+            ;
+          inherit (inputs) nixpkgs agnos-builder agnos-kernel;
+          overlay = config.flake.overlays.default;
+          openpilotSrc = b.openpilot-src;
+          inherit (patchsets.${name}) agnosManifest osCamera;
+          osKernel = patchsets.${name}.deviceKernel;
+        }
+      ) stacks;
+
+      nixosFor = b: osFor.${b.name}.nixos b.openpilot-device;
+
+      # OTA update manifest for a patchset's NixOS image; .img.xz files go to a GitHub release of the fork
+      manifestFor =
+        b:
+        let
+          sys = nixosFor b;
+          owner = patchsets.${b.name}.fork;
+          ownerStr = if owner != null then owner else "commaai";
+        in
+        osFor.${b.name}.manifest {
+          system = sys;
+          baseUrl = "https://github.com/${ownerStr}/openpilot/releases/download/${sys.config.nixpilot.version}";
+        };
+
+      # Method (2) installable branch with NixOS agnos.json and AGNOS_VERSION
+      osBranchWith =
+        b: branch: manifest:
+        pkgs.callPackage ../openpilot/deploy/os-branch.nix {
+          inherit (b) name;
+          inherit branch manifest;
+        };
+      osBranchFor = b: osBranchWith b b.nix-branch (manifestFor b);
+
+      # Type 1: aarch64 QEMU/KVM device VM harnesses per patchset
+      deviceVmsFor = lib.mapAttrs (
+        _name: os:
+        import ../tests/device-vm {
+          inherit
+            pkgs
+            pkgsDevice
+            pkgsKvm
+            os
+            ;
+        }
+      ) osFor;
+
+      # Type 3: systemd-nspawn container simulation per patchset
+      simFor = lib.mapAttrs (
+        name: b:
+        import ../tests/sim-container {
+          inherit pkgs lib;
+          os = osFor.${name};
+          stack = b;
+        }
+      ) stacks;
+
+      # Type 5: STM32H7 panda firmware emulation in Renode
+      pandaRenodeTest =
+        b:
+        pkgs.callPackage ../tests/panda-renode {
+          inherit (b) name;
+          pandaFw = b.panda-fw;
+          pandaSrc = b.panda-src;
+          opendbcSrc = b.opendbc-src;
+        };
+
+      # Flatten a per-patchset selector to "<attr>-<patchset>"
+      flatten =
+        sel:
+        lib.concatMapAttrs (
+          psName: b: lib.mapAttrs' (n: v: lib.nameValuePair "${n}-${psName}" v) (sel b)
+        ) stacks;
+    in
+    {
+      _module.args = {
+        inherit
+          pkgs
+          pkgsDevice
+          pkgsKvm
+          python
+          components
+          opPackages
+          patchsets
+          stacks
+          osFor
+          nixosFor
+          manifestFor
+          osBranchWith
+          osBranchFor
+          deviceVmsFor
+          simFor
+          pandaRenodeTest
+          flatten
+          ;
+      };
+    };
+}

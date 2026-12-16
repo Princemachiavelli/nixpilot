@@ -1,0 +1,88 @@
+# Formatters and linters for `nix fmt` (the flake's formatter) and `checks.treefmt`.
+{ pkgs, ... }:
+let
+  toml = (pkgs.formats.toml { }).generate;
+
+  rumdlConfig = toml "rumdl.toml" {
+    global.disable = [
+      "MD013" # line length: prose wraps near 100 columns, tables and URLs do not
+      "MD014" # `$` before commands: console blocks mix commands and their output
+      "MD076" # one spacing for every item of a list
+    ];
+  };
+
+  typosConfig = toml "typos.toml" {
+    # Git commit hashes and base64 SRI hashes: not words.
+    default.extend-ignore-re = [
+      "\\b[0-9a-f]{7,40}\\b"
+      "sha256-[A-Za-z0-9+/]{40,}={0,2}"
+    ];
+    default.extend-words = {
+      # keep-sorted start
+      ABL = "ABL"; # Qualcomm Android Boot Loader
+      Inforce = "Inforce"; # Inforce 6701 SDM845 board vendor
+      abl = "abl"; # Qualcomm abl partition / binary
+      hda = "hda"; # Intel HD Audio kernel module (snd_hda_intel)
+      importd = "importd"; # systemd-importd service name
+      persisten = "persisten"; # upstream vamOS 0016 patch filename truncation
+      # keep-sorted end
+    };
+  };
+in
+{
+  projectRootFile = "flake.nix";
+
+  programs = {
+    # keep-sorted start block=yes
+    deadnix.enable = true;
+    keep-sorted.enable = true;
+    nixfmt.enable = true;
+    ruff-check.enable = true;
+    ruff-format.enable = true;
+    rumdl-check.enable = true;
+    rumdl-format.enable = true;
+    shellcheck.enable = true;
+    shfmt = {
+      enable = true;
+      indent_size = 2;
+      simplify = true;
+    };
+    statix.enable = true;
+    typos = {
+      enable = true;
+      configFile = toString typosConfig;
+    };
+    # keep-sorted end
+  };
+
+  settings = {
+    formatter = {
+      # Nix fixers rewrite code, so they run before nixfmt lays it out (lower runs first).
+      deadnix.priority = 1;
+      statix.priority = 2;
+      nixfmt.priority = 3;
+      # Ruff lint fixes before formatting.
+      ruff-check.priority = 1;
+      ruff-format.priority = 2;
+      rumdl-check.options = [
+        "--config"
+        "${rumdlConfig}"
+        "--no-cache"
+      ];
+      rumdl-format.options = [
+        "--config"
+        "${rumdlConfig}"
+        "--no-cache"
+      ];
+    };
+    global.excludes = [
+      # Upstream patches, device trees, Renode board models, and generated manifests/locks.
+      "*.patch"
+      "*.lock"
+      "*.dtsi"
+      "*.repl"
+      "*.resc"
+      "openpilot/lfs.json"
+    ];
+  };
+}

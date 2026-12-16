@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Write nix/lfs.json from the LFS pointer files of the pinned openpilot input.
+# Write openpilot/lfs.json from the LFS pointer files of the pinned openpilot input.
 #
 # Usage: scripts/sync-lfs
 #
@@ -11,7 +11,7 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 src=$(nix eval --raw --impure --expr "(builtins.getFlake \"git+file://$root\").inputs.openpilot.outPath")
 
-nix shell nixpkgs#python312 -c python3 -I - "$src" "$root/nix/lfs.json" <<'EOF'
+nix shell nixpkgs#python312 -c python3 -I - "$src" "$root/openpilot/lfs.json" <<'EOF'
 import json
 import os
 import re

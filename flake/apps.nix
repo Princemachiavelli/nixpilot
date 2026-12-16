@@ -1,0 +1,172 @@
+# Host-side interactive, deploy, flash, container-sim, and VFIO GPU-VM apps (`nix run .#<name>`).
+{ inputs, lib, ... }:
+{
+  perSystem =
+    {
+      pkgs,
+      patchsets,
+      manifestFor,
+      osBranchFor,
+      simFor,
+      flatten,
+      ...
+    }:
+    let
+      springbok = pkgs.callPackage ../tests/sim-container/springbok.nix { };
+
+      mkGpuVmApp =
+        {
+          name,
+          description,
+          memory ? 4096,
+          test ? null,
+        }:
+        let
+          vm = import ../tests/gpu-vm/vm.nix {
+            inherit (inputs) nixpkgs;
+            inherit lib memory test;
+          };
+        in
+        {
+          type = "app";
+          meta.description = description;
+          program = "${pkgs.writeShellScript name ''
+            exec ${pkgs.bash}/bin/bash ${../tests/gpu-vm/gpu-vm-test.sh} ${vm}/bin/run-nixos-vm ${lib.escapeShellArgs vm.functions}
+          ''}";
+        };
+    in
+    {
+      apps =
+        flatten (
+          b:
+          let
+            ps = patchsets.${b.name};
+            sim = simFor.${b.name};
+            simApp =
+              description: args:
+              let
+                r = sim.runTest args;
+              in
+              {
+                type = "app";
+                meta.description = description;
+                program = "${r}/bin/${r.name}";
+              };
+          in
+          {
+            # nix run .#flash-<ps> -- <ssh destination> [--reboot]: flash NixOS image to inactive slot (dev)
+            flash = {
+              type = "app";
+              meta.description = "Flash the ${b.name} NixOS image to the device's inactive A/B slot over SSH";
+              program = "${
+                pkgs.writeShellApplication {
+                  name = "flash-${b.name}";
+                  runtimeInputs = with pkgs; [
+                    openssh
+                    jq
+                    python3
+                  ];
+                  text = ''exec bash ${../os/image/flash.sh} ${manifestFor b} "$@"'';
+                }
+              }/bin/flash-${b.name}";
+            };
+
+            # Host evaluation & replay tools
+            model-runner = {
+              type = "app";
+              meta.description = "Compile and evaluate ${b.name} driving/DM models on CUDA:PTX vs CPU reference";
+              program = "${b.model-runner}/bin/model-runner-${b.name}";
+            };
+            ui-replay = {
+              type = "app";
+              meta.description = "Replay a route in the ${b.name} openpilot UI (--web for noVNC, --live for live decisions)";
+              program = "${b.ui-replay}/bin/ui-replay-${b.name}";
+            };
+
+            # Type 3 (host GPU): systemd-nspawn container test with CUDA:PTX models outside the sandbox
+            sim-test = simApp "Run ${b.name} systemd-nspawn drive simulation with host CUDA" {
+              modelDevice = "CUDA:PTX";
+            };
+            sim-test-relaxed =
+              simApp "Run ${b.name} systemd-nspawn drive simulation with host CUDA (relaxed personality)"
+                {
+                  modelDevice = "CUDA:PTX";
+                  personality = "relaxed";
+                };
+
+            # Type 4: model-runner bench (CUDA vs CPU) inside the VFIO GPU KVM guest
+            gpu-vm-model-test = mkGpuVmApp {
+              name = "gpu-vm-model-test-${b.name}";
+              description = "Run ${b.name} model-runner bench inside a VFIO GPU KVM guest";
+              memory = 8192;
+              test = "${b.model-runner}/bin/model-runner-${b.name} bench";
+            };
+          }
+          # Deploy apps only for patchsets that declare a target GitHub fork owner
+          // lib.optionalAttrs (ps.fork != null) {
+            # Method (0): push patched source branch (stock AGNOS builds with scons on device)
+            deploy = {
+              type = "app";
+              meta.description = "Push ${b.name} patched source branch to GitHub fork (Method 0: on-device scons)";
+              program = "${b.deploy}/bin/deploy-${b.name}";
+            };
+            # Method (1): push Nix branch (<ps>-nix) and upload closure to binary cache
+            deploy-nix = {
+              type = "app";
+              meta.description = "Push ${b.name}-nix branch and upload /data/nix closure (Method 1: stock AGNOS)";
+              program = "${pkgs.writeShellScript "deploy-nix-${b.name}" ''
+                exec ${b.deploy}/bin/deploy-${b.name} --tree ${b.nix-branch} --branch ${b.name}-nix \
+                  --closure ${b.nix-branch.runtime} --cache ${b.nix-branch.cache} "$@"
+              ''}";
+            };
+            # Method (2): push OS branch (<ps>-os) and publish NixOS image release
+            deploy-os =
+              let
+                o = osBranchFor b;
+              in
+              {
+                type = "app";
+                meta.description = "Push ${b.name}-os branch and publish NixOS OTA release (Method 2: native NixOS)";
+                program = "${pkgs.writeShellScript "deploy-os-${b.name}" ''
+                  exec ${b.deploy}/bin/deploy-${b.name} --tree ${o} --branch ${b.name}-os \
+                    --closure ${b.nix-branch.runtime} --cache ${b.nix-branch.cache} \
+                    --release ${o.manifest} --tag ${o.manifest.version} "$@"
+                ''}";
+              };
+          }
+          // lib.optionalAttrs (b.name == "upstream") {
+            # Springbok (openpilot 1.0 chestnut driving model) in place of the on-device model
+            sim-test-springbok =
+              simApp "Run upstream systemd-nspawn drive simulation with the Springbok 1.0 model on host CUDA"
+                {
+                  modelDevice = "CUDA:PTX";
+                  drivingModel = springbok;
+                };
+          }
+        )
+        // {
+          # Type 4: VFIO GPU KVM guest smoke test (nvidia-smi + CUDA SAXPY)
+          gpu-vm-test = mkGpuVmApp {
+            name = "gpu-vm-test";
+            description = "Boot VFIO GPU KVM guest and verify nvidia-smi and CUDA SAXPY";
+          };
+
+          # Switch host GPU between nvidia (nspawn CUDA tests) and vfio-pci (GPU KVM guest)
+          gpu-driver = {
+            type = "app";
+            meta.description = "Switch host NVIDIA GPU between nvidia (host CUDA) and vfio-pci (KVM guest)";
+            program = "${
+              pkgs.writeShellApplication {
+                name = "gpu-driver";
+                runtimeInputs = with pkgs; [
+                  kmod
+                  psmisc
+                  coreutils
+                ];
+                text = ''exec bash ${../tests/gpu-vm/gpu-driver.sh} "$@"'';
+              }
+            }/bin/gpu-driver";
+          };
+        };
+    };
+}

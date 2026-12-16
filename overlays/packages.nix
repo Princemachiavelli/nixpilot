@@ -1,0 +1,67 @@
+# Toolchain, cross-compilation fixes, emulator patches, and missing packages against nixpkgs.
+final: prev:
+let
+  inherit (prev) lib;
+in
+{
+  # newer than nixpkgs (4.3.1): StarPilot's BlueALSA runtime requires 5.0.0 (soloist/bluealsa_runtime.py). Also
+  # cross: gdbus-codegen runs on the build platform (glib of buildPackages); systemd is a library, not a build tool
+  # (UPSTREAM.md)
+  bluez-alsa = prev.bluez-alsa.overrideAttrs (o: {
+    version = "5.0.0";
+    src = final.fetchFromGitHub {
+      owner = "Arkq";
+      repo = "bluez-alsa";
+      tag = "v5.0.0";
+      hash = "sha256-g4HLurGkNSysHXyGArvOrsbOCdLB7uHYLvcWp+HveSI=";
+    };
+    # 5.0.0 moved the code generator to src/dbus/
+    postPatch = "patchShebangs --build src/dbus/dbus-codegen.py";
+    nativeBuildInputs = lib.remove final.systemdLibs o.nativeBuildInputs ++ [
+      final.buildPackages.glib
+    ];
+    buildInputs = o.buildInputs ++ [ final.systemdLibs ];
+    # 5.0.0 installs the D-Bus interface XML, by default to the interfaces_dir of dbus-1 (/etc)
+    configureFlags = o.configureFlags ++ [
+      "--with-dbus-iface-xml=${placeholder "out"}/share/dbus-1/interfaces"
+    ];
+  });
+
+  # cross: the dashboard (web assets, platform-independent) is built with the Node.js of the host platform, so a
+  # cross build compiles Node.js for the target. Use the dashboard of the build platform (UPSTREAM.md)
+  frp =
+    if prev.stdenv.buildPlatform.canExecute prev.stdenv.hostPlatform then
+      prev.frp
+    else
+      prev.frp.overrideAttrs {
+        preBuild = ''
+          cp -r ${final.buildPackages.frp.web.frpc} web/frpc/dist
+          cp -r ${final.buildPackages.frp.web.frps} web/frps/dist
+        '';
+      };
+
+  # arm-none-eabi-gcc for the panda firmware, built from source: the nixpkgs package is Arm's prebuilt toolchain.
+  # The GCC and binutils of nixpkgs for arm-none-eabi (pkgsCross.arm-embedded, with newlib); newer than Arm's 15.3
+  # and comma's 13.2.1. The firmware links with -nostdlib.
+  gcc-arm-embedded = final.symlinkJoin {
+    name = "arm-none-eabi-gcc-${final.pkgsCross.arm-embedded.buildPackages.gcc.version}";
+    paths = with final.pkgsCross.arm-embedded.buildPackages; [
+      gcc
+      binutils
+    ];
+    inherit (final.pkgsCross.arm-embedded.buildPackages.gcc) version;
+    meta.mainProgram = "arm-none-eabi-gcc";
+  };
+
+  # Renode (the panda emulation, tests/panda-renode) with fixes for the STM32H7 panda firmware (UPSTREAM.md):
+  # Cortex-M MSR/MRS keep the APSR GE bits (DSP extension, the CPU self-test checks them); a USB control read ends
+  # at a short packet (USB/IP waited for wLength bytes); a SETUP packet drops the unread EP0 IN data of the earlier
+  # control transfer; the OTG EP0 stays active after a core soft reset; the OTG IN token interrupt ITTXFE (the panda
+  # writes its bulk IN packets on demand); the format arguments of a BDMA log message (an exception stopped emulation).
+  renode = prev.renode.overrideAttrs (o: {
+    patches = (o.patches or [ ]) ++ [ ./patches/renode-fixes.patch ];
+  });
+
+  # not in nixpkgs: openpilot's JSON library (comma-deps-json11, UPSTREAM.md)
+  json11 = final.callPackage ../pkgs/json11.nix { };
+}
