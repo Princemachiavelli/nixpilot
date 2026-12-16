@@ -124,7 +124,9 @@ let
   };
   vm-test = system: pkgs.callPackage ./vm.nix ({ inherit tfa; } // vmTestArgs system);
   # the KVM variants (accel = "kvm"): built on an aarch64-linux builder with the kvm feature, no TF-A
-  kvmArgs = { tfa = null; accel = "kvm"; };
+  # closureInfo and mkBinaryCache from the x86_64 set: they only read store paths (the remote builder does not take
+  # the aarch64 ones, they prefer a local build)
+  kvmArgs = { tfa = null; accel = "kvm"; inherit (pkgs) closureInfo mkBinaryCache; };
   abVmTestArgs = { system, osBranch, manifest, kernel }: {
     inherit reference kernel osBranch manifest;
     nixosCmdline = (vm-test system).cmdline;
@@ -137,6 +139,15 @@ in
   inherit vm-test;
   vm-test-kvm = system: pkgsKvm.callPackage ./vm.nix (vmTestArgs system // kvmArgs);
   ab-vm-test-kvm = args: pkgsKvm.callPackage ./ab-vm.nix (abVmTestArgs args // kvmArgs);
+  # the image against AGNOS in KVM: boot, memory, CPU placement and use, latency (baseline.nix)
+  baseline-kvm = system: pkgsKvm.callPackage ./baseline.nix {
+    agnosKernel = pkgsDevice.agnosKernel;
+    agnosSystemImg = reference.system;
+    kernel = system.config.boot.kernelPackages.kernel;
+    systemImg = system-img system;
+    inherit (system.config.agnos) version;
+    rtlat = pkgsDevice.pkgsStatic.runCommandCC "rtlat" { } "mkdir -p $out/bin && $CC -O2 -Wall -static -pthread -o $out/bin/rtlat ${./baseline/rtlat.c}";
+  };
   stock-vm-test-kvm = { branch, kernel }: pkgsKvm.callPackage ./stock-vm.nix ({ inherit branch kernel; systemImg = reference.system; } // kvmArgs);
   # install method (2) in QEMU: openpilot's OS update flashes the image to slot b of stock AGNOS, then slot b
   # boots (ab-vm.nix). manifest: its URLs at the HTTP server of the guest; osBranch: a branch with that manifest.

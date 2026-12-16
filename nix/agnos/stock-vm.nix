@@ -21,7 +21,8 @@ let
   kvm = if accel == "kvm" then import ./kvm.nix { inherit lib; } { smp = 8; memory = 4096; } else null;
   qemuStart = if kvm == null
     then "cp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin .\n# the device tree with the model of the comma 4 (openpilot's device type)\ntimeout 3600 qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernel)} -smp 4 -m 4096 -nographic -no-reboot \\\n  -dtb ${tfa.deviceDtb { }}"
-    else "${kvm.setup}timeout 3600 qemu-system-aarch64 ${kvm.args} -nographic -no-reboot";
+    # KVM: no timing jitter for the entropy of the 4.9 kernel, systemd-random-seed waits for ever without virtio-rng
+    else "${kvm.setup}timeout 3600 qemu-system-aarch64 ${kvm.args} -device virtio-rng-device -nographic -no-reboot";
   cache = mkBinaryCache { rootPaths = [ branch.runtime ]; };
   closure = closureInfo { rootPaths = [ branch.runtime ]; };
 

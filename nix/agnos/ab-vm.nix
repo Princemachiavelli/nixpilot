@@ -22,7 +22,8 @@ let
   qemuSetup = if kvm == null then "cp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin ." else kvm.setup;
   qemuMachine = kernelImage: if kvm == null
     then "${lib.escapeShellArgs (tfa.qemuArgs kernelImage)} -smp 8 -m 4096 -nographic -no-reboot \\\n  -dtb ${tfa.deviceDtb { smp = 8; }}"
-    else "${kvm.args} -nographic -no-reboot";
+    # KVM: no timing jitter for the entropy of the 4.9 kernel, systemd-random-seed waits for ever without virtio-rng
+    else "${kvm.args} -device virtio-rng-device -nographic -no-reboot";
   cache = mkBinaryCache { rootPaths = [ osBranch.runtime ]; };
   closure = closureInfo { rootPaths = [ osBranch.runtime ]; };
   firmware = lib.filter (p: !(lib.elem p.name [ "boot" "system" ])) reference.manifest;

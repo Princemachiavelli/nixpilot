@@ -135,6 +135,8 @@
       packages.aarch64-linux = flatten (b: let a = agnosOf b; in {
         agnos-vm-test-kvm = a.vm-test-kvm (nixosFor b);
         agnos-vm-test-vamos-kvm = a.vm-test-kvm (a.nixosWith b.openpilot-device [ { agnos.kernel = "vamos"; } ]);
+        # the NixOS image against AGNOS: boot, memory, CPU placement and use, latency (nix/agnos/baseline.nix)
+        agnos-baseline-kvm = a.baseline-kvm (nixosFor b);
         agnos-stock-vm-test-kvm = a.stock-vm-test-kvm { branch = b.nix-branch-vm; kernel = pkgsDevice.agnosKernel; };
         agnos-ab-vm-test-kvm = let
           m = a.manifest { system = nixosFor b; baseUrl = "http://127.0.0.1:8000"; };
