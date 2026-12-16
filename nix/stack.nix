@@ -95,11 +95,12 @@ in
           submodules;
       });
 
-      # Copy opendbc to a writable dir, tests write build products next to the sources
-      opendbcTest = name: script: pkgs.stdenv.mkDerivation {
+      # Copy opendbc to a writable dir, tests write build products next to the sources. testPath: Python paths after
+      # this opendbc
+      opendbcTestWith = { testPython ? python, testPath ? "" }: name: script: pkgs.stdenv.mkDerivation {
         name = "opendbc-${name}-${psName}";
         src = opendbc-src;
-        nativeBuildInputs = [ python pkgs.gcovr pkgs.cppcheck ];
+        nativeBuildInputs = [ testPython pkgs.gcovr pkgs.cppcheck ];
         # libsafety is built with -O0 -Werror, fortify warns without optimization
         hardeningDisable = [ "fortify" ];
         dontConfigure = true;
@@ -107,12 +108,13 @@ in
         doCheck = true;
         checkPhase = ''
           runHook preCheck
-          export PYTHONPATH=$PWD HOME=$TMPDIR
+          export PYTHONPATH=$PWD${lib.optionalString (testPath != "") ":${testPath}"} HOME=$TMPDIR
           ${script}
           runHook postCheck
         '';
         installPhase = "touch $out";
       };
+      opendbcTest = opendbcTestWith { };
       openpilotArgs = {
         src = openpilot-src;
         inherit opPackages;
@@ -273,11 +275,20 @@ in
 
       # Panda safety unit tests for all brands (libsafety is built with -DALLOW_DEBUG).
       # Same gates as opendbc/safety/tests/test.sh: a UBSan run, then a coverage run with 100% line and branch coverage.
-      opendbc-safety-tests = opendbcTest "safety-tests" ''
-        SAFETY_COVERAGE=0 python -m unittest discover -s opendbc/safety/tests -t .
-        rm -f opendbc/safety/tests/libsafety/*.gcda opendbc/safety/tests/libsafety/*.gcno
-        SAFETY_COVERAGE=1 python -m unittest discover -s opendbc/safety/tests -t .
-        (cd opendbc/safety/tests && gcovr -r .. -d --fail-under-line=100 --fail-under-branch=100 --txt-metric branch -e '^libsafety')
+      # StarPilot's safety tests import openpilot (its opendbc is a submodule of it, msgq built) and pytest: the
+      # Python of openpilot and the host build after this opendbc
+      opendbc-safety-tests = opendbcTestWith {
+        testPython = runPython.override (o: { extraLibs = o.extraLibs ++ [ pkgs.python312Packages.pytest ]; });
+        testPath = (hostEnvVars (openpilot-host { })).PYTHONPATH;
+      } "safety-tests" ''
+        # the patchset's own script: its tests and coverage rules (StarPilot: line coverage, and the BluePilot
+        # lateral library in its own run). Not its setup.sh, which makes a uv environment
+        substituteInPlace opendbc/safety/tests/test.sh --replace-fail "source ../../../setup.sh" ":"
+        # StarPilot (UPSTREAM.md): gcovr takes an absolute filter as a regex of the real path, "tests/../.." matches no
+        # file. Its 100% line gate holds with the test patch of patchsets/starpilot/opendbc
+        substituteInPlace opendbc/safety/tests/test.sh --replace-quiet \
+          '-f $DIR/../../bluepilot_lateral/safety/' '-f $(realpath $DIR/../../bluepilot_lateral/safety)/'
+        bash opendbc/safety/tests/test.sh
       '';
 
       # MISRA C:2012 check of the safety code, same cppcheck options as opendbc/safety/tests/misra/test_misra.sh
@@ -326,6 +337,10 @@ in
           substituteInPlace SConscript --replace-fail \
             'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
             'git = "${shortRev ps.panda.src}-${shortRev ps.opendbc.src}-${psName}"'
+          # StarPilot also reads the repository root from git (for its upstream-sync.json)
+          substituteInPlace SConscript --replace-quiet \
+            'Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], encoding='"'"'utf8'"'"').strip())' \
+            'Path(".")'
         '';
 
         enableParallelBuilding = true;
@@ -338,6 +353,8 @@ in
           runHook preCheck
           # test_build.py copies the files of `git ls-files`. board/obj/.placeholder is tracked upstream but ignored.
           git init -q && git add -A && git add -f board/obj/.placeholder
+          # StarPilot's test_build.py runs `python -m SCons` (the scons command finds its module itself)
+          export PYTHONPATH=$PYTHONPATH:${pkgs.scons}/${pkgs.python3.sitePackages}
           python -m unittest -v tests/test_build.py
           runHook postCheck
         '';
@@ -346,6 +363,8 @@ in
           runHook preInstall
           mkdir -p $out
           cp board/obj/*.bin board/obj/*.bin.signed board/obj/version $out/
+          # the ELF files (with symbols) of each project, for the emulator (Renode) and debuggers
+          for e in board/obj/*/*.elf; do install -Dm644 $e $out/elf/$(basename $(dirname $e))/$(basename $e); done
           runHook postInstall
         '';
       };

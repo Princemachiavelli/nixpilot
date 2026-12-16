@@ -39,14 +39,18 @@ MODEL_FILES = {
   "driving": ("driving_supercombo.onnx", "driving_tinygrad.pkl"),
   "dmonitoring": ("dmonitoring_model.onnx", "dmonitoring_model_tinygrad.pkl"),
 }
+# NIXPILOT_DRIVING_ONNX: another driving model with the inputs of the tree's model, e.g. the chestnut model of
+# openpilot 1.0 (Springbok, commaai/openpilot_driving_models on Hugging Face; the tree has it only compiled for
+# chestnut's AMD GPU). modeld loads it as its normal driving model (modelV2.big stays false).
+DRIVING_ONNX = Path(os.environ["NIXPILOT_DRIVING_ONNX"]) if os.environ.get("NIXPILOT_DRIVING_ONNX") else None
 
 
-def compile_tinygrad(out: Path, dev: str, float16: bool, args: list[str]):
+def compile_tinygrad(out: Path, dev: str, float16: bool, args: list[str], env: dict[str, str] | None = None):
   if out.exists():
     return
   out.parent.mkdir(parents=True, exist_ok=True)
   # tinygrad_repo first, as the modeld SConscript does (opendbc_repo also has an `examples` package)
-  env = os.environ | {"DEV": dev, "PYTHONPATH": f"{TREE / 'tinygrad_repo'}:{os.environ['PYTHONPATH']}"} | ({"FLOAT16": "1"} if float16 else {})
+  env = os.environ | {"DEV": dev, "PYTHONPATH": f"{TREE / 'tinygrad_repo'}:{os.environ['PYTHONPATH']}"} | ({"FLOAT16": "1"} if float16 else {}) | (env or {})
   tmp = out.with_suffix(".tmp")
   print(f"compiling {out.name} for {dev} ...", flush=True)
   # in the cache directory: dump_pickle writes a temporary file to the current directory
@@ -56,7 +60,32 @@ def compile_tinygrad(out: Path, dev: str, float16: bool, args: list[str]):
 
 
 def compile_model(onnx: Path, out: Path, dev: str, float16: bool):
-  compile_tinygrad(out, dev, float16, [str(COMPILER), str(onnx), "{out}", "--out-of-band", "--benchmark-runs", "1"])
+  args = [str(COMPILER), str(onnx), "{out}", "--out-of-band", "--benchmark-runs", "1"]
+  if not is_big(onnx):
+    return compile_tinygrad(out, dev, float16, args)
+  # a big model (Springbok, 766 MB). This tinygrad hangs, fails or cannot save it otherwise:
+  # - copy=0: the DISK -> GPU copy with io_uring stages 2 chunks of 64 MB (ops_disk.py SLOTS, CHUNK_SZ), and on CUDA the
+  #   GPU part starts only after the CPU part, which waits for a free slot at the third chunk: no progress after the
+  #   kernel compile, with weights above 128 MB
+  # - PARALLEL=0: the compile pool pickles the graph of the model (RecursionError)
+  # - the JIT pickle (dump_pickle) is deeper than the recursion limit: a high limit, in a thread with a large stack
+  # FLOAT16=1 as the device build (its weights are FP16): on the RTX 3070 Ti 27.8 ms for each run, 61.7 ms in FP32
+  # (modeld has 50 ms at 20 Hz)
+  env = {"PARALLEL": "0", "FLOAT16": "1"}
+  if "copy=" not in dev:
+    dev = f"{dev}{':' * (3 - dev.count(':'))}copy=0"
+  compile_tinygrad(out, dev, float16, ["-c", BIG_COMPILE, *args], env)
+
+
+BIG_ONNX = 256 << 20
+def is_big(onnx: Path) -> bool: return onnx.stat().st_size > BIG_ONNX
+BIG_COMPILE = """import runpy, sys, threading
+sys.setrecursionlimit(1_000_000)
+threading.stack_size(1 << 30)
+sys.argv = sys.argv[1:]
+t = threading.Thread(target=lambda: runpy.run_path(sys.argv[0], run_name="__main__"))
+t.start()
+t.join()"""
 
 
 # StarPilot: the bundled driving model ch3 is an artifact of StarPilot's compiler (with its warps), as the host
@@ -161,14 +190,14 @@ PLAN_VALUES = {
 
 def cache_dir(args) -> Path:
   return Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "nixpilot/models" / TREE.name / \
-    (args.dev.replace(":", "_") + ("-fp16" if args.float16 else ""))
+    (args.dev.replace(":", "_") + ("-fp16" if args.float16 else "") + (f"-{DRIVING_ONNX.name}" if DRIVING_ONNX else "") + ("-fp16" if DRIVING_ONNX and is_big(DRIVING_ONNX) else ""))
 
 
 def compile_all(args) -> Path:
   cache = cache_dir(args)
   print(f"tree: {TREE}\ncache: {cache}")
-  for onnx, pkl in MODEL_FILES.values():
-    compile_model(MODELS / onnx, cache / pkl, args.dev, args.float16)
+  for name, (onnx, pkl) in MODEL_FILES.items():
+    compile_model(DRIVING_ONNX if name == "driving" and DRIVING_ONNX else MODELS / onnx, cache / pkl, args.dev, args.float16)
   if STARPILOT_COMPILER.exists():
     compile_starpilot(cache, args.dev, args.float16)
   return cache
@@ -363,6 +392,9 @@ def run_module(args):
     fcntl.flock(lock, fcntl.LOCK_EX)
     cache = compile_all(args)
     compile_warps(cache, args.dev, args.float16)
+  # NIXPILOT_MODELS_READY=<file>: the models are compiled (the sim starts the replay then)
+  if ready := os.environ.get("NIXPILOT_MODELS_READY"):
+    Path(ready).touch()
   use_models(cache, args.dev)
   sys.argv = [args.module]
   if args.module.endswith("modeld.modeld"):
@@ -370,9 +402,42 @@ def run_module(args):
     mod = importlib.import_module(args.module)
     if os.environ.get("NIXPILOT_NAN_DEBUG"):
       watch_non_finite(mod.ModelState)
+    if os.environ.get("NIXPILOT_LOOP_PROFILE"):
+      profile_loop(mod)
     mod.main()
     return
   runpy.run_module(args.module, run_name="__main__", alter_sys=True)
+
+
+def profile_loop(mod):
+  # NIXPILOT_LOOP_PROFILE=1: the mean time of each part of the modeld loop, every 100 model runs. The rest of the
+  # loop period is the wait for frames (vipc recv) and the small parts.
+  times: dict[str, float] = {}
+  state = {"runs": 0, "start": None}
+
+  def timed(name, fn):
+    def wrapper(*a, **k):
+      t = time.perf_counter()
+      try:
+        return fn(*a, **k)
+      finally:
+        times[name] = times.get(name, 0.) + time.perf_counter() - t
+        if name == "run":
+          state["runs"] += 1
+          if state["start"] is None:
+            state["start"], state["runs"] = time.perf_counter(), 0
+            times.clear()
+          elif state["runs"] % 100 == 0:
+            period = (time.perf_counter() - state["start"]) / state["runs"]
+            parts = ", ".join(f"{n} {v / state['runs'] * 1e3:.1f}" for n, v in times.items())
+            print(f"loop-profile: {state['runs']} runs, period {period * 1e3:.1f} ms; ms per run: {parts}", flush=True)
+    return wrapper
+
+  mod.ModelState.run = timed("run", mod.ModelState.run)
+  for name in ("get_action_from_model", "fill_model_msg", "fill_pose_msg", "fill_driving_model_data"):
+    setattr(mod, name, timed(name, getattr(mod, name)))
+  pm = mod.messaging.PubMaster
+  pm.send = timed("send", pm.send)
 
 
 def watch_non_finite(cls):

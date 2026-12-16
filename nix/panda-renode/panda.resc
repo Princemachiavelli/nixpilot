@@ -1,0 +1,40 @@
+# The panda (cuatro) with the firmware of @fw@: bootstub and signed app in flash, the host link over USB/IP
+# (127.0.0.1:3240, bus ID 1-0), the three FDCANs on one CAN bus. default.nix fills in @fw@ and @dir@.
+mach create "panda"
+machine LoadPlatformDescription @@dir@/panda.repl
+sysbus Unregister pwr
+sysbus Unregister adcM1S2
+machine LoadPlatformDescription @@dir@/panda-replace.repl
+
+sysbus LoadBinary @@fw@/bootstub.panda_h7.bin 0x08000000
+sysbus LoadBinary @@fw@/panda_h7.bin.signed 0x08020000
+sysbus LoadSymbolsFrom @@fw@/elf/panda_h7/bootstub.elf
+sysbus LoadSymbolsFrom @@fw@/elf/panda_h7/main.elf
+macro reset
+"""
+    cpu VectorTableOffset 0x08000000
+    cpu SP `sysbus ReadDoubleWord 0x08000000`
+    cpu PC `sysbus ReadDoubleWord 0x08000004`
+"""
+runMacro $reset
+
+# VREFINT_CAL (system flash), see panda-replace.repl
+sysbus WriteWord 0x1FF1E860 1509
+# SYSCFG PKGR: UFBGA169 (H725 with SMPS)
+sysbus SetHookAfterPeripheralRead syscfg "if offset == 0x124: value = 0x8"
+# board ID pins PD4..PD7 = 1, 1, 0, 0: cuatro. A hook on IDR: the firmware resets the GPIO ports, which clears
+# the input state that `gpioPortD OnGPIO` sets.
+sysbus SetHookAfterPeripheralRead gpioPortD "if offset == 0x10: value = (value & ~0xF0) | 0x30"
+
+emulation CreateCANHub "canHub"
+connector Connect sysbus.fdcan1 canHub
+connector Connect sysbus.fdcan2 canHub
+connector Connect sysbus.fdcan3 canHub
+
+logLevel 2
+# the USB/IP server reads the device descriptor when a client imports the device: the firmware starts its USB
+# device first (a setup packet before that is lost in the core reset)
+emulation RunFor "1"
+emulation CreateUSBIPServer 3240 "usb"
+host.usb Register sysbus.usb1
+start

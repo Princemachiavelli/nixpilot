@@ -72,7 +72,11 @@ in
   };
 
   # StarPilot `stable`: the prebuilt branch, built from its sources (the committed binaries are removed)
-  starpilot = mkPatchset (vendoredFrom inputs.starpilot // {
+  starpilot = mkPatchset (let v = vendoredFrom inputs.starpilot; in v // {
+    # safety tests only (no safety code): the pytest-style tests under unittest (the coverage gate runs unittest
+    # discover, which skips module-level test functions) and new tests for the AOL modes without any, for the
+    # 100% line gate of test.sh
+    opendbc = v.opendbc // { patches = patchesIn ./starpilot/opendbc; };
     fork = "Princemachiavelli";
     vendored = true;
     mapd = true;

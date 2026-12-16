@@ -26,11 +26,11 @@ let
     exec ${python}/bin/python ${./check.py} ${route} "$@"
   '';
 
-  module = { modelDevice ? "CPU", web ? false, personality ? null }: { lib, ... }: {
+  module = { modelDevice ? "CPU", web ? false, personality ? null, drivingModel ? null }: { lib, ... }: {
     imports = [ ../agnos/system.nix ./openpilot.nix ];
     agnos = { inherit commaUserspace python; openpilot = tree; };
     openpilotSim = {
-      inherit tree python env route modelDevice personality;
+      inherit tree python env route modelDevice personality drivingModel;
       modelRunner = ../model_runner.py;
       web.enable = web;
     };
@@ -43,10 +43,11 @@ let
     system.stateVersion = "26.11";
   };
 
-  nixosTest = { modelDevice ? "CPU", personality ? null }: let cuda = modelDevice != "CPU"; in pkgs.testers.runNixOSTest {
-    name = "openpilot-sim-${stack.name or "openpilot"}${lib.optionalString cuda "-cuda"}${lib.optionalString (personality != null) "-${personality}"}";
+  # drivingModel: { name, onnx } (openpilot.nix), the name for the test name
+  nixosTest = { modelDevice ? "CPU", personality ? null, drivingModel ? null }: let cuda = modelDevice != "CPU"; in pkgs.testers.runNixOSTest {
+    name = "openpilot-sim-${stack.name or "openpilot"}${lib.optionalString cuda "-cuda"}${lib.optionalString (personality != null) "-${personality}"}${lib.optionalString (drivingModel != null) "-${drivingModel.name}"}";
     containers.comma = {
-      imports = [ (module { inherit modelDevice personality; }) ];
+      imports = [ (module { inherit modelDevice personality; drivingModel = drivingModel.onnx or null; }) ];
       # CUDA without PCI passthrough: the container uses the driver of the host kernel. libcuda must be the
       # one of the host (the same version as the kernel module), so /run/opengl-driver comes from the host.
       virtualisation.systemd-nspawn.options = lib.optionals cuda [
@@ -59,7 +60,8 @@ let
       comma.wait_for_unit("openpilot.target")
       for u in ["openpilot-modeld", "openpilot-dmonitoringmodeld", "openpilot-selfdrived", "openpilot-controlsd",
                 "openpilot-plannerd", "openpilot-radard", "openpilot-dmonitoringd", "openpilot-replay", "openpilot-ui"]:
-          comma.wait_for_unit(u + ".service")
+          # openpilot-replay waits for the model compile (CUDA: minutes, openpilot.nix)
+          comma.wait_for_unit(u + ".service", timeout=1800)
       # the models load (CUDA: compile) before modelV2 starts
       comma.wait_until_succeeds("journalctl -u openpilot-modeld | grep -q 'modeld starting'", timeout=1800)
       comma.wait_until_succeeds("journalctl -u openpilot-dmonitoringmodeld | grep -q 'dmonitoringmodeld starting'", timeout=1800)

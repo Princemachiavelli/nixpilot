@@ -1,0 +1,1905 @@
+diff --git a/opendbc/safety/tests/hyundai_common.py b/opendbc/safety/tests/hyundai_common.py
+index ceeab57..1f298f9 100644
+--- a/opendbc/safety/tests/hyundai_common.py
++++ b/opendbc/safety/tests/hyundai_common.py
+@@ -1,8 +1,50 @@
++import contextlib
++import itertools
++
++import pytest
++
+ import opendbc.safety.tests.common as common
+ from opendbc.safety.tests.libsafety import libsafety_py
+ from opendbc.safety.tests.common import make_msg
+ 
+ 
++def reset_native_safety():
++  safety = libsafety_py.libsafety
++  safety.set_alternative_experience(0)
++  safety.set_safety_hooks(0, 0)
++  safety.init_tests()
++
++
++def run_pytest_cases(testcase, fn, **fixtures):
++  """Run a module-level pytest test in the unittest coverage gate.
++
++  `python -m unittest discover` collects only TestCase classes, so module-level
++  pytest functions never reach the native coverage gate. This runs every case
++  of the full parametrize product as one subTest. Each keyword argument maps a
++  fixture name to a context manager factory; each case enters a fresh one. A
++  pytest.skip in a case marks only that subTest skipped. Each case starts and
++  ends with a reset native safety state.
++  """
++  axes = []
++  for mark in getattr(fn, 'pytestmark', []):
++    if mark.name != 'parametrize':
++      continue
++    names = [name.strip() for name in mark.args[0].split(',')] if isinstance(mark.args[0], str) else list(mark.args[0])
++    axes.append([dict(zip(names, value if len(names) > 1 else (value,), strict=True)) for value in mark.args[1]])
++  for combination in itertools.product(*axes):
++    kwargs = {name: value for case in combination for name, value in case.items()}
++    with testcase.subTest(test=fn.__name__, **{name: repr(value) for name, value in kwargs.items()}):
++      reset_native_safety()
++      try:
++        with contextlib.ExitStack() as stack:
++          values = {name: stack.enter_context(factory()) for name, factory in fixtures.items()}
++          fn(**kwargs, **values)
++      except pytest.skip.Exception as skip:
++        testcase.skipTest(str(skip))
++      finally:
++        reset_native_safety()
++
++
+ class Buttons:
+   NONE = 0
+   RESUME = 1
+diff --git a/opendbc/safety/tests/pytest_bridge.py b/opendbc/safety/tests/pytest_bridge.py
+new file mode 100644
+index 0000000..26b3f31
+--- /dev/null
++++ b/opendbc/safety/tests/pytest_bridge.py
+@@ -0,0 +1,91 @@
++"""Run pytest-style native safety tests under the unittest discovery coverage gate.
++
++test.sh measures native coverage with `python -m unittest discover`, which does not
++collect module-level pytest functions. A unittest.TestCase in the same module can call
++run_cases() or run_module() to execute every parametrized case of such functions, with the same
++assertions, as one subTest per case.
++"""
++from contextlib import ExitStack, contextmanager
++import inspect
++import itertools
++
++from opendbc.safety.tests.libsafety import libsafety_py
++
++
++class Fixture:
++  """A pytest fixture as a context manager factory and its parameters."""
++  def __init__(self, factory, params=(None,)):
++    self.factory, self.params = factory, tuple(params)
++
++  def enter(self, stack, param):
++    return stack.enter_context(self.factory() if param is None else self.factory(param))
++
++
++def _parametrize_axes(func):
++  axes = []
++  for mark in getattr(func, 'pytestmark', ()):
++    if mark.name != 'parametrize':
++      continue
++    names, values = mark.args[0], mark.args[1]
++    names = [name.strip() for name in names.split(',')] if isinstance(names, str) else list(names)
++    axes.append([dict(zip(names, value if len(names) > 1 else (value,), strict=True)) for value in values])
++  return axes
++
++
++def cases(func, fixtures=None):
++  """Return every (fixture params, arguments) case that pytest would generate."""
++  fixtures = fixtures or {}
++  fixture_axes = [[(name, param) for param in fixture.params] for name, fixture in fixtures.items()]
++  result = []
++  for fixture_combo in itertools.product(*fixture_axes):
++    for combo in itertools.product(*_parametrize_axes(func)):
++      kwargs = {}
++      for part in combo:
++        kwargs.update(part)
++      result.append((dict(fixture_combo), kwargs))
++  return result
++
++
++def run_cases(case, func, fixtures=None):
++  """Run each case of the pytest function `func` as a subTest of the unittest `case`."""
++  fixtures = {name: fixture for name, fixture in (fixtures or {}).items() if name in inspect.signature(func).parameters}
++  generated = cases(func, fixtures)
++  case.assertGreater(len(generated), 0)
++  for fixture_params, kwargs in generated:
++    with case.subTest(test=func.__name__, **fixture_params, **kwargs), ExitStack() as stack:
++      values = {name: fixtures[name].enter(stack, param) for name, param in fixture_params.items()}
++      func(**values, **kwargs)
++
++
++def module_tests(namespace):
++  """Return the module-level pytest functions defined in `namespace`, in definition order."""
++  module = namespace['__name__']
++  return [value for name, value in namespace.items()
++          if name.startswith('test_') and inspect.isfunction(value) and value.__module__ == module]
++
++
++def run_module(case, namespace, fixtures=None, exclude=()):
++  """Run every module-level pytest function of `namespace` except those named in `exclude`."""
++  tests = [func for func in module_tests(namespace) if func.__name__ not in exclude]
++  case.assertGreater(len(tests), 0)
++  for func in tests:
++    run_cases(case, func, fixtures)
++
++
++@contextmanager
++def native_build(release):
++  """Load a DEBUG or RELEASE libsafety, like the source_matched_native pytest fixture, then restore."""
++  libsafety_py.libsafety  # noqa: B018 -- make sure a library is loaded, so it can be restored
++  previous = libsafety_py.libpath
++  libsafety_py.load(libsafety_py._build_libsafety(release=release))
++  try:
++    yield
++  finally:
++    libsafety_py.load(previous)
++
++
++def run_module_debug_and_release(case, namespace, fixtures=None, exclude=()):
++  """Run the module's pytest cases on DEBUG and RELEASE builds, as source_matched_native does."""
++  for release in (False, True):
++    with case.subTest(build='RELEASE' if release else 'DEBUG'), native_build(release):
++      run_module(case, namespace, fixtures, exclude)
+diff --git a/opendbc/safety/tests/test_ford_alpha_aol.py b/opendbc/safety/tests/test_ford_alpha_aol.py
+index 216cf3c..cb3dc21 100644
+--- a/opendbc/safety/tests/test_ford_alpha_aol.py
++++ b/opendbc/safety/tests/test_ford_alpha_aol.py
+@@ -1,11 +1,13 @@
+ """Ordinary Ford Alpha Long needs a truthful independent native AOL axis."""
+ 
++import unittest
+ import pytest
+ 
+ from opendbc.car import gen_empty_fingerprint
+ from opendbc.car.ford.fordcan import CanBus, create_acc_msg
+ from opendbc.safety.tests.libsafety import libsafety_py
+-from opendbc.safety.tests.test_ford_full_engagement import ford_native as ford_native, select
++from opendbc.safety.tests.test_ford_full_engagement import ford_native as ford_native, ford_native_case, select
++from opendbc.safety.tests.pytest_bridge import Fixture, run_module
+ 
+ LONG_WORDS = (1, 3, 9, 11, 13)
+ STOCK_WORDS = (0, 2, 8, 10, 12)
+@@ -117,3 +119,10 @@ def test_new_long_permission_preserves_existing_accel_gas_and_bus_limits(ford_na
+   assert not n.safety.safety_tx_hook(libsafety_py.make_CANPacket(frame[0], frame[2], frame[1]))
+   frame = create_acc_msg(n.packer, CanBus(fingerprint=gen_empty_fingerprint()), True, 0.5, 0.5, False, False, v_ego_kph=60.0)
+   assert not n.safety.safety_tx_hook(libsafety_py.make_CANPacket(frame[0], 2, frame[1]))
++
++
++class TestFordAlphaAolDiscovery(unittest.TestCase):
++  """The mandatory native coverage runner uses unittest discovery; run the pytest cases there."""
++
++  def test_pytest_cases(self):
++    run_module(self, globals(), {'ford_native': Fixture(ford_native_case)})
+diff --git a/opendbc/safety/tests/test_ford_canfd_display.py b/opendbc/safety/tests/test_ford_canfd_display.py
+index e047836..c200ece 100644
+--- a/opendbc/safety/tests/test_ford_canfd_display.py
++++ b/opendbc/safety/tests/test_ford_canfd_display.py
+@@ -1,4 +1,7 @@
+ """CAN FD display continuity never grants steering or survives loss of native authority."""
++from contextlib import contextmanager
++import unittest
++
+ import pytest
+ 
+ from opendbc.car import gen_empty_fingerprint
+@@ -6,20 +9,32 @@ from opendbc.car.ford import fordcan
+ from opendbc.car.ford.fordcan import CanBus
+ from opendbc.safety.tests.libsafety import libsafety_py
+ from opendbc.safety.tests import test_ford_aol
++from opendbc.safety.tests.pytest_bridge import Fixture, run_module
+ 
+ 
+-@pytest.fixture(params=(2, 3, 258, 259))
+-def owner(request):
++OWNER_WORDS = (2, 3, 258, 259)
++
++
++@contextmanager
++def owner_case(word):
+   native = test_ford_aol.TestFordAolDriverIntent()
+   native.setUp()
+-  native.reset(request.param)
+-  # Standard matured relay setup, with the same configured AE before and after.
+-  native.safety.init_tests()
+-  native.safety.set_alternative_experience(32)
+-  native.safety.set_aol_test_heartbeat(True)
+-  native.arm()
+-  yield native
+-  native.tearDown()  # AE 32 must not reach the next test's profile
++  try:
++    native.reset(word)
++    # Standard matured relay setup, with the same configured AE before and after.
++    native.safety.init_tests()
++    native.safety.set_alternative_experience(32)
++    native.safety.set_aol_test_heartbeat(True)
++    native.arm()
++    yield native
++  finally:
++    native.tearDown()  # AE 32 must not reach the next test's profile
++
++
++@pytest.fixture(params=OWNER_WORDS)
++def owner(request):
++  with owner_case(request.param) as native:
++    yield native
+ 
+ 
+ def command(owner, *, active, curvature=0., offset_byte=False):
+@@ -159,3 +174,10 @@ def test_transient_physical_veto_in_same_rx_batch_revokes_display_only(owner, ve
+   # Current retained AOL permission can reacquire only through accepted action.
+   assert owner.safety.safety_tx_hook(command(owner, active=True))
+   assert owner.safety.safety_fwd_hook(2, 0x18A) == -1
++
++
++class TestFordCanfdDisplayDiscovery(unittest.TestCase):
++  """The mandatory native coverage runner uses unittest discovery; run the pytest cases there."""
++
++  def test_pytest_cases(self):
++    run_module(self, globals(), {'owner': Fixture(owner_case, OWNER_WORDS)})
+diff --git a/opendbc/safety/tests/test_ford_full_engagement.py b/opendbc/safety/tests/test_ford_full_engagement.py
+index f68813a..dfef8a8 100644
+--- a/opendbc/safety/tests/test_ford_full_engagement.py
++++ b/opendbc/safety/tests/test_ford_full_engagement.py
+@@ -1,15 +1,19 @@
+ """Physical ordinary cruise activation must arm Ford's retained native token."""
+ 
++from contextlib import contextmanager
++import unittest
++
+ import pytest
+ 
+ from opendbc.car import structs
++from opendbc.safety.tests.pytest_bridge import Fixture, run_module
+ from opendbc.safety.tests.test_ford_aol import TestFordAolDriverIntent as _FordNative
+ 
+ WORDS = (0, 1, 2, 3, 8, 9, 10, 11, 12, 13)
+ 
+ 
+-@pytest.fixture
+-def ford_native():
++@contextmanager
++def ford_native_case():
+   native = _FordNative(methodName='runTest')
+   native.setUp()
+   try:
+@@ -18,6 +22,15 @@ def ford_native():
+     native.tearDown()
+ 
+ 
++@pytest.fixture
++def ford_native():
++  with ford_native_case() as native:
++    yield native
++
++
++FORD_NATIVE = {'ford_native': Fixture(ford_native_case)}
++
++
+ def select(native, word, *, ae=32):
+   safety = native.safety
+   safety.init_tests()
+@@ -211,3 +224,10 @@ def test_fresh_physical_activation_after_previous_session_waits_for_new_heartbea
+   assert n.safety.aol_get_permission_mask() == 1
+   n.pump(20, main=3, mask=1)
+   assert n.safety.aol_get_permission_mask() == 1
++
++
++class TestFordFullEngagementDiscovery(unittest.TestCase):
++  """The mandatory native coverage runner uses unittest discovery; run the pytest cases there."""
++
++  def test_pytest_cases(self):
++    run_module(self, globals(), FORD_NATIVE)
+diff --git a/opendbc/safety/tests/test_ford_neutral_display.py b/opendbc/safety/tests/test_ford_neutral_display.py
+index a69c862..cf82e14 100644
+--- a/opendbc/safety/tests/test_ford_neutral_display.py
++++ b/opendbc/safety/tests/test_ford_neutral_display.py
+@@ -1,4 +1,7 @@
+ """Inactive cluster continuity requires fresh, accepted neutral replacements."""
++from contextlib import contextmanager
++import unittest
++
+ import pytest
+ 
+ from opendbc.car import gen_empty_fingerprint
+@@ -6,21 +9,33 @@ from opendbc.car.ford import fordcan
+ from opendbc.car.ford.fordcan import CanBus
+ from opendbc.safety.tests.libsafety import libsafety_py
+ from opendbc.safety.tests import test_ford_aol
++from opendbc.safety.tests.pytest_bridge import Fixture, run_module
+ 
+ 
+-@pytest.fixture(params=(3, 259))
+-def owner(request):
++OWNER_WORDS = (3, 259)
++
++
++@contextmanager
++def owner_case(word):
+   native = test_ford_aol.TestFordAolDriverIntent()
+   native.setUp()
+-  native.reset(request.param)
+-  native.safety.init_tests()
+-  native.safety.set_alternative_experience(32)
+-  native.pump(40, main=0, mask=0, heartbeat=False)
+-  bus = CanBus(fingerprint=gen_empty_fingerprint())
+-  address, data, src = fordcan.create_lka_msg(native.packer, bus)
+-  assert native.safety.safety_tx_hook(libsafety_py.make_CANPacket(address, src, data))
+-  yield native
+-  native.tearDown()  # AE 32 must not reach the next test's profile
++  try:
++    native.reset(word)
++    native.safety.init_tests()
++    native.safety.set_alternative_experience(32)
++    native.pump(40, main=0, mask=0, heartbeat=False)
++    bus = CanBus(fingerprint=gen_empty_fingerprint())
++    address, data, src = fordcan.create_lka_msg(native.packer, bus)
++    assert native.safety.safety_tx_hook(libsafety_py.make_CANPacket(address, src, data))
++    yield native
++  finally:
++    native.tearDown()  # AE 32 must not reach the next test's profile
++
++
++@pytest.fixture(params=OWNER_WORDS)
++def owner(request):
++  with owner_case(request.param) as native:
++    yield native
+ 
+ 
+ def inactive(owner):
+@@ -217,3 +232,10 @@ def test_off_handover_returns_stock_on_real_faults(owner, loss):
+   assert not ui(owner, 0x18A)
+   assert owner.safety.safety_fwd_hook(2, 0x18A) == 0
+   assert owner.safety.aol_get_permission_mask() == 0
++
++
++class TestFordNeutralDisplayDiscovery(unittest.TestCase):
++  """The mandatory native coverage runner uses unittest discovery; run the pytest cases there."""
++
++  def test_pytest_cases(self):
++    run_module(self, globals(), {'owner': Fixture(owner_case, OWNER_WORDS)})
+diff --git a/opendbc/safety/tests/test_gm_cc_pedal.py b/opendbc/safety/tests/test_gm_cc_pedal.py
+index 470a3f2..19239c1 100644
+--- a/opendbc/safety/tests/test_gm_cc_pedal.py
++++ b/opendbc/safety/tests/test_gm_cc_pedal.py
+@@ -321,3 +321,9 @@ def test_release_interceptor_guards_keep_stock_steering_without_mutating_default
+     camera.doCleanups()
+   assert libsafety_py.libsafety is default
+   assert libsafety_py.libpath == default_path
++
++
++class TestGmInterceptorReleaseUnittest(unittest.TestCase):
++  """Execute the RELEASE interceptor guards in the native unittest coverage gate."""
++  def test_release_interceptor_guards(self):
++    test_release_interceptor_guards_keep_stock_steering_without_mutating_default_native()
+diff --git a/opendbc/safety/tests/test_gm_volt_camera.py b/opendbc/safety/tests/test_gm_volt_camera.py
+index 00d903e..e17abd0 100644
+--- a/opendbc/safety/tests/test_gm_volt_camera.py
++++ b/opendbc/safety/tests/test_gm_volt_camera.py
+@@ -1,9 +1,11 @@
+ """Exact manual Volt camera alpha authority; neighboring profiles stay isolated."""
+ import unittest
++from types import SimpleNamespace
+ from opendbc.can import CANPacker
+ from opendbc.car import Bus
+ from opendbc.car.gm import gmcan
+-from opendbc.car.gm.values import CAR, DBC
++from opendbc.car.gm.tests.test_volt_cc_f1 import tick
++from opendbc.car.gm.values import CAR, DBC, VOLT_CAMERA_CC_WORD
+ from opendbc.car.structs import CarParams
+ from opendbc.safety.tests.libsafety import libsafety_py
+ 
+@@ -104,3 +106,74 @@ class TestGmVoltCamera(unittest.TestCase):
+       self.mode(EXACT | bit)
+       self.safety.set_controls_allowed(True)
+       self.assertFalse(self.safety.safety_tx_hook(self.gas(2698.)))
++
++
++class TestGmVoltCameraCcSteering(unittest.TestCase):
++  """Stock-cruise camera Volt (0xC164): steering needs main, forward gear, healthy RX and controls."""
++  def setUp(self):
++    self.safety = libsafety_py.libsafety
++    self.packer = CANPacker(DBC[CAR.CHEVROLET_VOLT_CAMERA_CC][Bus.pt])
++    self.safety.set_alternative_experience(0)
++    self.assertEqual(self.safety.set_safety_hooks(CarParams.SafetyModel.gm, VOLT_CAMERA_CC_WORD), 0)
++    self.safety.init_tests()
++    self.counter = 0
++    self.now = 0
++    for i in range(50):
++      self.feed(i)
++    self.assertTrue(self.safety.safety_config_valid())
++    self.assertTrue(self.safety.get_controls_allowed())
++
++  def feed(self, i, main=True, prndl=4):
++    self.now = 10_000_000 + i * 10_000
++    self.safety.set_timer(self.now)
++    _, frames = tick(SimpleNamespace(update=lambda _: None), self.packer, self.now * 1000, counter=i % 4)
++    frames = [f for f in frames if f[0] not in (0xC9, 0x1F5)]
++    frames += [self.packer.make_can_msg('ECMEngineStatus', 0, {'CruiseMainOn': int(main)}),
++               self.packer.make_can_msg('ECMPRDNL2', 0, {'PRNDL2': prndl}),
++               gmcan.create_steering_control(self.packer, 2, 0, i % 4, False), self.packer.make_can_msg('AEBCmd', 2, {})]
++    for addr, data, bus in frames:
++      self.assertTrue(self.safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, data)))
++    self.safety.safety_tick()
++
++  def steer(self, torque, active):
++    addr, data, bus = gmcan.create_steering_control(self.packer, 0, torque, self.counter % 4, active)
++    self.counter += 1
++    return bool(self.safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, bus, data)))
++
++  def test_healthy_stock_cruise_allows_steering(self):
++    self.assertTrue(self.steer(3, True))
++    self.assertTrue(self.steer(0, False))
++
++  def test_main_off_blocks_steering_even_with_controls(self):
++    self.feed(50, main=False)
++    self.assertFalse(self.safety.get_controls_allowed())
++    self.safety.set_controls_allowed(True)
++    self.assertFalse(self.steer(3, True))
++    self.assertFalse(self.steer(0, True))
++    self.assertTrue(self.steer(0, False))
++
++  def test_non_forward_gear_blocks_steering_even_with_controls(self):
++    for prndl in (1, 2, 3):
++      self.setUp()
++      self.feed(50, prndl=prndl)
++      self.assertFalse(self.safety.get_controls_allowed())
++      self.safety.set_controls_allowed(True)
++      self.assertFalse(self.steer(3, True), prndl)
++      self.assertTrue(self.steer(0, False))
++    self.setUp()
++    self.feed(50, prndl=6)
++    self.assertTrue(self.steer(3, True))
++
++  def test_stale_rx_blocks_steering_even_with_controls(self):
++    self.safety.set_timer(self.now + 1_100_000)
++    self.safety.safety_tick()
++    self.safety.set_controls_allowed(True)
++    self.assertFalse(self.steer(3, True))
++    self.assertTrue(self.steer(0, False))
++
++  def test_no_controls_and_no_lateral_aol_blocks_steering(self):
++    self.safety.set_controls_allowed(False)
++    self.assertFalse(self.steer(3, True))
++    self.assertFalse(self.steer(0, True))
++    self.assertTrue(self.steer(0, False))
++
+diff --git a/opendbc/safety/tests/test_gm_volt_cc.py b/opendbc/safety/tests/test_gm_volt_cc.py
+index e70db8a..b438288 100644
+--- a/opendbc/safety/tests/test_gm_volt_cc.py
++++ b/opendbc/safety/tests/test_gm_volt_cc.py
+@@ -200,3 +200,15 @@ def test_volt_f1_uses_six_count_threshold_and_independent_c9_without_malibu_bit(
+         assert safety.safety_rx_hook(libsafety_py.make_CANPacket(0xF1, 0, f1))
+         assert safety.safety_rx_hook(libsafety_py.make_CANPacket(0xC9, 0, status))
+         assert bool(safety.get_brake_pressed_prev()) == bool(raw >= 6 or c9), (raw, malibu_bit, c9)
++
++
++class TestGmVoltCcF1BrakeUnittest(unittest.TestCase):
++  """Execute the F1/C9 brake-source assertions in the native unittest coverage gate."""
++  def setUp(self):
++    # The function leaves the 0xC163 mode and alternative experience 32 set; later suites expect defaults.
++    safety = libsafety_py.libsafety
++    self.addCleanup(safety.set_safety_hooks, structs.CarParams.SafetyModel.noOutput, 0)
++    self.addCleanup(safety.set_alternative_experience, 0)
++
++  def test_volt_f1_brake_sources(self):
++    test_volt_f1_uses_six_count_threshold_and_independent_c9_without_malibu_bit()
+diff --git a/opendbc/safety/tests/test_hyundai_canfd.py b/opendbc/safety/tests/test_hyundai_canfd.py
+index 780ce69..d00b069 100755
+--- a/opendbc/safety/tests/test_hyundai_canfd.py
++++ b/opendbc/safety/tests/test_hyundai_canfd.py
+@@ -7,7 +7,7 @@ from opendbc.car.structs import CarParams
+ from opendbc.safety.tests.common import CANPackerSafety
+ from opendbc.safety.tests.libsafety import libsafety_py
+ import opendbc.safety.tests.common as common
+-from opendbc.safety.tests.hyundai_common import HyundaiButtonBase, HyundaiLongitudinalBase
++from opendbc.safety.tests.hyundai_common import HyundaiButtonBase, HyundaiLongitudinalBase, run_pytest_cases
+ 
+ # All combinations of radar/camera-SCC and gas/hybrid/EV cars
+ ALL_GAS_EV_HYBRID_COMBOS = [
+@@ -484,5 +484,12 @@ def test_stock_slc_decrement_requires_fresh_factory_buttons_and_authority():
+     safety.set_timer(1_250_000)
+     assert not safety.safety_tx_hook(decrement(3))
+ 
++
++class TestHyundaiCanfdStockSlcNativeUnittest(unittest.TestCase):
++  """Run the stock SLC decrement case in the unittest coverage gate."""
++  def test_stock_slc_decrement(self):
++    run_pytest_cases(self, test_stock_slc_decrement_requires_fresh_factory_buttons_and_authority)
++
++
+ if __name__ == "__main__":
+   unittest.main()
+diff --git a/opendbc/safety/tests/test_hyundai_canfd_interceptor.py b/opendbc/safety/tests/test_hyundai_canfd_interceptor.py
+index 9a81f01..d264971 100644
+--- a/opendbc/safety/tests/test_hyundai_canfd_interceptor.py
++++ b/opendbc/safety/tests/test_hyundai_canfd_interceptor.py
+@@ -1,10 +1,13 @@
+ from types import SimpleNamespace
+ 
++import unittest
++
+ import pytest
+ 
+ from opendbc.can import CANPacker
+ from opendbc.car.structs import CarParams
+ from opendbc.car.hyundai.adas_drv_interceptor import options
++from opendbc.safety.tests.hyundai_common import run_pytest_cases
+ from opendbc.safety.tests.libsafety import libsafety_py as native
+ 
+ 
+@@ -266,3 +269,21 @@ def test_ev9_interceptor_checks_independent_angle_and_ordinary_cruise_outputs():
+   finally:
+     n.set_alternative_experience(0)
+     n.set_safety_hooks(0, 0)
++
++
++class TestHyundaiCanfdInterceptorNativeUnittest(unittest.TestCase):
++  """Run the ADAS interceptor handoff, feedback and display cases in the unittest coverage gate."""
++  def test_torque_handoff(self):
++    run_pytest_cases(self, test_interceptor_mode_controls_gated_without_changing_existing_modes)
++    run_pytest_cases(self, test_alpha_needs_redirected_scc_and_faults_if_stock_returns)
++
++  def test_angle_feedback_and_display(self):
++    run_pytest_cases(self, test_direct_angle_feedback_and_display_keep_factory_faults)
++    run_pytest_cases(self, test_ev9_interceptor_checks_independent_angle_and_ordinary_cruise_outputs)
++
++  def test_release_build_closes_longitudinal_modes(self):
++    run_pytest_cases(self, test_interceptor_longitudinal_modes_are_closed_in_release)
++
++
++if __name__ == "__main__":
++  unittest.main()
+diff --git a/opendbc/safety/tests/test_hyundai_daw.py b/opendbc/safety/tests/test_hyundai_daw.py
+index 52209a0..b3ecda2 100644
+--- a/opendbc/safety/tests/test_hyundai_daw.py
++++ b/opendbc/safety/tests/test_hyundai_daw.py
+@@ -1,9 +1,12 @@
++import unittest
++
+ import pytest
+ 
+ from opendbc.car import structs
+ from opendbc.car.hyundai.daw import DawSource
+ from opendbc.car.hyundai.hyundaicanfd import hkg_can_fd_checksum
+ from opendbc.car.hyundai.tests.test_daw import BASE, params, source
++from opendbc.safety.tests.hyundai_common import run_pytest_cases
+ from opendbc.safety.tests.libsafety import libsafety_py
+ 
+ 
+@@ -235,3 +238,22 @@ def test_classic_current_physical_frame_renews_source_before_forwarding(mode, wo
+   assert not safety.get_controls_allowed()
+   safety.set_timer(1_190_001)
+   assert safety.safety_fwd_packet_hook(incoming) == 0
++
++
++class TestHyundaiDawNativeUnittest(unittest.TestCase):
++  """Run the DAW advisory source, replay, expiry and forwarding cases in the unittest coverage gate."""
++  def test_canfd_and_classic_host_commands(self):
++    run_pytest_cases(self, test_actual_host_commands_obey_native_source_payload_and_expiry)
++    run_pytest_cases(self, test_source_rejection_reset_and_relay_are_preserved)
++    run_pytest_cases(self, test_one_genuine_counter_predecessor_cannot_hide_newer_hands_off_request)
++
++  def test_classic_forwarding(self):
++    run_pytest_cases(self, test_forwarding_and_other_profiles_remain_unchanged)
++    run_pytest_cases(self, test_classic_advisory_forwarding_uses_only_current_accepted_replacement)
++    run_pytest_cases(self, test_classic_advisory_forwarding_fails_open_without_exact_live_replacement)
++    run_pytest_cases(self, test_packet_forwarding_preserves_existing_other_profile_rules)
++    run_pytest_cases(self, test_classic_current_physical_frame_renews_source_before_forwarding)
++
++
++if __name__ == "__main__":
++  unittest.main()
+diff --git a/opendbc/safety/tests/test_nissan.py b/opendbc/safety/tests/test_nissan.py
+index 4cca2d4..8222f8a 100755
+--- a/opendbc/safety/tests/test_nissan.py
++++ b/opendbc/safety/tests/test_nissan.py
+@@ -134,5 +134,162 @@ class TestNissanUnsupportedAolProfile(unittest.TestCase):
+       safety.set_safety_hooks(CarParams.SafetyModel.noOutput, 0)
+ 
+ 
++class TestNissanStockCruiseAol(unittest.TestCase):
++  """Stock-cruise AOL profile (alternative experience 32) for X-Trail (0), Altima (1) and Leaf (4)."""
++
++  # param: (dbc, main source, drive gear, {message: bus})
++  PROFILES = {
++    0: ("nissan_x_trail_2017_generated", ("PRO_PILOT", "CRUISE_ON"), 6,
++        {"PRO_PILOT": 1, "GEARBOX": 0, "STEER_TORQUE_SENSOR": 0, "LKAS_SETTINGS": 2,
++         "WHEEL_SPEEDS_REAR": 0, "CRUISE_STATE": 2, "GAS_PEDAL": 0, "DOORS_LIGHTS": 0}),
++    1: ("nissan_x_trail_2017_generated", ("PRO_PILOT", "CRUISE_ON"), 6,
++        {"PRO_PILOT": 2, "GEARBOX": 1, "STEER_TORQUE_SENSOR": 0, "LKAS_SETTINGS": 1,
++         "WHEEL_SPEEDS_REAR": 1, "CRUISE_STATE": 1, "GAS_PEDAL": 1, "DOORS_LIGHTS": 1}),
++    4: ("nissan_leaf_2018_generated", ("CRUISE_THROTTLE", "CRUISE_AVAILABLE"), 7,
++        {"CRUISE_THROTTLE": 0, "GEARBOX": 0, "STEER_TORQUE_SENSOR": 0, "LKAS_SETTINGS": 2,
++         "WHEEL_SPEEDS_REAR": 0, "CRUISE_STATE": 2}),
++  }
++
++  def tearDown(self):
++    self.safety.init_tests()
++    self.safety.set_alternative_experience(0)
++    self.safety.set_safety_hooks(CarParams.SafetyModel.noOutput, 0)
++
++  def configure(self, param):
++    self.param = param
++    self.dbc, self.main, self.drive_gear, self.buses = self.PROFILES[param]
++    self.safety = common.libsafety_py.libsafety
++    self.packer = common.CANPackerSafety(self.dbc)
++    self.safety.init_tests()
++    self.safety.set_alternative_experience(32)
++    self.assertEqual(self.safety.set_safety_hooks(CarParams.SafetyModel.nissan, param), 0)
++    self.assertEqual(self.safety.get_rx_checks_len(), 4 if param == 4 else 5)
++    self.time = 1_000_000
++    self.safety.set_timer(self.time)
++    self.safety.set_aol_test_heartbeat(True)
++
++  def advance(self, us=10_000):
++    self.time += us
++    self.safety.set_timer(self.time)
++
++  def frames(self, main=True, gear=None, eps_status=5, stock_lkas=False, cruise=False, brake=False, gas=0):
++    gear = self.drive_gear if gear is None else gear
++    leaf = self.param == 4
++    values = {
++      "GEARBOX": {"GEAR_SHIFTER": gear},
++      "STEER_TORQUE_SENSOR": {"LKAS_STATUS": eps_status, "STEER_ANGLE": 0},
++      "LKAS_SETTINGS": {"LKAS_ENABLED": int(stock_lkas)},
++      "WHEEL_SPEEDS_REAR": {"WHEEL_SPEED_RR": 36, "WHEEL_SPEED_RL": 36},
++      "CRUISE_STATE": {"CRUISE_ENABLED": int(cruise)},
++    }
++    if leaf:
++      values["CRUISE_THROTTLE"] = {"CRUISE_AVAILABLE": int(main), "GAS_PEDAL": gas, "USER_BRAKE_PRESSED": int(brake)}
++    else:
++      values["PRO_PILOT"] = {"CRUISE_ON": int(main)}
++      values["GAS_PEDAL"] = {"GAS_PEDAL": gas}
++      values["DOORS_LIGHTS"] = {"USER_BRAKE_PRESSED": int(brake)}
++    return values
++
++  def feed(self, omit=(), bus_override=None, **kwargs):
++    self.advance()
++    for name, fields in self.frames(**kwargs).items():
++      if name not in omit:
++        bus = self.buses[name] if bus_override is None or bus_override[0] != name else bus_override[1]
++        self.safety.safety_rx_hook(self.packer.make_can_msg_safety(name, bus, fields))
++    self.safety.aol_set_host_request(self.axes)
++
++  def steer(self, active=True):
++    return self.safety.safety_tx_hook(self.packer.make_can_msg_safety(
++      "LKAS", 0, {"DESIRED_ANGLE": 0, "LKA_ACTIVE": int(active)}))
++
++  def test_stock_main_and_drive_grant_lateral(self):
++    for param in self.PROFILES:
++      with self.subTest(param=param):
++        self.configure(param)
++        self.axes = 1
++        self.feed(main=False)
++        self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++        self.assertFalse(self.steer())
++        self.feed()
++        self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++        self.assertTrue(self.steer())
++        # Both drive encodings qualify.
++        self.feed(gear=4)
++        self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++        # Main off, out of drive, EPS not ready, or stock LKAS active: no lateral.
++        for fields in ({"main": False}, {"gear": 1}, {"eps_status": 2}, {"stock_lkas": True}):
++          self.feed(**fields)
++          self.assertEqual(self.safety.aol_get_permission_mask(), 0, fields)
++          self.assertFalse(self.steer())
++          self.feed()
++          self.assertEqual(self.safety.aol_get_permission_mask(), 1, fields)
++        self.feed(eps_status=6)
++        self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++
++  def test_longitudinal_axis_follows_stock_cruise_and_pedals(self):
++    for param in self.PROFILES:
++      with self.subTest(param=param):
++        self.configure(param)
++        self.axes = 3
++        self.feed()
++        self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++        self.feed(cruise=True)
++        self.assertTrue(self.safety.get_controls_allowed())
++        self.assertEqual(self.safety.aol_get_permission_mask(), 3)
++        self.feed(cruise=True, gas=100)
++        self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++
++  def test_each_vehicle_source_must_be_fresh_and_exact(self):
++    for param in self.PROFILES:
++      for name in ("main", "GEARBOX", "STEER_TORQUE_SENSOR", "LKAS_SETTINGS"):
++        with self.subTest(param=param, source=name):
++          self.configure(param)
++          self.axes = 1
++          self.feed()
++          self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++          source = self.main[0] if name == "main" else name
++          # A wrong-length frame on the exact source is not a valid observation.
++          dlc = self.packer.make_can_msg_safety(source, self.buses[source], {})[0].data_len_code
++          bad_len = 3 if dlc != 3 else 2
++          self.safety.safety_rx_hook(common.make_msg(self.buses[source], self.packer.dbc.name_to_msg[source].address, bad_len))
++          self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++          self.feed()
++          self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++          # A source that stops for more than 300 ms denies permission. Only optional sources that
++          # are not in the core RX catalog are omitted, so this is the AOL bound itself.
++          if source in ("PRO_PILOT", "GEARBOX", "LKAS_SETTINGS"):
++            for _ in range(31):
++              self.feed(omit=(source,))
++            self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++
++  def test_host_request_and_core_rx_health(self):
++    self.configure(0)
++    self.axes = 1
++    self.feed()
++    self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++    self.advance(300_001)
++    self.assertEqual(self.safety.aol_get_request_mask(), 0)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++    self.feed()
++    self.safety.set_aol_test_heartbeat(False)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++    self.safety.set_aol_test_heartbeat(True)
++    self.safety.set_relay_malfunction(True)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++    self.safety.set_relay_malfunction(False)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++
++    # The AOL RX catalog owns one exact bus per core source: the stock
++    # alternative bus does not keep the X-Trail profile healthy.
++    self.configure(0)
++    self.axes = 1
++    self.feed(omit=("WHEEL_SPEEDS_REAR",))
++    for _ in range(3):
++      self.feed(bus_override=("WHEEL_SPEEDS_REAR", 1))
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++    self.feed()
++    self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++
++
+ if __name__ == "__main__":
+   unittest.main()
+diff --git a/opendbc/safety/tests/test_palisade_camera_echo.py b/opendbc/safety/tests/test_palisade_camera_echo.py
+index 1325d3a..fab9a59 100644
+--- a/opendbc/safety/tests/test_palisade_camera_echo.py
++++ b/opendbc/safety/tests/test_palisade_camera_echo.py
+@@ -1,8 +1,13 @@
++import contextlib
++import unittest
++from types import SimpleNamespace
++
+ import pytest
+ 
+ from opendbc.car.hyundai.hyundaicanfd import hkg_can_fd_checksum
+ from opendbc.safety.tests import common
+ from opendbc.safety.tests import test_hyundai_blended_alpha as blended
++from opendbc.safety.tests.hyundai_common import run_pytest_cases
+ 
+ 
+ @pytest.fixture(params=[0x2010, 0x2014])
+@@ -79,3 +84,17 @@ def test_unproven_camera_copy_still_clears_authority(camera_owner, fault):
+   assert not safety.safety_tx_hook(common.make_msg(0, 0x2A4, dat=bytes(data)))
+   assert safety.aol_get_permission_mask() == 0
+   assert not safety.get_controls_allowed()
++
++
++class TestPalisadeCameraEchoNativeUnittest(unittest.TestCase):
++  """Run the stale camera echo cases in the unittest coverage gate, once for each camera owner profile."""
++  def test_camera_echo(self):
++    owner = contextlib.contextmanager(camera_owner.__wrapped__)
++    for word in camera_owner._fixture_function_marker.params:
++      for fn in (test_previous_camera_echo_is_rejected_without_losing_lateral_or_renewing_ownership,
++                 test_unproven_camera_copy_still_clears_authority):
++        run_pytest_cases(self, fn, camera_owner=lambda word=word: owner(SimpleNamespace(param=word)))
++
++
++if __name__ == "__main__":
++  unittest.main()
+diff --git a/opendbc/safety/tests/test_rivian.py b/opendbc/safety/tests/test_rivian.py
+index 757880d..7c02559 100755
+--- a/opendbc/safety/tests/test_rivian.py
++++ b/opendbc/safety/tests/test_rivian.py
+@@ -184,5 +184,250 @@ class TestRivianIgnition(common.SafetyTestBase):
+     self.assertFalse(self.safety.get_ignition_can())
+ 
+ 
++class TestRivianStockAol(unittest.TestCase):
++  """Stock-engagement AOL profile (alternative experience 32): one stock ACM grant per torque session."""
++
++  COUNTERS = {"ESP_Status": "ESP_Status_Counter", "VDM_PropStatus": "VDM_PropStatus_Counter",
++              "iBESP2": "iBESP2_AliveCounter", "EPAS_SystemStatus": "EPAS_SystemStatus_Counter",
++              "EPAS_AdasStatus": "EPAS_AdasStatus_Counter", "ACM_Status": "ACM_Status_Counter"}
++
++  def tearDown(self):
++    self.safety.init_tests()
++    self.safety.set_alternative_experience(0)
++    self.safety.set_safety_hooks(CarParams.SafetyModel.noOutput, 0)
++
++  def configure(self, param=0, experience=32):
++    self.safety = common.libsafety_py.libsafety
++    self.packer = common.CANPackerSafety("rivian_primary_actuator")
++    self.counters = dict.fromkeys(self.COUNTERS, 0)
++    self.safety.init_tests()
++    self.safety.set_alternative_experience(experience)
++    self.assertEqual(self.safety.set_safety_hooks(CarParams.SafetyModel.rivian, param), 0)
++    self.time = 1_000_000
++    self.safety.set_timer(self.time)
++    self.safety.set_aol_test_heartbeat(True)
++
++  def advance(self, us=10_000):
++    self.time += us
++    self.safety.set_timer(self.time)
++
++  def packet(self, name, bus, values):
++    values = {**values, self.COUNTERS[name]: self.counters[name] % 15}
++    self.counters[name] += 1
++    return self.packer.make_can_msg_safety(name, bus, values)
++
++  def rx(self, name, bus, values):
++    self.assertTrue(self.safety.safety_rx_hook(self.packet(name, bus, values)))
++
++  def feed(self, feature=0, gear=4, toi_fault=0, toi_unavailable=0, eac_status=2, eac_error=0, brake=0, gas=0):
++    self.advance()
++    self.rx("ESP_Status", 0, {"ESP_Vehicle_Speed": 36, "ESP_Vehicle_Speed_Q": 1})
++    self.rx("VDM_PropStatus", 0, {"VDM_Prndl_Status": gear, "VDM_AcceleratorPedalPosition": gas,
++                                  "VDM_VehicleSpeed": 36, "VDM_VehicleSpeedQ": 1})
++    self.rx("iBESP2", 0, {"iBESP2_BrakePedalApplied": brake, "iBESP2_BrakePedalApplied_Q": 1})
++    self.rx("EPAS_SystemStatus", 0, {"H_CAN_EPSS_ToiFlt": toi_fault, "H_CAN_EPS_ToiUnavailable": toi_unavailable})
++    self.rx("EPAS_AdasStatus", 0, {"EPAS_EacStatus": eac_status, "EPAS_EacErrorCode": eac_error})
++    self.rx("ACM_Status", 2, {"ACM_FeatureStatus": feature, "ACM_Unkown1": 1})
++
++  def engage(self, axes=1):
++    # Standby first, then the stock ACM engagement edge grants the token.
++    self.feed(feature=0)
++    self.safety.aol_set_host_request(axes)
++    self.feed(feature=1)
++    self.assertTrue(self.safety.get_controls_allowed())
++    # A host request that predates the physical grant cannot join it.
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++    self.advance()
++    self.safety.aol_set_host_request(axes)
++    self.assertEqual(self.safety.aol_get_permission_mask(), axes)
++
++  def steer(self, torque):
++    return self.safety.safety_tx_hook(self.packer.make_can_msg_safety(
++      "ACM_lkaHbaCmd", 0, {"ACM_lkaStrToqReq": torque, "ACM_lkaActToi": 1}))
++
++  def accel(self, accel):
++    return self.safety.safety_tx_hook(self.packer.make_can_msg_safety(
++      "ACM_longitudinalRequest", 0, {"ACM_AccelerationRequest": accel}))
++
++  def test_stock_engagement_grants_lateral_session(self):
++    self.configure()
++    self.assertEqual(self.safety.get_rx_checks_len(), 6)
++    self.feed(feature=0)
++    self.safety.aol_set_host_request(1)
++    # Standby (main on) is availability only: no grant, no torque.
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++    self.assertFalse(self.steer(3))
++    self.engage()
++    self.assertTrue(self.steer(3))
++    # The stock profile has no longitudinal authority.
++    self.safety.aol_set_host_request(3)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++    # A stock disengage back to standby keeps the torque session.
++    self.feed(feature=0)
++    self.safety.aol_set_host_request(1)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++
++  def test_host_request_cannot_manufacture_grant(self):
++    self.configure()
++    for _ in range(3):
++      self.feed(feature=0)
++      self.safety.aol_set_host_request(1)
++      self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++    # Stock engaged while out of drive: the edge is gone once drive is selected.
++    self.configure()
++    self.feed(feature=1, gear=3)
++    self.feed(feature=1)
++    self.advance()
++    self.safety.aol_set_host_request(1)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++
++  def test_grant_requires_eligible_vehicle_state(self):
++    faults = ({"gear": 3}, {"toi_fault": 1}, {"toi_unavailable": 1}, {"eac_error": 1}, {"eac_status": 4},
++              {"brake": 1}, {"gas": 100})
++    for fault in faults:
++      with self.subTest(fault=fault):
++        self.configure()
++        self.feed(feature=0, **fault)
++        self.feed(feature=1, **fault)
++        self.feed(feature=1)
++        self.advance()
++        self.safety.aol_set_host_request(1)
++        self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++
++  def test_pending_grant_expires_without_host_join(self):
++    self.configure()
++    self.feed(feature=0)
++    self.feed(feature=1)
++    for _ in range(31):
++      self.feed(feature=1)
++    self.safety.aol_set_host_request(1)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++
++  def test_session_ends_and_never_rearms_on_its_own(self):
++    ends = (
++      ("park", {"gear": 1}),
++      ("unknown gear", {"gear": 0}),
++      ("eps fault state", {"eac_status": 4}),
++      ("acm off", {"feature": 3}),
++    )
++    for name, fields in ends:
++      with self.subTest(end=name):
++        self.configure()
++        self.engage()
++        self.feed(**{"feature": 1, **fields})
++        self.safety.aol_set_host_request(1)
++        self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++        self.assertFalse(self.steer(3))
++        # Restoring the vehicle state does not renew the grant.
++        self.feed(feature=1)
++        self.safety.aol_set_host_request(1)
++        self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++
++  def test_temporary_restrictions_hold_permission_without_ending_session(self):
++    for fields in ({"gear": 3}, {"toi_fault": 1}, {"eac_error": 1}):
++      with self.subTest(fields=fields):
++        self.configure()
++        self.engage()
++        self.feed(feature=1, **fields)
++        self.safety.aol_set_host_request(1)
++        self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++        self.feed(feature=1)
++        self.safety.aol_set_host_request(1)
++        self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++
++  def test_heartbeat_loss_host_expiry_and_rx_faults_end_session(self):
++    self.configure()
++    self.engage()
++    self.safety.set_aol_test_heartbeat(False)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++    self.safety.set_aol_test_heartbeat(True)
++    self.feed(feature=1)
++    self.safety.aol_set_host_request(1)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++
++    # Stale host request
++    self.configure()
++    self.engage()
++    self.advance(300_001)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++    self.feed(feature=1)
++    self.safety.aol_set_host_request(1)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++
++    # Stale vehicle sources
++    self.configure()
++    self.engage()
++    self.advance(200_000)
++    self.safety.aol_set_host_request(1)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++
++    # Relay malfunction
++    self.configure()
++    self.engage()
++    self.safety.set_relay_malfunction(True)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++    self.safety.set_relay_malfunction(False)
++    self.feed(feature=1)
++    self.safety.aol_set_host_request(1)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++
++    # A bad EPAS_AdasStatus checksum invalidates the RX catalog and drops the grant.
++    self.configure()
++    self.engage()
++    msg = self.packet("EPAS_AdasStatus", 0, {"EPAS_EacStatus": 2})
++    msg[0].data[0] ^= 0xFF
++    self.assertFalse(self.safety.safety_rx_hook(msg))
++    self.feed(feature=1)
++    self.safety.aol_set_host_request(1)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++
++  def test_no_heartbeat_has_no_request(self):
++    self.configure()
++    self.safety.set_aol_test_heartbeat(False)
++    self.feed(feature=0)
++    self.feed(feature=1)
++    self.advance()
++    self.safety.aol_set_host_request(1)
++    self.assertEqual(self.safety.aol_get_request_mask(), 0)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++
++  def test_longitudinal_profile_adds_long_axis(self):
++    self.configure(param=RivianSafetyFlags.LONG_CONTROL)
++    self.engage(axes=3)
++    self.assertTrue(self.steer(3))
++    self.assertTrue(self.accel(1.0))
++    # The longitudinal axis also follows the pedals and controls_allowed.
++    self.feed(feature=1, brake=1)
++    self.safety.aol_set_host_request(3)
++    self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++    self.assertFalse(self.accel(1.0))
++    # The brake press also cleared controls_allowed: releasing it keeps only the lateral session.
++    self.feed(feature=1)
++    self.safety.aol_set_host_request(3)
++    self.assertFalse(self.safety.get_controls_allowed())
++    self.assertEqual(self.safety.aol_get_permission_mask(), 1)
++    self.assertTrue(self.steer(3))
++    self.assertFalse(self.accel(1.0))
++    self.assertTrue(self.accel(0.0))
++
++  def test_unsupported_param_denies_every_transmit(self):
++    for param in (2, 3, 0xFFFF):
++      with self.subTest(param=param):
++        self.configure(param=param)
++        self.assertEqual(self.safety.get_rx_checks_len(), 5)
++        self.feed(feature=0)
++        self.feed(feature=1)
++        self.advance()
++        self.safety.aol_set_host_request(3)
++        self.assertEqual(self.safety.aol_get_permission_mask(), 0)
++        self.assertFalse(self.steer(0))
++        for addr, bus, length in ((0x120, 0, 8), (0x321, 2, 7), (0x162, 2, 8), (0x160, 0, 5)):
++          self.assertFalse(self.safety.safety_tx_hook(common.make_msg(bus, addr, length)))
++    # The ordinary experience keeps the stock TX catalog and the five-row RX catalog.
++    self.configure(experience=0)
++    self.assertEqual(self.safety.get_rx_checks_len(), 5)
++    self.assertTrue(self.steer(0))
++
++
+ if __name__ == "__main__":
+   unittest.main()
+diff --git a/opendbc/safety/tests/test_subaru_avh_startup.py b/opendbc/safety/tests/test_subaru_avh_startup.py
+index 009b996..1bacdf2 100644
+--- a/opendbc/safety/tests/test_subaru_avh_startup.py
++++ b/opendbc/safety/tests/test_subaru_avh_startup.py
+@@ -125,6 +125,9 @@ class TestSubaruAvhDiscovery(unittest.TestCase):
+       with self.subTest(fault=fault):
+         test_native_refusals(fault)
+ 
++  def test_explicit_release_build(self):
++    test_explicit_release_blocks_avh_and_preserves_stock_aol()
++
+ 
+ def test_explicit_release_blocks_avh_and_preserves_stock_aol():
+   from opendbc.safety.tests.test_subaru_stock_aol import TestSubaruStockAol
+diff --git a/opendbc/safety/tests/test_subaru_main_aol.py b/opendbc/safety/tests/test_subaru_main_aol.py
+index 05a63a3..b2172f6 100644
+--- a/opendbc/safety/tests/test_subaru_main_aol.py
++++ b/opendbc/safety/tests/test_subaru_main_aol.py
+@@ -1,22 +1,35 @@
+ """Physical MAIN intent for qualified angle and Impreza torque AOL; no ordinary controls grant."""
++from contextlib import contextmanager
++import unittest
++
+ import pytest
+ 
+ from opendbc.car import structs
+ from opendbc.safety.tests.libsafety import libsafety_py
+ from opendbc.safety.tests import test_subaru_stock_aol as stock_module
++from opendbc.safety.tests.pytest_bridge import Fixture, run_module
+ 
+ 
+-@pytest.fixture(params=(17, 145, 209, 401, 465, 4096, 4104, 4608, 4616, 8192, 8200))
+-def owner(request):
++OWNER_PARAMS = (17, 145, 209, 401, 465, 4096, 4104, 4608, 4616, 8192, 8200)
++
++
++@contextmanager
++def owner_case(param):
+   item = stock_module.TestSubaruStockAol(methodName='runTest')
+   item.setUp()
+-  item.configure(request.param)
+   try:
++    item.configure(param)
+     yield item
+   finally:
+     item.tearDown()
+ 
+ 
++@pytest.fixture(params=OWNER_PARAMS)
++def owner(request):
++  with owner_case(request.param) as item:
++    yield item
++
++
+ def neutral(item, **kwargs):
+   for _ in range(12):
+     assert item.feed(main=False, **kwargs) == 0
+@@ -191,3 +204,10 @@ def test_early_crosstrek_rejects_mixed_safety_settings(param, experience):
+     assert not item.safety.safety_tx_hook(item.frame('ES_LKAS', {}))
+   finally:
+     item.tearDown()
++
++
++class TestSubaruMainAolDiscovery(unittest.TestCase):
++  """The mandatory native coverage runner uses unittest discovery; run the pytest cases there."""
++
++  def test_pytest_cases(self):
++    run_module(self, globals(), {'owner': Fixture(owner_case, OWNER_PARAMS)})
+diff --git a/opendbc/safety/tests/test_subaru_preglobal_stock_acc.py b/opendbc/safety/tests/test_subaru_preglobal_stock_acc.py
+index 10e0292..c1ed7fd 100644
+--- a/opendbc/safety/tests/test_subaru_preglobal_stock_acc.py
++++ b/opendbc/safety/tests/test_subaru_preglobal_stock_acc.py
+@@ -46,3 +46,9 @@ def test_release_rejects_unsupported_preglobal_parameters():
+     assert safety.safety_tx_hook(steering)
+     assert safety.set_safety_hooks(CarParams.SafetyModel.subaruPreglobal, unsupported) != 0
+     assert not safety.safety_tx_hook(steering)
++
++
++class TestOutbackPreglobalReleaseUnittest(unittest.TestCase):
++  """Execute the RELEASE parameter refusal in the native unittest coverage gate."""
++  def test_release_rejects_unsupported_preglobal_parameters(self):
++    test_release_rejects_unsupported_preglobal_parameters()
+diff --git a/opendbc/safety/tests/test_tesla_preap_pedal.py b/opendbc/safety/tests/test_tesla_preap_pedal.py
+index d625f19..2421a7e 100644
+--- a/opendbc/safety/tests/test_tesla_preap_pedal.py
++++ b/opendbc/safety/tests/test_tesla_preap_pedal.py
+@@ -163,3 +163,25 @@ class TestTeslaPreapPedalStartup(unittest.TestCase):
+     self.assertFalse(safety.aol_get_permission_mask() & 2)
+     self.assertFalse(transmit(safety, codec.command(4., enabled=True)))
+     self.assertTrue(transmit(safety, codec.command(enabled=False)))
++
++
++class TestTeslaPreapPedalNativeUnittest(unittest.TestCase):
++  """Execute the registered-profile pedal assertions in the native unittest coverage gate."""
++  def setUp(self):
++    # The functions leave mode 39, an AOL heartbeat and host request set; later suites expect defaults.
++    safety = libsafety_py.libsafety
++    self.addCleanup(safety.set_safety_hooks, 0, 0)
++    self.addCleanup(safety.aol_set_host_request, 0)
++    self.addCleanup(safety.set_aol_test_heartbeat, False)
++    self.addCleanup(safety.init_tests)
++
++  def test_priming_rate_absolute_bus_and_counter_bounds(self):
++    for bus in (0, 2):
++      for word in (1, 3, 7):
++        with self.subTest(bus=bus, word=word):
++          test_actual_registered_priming_rate_absolute_bus_and_counter_bounds(bus, word)
++
++  def test_feedback_fault_withdraws_then_needs_fresh_physical_rearm(self):
++    for fault in ('state', 'channels', 'counter', 'short'):
++      with self.subTest(fault=fault):
++        test_actual_feedback_fault_withdraws_then_needs_fresh_physical_rearm(fault)
+diff --git a/opendbc/safety/tests/test_toyota_dsu_bypass.py b/opendbc/safety/tests/test_toyota_dsu_bypass.py
+index ab707bd..554d97a 100644
+--- a/opendbc/safety/tests/test_toyota_dsu_bypass.py
++++ b/opendbc/safety/tests/test_toyota_dsu_bypass.py
+@@ -1,11 +1,13 @@
+ """Actual camera ACC, physical MAIN/EPS and native TX/forwarding ownership."""
+ 
++import unittest
+ import pytest
+ from opendbc.can import CANPacker
+ from opendbc.car import Bus, structs
+ from opendbc.car.toyota import dsu_bypass
+ from opendbc.car.toyota.values import CAR, DBC
+ from opendbc.safety.tests.libsafety import libsafety_py
++from opendbc.safety.tests.pytest_bridge import run_module_debug_and_release
+ from openpilot.starpilot.car.toyota.tests import test_rav4h_caller_native as helpers
+ 
+ source_matched_native = helpers.source_matched_native
+@@ -124,3 +126,10 @@ def test_independent_sources_and_physical_vetoes(candidate, fault):
+       assert not src.accel(0.05)
+   finally:
+     src.close()
++
++
++class TestToyotaDsuBypassDiscovery(unittest.TestCase):
++  """The mandatory native coverage runner uses unittest discovery; run the pytest cases there."""
++
++  def test_pytest_cases(self):
++    run_module_debug_and_release(self, globals())
+diff --git a/opendbc/safety/tests/test_toyota_legacy_sdsu.py b/opendbc/safety/tests/test_toyota_legacy_sdsu.py
+index 4941619..d909802 100644
+--- a/opendbc/safety/tests/test_toyota_legacy_sdsu.py
++++ b/opendbc/safety/tests/test_toyota_legacy_sdsu.py
+@@ -1,8 +1,10 @@
++import unittest
+ import pytest
+ from opendbc.can import CANPacker
+ from opendbc.car import structs
+ from opendbc.car.toyota import legacy_sdsu
+ from opendbc.safety.tests.libsafety import libsafety_py
++from opendbc.safety.tests.pytest_bridge import run_module_debug_and_release
+ from openpilot.starpilot.car.toyota.tests import test_rav4h_caller_native as helpers
+ 
+ source_matched_native = helpers.source_matched_native
+@@ -176,3 +178,10 @@ def test_no_radar_diagnostics(word):
+       assert not case.tx((0x750, bytes.fromhex(payload), 0))
+   finally:
+     case.close()
++
++
++class TestToyotaLegacySdsuDiscovery(unittest.TestCase):
++  """The mandatory native coverage runner uses unittest discovery; run the pytest cases there."""
++
++  def test_pytest_cases(self):
++    run_module_debug_and_release(self, globals())
+diff --git a/opendbc/safety/tests/test_toyota_pedal_camera_copy.py b/opendbc/safety/tests/test_toyota_pedal_camera_copy.py
+index 8369a26..409bbd2 100644
+--- a/opendbc/safety/tests/test_toyota_pedal_camera_copy.py
++++ b/opendbc/safety/tests/test_toyota_pedal_camera_copy.py
+@@ -1,10 +1,12 @@
+ """A camera pedal copy cannot renew RX or replace physical driver override."""
++import unittest
+ import pytest
+ from opendbc.can import CANPacker
+ from opendbc.car import structs
+ from opendbc.car.toyota import pedal
+ from opendbc.car.toyota.pedal_composite import PARENT_WORDS
+ from opendbc.safety.tests.libsafety import libsafety_py
++from opendbc.safety.tests.pytest_bridge import run_module_debug_and_release
+ from openpilot.starpilot.car.toyota.tests import test_rav4h_caller_native as helpers
+ 
+ source_matched_native = helpers.source_matched_native
+@@ -49,3 +51,10 @@ def test_copy_cannot_supply_primary_lease_or_clear_driver_gas(word):
+   finally:
+     safety.set_alternative_experience(0)
+     safety.set_safety_hooks(structs.CarParams.SafetyModel.noOutput, 0)
++
++
++class TestToyotaPedalCameraCopyDiscovery(unittest.TestCase):
++  """The mandatory native coverage runner uses unittest discovery; run the pytest cases there."""
++
++  def test_pytest_cases(self):
++    run_module_debug_and_release(self, globals())
+diff --git a/opendbc/safety/tests/test_toyota_pedal_parent.py b/opendbc/safety/tests/test_toyota_pedal_parent.py
+index f8d332e..273e38e 100644
+--- a/opendbc/safety/tests/test_toyota_pedal_parent.py
++++ b/opendbc/safety/tests/test_toyota_pedal_parent.py
+@@ -1,8 +1,10 @@
+ """Every exact composite retains its parent's RX contracts and physical gates."""
++import unittest
+ import pytest
+ from opendbc.car import structs
+ from opendbc.car.toyota.pedal_composite import PARENT_WORDS
+ from opendbc.safety.tests.libsafety import libsafety_py
++from opendbc.safety.tests.pytest_bridge import run_module_debug_and_release
+ from openpilot.starpilot.car.toyota.tests import test_rav4h_caller_native as helpers
+ 
+ source_matched_native = helpers.source_matched_native
+@@ -107,3 +109,10 @@ def test_composite_alternate_main_keeps_its_independent_freshness(word, fault):
+   finally:
+     safety.set_alternative_experience(0)
+     safety.set_safety_hooks(structs.CarParams.SafetyModel.noOutput, 0)
++
++
++class TestToyotaPedalParentDiscovery(unittest.TestCase):
++  """The mandatory native coverage runner uses unittest discovery; run the pytest cases there."""
++
++  def test_pytest_cases(self):
++    run_module_debug_and_release(self, globals())
+diff --git a/opendbc/safety/tests/test_toyota_prius_sdsu.py b/opendbc/safety/tests/test_toyota_prius_sdsu.py
+index 9f2a581..983da01 100644
+--- a/opendbc/safety/tests/test_toyota_prius_sdsu.py
++++ b/opendbc/safety/tests/test_toyota_prius_sdsu.py
+@@ -1,8 +1,10 @@
+ """Original EPS66 source leases and old-profile neighbors use actual native CAN."""
++import unittest
+ import pytest
+ from opendbc.can import CANPacker
+ from opendbc.car import structs
+ from opendbc.safety.tests.libsafety import libsafety_py
++from opendbc.safety.tests.pytest_bridge import run_module_debug_and_release
+ from openpilot.starpilot.car.toyota.tests import test_rav4h_caller_native as helpers
+ from openpilot.starpilot.car.toyota.tests.test_prius_sdsu_filter import factory
+ from opendbc.car.toyota import prius_sdsu, prius_longitudinal
+@@ -212,3 +214,10 @@ def test_original_prius_seventh_rx_slot_cannot_retain_warm_health(stock, experie
+     assert case.tx('STEERING_LKA', {'STEER_REQUEST': 1, 'STEER_TORQUE_CMD': 3})
+   finally:
+     case.close()
++
++
++class TestToyotaPriusSdsuDiscovery(unittest.TestCase):
++  """The mandatory native coverage runner uses unittest discovery; run the pytest cases there."""
++
++  def test_pytest_cases(self):
++    run_module_debug_and_release(self, globals())
+diff --git a/opendbc/safety/tests/test_volkswagen_pq_aol.py b/opendbc/safety/tests/test_volkswagen_pq_aol.py
+new file mode 100644
+index 0000000..c736737
+--- /dev/null
++++ b/opendbc/safety/tests/test_volkswagen_pq_aol.py
+@@ -0,0 +1,593 @@
++#!/usr/bin/env python3
++"""Volkswagen PQ always-on-lateral (AOL) native ownership: source leases, MAIN/cruise/SET
++grants, LONG arming, pending acknowledge, gear/EPS withdraws and camera forwarding."""
++import unittest
++
++from opendbc.car.structs import CarParams
++from opendbc.car.volkswagen.values import VolkswagenSafetyFlags
++from opendbc.can.dbc import DBC
++from opendbc.safety.tests.common import CANPackerSafety
++from opendbc.safety.tests.libsafety import libsafety_py
++
++MSG_HCA_1 = 0x0D2
++MSG_LDW_1 = 0x5BE
++MSG_ACC_SYSTEM = 0x368
++
++AOL_EXPERIENCE = 32
++AOL_STOCK = 8
++AOL_LONG = AOL_STOCK | VolkswagenSafetyFlags.LONG_CONTROL
++
++# Wahl_Pos values the AOL accepts as a forward gear, and some it rejects.
++DRIVE_POSITIONS = (5, 10, 11, 12, 14)
++NON_DRIVE_POSITIONS = (6, 7, 8)
++# Lenkhilfe_2 HCA status: ready, temporarily unavailable, permanent fault.
++EPS_READY = (3, 5, 7)
++EPS_TEMPORARY = (1, 4)
++EPS_FAULT = (0, 2, 6)
++
++# Messages that carry an XOR checksum which the safety verifies: name -> checksum byte.
++CHECKSUM_BYTE = {"Lenkhilfe_3": 0, "Lenkhilfe_2": 0, "GRA_Neu": 0, "Motor_5": 7}
++
++
++class TestVolkswagenPqAol(unittest.TestCase):
++  def tearDown(self):
++    self.safety.init_tests()
++    self.safety.set_alternative_experience(0)
++    self.safety.set_safety_hooks(CarParams.SafetyModel.noOutput, 0)
++
++  def configure(self, word=AOL_STOCK, experience=AOL_EXPERIENCE, heartbeat=True):
++    self.safety = libsafety_py.libsafety
++    self.safety.init_tests()
++    self.safety.set_alternative_experience(experience)
++    self.time = 1_000_000
++    self.safety.set_timer(self.time)
++    self.assertEqual(self.safety.set_safety_hooks(CarParams.SafetyModel.volkswagenPq, word), 0)
++    self.safety.set_aol_test_heartbeat(heartbeat)
++    self.packer = CANPackerSafety("vw_pq")
++    self.dbc = DBC("vw_pq")
++    self.counters = {}
++    self.long = (word & VolkswagenSafetyFlags.LONG_CONTROL) != 0
++
++  def packet(self, name, fields, bus=0, counter=None, bad_checksum=False):
++    assert not fields.keys() - self.dbc.name_to_msg[name].sigs.keys()
++    fields = dict(fields)
++    if "COUNTER" in self.dbc.name_to_msg[name].sigs:
++      if counter is None:
++        counter = self.counters.get(name, 0)
++        self.counters[name] = (counter + 1) & 15
++      fields["COUNTER"] = counter
++    addr, dat, bus = self.packer.make_can_msg(name, bus, fields)
++    dat = bytearray(dat)
++    if name in CHECKSUM_BYTE:
++      index = CHECKSUM_BYTE[name]
++      checksum = 0
++      for i, byte in enumerate(dat):
++        if i != index:
++          checksum ^= byte
++      dat[index] = checksum ^ (0xFF if bad_checksum else 0)
++    return libsafety_py.make_CANPacket(addr, bus, dat)
++
++  def step(self, dt=10_000):
++    self.time += dt
++    self.safety.set_timer(self.time)
++
++  def feed(self, main=True, cruise=False, brake=False, speed=60, gear=5, eps=3, buttons=None,
++           omit=(), host=3, dt=10_000):
++    """One 100 Hz cycle of every PQ source. Motor_5 (MAIN) is last so its grant sees a current snapshot."""
++    self.step(dt)
++    buttons = buttons or {}
++    sources = (
++      ("Lenkhilfe_3", {"LH3_LM": 0}),
++      ("Bremse_1", {"BR1_Rad_kmh": speed}),
++      ("Motor_2", {"MO2_BLS": int(brake), "MO2_Sta_GRA": 1 if cruise else 0}),
++      ("Motor_3", {"MO3_Pedalwert": 0}),
++      ("Getriebe_1", {"GE1_Wahl_Pos": gear}),
++      ("Lenkhilfe_2", {"LH2_Sta_HCA": eps}),
++      ("GRA_Neu", {"GRA_Neu_Setzen": int(buttons.get("set", False)), "GRA_Recall": int(buttons.get("resume", False)),
++                   "GRA_Abbrechen": int(buttons.get("cancel", False))}),
++      ("Motor_5", {"MO5_GRA_Hauptsch": int(main)}),
++    )
++    for name, fields in sources:
++      if name not in omit:
++        self.assertTrue(self.safety.safety_rx_hook(self.packet(name, fields)), name)
++    self.safety.safety_tick()
++    if host is not None:
++      self.safety.aol_set_host_request(host)
++
++  def hca(self, torque=4, status=7):
++    return self.packet("HCA_1", {"LM_Offset": abs(torque), "LM_OffSign": int(torque < 0), "HCA_Status": status})
++
++  def ldw(self):
++    return self.packet("LDW_Status", {})
++
++  def accel(self, accel=0.5):
++    return self.packet("ACC_System", {"ACS_Sollbeschl": accel})
++
++  def permission(self):
++    return self.safety.aol_get_permission_mask()
++
++  def arm_main(self, cycles=4, **kwargs):
++    for _ in range(cycles):
++      self.feed(**kwargs)
++    self.assertEqual(self.permission(), 1)
++
++  def end_session(self):
++    """Heartbeat loss seen by the request path: the active session and its token end."""
++    self.safety.set_aol_test_heartbeat(False)
++    self.assertEqual(self.permission(), 0)
++    self.safety.set_aol_test_heartbeat(True)
++
++  def press(self, button="set", **kwargs):
++    """Neutral, press, release: LONG grants on the falling edge after a neutral frame was seen."""
++    self.feed(**kwargs)
++    self.feed(buttons={button: True}, **kwargs)
++    self.feed(**kwargs)
++
++  # --- configuration ---
++
++  def test_enable_requires_experience_and_aol_param(self):
++    for experience, word, enabled, tx_allowed in (
++      (AOL_EXPERIENCE, AOL_STOCK, True, True),
++      (AOL_EXPERIENCE, AOL_LONG, True, True),
++      (AOL_EXPERIENCE, 0, False, False),                                    # AOL experience without the AOL param
++      (AOL_EXPERIENCE, VolkswagenSafetyFlags.LONG_CONTROL, False, False),
++      (0, AOL_STOCK, False, False),                                         # AOL param without the AOL experience
++      (0, AOL_LONG, False, False),
++      (0, 0, False, True),                                                  # plain PQ
++    ):
++      with self.subTest(experience=experience, word=word):
++        self.configure(word, experience)
++        for _ in range(4):
++          self.feed()
++        self.assertEqual(self.permission(), 1 if enabled else 0)
++        self.safety.set_controls_allowed(True)
++        # An ambiguous AOL configuration drops every TX message; plain PQ keeps its normal table.
++        self.assertEqual(bool(self.safety.safety_tx_hook(self.hca())), tx_allowed)
++        self.assertEqual(bool(self.safety.safety_tx_hook(self.ldw())), tx_allowed)
++
++  # --- stock (lateral-only) ---
++
++  def test_main_startup_grants_lateral_only(self):
++    self.configure()
++    self.safety.aol_set_host_request(3)
++    self.assertEqual(self.permission(), 0)  # no sources yet
++    self.feed()
++    self.assertEqual(self.permission(), 0)  # gear/EPS need a counter pair, rx checks not healthy yet
++    self.arm_main()
++    self.assertFalse(self.safety.get_controls_allowed())
++    self.assertEqual(self.safety.aol_get_request_mask(), 3)
++    self.assertTrue(self.safety.safety_tx_hook(self.hca()))
++    self.assertTrue(self.safety.safety_tx_hook(self.hca(torque=-4, status=5)))
++    self.assertFalse(self.safety.safety_tx_hook(self.hca(torque=300)))  # rate limits still apply
++
++  def test_main_grant_requires_ready_snapshot(self):
++    for kwargs in ({"speed": 49}, {"gear": 6}, {"eps": 4}, {"brake": True}):
++      with self.subTest(**kwargs):
++        self.configure()
++        for _ in range(4):
++          self.feed(**kwargs)
++        self.assertEqual(self.permission(), 0)
++        self.feed()
++        self.assertEqual(self.permission(), 1)  # startup grant waits for a ready snapshot
++        # After a MAIN cycle, the re-arm window also waits for a ready snapshot.
++        self.feed(main=False)
++        self.feed(**kwargs)
++        self.assertEqual(self.permission(), 0)
++        self.feed()
++        self.assertEqual(self.permission(), 1)
++
++  def test_main_grant_requires_heartbeat(self):
++    self.configure(heartbeat=False)
++    for _ in range(4):
++      self.feed()
++    self.safety.set_aol_test_heartbeat(True)
++    self.assertEqual(self.permission(), 0)
++    self.feed(main=False)
++    self.feed()
++    self.assertEqual(self.permission(), 1)
++
++  def test_lateral_needs_speed_but_keeps_token(self):
++    self.configure()
++    self.arm_main()
++    self.feed(speed=40)
++    self.assertEqual(self.permission(), 0)
++    self.assertFalse(self.safety.safety_tx_hook(self.hca()))
++    self.feed()
++    self.assertEqual(self.permission(), 1)
++
++  def test_main_off_withdraws_and_rearms(self):
++    self.configure()
++    self.arm_main()
++    self.safety.set_controls_allowed(True)
++    self.feed(main=False)
++    self.assertEqual(self.permission(), 0)
++    self.assertFalse(self.safety.get_controls_allowed())
++    self.assertFalse(self.safety.safety_tx_hook(self.hca()))
++    self.feed()
++    self.assertEqual(self.permission(), 1)
++
++  def test_main_neutral_window_expires_without_heartbeat(self):
++    self.configure()
++    self.arm_main()
++    self.feed(main=False)
++    self.safety.set_aol_test_heartbeat(False)
++    for _ in range(35):  # > 300 ms neutral window
++      self.feed()
++    self.assertEqual(self.permission(), 0)  # request path expires the neutral window
++    self.safety.set_aol_test_heartbeat(True)
++    for _ in range(3):
++      self.feed()
++    self.assertEqual(self.permission(), 0)  # stale MAIN cycle cannot grant
++    self.feed(main=False)
++    self.feed()
++    self.assertEqual(self.permission(), 1)
++
++  def test_heartbeat_loss_ends_session(self):
++    self.configure()
++    self.arm_main()
++    self.safety.set_aol_test_heartbeat(False)
++    self.assertEqual(self.permission(), 0)
++    self.safety.set_aol_test_heartbeat(True)
++    self.feed()
++    self.assertEqual(self.permission(), 0)  # token was cleared with the session
++
++  def test_cancel_drops_token_and_cruise_rising_edge_restores(self):
++    self.configure()
++    self.feed(buttons={"cancel": True})
++    self.arm_main()
++    self.feed(buttons={"cancel": True})
++    self.feed()
++    # Session is active, cancel keeps the token.
++    self.assertEqual(self.permission(), 1)
++    self.end_session()
++    self.feed()
++    self.assertEqual(self.permission(), 0)
++    # Stock ACC engage (rising edge) grants lateral again.
++    self.feed(cruise=True)
++    self.assertTrue(self.safety.get_controls_allowed())
++    self.assertEqual(self.permission(), 1)
++    # Cancel before the host has started a session drops the token.
++    self.end_session()
++    self.feed()
++    self.feed(cruise=True)  # granted, but no session yet
++    self.feed(cruise=True, buttons={"cancel": True})
++    self.assertEqual(self.permission(), 0)
++    # Held cruise is not a rising edge.
++    self.feed(cruise=True)
++    self.assertEqual(self.permission(), 0)
++
++  def test_cruise_grant_requires_ready_snapshot(self):
++    for kwargs in ({"speed": 49}, {"gear": 6}, {"eps": 4}):
++      with self.subTest(**kwargs):
++        self.configure()
++        self.arm_main()
++        self.end_session()
++        self.feed(**kwargs)
++        self.feed(cruise=True, **kwargs)
++        self.feed(cruise=True)
++        self.assertEqual(self.permission(), 0)
++
++  def test_host_request_lease(self):
++    self.configure()
++    self.arm_main()
++    self.safety.aol_set_host_request(2)
++    self.assertEqual(self.permission(), 0)  # host does not ask for lateral
++    self.safety.aol_set_host_request(1)
++    self.assertEqual(self.permission(), 1)
++    self.step(300_001)
++    self.assertEqual(self.permission(), 0)  # host request lease expired, token is cleared
++    self.safety.aol_set_host_request(1)
++    self.assertEqual(self.permission(), 0)
++
++  def test_relay_malfunction_and_rx_invalid_withdraw(self):
++    self.configure()
++    self.arm_main()
++    self.safety.set_relay_malfunction(True)
++    self.assertEqual(self.permission(), 0)
++    self.safety.set_relay_malfunction(False)
++    self.feed()
++    self.assertEqual(self.permission(), 0)
++
++    self.configure()
++    self.arm_main()
++    self.safety.safety_rx_hook(self.packet("GRA_Neu", {}, bad_checksum=True))
++    self.assertEqual(self.permission(), 0)
++    self.feed()
++    self.assertEqual(self.permission(), 0)
++
++  def test_source_leases(self):
++    for source in ("Motor_5", "Getriebe_1", "Lenkhilfe_2", "Bremse_1", "Motor_3"):
++      with self.subTest(source=source):
++        self.configure()
++        self.arm_main()
++        for _ in range(31):
++          self.feed(omit=(source,))
++        self.assertEqual(self.permission(), 0)
++        self.assertFalse(self.safety.safety_tx_hook(self.hca()))
++
++  # --- optional sources: Getriebe_1 and Lenkhilfe_2 ---
++
++  def test_drive_positions(self):
++    self.configure()
++    self.arm_main()
++    for position in DRIVE_POSITIONS:
++      self.feed(gear=position)
++      self.assertEqual(self.permission(), 1, position)
++    for position in NON_DRIVE_POSITIONS:
++      self.feed(gear=position)
++      self.assertEqual(self.permission(), 0, position)
++      self.feed()
++      self.assertEqual(self.permission(), 1, position)  # leaving drive keeps the lateral token
++
++  def test_eps_status(self):
++    self.configure()
++    self.arm_main()
++    for eps in EPS_READY:
++      self.feed(eps=eps)
++      self.assertEqual(self.permission(), 1, eps)
++    for eps in EPS_TEMPORARY:
++      self.feed(eps=eps)
++      self.assertEqual(self.permission(), 0, eps)
++      self.feed()
++      self.assertEqual(self.permission(), 1, eps)  # temporary unavailability keeps the token
++    self.feed(eps=EPS_FAULT[0])
++    self.feed()
++    self.assertEqual(self.permission(), 0)  # fault clears the token
++    for eps in EPS_FAULT[1:]:
++      self.configure()
++      self.arm_main()
++      self.feed(eps=eps)
++      self.feed()
++      self.assertEqual(self.permission(), 0, eps)
++
++  def test_optional_source_counter_and_checksum(self):
++    for name in ("Getriebe_1", "Lenkhilfe_2"):
++      with self.subTest(name=name, case="counter skip"):
++        self.configure()
++        self.arm_main()
++        self.safety.safety_rx_hook(self.packet(name, {}, counter=(self.counters[name] + 1) & 15))
++        self.assertEqual(self.permission(), 0)
++        self.feed(omit=(name,))
++        self.assertEqual(self.permission(), 0)
++      with self.subTest(name=name, case="counter replay"):
++        self.configure()
++        self.arm_main()
++        self.safety.safety_rx_hook(self.packet(name, {}, counter=(self.counters[name] - 1) & 15))
++        self.assertEqual(self.permission(), 0)
++      with self.subTest(name=name, case="wrong bus"):
++        self.configure()
++        self.arm_main()
++        for _ in range(31):
++          self.feed(omit=(name,))
++          self.safety.safety_rx_hook(self.packet(name, {"GE1_Wahl_Pos": 5} if name == "Getriebe_1" else {"LH2_Sta_HCA": 3}, bus=1))
++        self.assertEqual(self.permission(), 0)
++    self.configure()
++    self.arm_main()
++    self.safety.safety_rx_hook(self.packet("Lenkhilfe_2", {"LH2_Sta_HCA": 3}, bad_checksum=True))
++    self.assertEqual(self.permission(), 0)
++    self.feed()
++    self.assertEqual(self.permission(), 0)
++
++  # --- TX commit and camera forwarding ---
++
++  def test_forwarding_blocked_only_while_owning(self):
++    self.configure()
++    self.arm_main()
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_HCA_1), 0)
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_LDW_1), 0)
++    # Inactive status or zero torque does not take ownership.
++    self.assertTrue(self.safety.safety_tx_hook(self.hca(torque=0, status=7)))
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_HCA_1), 0)
++    self.assertTrue(self.safety.safety_tx_hook(self.hca(torque=0, status=3)))
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_HCA_1), 0)
++    self.assertTrue(self.safety.safety_tx_hook(self.hca()))
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_HCA_1), -1)
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_LDW_1), 0)  # LDW not sent yet
++    self.assertEqual(self.safety.safety_fwd_hook(0, MSG_HCA_1), 2)
++    self.assertTrue(self.safety.safety_tx_hook(self.ldw()))
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_LDW_1), -1)
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_ACC_SYSTEM), 0)
++    # Ownership ages out when HCA_1 is not sent for > 300 ms.
++    for _ in range(31):
++      self.feed()
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_HCA_1), 0)
++    self.assertTrue(self.safety.safety_tx_hook(self.hca()))
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_HCA_1), -1)
++    # Host releases lateral: ownership is dropped immediately.
++    self.safety.aol_set_host_request(0)
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_HCA_1), 0)
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_LDW_1), 0)
++
++  def test_rejected_or_relay_tx_does_not_own(self):
++    self.configure()
++    self.arm_main()
++    self.assertFalse(self.safety.safety_tx_hook(self.hca(torque=300)))
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_HCA_1), 0)
++    self.assertTrue(self.safety.safety_tx_hook(self.hca()))
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_HCA_1), -1)
++    self.feed(main=False)
++    self.assertEqual(self.safety.safety_fwd_hook(2, MSG_HCA_1), 0)
++
++  # --- openpilot longitudinal ---
++
++  def test_long_set_and_resume_grant_both_axes(self):
++    for button in ("set", "resume"):
++      with self.subTest(button=button):
++        self.configure(AOL_LONG)
++        self.arm_main()
++        self.assertFalse(self.safety.safety_tx_hook(self.accel()))
++        self.feed(buttons={button: True})  # press without a prior neutral frame is ignored
++        self.feed()
++        self.assertEqual(self.permission(), 3)  # previous frame was neutral from arm_main
++        self.assertTrue(self.safety.get_controls_allowed())
++        self.assertTrue(self.safety.safety_tx_hook(self.accel()))
++        self.safety.aol_set_host_request(1)
++        self.assertEqual(self.permission(), 1)
++        self.assertFalse(self.safety.safety_tx_hook(self.accel()))
++
++  def test_long_press_needs_neutral_first(self):
++    self.configure(AOL_LONG)
++    for _ in range(3):
++      self.feed(buttons={"set": True})  # held from startup: no neutral seen
++    self.feed()
++    self.assertEqual(self.permission(), 1)  # MAIN startup grants lateral, LONG not armed
++    self.assertFalse(self.safety.safety_tx_hook(self.accel()))
++
++  def test_long_set_grants_lateral_without_main_cycle(self):
++    self.configure(AOL_LONG)
++    for _ in range(4):
++      self.feed(speed=40)  # too slow for the MAIN grant
++    self.assertEqual(self.permission(), 0)
++    self.press(speed=40)
++    self.assertEqual(self.permission(), 2)  # LONG only; lateral needs speed
++    self.feed()
++    self.assertEqual(self.permission(), 3)
++
++  def test_long_press_ignored_when_unhealthy(self):
++    self.configure(AOL_LONG)
++    self.arm_main()
++    self.feed()
++    self.feed(buttons={"set": True}, omit=("Bremse_1",), dt=310_000)  # stale snapshot during the press
++    self.feed()
++    self.assertEqual(self.permission() & 2, 0)
++    self.press()
++    self.assertEqual(self.permission(), 3)
++
++  def test_long_press_ignored_with_relay_malfunction(self):
++    self.configure(AOL_LONG)
++    self.arm_main()
++    self.feed()
++    self.safety.set_relay_malfunction(True)
++    self.feed(buttons={"set": True})
++    self.safety.set_relay_malfunction(False)
++    self.feed()
++    self.assertEqual(self.permission() & 2, 0)
++
++  def test_long_grant_requires_drive_and_eps(self):
++    for kwargs in ({"gear": 6}, {"eps": 4}, {"main": False}):
++      with self.subTest(**kwargs):
++        self.configure(AOL_LONG)
++        self.arm_main()
++        self.press(**kwargs)
++        self.feed()
++        self.assertEqual(self.permission() & 2, 0)
++
++  def test_long_brake_disarms(self):
++    self.configure(AOL_LONG)
++    self.arm_main()
++    self.press()
++    self.assertEqual(self.permission(), 3)
++    self.feed(brake=True)
++    self.assertEqual(self.permission(), 1)
++    self.assertFalse(self.safety.get_controls_allowed())
++    self.assertFalse(self.safety.safety_tx_hook(self.accel()))
++    self.feed()
++    self.assertEqual(self.permission(), 1)  # LONG needs a fresh press after braking
++
++  def test_long_standstill_brake_hold_grants(self):
++    self.configure(AOL_LONG)
++    self.arm_main()
++    self.feed(brake=True, speed=0)
++    self.feed(brake=True, speed=0)
++    self.press(brake=True, speed=0)
++    self.assertEqual(self.permission(), 0)  # armed, but actuation blocked while braking
++    self.feed(speed=0)
++    self.assertEqual(self.permission(), 2)  # held brake at standstill armed LONG; lateral needs speed
++    self.feed(speed=0, brake=True)  # a fresh brake press disarms
++    self.feed(speed=0)
++    self.assertEqual(self.permission(), 0)
++
++  def test_long_moving_brake_press_ignored(self):
++    self.configure(AOL_LONG)
++    self.arm_main()
++    self.feed(brake=True)
++    self.press(brake=True)
++    self.feed()
++    self.assertEqual(self.permission(), 1)
++
++  def test_long_gear_and_eps_disarm(self):
++    for kwargs in ({"gear": 7}, {"eps": 1}):
++      with self.subTest(**kwargs):
++        self.configure(AOL_LONG)
++        self.arm_main()
++        self.press()
++        self.assertEqual(self.permission(), 3)
++        self.feed(**kwargs)
++        self.assertEqual(self.permission(), 0)
++        self.feed()
++        self.assertEqual(self.permission(), 1)  # lateral survives, LONG needs a fresh press
++        self.press()
++        self.assertEqual(self.permission(), 3)
++
++  def test_long_cancel_disarms_and_main_cycle_restores_lateral(self):
++    self.configure(AOL_LONG)
++    self.arm_main()
++    self.press()
++    self.feed(buttons={"cancel": True})
++    self.assertFalse(self.safety.get_controls_allowed())
++    self.assertEqual(self.permission(), 1)  # session active: lateral token kept
++    self.feed()
++    self.assertEqual(self.permission(), 1)
++    # Stock cruise never grants under openpilot longitudinal.
++    self.end_session()
++    self.feed()
++    self.feed(cruise=True)
++    self.assertEqual(self.permission(), 0)
++
++  def test_long_pending_grant_acknowledged_by_host(self):
++    self.configure(AOL_LONG, heartbeat=False)
++    for _ in range(4):
++      self.feed()
++    self.feed(host=None)
++    self.feed(buttons={"set": True}, host=None)
++    self.feed(host=None)
++    self.assertTrue(self.safety.get_controls_allowed())
++    self.safety.set_aol_test_heartbeat(True)
++    # A host request older than the grant does not acknowledge it.
++    self.assertEqual(self.permission(), 0)
++    self.step()
++    self.safety.aol_set_host_request(1)
++    self.assertEqual(self.permission(), 0)  # acknowledge must include LONG
++    self.safety.aol_set_host_request(3)
++    self.assertEqual(self.permission(), 3)
++    self.safety.set_aol_test_heartbeat(False)
++    self.assertEqual(self.permission(), 0)
++
++  def test_long_pending_grant_expires(self):
++    self.configure(AOL_LONG, heartbeat=False)
++    for _ in range(4):
++      self.feed()
++    self.feed(host=None)
++    self.feed(buttons={"set": True}, host=None)
++    self.feed(host=None)
++    for _ in range(31):
++      self.feed()
++    self.safety.set_aol_test_heartbeat(True)
++    self.safety.aol_set_host_request(3)
++    self.assertEqual(self.permission(), 0)
++
++  def test_long_pending_cancel_drops_token(self):
++    self.configure(AOL_LONG, heartbeat=False)
++    for _ in range(4):
++      self.feed()
++    self.press(host=None)
++    self.feed(buttons={"cancel": True}, host=None)
++    self.safety.set_aol_test_heartbeat(True)
++    self.feed()
++    self.assertEqual(self.permission(), 0)
++
++  def test_long_press_after_heartbeat_loss_ignored(self):
++    self.configure(AOL_LONG)
++    self.arm_main()
++    self.feed()
++    self.safety.set_aol_test_heartbeat(False)
++    self.feed(buttons={"set": True})
++    self.feed()
++    self.safety.set_aol_test_heartbeat(True)
++    self.feed()
++    self.assertEqual(self.permission(), 1)  # lateral token kept, the press did not arm LONG
++    self.assertFalse(self.safety.safety_tx_hook(self.accel()))
++
++
++if __name__ == "__main__":
++  unittest.main()

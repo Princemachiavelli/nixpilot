@@ -7,7 +7,7 @@
     # Pins match commaai/openpilot master and its submodules. Update all pins together with scripts/sync-pins.
     # The git fetcher (not github: tarballs) keeps the LFS pointer files and export-ignore files unchanged.
     # sync-pins: begin
-    openpilot = { url = "git+https://github.com/commaai/openpilot?rev=4f3eb3f8fe76d8359ff7c14a57489bf269998250&shallow=1"; flake = false; };
+    openpilot = { url = "git+https://github.com/commaai/openpilot?rev=5df3948e31e94c423a7402d06a19d7c3cf64383d&shallow=1"; flake = false; };
     opendbc = { url = "git+https://github.com/commaai/opendbc?rev=66b4002800e30b0ca28f91f73e7dd872da147c76&shallow=1"; flake = false; };
     panda = { url = "git+https://github.com/commaai/panda?rev=2ac5253ddb7f7533b7f082796cb7016ef71fdd1e&shallow=1"; flake = false; };
     msgq = { url = "git+https://github.com/commaai/msgq?rev=42554d0a6f1cb2e87238c994760078be36cfdb27&shallow=1"; flake = false; };
@@ -91,6 +91,24 @@
       '';
       # the comma system with openpilot on a recorded drive, in a container on the PC (nix/sim)
       simFor = b: import ./nix/sim { inherit pkgs lib; agnos = agnosOf b; stack = b; };
+      # Springbok, the chestnut driving model of openpilot 1.0: the tree has it only compiled for chestnut (AMD GPU on
+      # USB, big_driving_tinygrad.pkl), its ONNX is on Hugging Face. The checkpoint of that pkl
+      # (f22e06e5-.../56320/96459b27-.../32768), the inputs of the 1.0 driving model: sim-test-springbok-upstream
+      springbok = {
+        name = "springbok";
+        onnx = pkgs.fetchurl {
+          name = "springbok_driving_supercombo.onnx";
+          url = "https://huggingface.co/commaai/openpilot_driving_models/resolve/main/96459b27-133d-440c-9c50-3eb0f95bcb58/32768/big_driving_supercombo.onnx";
+          sha256 = "833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432";
+        };
+      };
+      # the patchset's panda firmware on an emulated STM32H725 (Renode), through its panda library (nix/panda-renode)
+      pandaRenodeTest = b: pkgs.callPackage ./nix/panda-renode {
+        inherit (b) name;
+        pandaFw = b.panda-fw;
+        pandaSrc = b.panda-src;
+        opendbcSrc = b.opendbc-src;
+      };
 
       # Flatten to "<component>-<patchset>" for nix build/flake check
       flatten = sel: lib.concatMapAttrs
@@ -105,6 +123,7 @@
 
       packages.${system} = flatten (b: {
         inherit (b) opendbc-src panda-fw openpilot-tree openpilot-src;
+        panda-renode-test = pandaRenodeTest b;
       } // lib.optionalAttrs (b ? mapd) {
         # StarPilot's map service, built by Nix (nix/starpilot/mapd.nix), and its launch check
         inherit (b) mapd mapd-preflight;
@@ -165,7 +184,7 @@
         };
       };
 
-      checks.${system} = flatten (b: { inherit (b) opendbc-safety-tests opendbc-misra opendbc-car-tests panda-fw openpilot-src; }
+      checks.${system} = flatten (b: { inherit (b) opendbc-safety-tests opendbc-misra opendbc-car-tests panda-fw openpilot-src; panda-renode-test = pandaRenodeTest b; }
         // lib.optionalAttrs (b ? mapd-preflight) { inherit (b) mapd-preflight; }
         // lib.optionalAttrs (b ? bundles-preflight) { inherit (b) bundles-preflight; });
 
@@ -203,6 +222,9 @@
           exec ${pkgs.bash}/bin/bash ${./nix/gpu/gpu-vm-test.sh} ${vm}/bin/run-nixos-vm ${lib.escapeShellArgs vm.functions}
         ''}"; };
         sim-test-relaxed = let r = (simFor b).runTest { modelDevice = "CUDA:PTX"; personality = "relaxed"; }; in { type = "app"; program = "${r}/bin/${r.name}"; };
+      } // lib.optionalAttrs (b.name == "upstream") {
+        # the same with Springbok in place of the on-device model (Scarab): the model inputs of openpilot 1.0
+        sim-test-springbok = let r = (simFor b).runTest { modelDevice = "CUDA:PTX"; drivingModel = springbok; }; in { type = "app"; program = "${r}/bin/${r.name}"; };
       }) // {
         # nix run .#gpu-vm-test: the GPU (on vfio-pci) in a KVM guest, nvidia-smi and a CUDA kernel (outside the sandbox)
         gpu-vm-test = let vm = import ./nix/gpu/vm.nix { inherit nixpkgs lib; }; in { type = "app"; program = "${pkgs.writeShellScript "gpu-vm-test" ''

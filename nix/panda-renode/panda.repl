@@ -1,0 +1,40 @@
+// The panda's MCU, STM32H725 (cuatro, comma 4), on Renode's STM32H743: the parts that the H743 does not have and
+// the sensors that the firmware waits for. panda-replace.repl replaces models of the H743.
+using "platforms/cpus/stm32h743.repl"
+
+// FDCAN3 (IT0 159, IT1 160)
+fdcan3: CAN.MCAN @ sysbus 0x4000D400
+    Line0 -> nvic@159
+    Line1 -> nvic@160
+    Calibration -> nvic@63
+    messageRAM: canMessageRAM
+
+// DBGMCU IDCODE: STM32H72x/H73x (DEV_ID 0x483), revision Z
+dbgmcu: Python.PythonPeripheral @ sysbus 0x5C001000
+    size: 0x400
+    initable: false
+    script: '''
+if request.IsRead and request.Offset == 0x00:
+    request.Value = 0x10016483
+'''
+
+// DTS (digital temperature sensor): always ready, 30 degC (60 MHz * 15 / 900 cycles = T0 frequency 1 MHz)
+dts: Python.PythonPeripheral @ sysbus 0x58006800
+    size: 0x400
+    initable: true
+    script: '''
+if request.IsInit:
+    regs = {}
+elif request.IsWrite:
+    regs[request.Offset] = request.Value
+elif request.Offset == 0x08:
+    request.Value = 10000
+elif request.Offset == 0x10:
+    request.Value = 100
+elif request.Offset == 0x1C:
+    request.Value = 900
+elif request.Offset == 0x20:
+    request.Value = 1 << 15
+else:
+    request.Value = regs.get(request.Offset, 0)
+'''

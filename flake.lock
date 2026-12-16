@@ -123,16 +123,16 @@
     "openpilot": {
       "flake": false,
       "locked": {
-        "lastModified": 1796957539,
-        "narHash": "sha256-UzYMhjgvkK8gpkWYljs6EE9N6/n9ofdBDFSX8//3qno=",
+        "lastModified": 1797358420,
+        "narHash": "sha256-DeRx/YPZpP+8Q1T7JwVBGoZK86DO+vfH8qjUYaPzCDg=",
         "ref": "refs/heads/master",
-        "rev": "4f3eb3f8fe76d8359ff7c14a57489bf269998250",
+        "rev": "5df3948e31e94c423a7402d06a19d7c3cf64383d",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/commaai/openpilot"
       },
       "original": {
-        "rev": "4f3eb3f8fe76d8359ff7c14a57489bf269998250",
+        "rev": "5df3948e31e94c423a7402d06a19d7c3cf64383d",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/commaai/openpilot"

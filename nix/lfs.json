@@ -972,8 +972,8 @@
     "size": 7844470
   },
   "openpilot/selfdrive/modeld/models/driving_supercombo.onnx": {
-    "oid": "962396e7909556af6a9c7bfb7ad6db01a8d2c8da0760379eb71efda004cb3548",
-    "size": 69699272
+    "oid": "586696c9557db8523c1bf47d21e6dcb6bfd7a6076eab39e550dbaa21cf80840c",
+    "size": 69699274
   },
   "openpilot/selfdrive/ui/installer/inter-ascii.ttf": {
     "oid": "1ef26a4099ef867f3493389379d882381a2491cdbfa41a086be8899a2154dcb3",

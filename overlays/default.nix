@@ -93,6 +93,14 @@ in
     meta.mainProgram = "arm-none-eabi-gcc";
   };
 
+  # Renode (the panda emulation, nix/panda-renode) with fixes for the STM32H7 panda firmware (UPSTREAM.md):
+  # Cortex-M MSR/MRS keep the APSR GE bits (DSP extension, the CPU self-test checks them); a USB control read ends
+  # at a short packet (USB/IP waited for wLength bytes); a SETUP packet drops the unread EP0 IN data of the earlier
+  # control transfer; the OTG EP0 stays active after a core soft reset; the OTG
+  # IN token interrupt ITTXFE (the panda writes its bulk IN packets on demand); the format arguments of a BDMA log
+  # message (an exception stopped the emulation)
+  renode = prev.renode.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./renode-fixes.patch ]; });
+
   # not in nixpkgs: openpilot's JSON library (comma-deps-json11, UPSTREAM.md)
   json11 = final.callPackage ../nix/json11.nix { };
 

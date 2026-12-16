@@ -146,6 +146,14 @@ stdenv.mkDerivation {
     if [ -f openpilot/starpilot/models/catalog.py ]; then
       rm openpilot/selfdrive/modeld/models/{dmonitoring_model,ch3_driving}_tinygrad.pkl.chunk*
     fi
+    # tinygrad on CUDA (an HCQ device): the output of a captured JIT is not allocated after its first call (the
+    # data is there), and the JIT drops an input that is not allocated: the inputs and the externs of the next JIT
+    # do not line up ("extern 6 must match its EXTERN"; StarPilot's camera warp to its policy). Allocate it.
+    if grep -q "^  input_buf_uops: list\[UOp\] = \[u.base for u in input_uops if u.base.realized is not None\]" tinygrad_repo/tinygrad/engine/jit.py; then
+      substituteInPlace tinygrad_repo/tinygrad/engine/jit.py --replace-fail \
+        "  input_buf_uops: list[UOp] = [u.base for u in input_uops if u.base.realized is not None]" \
+        "  input_buf_uops: list[UOp] = [u.base for u in input_uops if (u.base.op is not Ops.BUFFER or u.base.buffer.ensure_allocated()) and u.base.realized is not None]"
+    fi
   '' + lib.optionalString (!canExecute) ''
     # The Python tools that scons runs (code generators) import the build platform tree first. The list is
     # submodule_python_paths upstream, dependency_python_paths in StarPilot.

@@ -1,0 +1,230 @@
+diff --git a/src/Infrastructure/src/Emulator/Cores/tlib/arch/arm/cpu.h b/src/Infrastructure/src/Emulator/Cores/tlib/arch/arm/cpu.h
+--- a/src/Infrastructure/src/Emulator/Cores/tlib/arch/arm/cpu.h
++++ b/src/Infrastructure/src/Emulator/Cores/tlib/arch/arm/cpu.h
+@@ -559,7 +559,8 @@
+     int ZF;
+     ZF = (env->ZF == 0);
+     return (env->NF & 0x80000000) | (ZF << 30) | (env->CF << 29) | ((env->VF & 0x80000000) >> 3) | (env->QF << 27) |
+-           (env->thumb << 24) | ((env->condexec_bits & 3) << 25) | ((env->condexec_bits & 0xfc) << 8) | env->v7m.exception;
++           (env->GE << 16) | (env->thumb << 24) | ((env->condexec_bits & 3) << 25) | ((env->condexec_bits & 0xfc) << 8) |
++           env->v7m.exception;
+ }
+ 
+ /* Set the xPSR.  Note that some bits of mask must be all-set or all-clear.  */
+@@ -574,6 +575,9 @@
+     if(mask & CPSR_Q) {
+         env->QF = ((val & CPSR_Q) != 0);
+     }
++    if(mask & CPSR_GE) {
++        env->GE = (val >> 16) & 0xf;
++    }
+     if(mask & (1 << 24)) {
+         env->thumb = ((val & (1 << 24)) != 0);
+     }
+diff --git a/src/Infrastructure/src/Emulator/Cores/tlib/arch/arm/helper.c b/src/Infrastructure/src/Emulator/Cores/tlib/arch/arm/helper.c
+--- a/src/Infrastructure/src/Emulator/Cores/tlib/arch/arm/helper.c
++++ b/src/Infrastructure/src/Emulator/Cores/tlib/arch/arm/helper.c
+@@ -3827,13 +3827,13 @@
+ 
+     switch(reg) {
+         case 0: /* APSR */
+-            return xpsr_read(env) & 0xf8000000;
++            return xpsr_read(env) & 0xf80f0000;
+         case 1: /* IAPSR */
+-            return xpsr_read(env) & 0xf80001ff;
++            return xpsr_read(env) & 0xf80f01ff;
+         case 2: /* EAPSR */
+-            return xpsr_read(env) & 0xff00fc00;
++            return xpsr_read(env) & 0xff0ffc00;
+         case 3: /* xPSR */
+-            return xpsr_read(env) & 0xff00fdff;
++            return xpsr_read(env) & 0xff0ffdff;
+         case 5: /* IPSR */
+             return xpsr_read(env) & 0x000001ff;
+         case 6: /* EPSR */
+@@ -3879,6 +3879,9 @@
+ 
+ void HELPER(v7m_msr)(CPUState *env, uint32_t reg, uint32_t val)
+ {
++    /* bits 8-9: the mask field of MSR, bit 8 the GE bits (APSR_g), bit 9 NZCVQ; none: NZCVQ */
++    uint32_t apsr_mask = ((reg & (1 << 8)) ? CPSR_GE : 0) | (((reg & (1 << 9)) || !(reg & (3 << 8))) ? 0xf8000000 : 0);
++    reg &= 0xff;
+     bool is_secure = env->secure;
+     if(IS_REG_NS(reg)) {
+         if(!env->secure) {
+@@ -3893,25 +3896,25 @@
+             if(!in_privileged_mode(env)) {
+                 return;
+             }
+-            xpsr_write(env, val, 0xf8000000);
++            xpsr_write(env, val, apsr_mask);
+             break;
+         case 1: /* IAPSR */
+             if(!in_privileged_mode(env)) {
+                 return;
+             }
+-            xpsr_write(env, val, 0xf8000000);
++            xpsr_write(env, val, apsr_mask);
+             break;
+         case 2: /* EAPSR */
+             if(!in_privileged_mode(env)) {
+                 return;
+             }
+-            xpsr_write(env, val, 0xfe00fc00);
++            xpsr_write(env, val, 0x0600fc00 | apsr_mask);
+             break;
+         case 3: /* xPSR */
+             if(!in_privileged_mode(env)) {
+                 return;
+             }
+-            xpsr_write(env, val, 0xfe00fc00);
++            xpsr_write(env, val, 0x0600fc00 | apsr_mask);
+             break;
+         case 5: /* IPSR */
+             if(!in_privileged_mode(env)) {
+diff --git a/src/Infrastructure/src/Emulator/Cores/tlib/arch/arm/translate.c b/src/Infrastructure/src/Emulator/Cores/tlib/arch/arm/translate.c
+--- a/src/Infrastructure/src/Emulator/Cores/tlib/arch/arm/translate.c
++++ b/src/Infrastructure/src/Emulator/Cores/tlib/arch/arm/translate.c
+@@ -15198,7 +15198,8 @@
+                             case 0: /* msr cpsr.  */
+ #ifdef TARGET_PROTO_ARM_M
+                                 tmp = load_reg(s, rn);
+-                                addr = tcg_const_i32(insn & 0xff);
++                                /* SYSm and, in bits 8-9, the mask field (APSR_g, APSR_nzcvq) */
++                                addr = tcg_const_i32((insn & 0xff) | (((insn >> 10) & 3) << 8));
+                                 gen_helper_v7m_msr(cpu_env, addr, tmp);
+                                 tcg_temp_free_i32(addr);
+                                 tcg_temp_free_i32(tmp);
+diff --git a/src/Infrastructure/src/Emulator/Main/Peripherals/USB/IUSBDevice.cs b/src/Infrastructure/src/Emulator/Main/Peripherals/USB/IUSBDevice.cs
+--- a/src/Infrastructure/src/Emulator/Main/Peripherals/USB/IUSBDevice.cs
++++ b/src/Infrastructure/src/Emulator/Main/Peripherals/USB/IUSBDevice.cs
+@@ -223,11 +223,15 @@
+                 {
+                     return;
+                 }
+-                while(data.Count < minLength && TryRead(out var chunk))
++                // a transfer that is not a multiple of the packet size (64: full speed control and bulk) ends
++                // with a short packet: the device has no more data, also when the host asked for more
++                var shortPacket = false;
++                while(data.Count < minLength && !shortPacket && TryRead(out var chunk))
+                 {
+                     data.AddRange(chunk);
++                    shortPacket = chunk.Length % 64 != 0 || chunk.Length == 0;
+                 }
+-                if(data.Count < minLength)
++                if(data.Count < minLength && !shortPacket)
+                 {
+                     return;
+                 }
+diff --git a/src/Infrastructure/src/Emulator/Peripherals/Peripherals/DMA/STM32LDMA.cs b/src/Infrastructure/src/Emulator/Peripherals/Peripherals/DMA/STM32LDMA.cs
+--- a/src/Infrastructure/src/Emulator/Peripherals/Peripherals/DMA/STM32LDMA.cs
++++ b/src/Infrastructure/src/Emulator/Peripherals/Peripherals/DMA/STM32LDMA.cs
+@@ -186,7 +186,7 @@
+                     memoryAddress = value;
+                     break;
+                 default:
+-                    parent.Log(LogLevel.Warning, "Channel {0}: unhandled write 0x{1:X} to 0x{2:X}.", channelNo, offset);
++                    parent.Log(LogLevel.Warning, "Channel {0}: unhandled write 0x{1:X} to 0x{2:X}.", channelNo, value, offset);
+                     break;
+                 }
+             }
+diff --git a/src/Infrastructure/src/Emulator/Peripherals/Peripherals/USB/DesignWare_USB_OTG/DesignWare_USB_OTG.cs b/src/Infrastructure/src/Emulator/Peripherals/Peripherals/USB/DesignWare_USB_OTG/DesignWare_USB_OTG.cs
+--- a/src/Infrastructure/src/Emulator/Peripherals/Peripherals/USB/DesignWare_USB_OTG/DesignWare_USB_OTG.cs
++++ b/src/Infrastructure/src/Emulator/Peripherals/Peripherals/USB/DesignWare_USB_OTG/DesignWare_USB_OTG.cs
+@@ -587,6 +587,9 @@
+             {
+                 return;
+             }
++            // a SETUP packet ends the earlier control transfer: the IN data of it that the host did not read
++            // (a zero-length status packet) would be the answer to this request
++            epIn.CancelTransfer();
+             epOut.SetupPacketWrite(packet);
+         }
+ 
+@@ -689,6 +692,8 @@
+ 
+         public bool SetupPhaseDone { get; private set; }
+ 
++        public bool InTokenTxFifoEmpty { get; private set; }
++
+         private void DefineRegisters(DesignWare_USB_OTG parent, bool isIn)
+         {
+             Register
+@@ -698,7 +703,9 @@
+                 .If(isIn)
+                     .Then(reg => reg.WithTaggedFlag("Timeout condition (TOM)", 3))
+                     .Else(reg => reg.WithFlag(3, writeCallback: (_, value) => SetupPhaseDone = value, name: "Setup phase done (STUPM)"))
+-                .WithTaggedFlag("IN token received when Tx Fifo empty/OUT token received when endpoint disabled (ITTXFEMSK/OTEPDM)", 4)
++                .If(isIn)
++                    .Then(reg => reg.WithFlag(4, writeCallback: (_, value) => InTokenTxFifoEmpty = value, name: "IN token received when Tx Fifo empty (ITTXFEMSK)"))
++                    .Else(reg => reg.WithTaggedFlag("OUT token received when endpoint disabled (OTEPDM)", 4))
+                 .WithTaggedFlag("IN token received with EP mismatch/Status phase received for control write (INEPNMM/STSPHSRXM)", 5)
+                 .WithTaggedFlag("IN endpoint NAK effective/Back-to-back SETUP packets received (INEPNEM/B2BSTUPM)", 6)
+                 .WithReservedBits(7, 1)
+diff --git a/src/Infrastructure/src/Emulator/Peripherals/Peripherals/USB/DesignWare_USB_OTG/DesignWare_USB_OTG_Endpoint.cs b/src/Infrastructure/src/Emulator/Peripherals/Peripherals/USB/DesignWare_USB_OTG/DesignWare_USB_OTG_Endpoint.cs
+--- a/src/Infrastructure/src/Emulator/Peripherals/Peripherals/USB/DesignWare_USB_OTG/DesignWare_USB_OTG_Endpoint.cs
++++ b/src/Infrastructure/src/Emulator/Peripherals/Peripherals/USB/DesignWare_USB_OTG/DesignWare_USB_OTG_Endpoint.cs
+@@ -22,7 +22,8 @@
+ 
+         public IEnumRegisterField<EndpointTransferType> EndpointTransferTypeField { get; private set; }
+ 
+-        public bool Active => endpointActiveFlag.Value;
++        // USBAEP of EP0 reads as 1 (valueProviderCallback), the stored value is 0 after a register reset (core soft reset)
++        public bool Active => endpointNumber == 0 || endpointActiveFlag.Value;
+ 
+         protected void DefineRegisters(ulong offset, bool isIn, bool isEp0)
+         {
+@@ -76,7 +77,7 @@
+                 .If(isIn)
+                     .Then(reg => reg
+                         .WithTaggedFlag("Timeout condition (TOC)", 3)
+-                        .WithTaggedFlag("IN token received when Tx Fifo empty (ITTXFE)", 4)
++                        .WithFlag(4, out inTokenTxFifoEmptyInterruptFlag, mode: FieldMode.Read | FieldMode.WriteOneToClear, name: "IN token received when Tx Fifo empty (ITTXFE)")
+                         .WithTaggedFlag("IN token received with EP mismatch (INEPNM)", 5)
+                         .WithTaggedFlag("IN endpoint NAK effective (INEPNE)", 6)
+                         .WithFlag(7, out txFifoEmptyInterruptFlag, mode: FieldMode.Read, name: "TX Fifo empty (TXFE)"))
+@@ -137,6 +138,7 @@
+         protected IFlagRegisterField endpointDisabledInterruptFlag;
+         protected IFlagRegisterField setupPhaseDoneInterruptFlag;
+         protected IFlagRegisterField txFifoEmptyInterruptFlag;
++        protected IFlagRegisterField inTokenTxFifoEmptyInterruptFlag;
+         protected IFlagRegisterField setupPacketReceivedInterruptFlag;
+ 
+         protected readonly byte endpointNumber;
+diff --git a/src/Infrastructure/src/Emulator/Peripherals/Peripherals/USB/DesignWare_USB_OTG/DesignWare_USB_OTG_EndpointIn.cs b/src/Infrastructure/src/Emulator/Peripherals/Peripherals/USB/DesignWare_USB_OTG/DesignWare_USB_OTG_EndpointIn.cs
+--- a/src/Infrastructure/src/Emulator/Peripherals/Peripherals/USB/DesignWare_USB_OTG/DesignWare_USB_OTG_EndpointIn.cs
++++ b/src/Infrastructure/src/Emulator/Peripherals/Peripherals/USB/DesignWare_USB_OTG/DesignWare_USB_OTG_EndpointIn.cs
+@@ -27,6 +27,7 @@
+         {
+             return (mask.TransferComplete && transferCompleteInterruptFlag.Value)
+                 || (mask.EndpointDisabled && endpointDisabledInterruptFlag.Value)
++                || (mask.InTokenTxFifoEmpty && inTokenTxFifoEmptyInterruptFlag.Value)
+                 || (fifoEmptyInterruptMaskFlag.Value && txFifoEmptyInterruptFlag.Value);
+         }
+ 
+@@ -35,6 +36,12 @@
+             fifo.Clear();
+         }
+ 
++        public void CancelTransfer()
++        {
++            fifo.Clear();
++            endpointEnabledFlag.Value = false;
++        }
++
+         public void SubmitData(uint data)
+         {
+             var bytesToTake = Math.Min(FifoAvailableSpace, sizeof(uint));
+@@ -63,6 +70,12 @@
+             if(!endpointEnabledFlag.Value || nakStatusFlag.Value)
+             {
+                 parent.DebugLog("In endpoint #{0} - host tried to read an empty endpoint", endpointNumber);
++                // the IN token of the host finds no packet: the firmware can write one now
++                if(fifo.Count == 0)
++                {
++                    inTokenTxFifoEmptyInterruptFlag.Value = true;
++                    parent.UpdateInterrupts();
++                }
+                 return false;
+             }
+             parent.DebugLog("In endpoint #{0} - host tried to read at {1}/{2} (max: {3})", endpointNumber, fifo.Count, transferSizeField.Value, maxPacketSize.Value);

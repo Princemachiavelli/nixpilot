@@ -74,10 +74,9 @@ Burn these down when the comma 4 hardware is available. Patchset: `ascent-2023`.
   - Nix: the build sandbox has no GPU. Run it as an app (`nix run`), or on NixOS allow GPU checks with `programs.nix-required-mounts` and `requiredSystemFeatures = [ "cuda" ]`.
   - The models are LFS files. Fetch them as fixed-output derivations from comma's Hugging Face bucket (oid from the pointer file).
   - Reference: [Jetlink](https://github.com/zoompilot/jetlink) (MIT) runs openpilot's large driving model on an NVIDIA PC, a Jetson or a Mac, and sends the outputs to the comma over USB 3 while driving. The comma must run a fork with Jetlink support (zoompilot, StarPilot). Use its model runner (`jetlink/openpilot`, `onnx_meta.py`) as a reference for CUDA batch tests. Running it in the car is a separate decision.
-- [ ] **Panda STM32H7 emulation.** Upstream QEMU has no STM32H7 machine, and it emulates no FDCAN or USB/SPI link to the host. Renode has some STM32H7 support, but FDCAN and the host link would need new peripheral models (large work).
-  - Now: test the panda code on the host. libsafety (the opendbc checks), libpanda (`panda/tests/libpanda`, CAN packet handling) and `panda/tests/test_build.py` (in the `panda-fw` check).
+- [ ] **Panda STM32H7 emulation.** `panda-renode-test-<patchset>` (`nix/panda-renode`) runs the firmware on Renode's STM32H7 with the models that the panda needs, and drives it through the panda library over USB/IP: hardware type (cuatro), version, signature, health, CAN on the three buses.
+  - Not emulated: the register check (Renode does not keep all register bits) and the LSI clock check, both allowed faults; the SPI link of the comma 3X/4 (the test uses USB); the harness relay, sound, fan, ignition.
   - After the first drives: run `safety_replay` on the Ascent routes. It replays the real CAN data through the panda safety code.
-  - Later, if needed: Renode with the panda firmware ELF, or comma's panda jungle for hardware-in-the-loop tests.
 
 ## Forks: StarPilot first
 
