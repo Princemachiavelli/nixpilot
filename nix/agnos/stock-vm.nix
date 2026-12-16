@@ -11,11 +11,17 @@
 # into /data/nix, and starts manager.py with the Nix Python. Kernel: the one of the device (with the virt
 # drivers), firmware: TF-A (tfa.nix).
 #
+# accel = "kvm": the same test on an aarch64-linux builder with KVM, without TF-A, 8 CPUs as the SDM845 (kvm.nix)
+#
 # The check script (systemd.run=, kernel-command-line.service of stock systemd) waits for manager.py and prints to
 # the kernel log (the serial getty's vhangup ends writes to ttyAMA0), with a progress line every 30 s. The units
 # that need the hardware (the modem, the cameras, the display) fail here.
-{ lib, runCommand, qemu, android-tools, e2fsprogs, util-linux, closureInfo, mkBinaryCache, tfa, branch, kernel, systemImg }:
+{ lib, runCommand, qemu, android-tools, e2fsprogs, util-linux, closureInfo, mkBinaryCache, dtc, tfa, branch, kernel, systemImg, accel ? "tcg" }:
 let
+  kvm = if accel == "kvm" then import ./kvm.nix { inherit lib; } { smp = 8; memory = 4096; } else null;
+  qemuStart = if kvm == null
+    then "cp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin .\n# the device tree with the model of the comma 4 (openpilot's device type)\ntimeout 3600 qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernel)} -smp 4 -m 4096 -nographic -no-reboot \\\n  -dtb ${tfa.deviceDtb { }}"
+    else "${kvm.setup}timeout 3600 qemu-system-aarch64 ${kvm.args} -nographic -no-reboot";
   cache = mkBinaryCache { rootPaths = [ branch.runtime ]; };
   closure = closureInfo { rootPaths = [ branch.runtime ]; };
 
@@ -63,10 +69,10 @@ let
     "systemd.run_success_action=poweroff" "systemd.run_failure_action=poweroff"
   ];
 in
-runCommand "agnos-stock-vm-test-${branch.name}" {
-  nativeBuildInputs = [ qemu android-tools e2fsprogs util-linux ];
+runCommand "agnos-stock-vm-test-${branch.name}${lib.optionalString (kvm != null) "-kvm"}" ({
+  nativeBuildInputs = [ qemu android-tools e2fsprogs util-linux ] ++ lib.optional (kvm != null) dtc;
   passthru = { inherit cache; };
-} ''
+} // lib.optionalAttrs (kvm != null) kvm.attrs) ''
   simg2img ${systemImg} system.img
 
   mkdir -p data
@@ -100,10 +106,7 @@ runCommand "agnos-stock-vm-test-${branch.name}" {
     start=$(( start + ''${p##*:} ))
   done
 
-  cp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin .
-  # the device tree with the model of the comma 4 (openpilot's device type)
-  timeout 3600 qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernel)} -smp 4 -m 4096 -nographic -no-reboot \
-    -dtb ${tfa.deviceDtb { }} \
+  ${qemuStart} \
     -kernel ${kernel}/Image -append ${lib.escapeShellArg cmdline} \
     -device virtio-scsi-device,id=scsi \
     -drive file=system.img,if=none,id=system,format=raw -device scsi-hd,drive=system,bus=scsi.0,scsi-id=0,lun=0 \

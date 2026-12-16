@@ -5,24 +5,62 @@
 # Firmware: TF-A as EL3 (tfa.nix).
 #
 # The checks run in the booted system (systemd.run=, systemd's kernel-command-line.service) and print to the
-# serial console: the systemd version of the image on 4.9, cgroup2 (not hybrid), the v1 cpusets with PID 1 in the background group.
+# serial console. The script is on a small virtio disk (serial nixpilot-check), not on the command line: that has
+# 2048 bytes (COMMAND_LINE_SIZE), the kernel cuts the rest (and with it the poweroff of systemd.run_success_action).
+# It checks: the systemd version of the image, cgroup2 (not hybrid), and the CPU and I/O placement of AGNOS
+# (isolation.nix): PID 1 and the services on CPUs 0,1 with nice 10, idle I/O and no RT priority, the IRQs on CPUs
+# 0,1, the settings of the app units. On the vamOS mainline kernel (mainline = true) also the CPUs of system.slice.
+# accel = "kvm": the same test on an aarch64-linux builder with KVM, without TF-A, 8 CPUs as the SDM845 (kvm.nix)
 # The units that need the hardware (boot.service mounts the partitions, the modem, the cameras) fail here.
-{ lib, runCommand, qemu, tfa, kernel, systemImg, version, systemdVersion }:
+{ lib, runCommand, writeText, qemu, dtc, tfa, kernel, systemImg, version, systemdVersion, mainline ? false, accel ? "tcg" }:
 let
-  checks = lib.concatStringsSep "; " [
+  kvm = if accel == "kvm" then import ./kvm.nix { inherit lib; } { smp = 8; memory = 4096; } else null;
+  # BL1 loads BL2 and BL31 from the current directory (semihosting)
+  qemuStart = if kvm == null
+    then "# BL1 loads BL2 and BL31 from the current directory (semihosting)\ncp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin .\nqemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernel)} -smp 4 -m 3072 -nographic -no-reboot \\\n  -dtb ${tfa.deviceDtb { memory = 3072; }}"
+    else "${kvm.setup}qemu-system-aarch64 ${kvm.args} -nographic -no-reboot";
+  # a transient service with the drop-ins of all services; no default dependencies: the boot transaction still
+  # runs (the check unit is part of it), a unit after basic.target would wait for it
+  run = "systemd-run -q --wait -P -E PATH -p DefaultDependencies=no";
+  checks = lib.concatStringsSep "; " (lib.filter (c: c != "") [
     "echo nixpilot-vm: kernel $(uname -r)"
     "echo nixpilot-vm: $(systemctl --version | head -1)"
     "echo nixpilot-vm: cgroup $(stat -fc %T /sys/fs/cgroup) unified-dir $(test -e /sys/fs/cgroup/unified && echo yes || echo no)"
-    "echo nixpilot-vm: cpusets $(stat -fc %T /dev/cpusets) cpus $(cat /dev/cpusets/background/cpuset.cpus) pid1 $(grep -cx 1 /dev/cpusets/background/cgroup.procs)"
+    (lib.optionalString mainline "echo nixpilot-vm: system-slice cpus $(cat /sys/fs/cgroup/system.slice/cpuset.cpus.effective)")
+    # the placement of AGNOS' background group: PID 1, and a service (a transient one: the drop-in for all services)
+    "echo nixpilot-vm: pid1-cpus $(grep Cpus_allowed_list /proc/1/status | cut -f2)"
+    "echo nixpilot-vm: background cpus $(${run} grep Cpus_allowed_list /proc/self/status | cut -f2) nice $(${run} nice) io $(${run} ionice) rtprio $(${run} prlimit --rtprio --noheadings -o SOFT) end"
+    "echo nixpilot-vm: irq-default $(cat /proc/irq/default_smp_affinity) end"
+    # the app group (run_in_app_group.sh in AGNOS): comma.service needs the device, so its settings, not its process
+    "echo nixpilot-vm: app $(systemctl show -p CPUAffinity -p Nice -p IOSchedulingClass -p IOSchedulingPriority -p Slice comma.service | sort) end"
     "echo nixpilot-vm: version $(cat /VERSION)"
     # boot done: no running start job but this unit's own. multi-user.target (it wants this unit, systemd.wants) and
-    # the units after it wait for this unit: is-system-running --wait would wait for ever
-    "for i in $(seq 60); do [ $(systemctl list-jobs --no-legend | grep -v kernel-command-line | grep -c running) = 0 ] && break; sleep 5; done"
-    "systemctl list-jobs --no-legend | grep -v kernel-command-line | sed s/^/nixpilot-vm-job:/"
-    "echo nixpilot-vm: jobs-running $(systemctl list-jobs --no-legend | grep -v kernel-command-line | grep -c running)"
+    # the units after it wait for this unit: is-system-running --wait would wait for ever. Three samples in a row
+    # without a running job (a job can start between two calls), the report from one list. A hung job keeps its ID,
+    # a restart of a unit without its device (magic.service) is a new job: only the running jobs that are still
+    # there 5 s later count. "none": grep -c prints nothing with an empty pattern file
+    "for i in $(seq 150); do if [ $(systemctl list-jobs --no-legend | grep -v kernel-command-line | grep -c running) = 0 ]; then echo >> /run/nixpilot-vm-idle; else rm -f /run/nixpilot-vm-idle; fi; [ $(cat /run/nixpilot-vm-idle 2>/dev/null | wc -l) -ge 3 ] && break; sleep 2; done"
+    "systemctl list-jobs --no-legend | grep -v kernel-command-line > /run/nixpilot-vm-jobs"
+    "sed s/^/nixpilot-vm-job:/ /run/nixpilot-vm-jobs"
+    "sleep 5; (echo none; systemctl list-jobs --no-legend | grep -v kernel-command-line | grep running | sed s/[[:space:]].*//) > /run/nixpilot-vm-jobs-later"
+    "echo nixpilot-vm: jobs-running $(grep running /run/nixpilot-vm-jobs | sed s/[[:space:]].*// | grep -cxFf /run/nixpilot-vm-jobs-later)"
     "systemctl --failed --no-legend --plain | sed s/^/nixpilot-vm-failed:/"
     "echo nixpilot-vm: done"
-  ];
+  ]);
+  # padded with newlines to whole 512 byte sectors (the disk)
+  checkScript = writeText "nixpilot-vm-check.sh" ''
+    export PATH=/run/current-system/sw/bin
+    (${checks}) > /run/nixpilot-vm.log 2>&1
+    dmesg -n 8
+    sed -u -n p /run/nixpilot-vm.log > /dev/kmsg
+  '';
+  checkDisk = ''
+    cp ${checkScript} check.img
+    chmod u+w check.img
+    while [ $(( $(stat -c %s check.img) % 512 )) != 0 ]; do echo >> check.img; done
+  '';
+  # before the root disk: the last virtio-mmio device of the command line is vda (root=/dev/vda)
+  checkDrive = "-drive file=check.img,if=none,id=check,format=raw,readonly=on -device virtio-blk-device,drive=check,serial=nixpilot-check";
   hardwareUnits = [ "boot" "comma" "lte" "wifi" "agnos-debug" "adb-param-watcher" "ssh-param-watcher" ];
   cmdline = lib.concatStringsSep " " [
     "root=/dev/vda" "rootfstype=ext4" "rw" "console=ttyAMA0" "init=/sbin/init" "loglevel=5"
@@ -30,27 +68,50 @@ let
     # to ttyAMA0 do not arrive. sed -u: one write per line (one record, default level 4); dmesg -n 8: the console
     # shows it (NixOS sets kernel.printk to boot.consoleLogLevel 4); devkmsg=on: no rate limit for these writes
     "printk.devkmsg=on"
+    # boot-img.nix: the IRQs on CPUs 0,1 (AGNOS: /usr/comma/init)
+    "irqaffinity=0-1"
     # a generated unit has systemd's default PATH (/usr/bin, /bin): on NixOS only /bin/sh is there
-    "systemd.run=\"/bin/sh -c 'export PATH=/run/current-system/sw/bin; (${checks}) > /run/nixpilot-vm.log 2>&1; dmesg -n 8; sed -u -n p /run/nixpilot-vm.log > /dev/kmsg'\"" "systemd.run_success_action=poweroff"
+    # udev makes the link of the check disk
+    "systemd.run=\"/bin/sh -c 'until [ -e /dev/disk/by-id/virtio-nixpilot-check ]; do sleep 1; done; exec /bin/sh /dev/disk/by-id/virtio-nixpilot-check'\"" "systemd.run_success_action=poweroff"
     "systemd.run_failure_action=poweroff"
     # the run generator links default.target to kernel-command-line.target in /run/systemd/generator, but the
     # default.target of NixOS in /etc has priority: pull the unit into the normal boot target instead
     "systemd.wants=kernel-command-line.service"
   ];
 in
-runCommand "agnos-vm-test-systemd${lib.versions.major systemdVersion}" { nativeBuildInputs = [ qemu ]; passthru = { inherit tfa cmdline hardwareUnits; }; } ''
-  # BL1 loads BL2 and BL31 from the current directory (semihosting)
-  cp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin .
-  timeout 3000 qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernel)} -smp 4 -m 3072 -nographic -no-reboot \
-    -dtb ${tfa.deviceDtb { memory = 3072; }} -kernel ${kernel}/Image -append ${lib.escapeShellArg cmdline} \
+runCommand "agnos-vm-test-${lib.optionalString mainline "mainline-"}systemd${lib.versions.major systemdVersion}${lib.optionalString (kvm != null) "-kvm"}" ({
+  nativeBuildInputs = [ qemu ] ++ lib.optional (kvm != null) dtc;
+  passthru = { inherit cmdline hardwareUnits checkDisk checkDrive; } // lib.optionalAttrs (kvm == null) { inherit tfa; };
+} // lib.optionalAttrs (kvm != null) kvm.attrs) ''
+  ${checkDisk}
+  ${qemuStart} -kernel ${kernel}/Image -append ${lib.escapeShellArg cmdline} \
+    ${checkDrive} \
     -drive file=${systemImg},if=none,id=root,format=raw,snapshot=on,readonly=off -device virtio-blk-device,drive=root \
-    -serial mon:stdio < /dev/null | tee console.log || true
+    -device virtio-rng-device -serial mon:stdio < /dev/null > console.log 2>&1 &
+  qemu=$!
+  tail -f --pid=$qemu console.log &
+  tail=$!
+  # fail fast: a passing boot powers off after about 320 s (the checks wait for the boot jobs). Stop when PID 1
+  # freezes or the kernel panics, or after 25 min (a hung boot, or a unit in a restart loop)
+  for i in $(seq 300); do
+    kill -0 $qemu 2>/dev/null || break
+    if grep -aqE "Freezing execution|Kernel panic" console.log; then echo "fail fast: PID 1 or the kernel stopped" >&2; break; fi
+    [ $i = 300 ] && echo "fail fast: no poweroff after 25 min" >&2
+    sleep 5
+  done
+  kill $qemu 2>/dev/null || true
+  wait $qemu || true
+  wait $tail || true
   grep -a "nixpilot-vm" console.log
   check() { grep -aq "$1" console.log || { echo "check failed: $1" >&2; exit 1; }; }
-  check "nixpilot-vm: kernel 4.9.103"
+  check "nixpilot-vm: kernel ${kernel.modDirVersion}"
   check "nixpilot-vm: systemd ${lib.versions.major systemdVersion} "
   check "nixpilot-vm: cgroup cgroup2fs unified-dir no"
-  check "nixpilot-vm: cpusets cgroupfs cpus 0-1 pid1 1"
+  ${lib.optionalString mainline ''check "nixpilot-vm: system-slice cpus 0-1"''}
+  check "nixpilot-vm: pid1-cpus 0-1"
+  check "nixpilot-vm: background cpus 0-1 nice 10 io idle rtprio 0 end"
+  check "nixpilot-vm: irq-default 0*3 end"
+  check "nixpilot-vm: app CPUAffinity=0-7 IOSchedulingClass=2 IOSchedulingPriority=4 Nice=0 Slice=app.slice end"
   check "nixpilot-vm: jobs-running 0"
   # failed units: only those that need the device (partitions, modem, the params of boot.service)
   unexpected=$(grep -a "nixpilot-vm-failed:" console.log | grep -avE "failed:(${lib.concatStringsSep "|" hardwareUnits})\.service " || true)

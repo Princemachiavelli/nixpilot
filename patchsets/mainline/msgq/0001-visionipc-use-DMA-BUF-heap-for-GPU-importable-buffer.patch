@@ -1,0 +1,76 @@
+From d0dba009a1d99fcf16da930b3870c98c4e194135 Mon Sep 17 00:00:00 2001
+From: Andrei Radulescu <andi.radulescu@gmail.com>
+Date: Sun, 29 Mar 2026 20:02:32 +0300
+Subject: [PATCH 1/2] visionipc: use DMA-BUF heap for GPU-importable buffers,
+ shm fallback
+
+(cherry picked from commit 838c29e98d8b3d9bb0aee31d49356eefe11a03b6)
+---
+ msgq/visionipc/visionbuf.cc | 44 ++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 43 insertions(+), 1 deletion(-)
+
+diff --git a/msgq/visionipc/visionbuf.cc b/msgq/visionipc/visionbuf.cc
+index ad23997..0d447f3 100644
+--- a/msgq/visionipc/visionbuf.cc
++++ b/msgq/visionipc/visionbuf.cc
+@@ -6,14 +6,56 @@
+ #include <assert.h>
+ #include <stdlib.h>
+ #include <unistd.h>
++#include <sys/ioctl.h>
++#include <string.h>
+ #include <sys/mman.h>
+ #include <sys/types.h>
+ 
++#ifndef __APPLE__
++#include <linux/dma-heap.h>
++#endif
++
+ std::atomic<int> offset = 0;
+ 
++#ifndef __APPLE__
++static int dma_heap_fd = -2;  // -2 = not tried yet
++
++static int get_dma_heap_fd() {
++  if (dma_heap_fd == -2) {
++    dma_heap_fd = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
++  }
++  return dma_heap_fd;
++}
++
++static bool alloc_dma_buf(size_t len, int *fd) {
++  int heap = get_dma_heap_fd();
++  if (heap < 0) return false;
++
++  struct dma_heap_allocation_data alloc = {};
++  alloc.len = len;
++  alloc.fd_flags = O_RDWR | O_CLOEXEC;
++  if (ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &alloc) < 0) return false;
++
++  *fd = alloc.fd;
++  return true;
++}
++#endif
++
+ static void *malloc_with_fd(size_t len, int *fd) {
+-  char full_path[0x100];
++#ifndef __APPLE__
++  // Try DMA-BUF heap first (GPU-importable via EGL)
++  if (alloc_dma_buf(len, fd)) {
++    void *addr = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, *fd, 0);
++    if (addr != MAP_FAILED) {
++      memset(addr, 0, len);
++      return addr;
++    }
++    close(*fd);
++  }
++#endif
+ 
++  // Fallback: shm (works everywhere but not GPU-importable)
++  char full_path[0x100];
+ #ifdef __APPLE__
+   snprintf(full_path, sizeof(full_path)-1, "/tmp/visionbuf_%d_%d", getpid(), offset++);
+ #else
+-- 
+2.56.0
+

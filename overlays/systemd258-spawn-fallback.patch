@@ -1,0 +1,36 @@
+--- a/src/basic/process-util.c
++++ b/src/basic/process-util.c
+@@ -2200,15 +2200,17 @@
+ 
+                 r = pidfd_spawn(&pidfd, path, NULL, &attr, argv, envp);
+         }
+-        if (r != 0)
+-                return -r;
+-
+-        r = pidref_set_pidfd_consume(ret_pidref, TAKE_FD(pidfd));
+-        if (r < 0)
+-                return r;
++        if (r == 0) {
++                r = pidref_set_pidfd_consume(ret_pidref, TAKE_FD(pidfd));
++                if (r < 0)
++                        return r;
+ 
+-        return FLAGS_SET(flags, POSIX_SPAWN_SETCGROUP);
+-#else
++                return FLAGS_SET(flags, POSIX_SPAWN_SETCGROUP);
++        }
++        if (!ERRNO_IS_NOT_SUPPORTED(r) && !ERRNO_IS_PRIVILEGE(r))
++                return -r;
++        /* No clone3() (below Linux 5.3): posix_spawn() without a pidfd, as 257 did */
++#endif
+         pid_t pid;
+ 
+         r = posix_spawn(&pid, path, NULL, &attr, argv, envp);
+@@ -2220,7 +2222,6 @@
+                 return r;
+ 
+         return 0; /* We did not use CLONE_INTO_CGROUP so return 0, the caller will have to move the child */
+-#endif
+ }
+ 
+ int proc_dir_open(DIR **ret) {

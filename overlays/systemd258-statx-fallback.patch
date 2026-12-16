@@ -1,0 +1,36 @@
+--- a/src/include/override/sys/stat.h
++++ b/src/include/override/sys/stat.h
+@@ -8,3 +8,10 @@
+ int missing_fchmodat2(int dirfd, const char *path, mode_t mode, int flags);
+ #  define fchmodat2 missing_fchmodat2
+ #endif
++
++/* Linux below 4.11 has no statx(): glibc emulates it with fstatat(), which rejects the sync type flags
++ * (AT_STATX_DONT_SYNC, EINVAL). statx_compat() retries without them. A function-like macro: struct statx
++ * keeps its name. */
++struct statx;
++int statx_compat(int dirfd, const char *path, int flags, unsigned mask, struct statx *buf);
++#define statx(dirfd, path, flags, mask, buf) statx_compat(dirfd, path, flags, mask, buf)
+--- a/src/libc/stat.c
++++ b/src/libc/stat.c
+@@ -1,5 +1,7 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ 
++#include <errno.h>
++#include <fcntl.h>
+ #include <sys/stat.h>
+ #include <sys/syscall.h>
+ #include <unistd.h>
+@@ -9,3 +11,12 @@
+         return syscall(__NR_fchmodat2, dirfd, path, mode, flags);
+ }
+ #endif
++
++int statx_compat(int dirfd, const char *path, int flags, unsigned mask, struct statx *buf) {
++        /* (statx): the function, not the macro of override/sys/stat.h */
++        if ((statx)(dirfd, path, flags, mask, buf) >= 0)
++                return 0;
++        if (errno != EINVAL || (flags & AT_STATX_SYNC_TYPE) == 0)
++                return -1;
++        return (statx)(dirfd, path, flags & ~AT_STATX_SYNC_TYPE, mask, buf);
++}

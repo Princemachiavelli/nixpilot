@@ -6,7 +6,9 @@
 #   nixos          NixOS system for a patchset (cross-compiled), system-img: its ext4 image for system_<slot>
 # One set for each patchset: openpilotSrc is the patchset's tree, its agnos.json names the AGNOS release (the fork's
 # own: forks do not share one). agnosManifest: another agnos.json in its place (patchset option).
-{ pkgs, pkgsDevice, lib, nixpkgs, overlay, agnos-builder, agnos-kernel, openpilotSrc, opPackages, agnosManifest ? null }:
+# pkgsKvm: nixpkgs for aarch64-linux, the builder of the KVM variants of the VM tests (kvm.nix); the images in them
+# stay cross-built
+{ pkgs, pkgsDevice, pkgsKvm ? null, lib, nixpkgs, overlay, agnos-builder, agnos-kernel, openpilotSrc, opPackages, agnosManifest ? null }:
 let
   reference = pkgs.callPackage ./reference.nix {
     manifestFile = if agnosManifest != null then agnosManifest else "${openpilotSrc}/openpilot/common/hardware/comma/agnos.json";
@@ -15,6 +17,8 @@ let
   python = pkgsDevice.python312.withPackages opPackages.run;
   commaUserspace = pkgsDevice.callPackage ./comma-userspace.nix { inherit reference python; };
   boot-img = pkgs.callPackage ./boot-img.nix { kernel = pkgsDevice.agnosKernel; inherit agnos-builder; };
+  # boot.img of the vamOS mainline kernel (agnos.kernel = "vamos"): built, not tested on a device
+  vamos-boot-img = pkgs.callPackage ./boot-img.nix { kernel = pkgsDevice.vamosKernel; inherit agnos-builder; vamos = true; };
 
   # extra: more NixOS modules (tests)
   nixos = openpilot: nixosWith openpilot [ ];
@@ -72,7 +76,7 @@ let
         [ "sudo without password" "yes" (if cfg.security.sudo.wheelNeedsPassword then "no" else "yes (wheel)") ]
         [ "limits comma" "rtprio 100, nice -10" (lib.concatMapStringsSep ", " (l: "${l.item} ${toString l.value}") cfg.security.pam.loginLimits) ]
         [ "sysctl" "rp_filter 2, dirty_expire_centisecs 200, sched_boost 1" (lib.concatStringsSep ", " (lib.mapAttrsToList (k: v: "${k} ${toString v}") (lib.filterAttrs (k: _: lib.elem k [ "net.ipv4.conf.all.rp_filter" "vm.dirty_expire_centisecs" "kernel.sched_boost" ]) cfg.boot.kernel.sysctl))) ]
-        [ "init" "/sbin/init -> /usr/comma/init (CPU and IRQ isolation, then systemd)" "/sbin/init -> NixOS stage 2 (boot.postBootCommands: the same isolation, then systemd)" ]
+        [ "init" "/sbin/init -> /usr/comma/init (CPU and IRQ isolation, then systemd)" "/sbin/init -> NixOS stage 2, then systemd (the same placement as systemd settings: isolation.nix)" ]
         [ "systemd" "255 (Ubuntu 24.04)" "${cfg.systemd.package.version}" ]
         [ "root file system" "read-only, /var and /home from /usr/default (readonly_setup.sh)" "read-write ext4" ]
       ];
@@ -111,28 +115,36 @@ let
   # EL3 firmware for the 4.9 VMs (vm.nix, stock-vm.nix, ab-vm.nix)
   tfa = pkgs.callPackage ./tfa.nix { };
   # the device image on the 4.9 kernel in QEMU (vm.nix)
-  vm-test = system: pkgs.callPackage ./vm.nix {
-    inherit tfa;
+  vmTestArgs = system: {
     kernel = system.config.boot.kernelPackages.kernel;
     systemImg = system-img system;
+    inherit (system.config.agnos) version;
+    systemdVersion = system.config.systemd.package.version;
+    mainline = system.config.agnos.cgroupCpus;
+  };
+  vm-test = system: pkgs.callPackage ./vm.nix ({ inherit tfa; } // vmTestArgs system);
+  # the KVM variants (accel = "kvm"): built on an aarch64-linux builder with the kvm feature, no TF-A
+  kvmArgs = { tfa = null; accel = "kvm"; };
+  abVmTestArgs = { system, osBranch, manifest, kernel }: {
+    inherit reference kernel osBranch manifest;
+    nixosCmdline = (vm-test system).cmdline;
+    inherit ((vm-test system)) hardwareUnits checkDisk checkDrive;
     inherit (system.config.agnos) version;
     systemdVersion = system.config.systemd.package.version;
   };
 in
 {
   inherit vm-test;
+  vm-test-kvm = system: pkgsKvm.callPackage ./vm.nix (vmTestArgs system // kvmArgs);
+  ab-vm-test-kvm = args: pkgsKvm.callPackage ./ab-vm.nix (abVmTestArgs args // kvmArgs);
+  stock-vm-test-kvm = { branch, kernel }: pkgsKvm.callPackage ./stock-vm.nix ({ inherit branch kernel; systemImg = reference.system; } // kvmArgs);
   # install method (2) in QEMU: openpilot's OS update flashes the image to slot b of stock AGNOS, then slot b
   # boots (ab-vm.nix). manifest: its URLs at the HTTP server of the guest; osBranch: a branch with that manifest.
-  ab-vm-test = { system, osBranch, manifest, kernel }: pkgs.callPackage ./ab-vm.nix {
-    inherit tfa reference kernel osBranch manifest;
-    nixosCmdline = (vm-test system).cmdline;
-    inherit ((vm-test system)) hardwareUnits;
-    inherit (system.config.agnos) version;
-  };
+  ab-vm-test = args: pkgs.callPackage ./ab-vm.nix ({ inherit tfa; } // abVmTestArgs args);
   # stock AGNOS (the reference system image) on the 4.9 kernel in QEMU, with a nix branch installed (stock-vm.nix)
   stock-vm-test = { branch, kernel }: pkgs.callPackage ./stock-vm.nix {
     inherit tfa branch kernel;
     systemImg = reference.system;
   };
-  inherit reference vendor commaUserspace boot-img nixos nixosWith system-img compare manifest manifest-check tfa;
+  inherit reference vendor commaUserspace boot-img vamos-boot-img nixos nixosWith system-img compare manifest manifest-check tfa;
 }

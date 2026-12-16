@@ -1,0 +1,153 @@
+--- a/src/libsystemd/sd-event/sd-event.c
++++ b/src/libsystemd/sd-event/sd-event.c
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ 
++#include <sys/syscall.h>
+ #include <linux/magic.h>
+ #include <malloc.h>
+ #include <stdlib.h>
+@@ -48,9 +49,17 @@
+         /* Returns true if this is a PID event source and can be implemented by watching EPOLLIN */
+         return s &&
+                 s->type == SOURCE_CHILD &&
++                s->child.pidfd >= 0 &&
+                 s->child.options == WEXITED;
+ }
+ 
++/* Below Linux 5.3 there are no pidfds: SIGCHLD and waitid(P_PID), as 257 did */
++static int child_waitid(const sd_event_source *s, siginfo_t *si, int options) {
++        if (s->child.pidfd >= 0)
++                return waitid(P_PIDFD, s->child.pidfd, si, options);
++        return waitid(P_PID, s->child.pid, si, options);
++}
++
+ static bool event_source_is_online(sd_event_source *s) {
+         assert(s);
+         return s->enabled != SD_EVENT_OFF && !s->ratelimited;
+@@ -1089,10 +1098,10 @@
+ 
+                 if (s->child.process_owned) {
+                         assert(s->child.pid > 0);
+-                        assert(s->child.pidfd >= 0);
+ 
+                         if (!s->child.exited) {
+-                                r = RET_NERRNO(pidfd_send_signal(s->child.pidfd, SIGKILL, NULL, 0));
++                                r = s->child.pidfd >= 0 ? RET_NERRNO(pidfd_send_signal(s->child.pidfd, SIGKILL, NULL, 0)) :
++                                                          RET_NERRNO(kill(s->child.pid, SIGKILL));
+                                 if (r < 0 && r != -ESRCH)
+                                         log_debug_errno(r, "Failed to kill process " PID_FMT ", ignoring: %m",
+                                                         s->child.pid);
+@@ -1102,7 +1111,7 @@
+                                 siginfo_t si = {};
+ 
+                                 /* Reap the child if we can */
+-                                (void) waitid(P_PIDFD, s->child.pidfd, &si, WEXITED);
++                                (void) child_waitid(s, &si, WEXITED);
+                         }
+                 }
+ 
+@@ -1620,10 +1629,12 @@
+          * pin the PID, and make regular waitid() handling race-free. */
+ 
+         s->child.pidfd = pidfd_open(pid, 0);
+-        if (s->child.pidfd < 0)
+-                return -errno;
+-
+-        s->child.pidfd_owned = true; /* If we allocate the pidfd we own it by default */
++        if (s->child.pidfd < 0) {
++                if (!ERRNO_IS_NOT_SUPPORTED(errno) && !ERRNO_IS_PRIVILEGE(errno))
++                        return -errno;
++                s->child.pidfd = -EBADF;
++        } else
++                s->child.pidfd_owned = true; /* If we allocate the pidfd we own it by default */
+ 
+         s->wakeup = WAKEUP_EVENT_SOURCE;
+         s->child.options = options;
+@@ -3182,7 +3193,6 @@
+         assert_return(s->type == SOURCE_CHILD, -EDOM);
+         assert_return(!event_origin_changed(s->event), -ECHILD);
+         assert_return(SIGNAL_VALID(sig), -EINVAL);
+-        assert(s->child.pidfd >= 0);
+ 
+         /* If we already have seen indication the process exited refuse sending a signal early. */
+         if (s->child.exited)
+@@ -3194,6 +3204,14 @@
+         if (si)
+                 copy = *si;
+ 
++        if (s->child.pidfd < 0) {
++                if (flags != 0)
++                        return -EOPNOTSUPP;
++                if (si)
++                        return RET_NERRNO(syscall(SYS_rt_sigqueueinfo, s->child.pid, sig, &copy));
++                return RET_NERRNO(kill(s->child.pid, sig));
++        }
++
+         return RET_NERRNO(pidfd_send_signal(s->child.pidfd, sig, si ? &copy : NULL, flags));
+ }
+ 
+@@ -3201,7 +3219,8 @@
+         assert_return(s, -EINVAL);
+         assert_return(s->type == SOURCE_CHILD, -EDOM);
+         assert_return(!event_origin_changed(s->event), -ECHILD);
+-        assert(s->child.pidfd >= 0);
++        if (s->child.pidfd < 0)
++                return -EOPNOTSUPP;
+ 
+         return s->child.pidfd_owned;
+ }
+@@ -3210,7 +3229,8 @@
+         assert_return(s, -EINVAL);
+         assert_return(s->type == SOURCE_CHILD, -EDOM);
+         assert_return(!event_origin_changed(s->event), -ECHILD);
+-        assert(s->child.pidfd >= 0);
++        if (s->child.pidfd < 0)
++                return -EOPNOTSUPP;
+ 
+         s->child.pidfd_owned = own;
+         return 0;
+@@ -3682,7 +3702,6 @@
+ 
+         HASHMAP_FOREACH(s, e->child_sources) {
+                 assert(s->type == SOURCE_CHILD);
+-                assert(s->child.pidfd >= 0);
+ 
+                 if (s->priority > threshold)
+                         continue;
+@@ -3702,7 +3721,7 @@
+                         continue;
+ 
+                 zero(s->child.siginfo);
+-                if (waitid(P_PIDFD, s->child.pidfd, &s->child.siginfo,
++                if (child_waitid(s, &s->child.siginfo,
+                            WNOHANG | (s->child.options & WEXITED ? WNOWAIT : 0) | s->child.options) < 0)
+                         return negative_errno();
+ 
+@@ -3716,7 +3735,7 @@
+                                  * from the queue, since there's no benefit in leaving it queued. */
+ 
+                                 assert(s->child.options & (WSTOPPED|WCONTINUED));
+-                                (void) waitid(P_PIDFD, s->child.pidfd, &s->child.siginfo, WNOHANG|(s->child.options & (WSTOPPED|WCONTINUED)));
++                                (void) child_waitid(s, &s->child.siginfo, WNOHANG|(s->child.options & (WSTOPPED|WCONTINUED)));
+                         }
+ 
+                         r = source_set_pending(s, true);
+@@ -3754,7 +3773,7 @@
+         assert(!s->child.exited);
+ 
+         zero(s->child.siginfo);
+-        if (waitid(P_PIDFD, s->child.pidfd, &s->child.siginfo, WNOHANG | WNOWAIT | s->child.options) < 0)
++        if (child_waitid(s, &s->child.siginfo, WNOHANG | WNOWAIT | s->child.options) < 0)
+                 return -errno;
+ 
+         if (s->child.siginfo.si_pid == 0)
+@@ -4182,7 +4201,7 @@
+ 
+                 /* Now, reap the PID for good. */
+                 if (zombie) {
+-                        (void) waitid(P_PIDFD, s->child.pidfd, &s->child.siginfo, WNOHANG|WEXITED);
++                        (void) child_waitid(s, &s->child.siginfo, WNOHANG|WEXITED);
+                         s->child.waited = true;
+                 }
+ 

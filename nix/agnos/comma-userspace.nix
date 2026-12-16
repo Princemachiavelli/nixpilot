@@ -21,6 +21,9 @@ stdenv.mkDerivation {
            -e 's|=-/bin/bash |=-/run/current-system/sw/bin/bash |g' \
            -e 's|=/bin/bash |=/run/current-system/sw/bin/bash |g' \
            $out/lib/systemd/system/*
+    # run_in_app_group.sh moves the app units to the v1 root cpuset: systemd settings do this here (isolation.nix)
+    sed -i 's|=/usr/comma/run_in_app_group.sh |=|' $out/lib/systemd/system/*
+    ! grep -l run_in_app_group $out/lib/systemd/system/*
     runHook postInstall
   '';
   # patchShebangs runs in fixupPhase. agnos-apps (setup, reset, updater) are prebuilt Ubuntu programs: not

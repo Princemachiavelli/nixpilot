@@ -188,7 +188,10 @@
         "rednose": "rednose",
         "starpilot": "starpilot",
         "teleoprtc": "teleoprtc",
-        "tinygrad": "tinygrad"
+        "tinygrad": "tinygrad",
+        "vamos": "vamos",
+        "vamos-camss": "vamos-camss",
+        "vamos-spectra": "vamos-spectra"
       }
     },
     "starpilot": {
@@ -244,6 +247,57 @@
         "shallow": true,
         "type": "git",
         "url": "https://github.com/tinygrad/tinygrad"
+      }
+    },
+    "vamos": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1792333228,
+        "narHash": "sha256-4WFfrHtms/YeLif4OSLr3rO3Jq6Ls+uJv50M+4tgcJg=",
+        "owner": "commaai",
+        "repo": "vamOS",
+        "rev": "e00a2665a973f544cfaeac9525eec936efa29f4f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "commaai",
+        "repo": "vamOS",
+        "rev": "e00a2665a973f544cfaeac9525eec936efa29f4f",
+        "type": "github"
+      }
+    },
+    "vamos-camss": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1785743272,
+        "narHash": "sha256-SDEnH12EvDVkeFhHcr7XyWHUnSab82fsNxOBppFjRgE=",
+        "owner": "commaai",
+        "repo": "vamOS",
+        "rev": "c6c24d77aaaded0ecc6e657af1bea143b4534134",
+        "type": "github"
+      },
+      "original": {
+        "owner": "commaai",
+        "repo": "vamOS",
+        "rev": "c6c24d77aaaded0ecc6e657af1bea143b4534134",
+        "type": "github"
+      }
+    },
+    "vamos-spectra": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1789922016,
+        "narHash": "sha256-JvKl6mAiO/xqfaxM11zaGBbdbTtzs6ZONR/LiM51mpU=",
+        "owner": "commaai",
+        "repo": "vamOS",
+        "rev": "7626c378c3d5762df673dd14d457631057779d27",
+        "type": "github"
+      },
+      "original": {
+        "owner": "commaai",
+        "repo": "vamOS",
+        "rev": "7626c378c3d5762df673dd14d457631057779d27",
+        "type": "github"
       }
     }
   },

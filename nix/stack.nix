@@ -11,7 +11,7 @@ in
 {
   mkStack = psName: ps:
     let
-      comps = removeAttrs ps [ "fork" "nixCache" "vendored" "mapd" "bundles" "pythonPackages" "agnosManifest" ];
+      comps = removeAttrs ps [ "fork" "nixCache" "vendored" "mapd" "bundles" "pythonPackages" "agnosManifest" "deviceKernel" ];
       # the Python packages of the tree: openpilot's (openpilot-python.nix) and those that the fork adds
       withExtra = set: p: set p ++ ps.pythonPackages p;
       srcs = lib.mapAttrs (n: c: applyPatches "${n}-${psName}" c) comps;
@@ -172,6 +172,9 @@ in
         name = "openpilot-device-${psName}";
         device = true;
         buildPlatformBuild = openpilot-host { };
+      } // lib.optionalAttrs (ps.deviceKernel == "vamos") {
+        agnosKernelHeaders = pkgsDevice.vamosKernelHeaders;
+        mainlineKernel = true;
       })).overrideAttrs (o: lib.optionalAttrs ps.bundles {
         # StarPilot's runtime programs, built by Nix (bundles.nix); frpc_asset.py starts only the file with its digest
         postInstall = o.postInstall + ''

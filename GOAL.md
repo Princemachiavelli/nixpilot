@@ -216,7 +216,7 @@ the same work.
   `agnos-vm-test-systemd-current`): 262 and 258 both stop PID 1 at about 5 s ("Failed to determine whether /proc
   is a mount point: Invalid argument"). 258 removed the fallbacks for a kernel without `statx()` (4.11) and
   without `pidfd_open()` (5.4); 260 removed the code for kernels below 5.10. Not build flags: a 258 port would
-  revert these upstream cleanups (`overlays/systemd258-pidfd-fallback.patch` is the first). 257 stays the default;
+  revert these upstream cleanups (`overlays/systemd258-pidfd-fallback.patch` is the first). 258 is the default since 2026-12-15 (its VM tests pass with the same failed units as 257);
   current systemd comes with a mainline kernel (vamOS).
 - **Stock AGNOS in the VM (`nix/agnos/stock-vm.nix`, `agnos-stock-vm-test-<patchset>`), install method (1):**
   comma's system image (the reference) as `sda`, a GPT data disk as `sdb` with the AGNOS partition names
@@ -463,7 +463,7 @@ All tests run on the PC (x86_64, RTX 3070 Ti on VFIO), without a device.
 |---|---|---|
 | `agnos-stock-vm-test-<patchset>` | Method (1): stock AGNOS on the 4.9 kernel in QEMU, the nix branch installed as a fork, `launch_openpilot.sh` starts manager.py with the Nix Python | openpilot and StarPilot pass |
 | `agnos-ab-vm-test-<patchset>` | Method (2): stock AGNOS on slot a runs openpilot's own `agnos.py --swap` with the Nix `agnos.json`; the host does ABL's work (slot by priority, the kernel of `boot_b`); boot 2 is the NixOS image from `system_b` with the checks of `vm.nix` | openpilot and StarPilot pass |
-| `agnos-vm-test-systemd257` | The NixOS image on the 4.9 kernel | passes |
+| `agnos-vm-test-<patchset>` | The NixOS image on the 4.9 kernel (systemd 258; `agnos-vm-test-systemd257-<patchset>`: 257) | passes |
 | `mapd-preflight-starpilot` | StarPilot's own launch check of the Nix-built mapd | passes |
 | `gpu-vm-test`, `gpu-vm-model-test-<patchset>` | The GPU in a KVM guest (VFIO): nvidia-smi, saxpy, `model-runner bench` | pass; driving 10.0 ms/frame (host 9.2), DM 2.2 ms (host 2.0), the same output errors as the host |
 | `sim-test-<patchset>` (host CUDA) | The comma system in a NixOS container on the demo route, CUDA models | passes; modelExecutionTime 12.9 ms, dmExecutionTime 4.0 ms, faceProb 0.941, engaged 1.0, lead dRel 32.6 m (recorded 32.6 m). The same values as the runs above |

@@ -30,6 +30,9 @@
   device ? false,
   # uapi headers of the AGNOS kernel (Qualcomm camera, video and ION interfaces), required for device builds
   agnosKernelHeaders ? null,
+  # the device runs the vamOS mainline kernel (patchset deviceKernel = "vamos"): VisionIPC buffers from the DMA-BUF
+  # heap (msgq visionbuf.cc), not ION; agnosKernelHeaders are then the vamOS headers (vamosKernelHeaders)
+  mainlineKernel ? false,
   # openpilot built for the build platform, required when cross-compiling. The code generators import
   # its compiled Python modules (msgq, params).
   buildPlatformBuild ? null,
@@ -129,7 +132,7 @@ stdenv.mkDerivation {
       --replace-fail '"TERA_PATH": acados.TERA_PATH' '"TERA_PATH": os.environ["TERA_PATH"]'
     # ION buffers on the device. Upstream checks /dev/ion of the machine that builds.
     substituteInPlace msgq_repo/SConscript \
-      --replace-fail "File('/dev/ion').exists()" 'arch == "comma_arm64"'
+      --replace-fail "File('/dev/ion').exists()" ${if mainlineKernel then "False" else "'arch == \"comma_arm64\"'"}
 
     # No .git in the sandbox, use the pinned revs for the panda version string
     substituteInPlace panda/SConscript --replace-fail \

@@ -13,10 +13,16 @@
 #
 # Then ABL's part on the host: the active slot from the slot attributes in the GPT of LUN 4 (abctl writes them),
 # boot_b and system_b must hold the images, the kernel comes from the flashed boot_b (Android boot image v0).
+# accel = "kvm": the same test on an aarch64-linux builder with KVM, without TF-A (kvm.nix)
 # Boot 2: that kernel with root on system_b (sda7), androidboot.slot_suffix=_b; the checks of vm.nix.
 { lib, runCommand, qemu, python3, android-tools, e2fsprogs, closureInfo, mkBinaryCache, tfa, reference, kernel
-, osBranch, manifest, nixosCmdline, hardwareUnits, version }:
+, osBranch, manifest, nixosCmdline, hardwareUnits, checkDisk, checkDrive, version, systemdVersion, dtc, accel ? "tcg" }:
 let
+  kvm = if accel == "kvm" then import ./kvm.nix { inherit lib; } { smp = 8; memory = 4096; } else null;
+  qemuSetup = if kvm == null then "cp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin ." else kvm.setup;
+  qemuMachine = kernelImage: if kvm == null
+    then "${lib.escapeShellArgs (tfa.qemuArgs kernelImage)} -smp 8 -m 4096 -nographic -no-reboot \\\n  -dtb ${tfa.deviceDtb { smp = 8; }}"
+    else "${kvm.args} -nographic -no-reboot";
   cache = mkBinaryCache { rootPaths = [ osBranch.runtime ]; };
   closure = closureInfo { rootPaths = [ osBranch.runtime ]; };
   firmware = lib.filter (p: !(lib.elem p.name [ "boot" "system" ])) reference.manifest;
@@ -90,17 +96,16 @@ let
   qemuRun = kernelImage: append: ''
     # the device tree with the model of the comma 4 (openpilot's device type). 8 CPUs as the SDM845: the forks pin
     # processes to fixed cores (StarPilot's UI to 0-2 and 7, without a fallback: EINVAL with 4 CPUs)
-    timeout 3600 qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernelImage)} -smp 8 -m 4096 -nographic -no-reboot \
-      -dtb ${tfa.deviceDtb { smp = 8; }} \
+    timeout 3600 qemu-system-aarch64 ${qemuMachine kernelImage} \
       -kernel ${kernelImage} -append ${lib.escapeShellArg append} \
       -device virtio-scsi-device,id=scsi \
       ${lib.concatMapStrings (n: "-drive file=disks/lun${toString n}.img,if=none,id=lun${toString n},format=raw -device scsi-hd,drive=lun${toString n},bus=scsi.0,channel=0,scsi-id=${toString n},lun=0,logical_block_size=4096,physical_block_size=4096 ") (lib.range 0 5)} \
-      -serial mon:stdio < /dev/null'';
+      ${checkDrive} -serial mon:stdio < /dev/null'';
 in
-runCommand "agnos-ab-vm-test-${osBranch.name}" {
-  nativeBuildInputs = [ qemu python3 android-tools e2fsprogs ];
+runCommand "agnos-ab-vm-test-${osBranch.name}${lib.optionalString (kvm != null) "-kvm"}" ({
+  nativeBuildInputs = [ qemu python3 android-tools e2fsprogs ] ++ lib.optional (kvm != null) dtc;
   passthru = { inherit cache cmdline cmdline2; };
-} ''
+} // lib.optionalAttrs (kvm != null) kvm.attrs) ''
   mkdir -p data/os-update
   cp -r ${osBranch} data/openpilot
   chmod -R u+w data/openpilot
@@ -128,7 +133,9 @@ runCommand "agnos-ab-vm-test-${osBranch.name}" {
     userdata=userdata.img persist=persist.img cache=cache.img dsp_a=dsp_a.img modem_a=modem_a.img
   rm userdata.img
 
-  cp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin .
+  ${qemuSetup}
+  # the checks of boot 2 (vm.nix)
+  ${checkDisk}
   echo "== boot 1: stock AGNOS, slot a"
   ${qemuRun "${kernel}/Image" cmdline} | tee console1.log || true
   check() { grep -aq "$1" "$2" || { echo "check failed: $1" >&2; exit 1; }; }
@@ -194,9 +201,11 @@ runCommand "agnos-ab-vm-test-${osBranch.name}" {
   ${qemuRun "boot_b-kernel" cmdline2} | tee console2.log || true
   grep -a "nixpilot-vm" console2.log || true
   check "nixpilot-vm: kernel 4.9.103" console2.log
-  check "nixpilot-vm: systemd 257 " console2.log
+  check "nixpilot-vm: systemd ${lib.versions.major systemdVersion} " console2.log
   check "nixpilot-vm: cgroup cgroup2fs unified-dir no" console2.log
-  check "nixpilot-vm: cpusets cgroupfs cpus 0-1 pid1 1" console2.log
+  check "nixpilot-vm: pid1-cpus 0-1" console2.log
+  check "nixpilot-vm: background cpus 0-1 nice 10 io idle rtprio 0 end" console2.log
+  check "nixpilot-vm: irq-default 0*3 end" console2.log
   check "nixpilot-vm: jobs-running 0" console2.log
   # failed units: only those that need the device (vm.nix)
   unexpected=$(grep -a "nixpilot-vm-failed:" console2.log | grep -avE "failed:(${lib.concatStringsSep "|" hardwareUnits})\.service " || true)

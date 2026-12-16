@@ -1,0 +1,29 @@
+--- a/src/basic/socket-util.c
++++ b/src/basic/socket-util.c
+@@ -1549,13 +1549,25 @@
+ }
+ 
+ int socket_bind_to_ifindex(int fd, int ifindex) {
++        char ifname[IF_NAMESIZE];
++        int r;
++
+         assert(fd >= 0);
+ 
+         if (ifindex <= 0)
+                 /* Drop binding */
+                 return RET_NERRNO(setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, NULL, 0));
+ 
+-        return setsockopt_int(fd, SOL_SOCKET, SO_BINDTOIFINDEX, ifindex);
++        r = setsockopt_int(fd, SOL_SOCKET, SO_BINDTOIFINDEX, ifindex);
++        if (r != -ENOPROTOOPT)
++                return r;
++
++        /* Fall back to SO_BINDTODEVICE on kernels < 5.0 which didn't have SO_BINDTOIFINDEX, as 257 did */
++        r = format_ifname(ifindex, ifname);
++        if (r < 0)
++                return r;
++
++        return socket_bind_to_ifname(fd, ifname);
+ }
+ 
+ int socket_autobind(int fd, char **ret_name) {

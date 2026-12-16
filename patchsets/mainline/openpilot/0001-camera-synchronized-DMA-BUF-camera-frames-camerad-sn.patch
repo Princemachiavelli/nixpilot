@@ -1,0 +1,218 @@
+From 2f35766798b079969b4c1e641282f07f2f7c0b58 Mon Sep 17 00:00:00 2001
+From: Andrei Radulescu <andi.radulescu@gmail.com>
+Date: Tue, 15 Dec 2026 20:59:48 -0800
+Subject: [PATCH 1/2] camera: synchronized DMA-BUF camera frames (camerad,
+ snapshot, encoders)
+
+From dorapilot/openpilot 42b656cef (Andrei Radulescu), the camera and encoder part: CPU access to
+VisionIPC buffers through msgq's DMA-BUF synchronization, the Y-plane stride for the exposure.
+Not the modeld part (needs dorapilot's tinygrad MSM DMA-BUF import).
+---
+ .gitignore                                    |  1 +
+ openpilot/system/camerad/SConscript           |  2 ++
+ .../system/camerad/cameras/camera_common.cc   |  7 ++++-
+ openpilot/system/camerad/snapshot.py          |  9 +++---
+ .../system/camerad/test/test_camera_common.cc | 29 +++++++++++++++++++
+ .../system/loggerd/encoder/ffmpeg_encoder.cc  |  2 ++
+ .../system/loggerd/encoder/jpeg_encoder.cc    |  2 ++
+ .../system/loggerd/encoder/v4l_decoder.cc     |  6 ++++
+ .../system/loggerd/encoder/v4l_encoder.cc     |  3 +-
+ 9 files changed, 55 insertions(+), 6 deletions(-)
+ create mode 100644 openpilot/system/camerad/test/test_camera_common.cc
+
+diff --git a/.gitignore b/.gitignore
+index 5f405d5db..11fc1b15b 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -64,6 +64,7 @@ openpilot/cereal/gen
+ openpilot/selfdrive/ui/translations/tmp
+ openpilot/selfdrive/car/tests/cars_dump
+ openpilot/system/camerad/camerad
++openpilot/system/camerad/test/test_camera_common
+ openpilot/system/camerad/test/ae_gray_test
+ 
+ .coverage*
+diff --git a/openpilot/system/camerad/SConscript b/openpilot/system/camerad/SConscript
+index e6bc3f2bf..65aa5eede 100644
+--- a/openpilot/system/camerad/SConscript
++++ b/openpilot/system/camerad/SConscript
+@@ -6,3 +6,5 @@ if arch != "Darwin":
+   camera_obj = env.Object(['cameras/camera_qcom2.cc', 'cameras/camera_common.cc', 'cameras/spectra.cc',
+                            'cameras/cdm.cc', 'sensors/ox03c10.cc', 'sensors/os04c10.cc'])
+   env.Program('camerad', ['main.cc', camera_obj], LIBS=libs)
++  if GetOption('extras') or 'openpilot/system/camerad/test/test_camera_common' in COMMAND_LINE_TARGETS:
++    env.Program('test/test_camera_common', ['test/test_camera_common.cc', camera_obj[1]], LIBS=[visionipc, messaging, common])
+diff --git a/openpilot/system/camerad/cameras/camera_common.cc b/openpilot/system/camerad/cameras/camera_common.cc
+index 329192b63..c589d3fb3 100644
+--- a/openpilot/system/camerad/cameras/camera_common.cc
++++ b/openpilot/system/camerad/cameras/camera_common.cc
+@@ -63,7 +63,9 @@ kj::Array<uint8_t> get_raw_frame_image(const CameraBuf *b) {
+   kj::Array<uint8_t> frame_image = kj::heapArray<uint8_t>(b->cur_camera_buf->len);
+   uint8_t *resized_dat = frame_image.begin();
+ 
++  b->cur_camera_buf->begin_cpu_access();
+   memcpy(resized_dat, dat, b->cur_camera_buf->len);
++  b->cur_camera_buf->end_cpu_access();
+ 
+   return kj::mv(frame_image);
+ }
+@@ -74,14 +76,17 @@ float calculate_exposure_value(const CameraBuf *b, Rect ae_xywh, int x_skip, int
+   const uint8_t *pix_ptr = b->cur_yuv_buf->y;
+ 
+   unsigned int lum_total = 0;
++  b->cur_yuv_buf->begin_cpu_access();
+   for (int y = ae_xywh.y; y < ae_xywh.y + ae_xywh.h; y += y_skip) {
+     for (int x = ae_xywh.x; x < ae_xywh.x + ae_xywh.w; x += x_skip) {
+-      uint8_t lum = pix_ptr[(y * b->out_img_width) + x];
++      uint8_t lum = pix_ptr[(y * b->cur_yuv_buf->stride) + x];
+       lum_binning[lum]++;
+       lum_total += 1;
+     }
+   }
+ 
++  b->cur_yuv_buf->end_cpu_access();
++
+   // Find mean lumimance value
+   unsigned int lum_cur = 0;
+   for (lum_med = 255; lum_med >= 0; lum_med--) {
+diff --git a/openpilot/system/camerad/snapshot.py b/openpilot/system/camerad/snapshot.py
+index 622da4fae..7d7778079 100755
+--- a/openpilot/system/camerad/snapshot.py
++++ b/openpilot/system/camerad/snapshot.py
+@@ -37,10 +37,11 @@ def extract_image(buf):
+   uv_height = ((buf.height // 2) + 15) // 16 * 16
+   uv_plane_size = buf.stride * uv_height
+ 
+-  y = np.array(buf.data[:buf.uv_offset], dtype=np.uint8).reshape((-1, buf.stride))[:buf.height, :buf.width]
+-  uv_data = buf.data[buf.uv_offset:buf.uv_offset + uv_plane_size]
+-  u = np.array(uv_data[::2], dtype=np.uint8).reshape((-1, buf.stride//2))[:buf.height//2, :buf.width//2]
+-  v = np.array(uv_data[1::2], dtype=np.uint8).reshape((-1, buf.stride//2))[:buf.height//2, :buf.width//2]
++  with buf.cpu_access() as data:
++    y = np.array(data[:buf.uv_offset], dtype=np.uint8).reshape((-1, buf.stride))[:buf.height, :buf.width]
++    uv_data = data[buf.uv_offset:buf.uv_offset + uv_plane_size]
++    u = np.array(uv_data[::2], dtype=np.uint8).reshape((-1, buf.stride//2))[:buf.height//2, :buf.width//2]
++    v = np.array(uv_data[1::2], dtype=np.uint8).reshape((-1, buf.stride//2))[:buf.height//2, :buf.width//2]
+ 
+   return yuv_to_rgb(y, u, v)
+ 
+diff --git a/openpilot/system/camerad/test/test_camera_common.cc b/openpilot/system/camerad/test/test_camera_common.cc
+new file mode 100644
+index 000000000..83488d191
+--- /dev/null
++++ b/openpilot/system/camerad/test/test_camera_common.cc
+@@ -0,0 +1,29 @@
++#include <algorithm>
++
++#include "common/tests/native_test.h"
++#include "system/camerad/cameras/camera_common.h"
++
++void test_exposure_stride() {
++  constexpr int width = 6, height = 4;
++  for (const int stride : {width, 16}) {
++    VisionBuf buf;
++    buf.allocate(stride * height * 3 / 2);
++    buf.init_yuv(width, height, stride, stride * height);
++    buf.begin_cpu_access(true);
++    std::fill_n(buf.y, buf.len, 0);
++    for (int y = 0; y < height; y++) {
++      std::fill_n(buf.y + y * stride, width, 192);
++    }
++    buf.end_cpu_access(true);
++    CameraBuf camera{};
++    camera.cur_yuv_buf = &buf;
++    camera.out_img_width = width;
++    camera.out_img_height = height;
++    CHECK(calculate_exposure_value(&camera, {1, 1, 3, 2}, 1, 1) == 192.0f / 256);
++    CHECK(buf.free() == 0);
++  }
++}
++
++int main() {
++  return run_native_test(test_exposure_stride);
++}
+diff --git a/openpilot/system/loggerd/encoder/ffmpeg_encoder.cc b/openpilot/system/loggerd/encoder/ffmpeg_encoder.cc
+index 451445e5a..843c424ec 100644
+--- a/openpilot/system/loggerd/encoder/ffmpeg_encoder.cc
++++ b/openpilot/system/loggerd/encoder/ffmpeg_encoder.cc
+@@ -86,12 +86,14 @@ int FfmpegEncoder::encode_frame(VisionBuf* buf, VisionIpcBufExtra *extra) {
+   uint8_t *cy = convert_buf.data();
+   uint8_t *cu = cy + in_width * in_height;
+   uint8_t *cv = cu + (in_width / 2) * (in_height / 2);
++  buf->begin_cpu_access();
+   yuv::nv12_to_i420(buf->y, buf->stride,
+                     buf->uv, buf->stride,
+                     cy, in_width,
+                     cu, in_width/2,
+                     cv, in_width/2,
+                     in_width, in_height);
++  buf->end_cpu_access();
+ 
+   if (downscale_buf.size() > 0) {
+     uint8_t *out_y = downscale_buf.data();
+diff --git a/openpilot/system/loggerd/encoder/jpeg_encoder.cc b/openpilot/system/loggerd/encoder/jpeg_encoder.cc
+index 6258e8144..038e6de07 100644
+--- a/openpilot/system/loggerd/encoder/jpeg_encoder.cc
++++ b/openpilot/system/loggerd/encoder/jpeg_encoder.cc
+@@ -50,7 +50,9 @@ JpegEncoder::~JpegEncoder() {
+ }
+ 
+ void JpegEncoder::pushThumbnail(VisionBuf *buf, const VisionIpcBufExtra &extra) {
++  buf->begin_cpu_access();
+   generateThumbnail(buf->y, buf->uv, buf->width, buf->height, buf->stride);
++  buf->end_cpu_access();
+ 
+   MessageBuilder msg;
+   auto thumbnaild = msg.initEvent().initThumbnail();
+diff --git a/openpilot/system/loggerd/encoder/v4l_decoder.cc b/openpilot/system/loggerd/encoder/v4l_decoder.cc
+index 6db41adb8..134b81152 100644
+--- a/openpilot/system/loggerd/encoder/v4l_decoder.cc
++++ b/openpilot/system/loggerd/encoder/v4l_decoder.cc
+@@ -17,10 +17,14 @@ constexpr int OFFLINE_CORE_PLACEMENT_RATE = 80 << 16;
+ // echo "0xFFFF" > /sys/kernel/debug/msm_vidc/debug_level
+ 
+ static void copyBuffer(VisionBuf *src_buf, VisionBuf *dst_buf) {
++  src_buf->begin_cpu_access();
++  dst_buf->begin_cpu_access(true);
+   // Copy Y plane
+   memcpy(dst_buf->y, src_buf->y, src_buf->height * src_buf->stride);
+   // Copy UV plane
+   memcpy(dst_buf->uv, src_buf->uv, src_buf->height / 2 * src_buf->stride);
++  dst_buf->end_cpu_access(true);
++  src_buf->end_cpu_access();
+ }
+ 
+ static void request_buffers(int fd, v4l2_buf_type buf_type, unsigned int count) {
+@@ -312,7 +316,9 @@ bool V4LDecoder::sendPacket(int buf_index, const AVPacket *pkt, uint64_t token)
+   assert((size_t)pkt->size <= (size_t)this->out_buf_size);
+   // Prepare output buffer
+   uint8_t * data = (uint8_t *)this->out_bufs[buf_index].addr;
++  this->out_bufs[buf_index].begin_cpu_access(true);
+   memcpy(data, pkt->data, pkt->size);
++  this->out_bufs[buf_index].end_cpu_access(true);
+   queueOutputBuffer(buf_index, pkt->size, token);
+   return true;
+ }
+diff --git a/openpilot/system/loggerd/encoder/v4l_encoder.cc b/openpilot/system/loggerd/encoder/v4l_encoder.cc
+index 0d7e74456..d7ba887c3 100644
+--- a/openpilot/system/loggerd/encoder/v4l_encoder.cc
++++ b/openpilot/system/loggerd/encoder/v4l_encoder.cc
+@@ -110,7 +110,7 @@ void V4LEncoder::dequeue_handler(V4LEncoder *e) {
+       unsigned int bytesused, flags, index;
+       struct timeval timestamp;
+       dequeue_buffer(e->fd, V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE, &index, &bytesused, &flags, &timestamp);
+-      e->buf_out[index].sync(VISIONBUF_SYNC_FROM_DEVICE);
++      e->buf_out[index].begin_cpu_access();
+       uint8_t *buf = (uint8_t*)e->buf_out[index].addr;
+       int64_t ts = timestamp.tv_sec * 1000000 + timestamp.tv_usec;
+ 
+@@ -133,6 +133,7 @@ void V4LEncoder::dequeue_handler(V4LEncoder *e) {
+         }
+       }
+ 
++      e->buf_out[index].end_cpu_access();
+       if (env_debug_encoder) {
+         printf("%20s got(%d) %6d bytes flags %8x idx %3d/%4d id %8d ts %ld lat %.2f ms (%lu frames free)\n",
+           e->encoder_info.publish_name, index, bytesused, flags, e->segment_num, idx, frame_id, ts, millis_since_boot()-(ts/1000.), e->free_buf_in.size());
+-- 
+2.56.0
+

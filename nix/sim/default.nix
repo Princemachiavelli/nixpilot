@@ -85,23 +85,20 @@ let
   };
 
   # The comma system (system.nix, without openpilot's units) with systemd 257, the version for the AGNOS 4.9 kernel
-  # (hardware.nix), in a VM on the oldest kernel of nixpkgs, with the cgroup layout of AGNOS (isolation.nix: cgroup2
-  # on /sys/fs/cgroup, the v1 cpusets on /dev/cpusets). Tests current NixOS modules with systemd 257; not the 4.9
-  # kernel itself.
+  # (hardware.nix), in a VM on the oldest kernel of nixpkgs, with the CPU and I/O placement of AGNOS (isolation.nix).
+  # Tests current NixOS modules with systemd 257; not the 4.9 kernel itself.
   systemd257-test = pkgs.testers.runNixOSTest {
     name = "agnos-systemd257";
     nodes.comma = { lib, pkgs, ... }: {
       imports = [ ../agnos/system.nix ../agnos/systemd257.nix ../agnos/isolation.nix ];
-      agnos = { inherit commaUserspace python; openpilot = tree; };
+      agnos = { inherit commaUserspace python; openpilot = tree; systemd = "257"; };
       boot.kernelPackages = pkgs.linuxPackages_6_1;
-      # the AGNOS kernel has it (tici_defconfig): cpu.rt_runtime_us of isolation.nix
-      boot.kernelPatches = [ { name = "rt-group-sched"; patch = null; structuredExtraConfig.RT_GROUP_SCHED = lib.mkForce lib.kernel.yes; } ];
       # the VM boots with an initrd (the device does not): the current systemd there, 257 after switch-root
       boot.initrd.systemd.package = lib.mkForce pkgs.systemd;
       networking.networkmanager.enable = false;
       services.timesyncd.enable = false;
       virtualisation.memorySize = 2048;
-      # the background cpuset is CPUs 0,1
+      # the background CPUs are 0,1
       virtualisation.cores = 4;
       system.stateVersion = "26.11";
     };
@@ -110,13 +107,16 @@ let
       version = comma.succeed("systemctl --version | head -1")
       print(version)
       assert "systemd 257" in version, version
-      # the AGNOS layout: unified mode (not hybrid), the v1 cpusets with the background group of stage 2
+      # the AGNOS layout: unified mode (not hybrid)
       assert comma.succeed("stat -fc %T /sys/fs/cgroup").strip() == "cgroup2fs"
       comma.fail("test -e /sys/fs/cgroup/unified")
-      assert comma.succeed("findmnt -no FSTYPE /dev/cpusets").strip() == "cgroup"
-      assert comma.succeed("cat /dev/cpusets/background/cpuset.cpus").strip() == "0-1"
-      # systemd (PID 1) stays in the background group, as in AGNOS
-      comma.succeed("grep -qx 1 /dev/cpusets/background/cgroup.procs")
+      # the background group of AGNOS as systemd settings: PID 1 and the services on CPUs 0,1, nice 10, idle I/O
+      assert comma.succeed("grep Cpus_allowed_list /proc/1/status").split()[1] == "0-1"
+      out = comma.succeed("systemd-run -q --wait -P -E PATH sh -c 'grep Cpus_allowed_list /proc/self/status; nice; ionice; prlimit --rtprio --noheadings -o SOFT'").split()
+      assert out[1:] == ["0-1", "10", "idle", "0"], out
+      # the app units: all CPUs, best-effort I/O 4
+      out = comma.succeed("systemctl show -p CPUAffinity -p Nice -p IOSchedulingClass -p IOSchedulingPriority comma.service | sort").split()
+      assert out == ["CPUAffinity=0-7", "IOSchedulingClass=2", "IOSchedulingPriority=4", "Nice=0"], out
       print(comma.succeed("systemctl list-units --failed --no-legend --plain || true"))
       # the comma user and its paths (system.nix)
       comma.succeed("id comma")

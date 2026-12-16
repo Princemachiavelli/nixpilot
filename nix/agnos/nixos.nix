@@ -3,7 +3,7 @@
 # container on the PC.
 { modulesPath, ... }:
 {
-  # systemd257.nix: the AGNOS kernel is Linux 4.9, systemd 258 and newer do not run on it
+  # systemd257.nix: the AGNOS kernel is Linux 4.9; systemd 258 runs on it with fallback patches, newer versions do not
   imports = [ "${modulesPath}/profiles/minimal.nix" ./system.nix ./hardware.nix ./systemd257.nix ];
   system.stateVersion = "26.11";
 }

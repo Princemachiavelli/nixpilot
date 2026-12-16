@@ -1,0 +1,527 @@
+From 3f2c5cd135d52e93eb4309c839531827ffa37b97 Mon Sep 17 00:00:00 2001
+From: Andrei Radulescu <andi.radulescu@gmail.com>
+Date: Mon, 14 Sep 2026 01:59:50 +0300
+Subject: [PATCH 2/2] visionipc: synchronize DMA-BUF CPU access
+
+Bracket CPU reads and writes with the exporter cache synchronization API and expose explicit DMA-BUF identity to consumers. Report heap failures instead of silently returning non-importable buffers. Add native coverage for access ordering, frame metadata, interrupted ioctls, and allocation failures.
+---
+ .gitignore                             |   1 +
+ SConscript                             |   4 +
+ lefthook.yml                           |   2 +
+ msgq/visionipc/tests/test_visionipc.py |  10 +-
+ msgq/visionipc/visionbuf.cc            |  82 +++++++++++---
+ msgq/visionipc/visionbuf.h             |   3 +
+ msgq/visionipc/visionbuf_ion.cc        |  14 +++
+ msgq/visionipc/visionbuf_tests.cc      | 141 +++++++++++++++++++++++++
+ msgq/visionipc/visionipc_py.cc         |  27 ++++-
+ msgq/visionipc/visionipc_server.cc     |   5 +-
+ 10 files changed, 268 insertions(+), 21 deletions(-)
+ create mode 100644 msgq/visionipc/visionbuf_tests.cc
+
+diff --git a/.gitignore b/.gitignore
+index 1963e59..9b3d7d4 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -15,6 +15,7 @@ catch2/
+ /dist/
+ 
+ test_runner
++test_visionbuf
+ 
+ libmessaging.*
+ libmessaging_shared.*
+diff --git a/SConscript b/SConscript
+index 4ecc1e0..786866a 100644
+--- a/SConscript
++++ b/SConscript
+@@ -59,5 +59,9 @@ if "-fsanitize=address" not in env["LINKFLAGS"]:
+ 
+ if GetOption('extras'):
+   env.Program('msgq/test_runner', ['msgq/msgq_tests.cc'], LIBS=[msgq]+common)
++  if arch != 'Darwin' and not File('/dev/ion').exists():
++    env_dma = env.Clone()
++    env_dma.Append(LINKFLAGS=['-Wl,--wrap=open,--wrap=ioctl'])
++    env_dma.Program('msgq/visionipc/test_visionbuf', ['msgq/visionipc/visionbuf_tests.cc', 'msgq/visionipc/visionbuf.cc'])
+ 
+ Export('visionipc', 'msgq', 'msgq_python')
+diff --git a/lefthook.yml b/lefthook.yml
+index 43d664a..3909d49 100644
+--- a/lefthook.yml
++++ b/lefthook.yml
+@@ -28,5 +28,7 @@ test:
+     # *** tests ***
+     test_runner:
+       run: msgq/test_runner
++    test_visionbuf:
++      run: if [ "$(uname)" = Linux ] && [ ! -e /dev/ion ]; then msgq/visionipc/test_visionbuf; fi
+     unittest:
+       run: python -m unittest discover -t . -s msgq
+diff --git a/msgq/visionipc/tests/test_visionipc.py b/msgq/visionipc/tests/test_visionipc.py
+index 1a78b1c..d8ef597 100644
+--- a/msgq/visionipc/tests/test_visionipc.py
++++ b/msgq/visionipc/tests/test_visionipc.py
+@@ -58,11 +58,11 @@ class TestVisionIpc(unittest.TestCase):
+ 
+     recv_buf = client.recv()
+     assert recv_buf is not None
+-    data = recv_buf.data
+-    assert isinstance(data, memoryview)
+-    assert struct.unpack_from("<Q", data, 0)[0] == 1234
+-    assert len(data) == buffer_len
+-    assert data[8:].nbytes == buffer_len - 8
++    with recv_buf.cpu_access() as data:
++      assert isinstance(data, memoryview)
++      assert struct.unpack_from("<Q", data, 0)[0] == 1234
++      assert len(data) == buffer_len
++      assert data[8:].nbytes == buffer_len - 8
+     assert client.frame_id == 1337
+     assert recv_buf.frame_id == 1337
+ 
+diff --git a/msgq/visionipc/visionbuf.cc b/msgq/visionipc/visionbuf.cc
+index 0d447f3..c06e7d5 100644
+--- a/msgq/visionipc/visionbuf.cc
++++ b/msgq/visionipc/visionbuf.cc
+@@ -10,21 +10,33 @@
+ #include <string.h>
+ #include <sys/mman.h>
+ #include <sys/types.h>
++#include <system_error>
+ 
+ #ifndef __APPLE__
++#include <linux/dma-buf.h>
+ #include <linux/dma-heap.h>
+ #endif
+ 
+ std::atomic<int> offset = 0;
+ 
+ #ifndef __APPLE__
+-static int dma_heap_fd = -2;  // -2 = not tried yet
++static int ioctl_retry(int fd, unsigned long request, void *arg) {
++  int ret;
++  do {
++    ret = ioctl(fd, request, arg);
++  } while (ret < 0 && errno == EINTR);
++  return ret;
++}
+ 
+ static int get_dma_heap_fd() {
+-  if (dma_heap_fd == -2) {
+-    dma_heap_fd = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
+-  }
+-  return dma_heap_fd;
++  static const int heap_fd = []() {
++    int fd = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
++    if (fd < 0 && errno != ENOENT && errno != ENODEV) {
++      throw std::system_error(errno, std::generic_category(), "open DMA heap");
++    }
++    return fd;
++  }();
++  return heap_fd;
+ }
+ 
+ static bool alloc_dma_buf(size_t len, int *fd) {
+@@ -34,27 +46,31 @@ static bool alloc_dma_buf(size_t len, int *fd) {
+   struct dma_heap_allocation_data alloc = {};
+   alloc.len = len;
+   alloc.fd_flags = O_RDWR | O_CLOEXEC;
+-  if (ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &alloc) < 0) return false;
++  if (ioctl_retry(heap, DMA_HEAP_IOCTL_ALLOC, &alloc) < 0) {
++    throw std::system_error(errno, std::generic_category(), "allocate DMA-BUF");
++  }
+ 
+   *fd = alloc.fd;
+   return true;
+ }
+ #endif
+ 
+-static void *malloc_with_fd(size_t len, int *fd) {
++static void *malloc_with_fd(size_t len, int *fd, bool *is_dma_buf) {
+ #ifndef __APPLE__
+-  // Try DMA-BUF heap first (GPU-importable via EGL)
+   if (alloc_dma_buf(len, fd)) {
+     void *addr = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, *fd, 0);
+     if (addr != MAP_FAILED) {
+-      memset(addr, 0, len);
++      *is_dma_buf = true;
+       return addr;
+     }
++    int err = errno;
+     close(*fd);
++    throw std::system_error(err, std::generic_category(), "map DMA-BUF");
+   }
+ #endif
+ 
+-  // Fallback: shm (works everywhere but not GPU-importable)
++  // Hosts without a DMA heap use shared memory.
++  *is_dma_buf = false;
+   char full_path[0x100];
+ #ifdef __APPLE__
+   snprintf(full_path, sizeof(full_path)-1, "/tmp/visionbuf_%d_%d", getpid(), offset++);
+@@ -78,8 +94,18 @@ static void *malloc_with_fd(size_t len, int *fd) {
+ void VisionBuf::allocate(size_t length) {
+   this->len = length;
+   this->mmap_len = this->len + sizeof(uint64_t);
+-  this->addr = malloc_with_fd(this->mmap_len, &this->fd);
++  this->addr = malloc_with_fd(this->mmap_len, &this->fd, &this->is_dma_buf);
+   this->frame_id = (uint64_t*)((uint8_t*)this->addr + this->len);
++  if (this->is_dma_buf) {
++    try {
++      begin_cpu_access(true);
++      memset(this->addr, 0, this->mmap_len);
++      end_cpu_access(true);
++    } catch (...) {
++      free();
++      throw;
++    }
++  }
+ }
+ 
+ void VisionBuf::import(){
+@@ -100,10 +126,35 @@ void VisionBuf::init_yuv(size_t init_width, size_t init_height, size_t init_stri
+   this->uv = this->y + this->uv_offset;
+ }
+ 
+-int VisionBuf::sync(int dir) {
++int VisionBuf::sync(int) {
++  // DMA-BUF CPU access is bracketed at the actual memory access sites.
+   return 0;
+ }
+ 
++void VisionBuf::begin_cpu_access(bool write) {
++#ifndef __APPLE__
++  if (is_dma_buf) {
++    struct dma_buf_sync access = {};
++    access.flags = write ? DMA_BUF_SYNC_WRITE : DMA_BUF_SYNC_READ;
++    if (ioctl_retry(fd, DMA_BUF_IOCTL_SYNC, &access) < 0) {
++      throw std::system_error(errno, std::generic_category(), "begin DMA-BUF CPU access");
++    }
++  }
++#endif
++}
++
++void VisionBuf::end_cpu_access(bool write) {
++#ifndef __APPLE__
++  if (is_dma_buf) {
++    struct dma_buf_sync access = {};
++    access.flags = DMA_BUF_SYNC_END | (write ? DMA_BUF_SYNC_WRITE : DMA_BUF_SYNC_READ);
++    if (ioctl_retry(fd, DMA_BUF_IOCTL_SYNC, &access) < 0) {
++      throw std::system_error(errno, std::generic_category(), "end DMA-BUF CPU access");
++    }
++  }
++#endif
++}
++
+ int VisionBuf::free() {
+   int err = munmap(this->addr, this->mmap_len);
+   if (err != 0) return err;
+@@ -113,9 +164,14 @@ int VisionBuf::free() {
+ }
+ 
+ uint64_t VisionBuf::get_frame_id() {
+-  return *frame_id;
++  begin_cpu_access();
++  uint64_t id = *frame_id;
++  end_cpu_access();
++  return id;
+ }
+ 
+ void VisionBuf::set_frame_id(uint64_t id) {
++  begin_cpu_access(true);
+   *frame_id = id;
++  end_cpu_access(true);
+ }
+diff --git a/msgq/visionipc/visionbuf.h b/msgq/visionipc/visionbuf.h
+index 507da33..05516e4 100644
+--- a/msgq/visionipc/visionbuf.h
++++ b/msgq/visionipc/visionbuf.h
+@@ -36,11 +36,14 @@ class VisionBuf {
+ 
+   // ion
+   int handle = 0;
++  bool is_dma_buf = false;
+ 
+   void allocate(size_t len);
+   void import();
+   void init_yuv(size_t width, size_t height, size_t stride, size_t uv_offset);
+   int sync(int dir);
++  void begin_cpu_access(bool write = false);
++  void end_cpu_access(bool write = false);
+   int free();
+ 
+   void set_frame_id(uint64_t id);
+diff --git a/msgq/visionipc/visionbuf_ion.cc b/msgq/visionipc/visionbuf_ion.cc
+index 2bb5e6f..ec333cb 100644
+--- a/msgq/visionipc/visionbuf_ion.cc
++++ b/msgq/visionipc/visionbuf_ion.cc
+@@ -14,6 +14,7 @@
+ #include <linux/msm_ion.h>
+ 
+ #include "msgq/visionipc/visionbuf.h"
++#include <system_error>
+ 
+ // keep trying if x gets interrupted by a signal
+ #define HANDLE_EINTR(x)                                       \
+@@ -69,6 +70,7 @@ void VisionBuf::allocate(size_t length) {
+   this->addr = mmap_addr;
+   this->handle = ion_alloc.handle;
+   this->fd = ion_fd_data.fd;
++  this->is_dma_buf = true;
+   this->frame_id = (uint64_t*)((uint8_t*)this->addr + this->len);
+ }
+ 
+@@ -120,6 +122,18 @@ int VisionBuf::sync(int dir) {
+   return HANDLE_EINTR(ioctl(ion_fd(), ION_IOC_CUSTOM, &custom_data));
+ }
+ 
++void VisionBuf::begin_cpu_access(bool) {
++  if (sync(VISIONBUF_SYNC_FROM_DEVICE) != 0) {
++    throw std::system_error(errno, std::generic_category(), "begin ION CPU access");
++  }
++}
++
++void VisionBuf::end_cpu_access(bool write) {
++  if (write && sync(VISIONBUF_SYNC_TO_DEVICE) != 0) {
++    throw std::system_error(errno, std::generic_category(), "end ION CPU access");
++  }
++}
++
+ int VisionBuf::free() {
+   int err = munmap(this->addr, this->mmap_len);
+   if (err != 0) return err;
+diff --git a/msgq/visionipc/visionbuf_tests.cc b/msgq/visionipc/visionbuf_tests.cc
+new file mode 100644
+index 0000000..61c865b
+--- /dev/null
++++ b/msgq/visionipc/visionbuf_tests.cc
+@@ -0,0 +1,141 @@
++#include "msgq/test_runner.h"
++#include "msgq/visionipc/visionbuf.h"
++
++#include <cstdarg>
++#include <cerrno>
++#include <cstdint>
++#include <cstring>
++#include <fcntl.h>
++#include <linux/dma-buf.h>
++#include <linux/dma-heap.h>
++#include <sys/mman.h>
++#include <system_error>
++#include <unistd.h>
++#include <vector>
++
++struct Access {
++  uint64_t flags;
++  uint64_t value;
++};
++
++static std::vector<Access> accesses;
++static size_t observed_offset;
++static int sync_error;
++static bool allocation_error;
++
++extern "C" int __real_open(const char *path, int flags, ...);
++
++extern "C" int __wrap_open(const char *path, int flags, ...) {
++  if (strcmp(path, "/dev/dma_heap/system") == 0) return __real_open("/dev/null", O_RDONLY);
++  mode_t mode = 0;
++  if (flags & O_CREAT) {
++    va_list args;
++    va_start(args, flags);
++    mode = va_arg(args, int);
++    va_end(args);
++  }
++  return __real_open(path, flags, mode);
++}
++
++extern "C" int __wrap_ioctl(int fd, unsigned long request, ...) {
++  va_list args;
++  va_start(args, request);
++  void *arg = va_arg(args, void *);
++  va_end(args);
++  if (request == DMA_HEAP_IOCTL_ALLOC) {
++    if (allocation_error) {
++      errno = EIO;
++      return -1;
++    }
++    auto *allocation = static_cast<dma_heap_allocation_data *>(arg);
++    allocation->fd = memfd_create("visionbuf-test", MFD_CLOEXEC);
++    if (ftruncate(allocation->fd, allocation->len) != 0) return -1;
++    std::vector<uint8_t> dirty(allocation->len, 0xa5);
++    return pwrite(allocation->fd, dirty.data(), dirty.size(), 0) == static_cast<ssize_t>(dirty.size()) ? 0 : -1;
++  }
++  if (request == DMA_BUF_IOCTL_SYNC) {
++    auto *access = static_cast<dma_buf_sync *>(arg);
++    uint64_t value = 0;
++    if (pread(fd, &value, sizeof(value), observed_offset) != sizeof(value)) return -1;
++    accesses.push_back({access->flags, value});
++    if (sync_error) {
++      errno = sync_error;
++      sync_error = 0;
++      return -1;
++    }
++    return 0;
++  }
++  errno = ENOTTY;
++  return -1;
++}
++
++TEST_CASE("DMA-BUF initialization is inside CPU write access") {
++  accesses.clear();
++  observed_offset = 0;
++  VisionBuf buf;
++  buf.allocate(64);
++  auto recorded = accesses;
++  buf.free();
++  REQUIRE(recorded.size() == 2);
++  REQUIRE(recorded[0].flags == DMA_BUF_SYNC_WRITE);
++  REQUIRE(recorded[0].value == 0xa5a5a5a5a5a5a5a5);
++  REQUIRE(recorded[1].flags == (DMA_BUF_SYNC_WRITE | DMA_BUF_SYNC_END));
++  REQUIRE(recorded[1].value == 0);
++}
++
++TEST_CASE("DMA-BUF frame ids are read and written inside CPU access") {
++  VisionBuf buf;
++  buf.allocate(64);
++  observed_offset = buf.len;
++  accesses.clear();
++  buf.set_frame_id(42);
++  uint64_t frame_id = buf.get_frame_id();
++  auto recorded = accesses;
++  buf.free();
++  REQUIRE(frame_id == 42);
++  REQUIRE(recorded.size() == 4);
++  REQUIRE(recorded[0].flags == DMA_BUF_SYNC_WRITE);
++  REQUIRE(recorded[0].value == 0);
++  REQUIRE(recorded[1].flags == (DMA_BUF_SYNC_WRITE | DMA_BUF_SYNC_END));
++  REQUIRE(recorded[1].value == 42);
++  REQUIRE(recorded[2].flags == DMA_BUF_SYNC_READ);
++  REQUIRE(recorded[3].flags == (DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END));
++}
++
++TEST_CASE("DMA-BUF synchronization retries interruptions and reports failures") {
++  VisionBuf buf;
++  buf.allocate(64);
++  observed_offset = buf.len;
++  accesses.clear();
++  sync_error = EINTR;
++  buf.set_frame_id(73);
++  auto recorded = accesses;
++  sync_error = EIO;
++  bool threw = false;
++  try {
++    buf.get_frame_id();
++  } catch (const std::system_error &error) {
++    threw = error.code().value() == EIO;
++  }
++  sync_error = 0;
++  buf.free();
++  REQUIRE(recorded.size() == 3);
++  REQUIRE(recorded[0].flags == DMA_BUF_SYNC_WRITE);
++  REQUIRE(recorded[1].flags == DMA_BUF_SYNC_WRITE);
++  REQUIRE(recorded[2].flags == (DMA_BUF_SYNC_WRITE | DMA_BUF_SYNC_END));
++  REQUIRE(threw);
++}
++
++TEST_CASE("DMA heap failures do not silently return non-importable shared memory") {
++  allocation_error = true;
++  bool threw = false;
++  VisionBuf buf;
++  try {
++    buf.allocate(64);
++    buf.free();
++  } catch (const std::system_error &error) {
++    threw = error.code().value() == EIO;
++  }
++  allocation_error = false;
++  REQUIRE(threw);
++}
+diff --git a/msgq/visionipc/visionipc_py.cc b/msgq/visionipc/visionipc_py.cc
+index d82c940..13f85b5 100644
+--- a/msgq/visionipc/visionipc_py.cc
++++ b/msgq/visionipc/visionipc_py.cc
+@@ -26,6 +26,13 @@ struct PythonVisionIpcClient : VisionIpcClient {
+ using Buffer = nb::ndarray<nb::memview, uint8_t, nb::ndim<1>, nb::device::cpu>;
+ using InputBuffer = nb::ndarray<const uint8_t, nb::ndim<1>, nb::device::cpu>;
+ 
++// `with buf.cpu_access(write=False) as data:` brackets CPU access to a DMA-BUF with the exporter's cache
++// synchronization (DMA_BUF_IOCTL_SYNC); a no-op for shm and ION buffers
++struct CpuAccess {
++  VisionBuf *buf;
++  bool write;
++};
++
+ }  // namespace
+ 
+ NB_MODULE(_visionipc, m) {
+@@ -43,7 +50,23 @@ NB_MODULE(_visionipc, m) {
+     .def_ro("uv_offset", &VisionBuf::uv_offset)
+     .def_ro("idx", &VisionBuf::idx)
+     .def_ro("fd", &VisionBuf::fd)
+-    .def_prop_ro("frame_id", &VisionBuf::get_frame_id);
++    .def_prop_ro("frame_id", &VisionBuf::get_frame_id)
++    .def_ro("server_id", &VisionBuf::server_id)
++    .def_ro("is_dma_buf", &VisionBuf::is_dma_buf)
++    .def("begin_cpu_access", &VisionBuf::begin_cpu_access, nb::arg("write") = false)
++    .def("end_cpu_access", &VisionBuf::end_cpu_access, nb::arg("write") = false)
++    .def("cpu_access", [](VisionBuf &buf, bool write) { return CpuAccess{&buf, write}; }, nb::arg("write") = false,
++         nb::keep_alive<0, 1>());
++
++  nb::class_<CpuAccess>(m, "CpuAccess")
++    .def("__enter__", [](CpuAccess &a) {
++      a.buf->begin_cpu_access(a.write);
++      return Buffer(a.buf->addr, {a.buf->len});
++    }, nb::rv_policy::reference_internal, nb::sig("def __enter__(self) -> memoryview"))
++    .def("__exit__", [](CpuAccess &a, nb::handle, nb::handle, nb::handle) {
++      a.buf->end_cpu_access(a.write);
++      return false;
++    }, nb::arg("exc_type").none(), nb::arg("exc_value").none(), nb::arg("traceback").none());
+ 
+   nb::class_<VisionIpcServer>(m, "VisionIpcServer")
+     .def(nb::init<std::string>(), nb::arg("name"))
+@@ -59,12 +82,14 @@ NB_MODULE(_visionipc, m) {
+       }
+       // The old binding accepted strided byte views as well as contiguous data.
+       auto *source = data.data();
++      buf->begin_cpu_access(true);
+       if (data.stride(0) == 1) {
+         std::memcpy(buf->addr, source, data.size());
+       } else {
+         auto *target = static_cast<uint8_t *>(buf->addr);
+         for (size_t i = 0; i < data.size(); ++i) target[i] = source[static_cast<int64_t>(i) * data.stride(0)];
+       }
++      buf->end_cpu_access(true);
+       buf->set_frame_id(frame_id);
+       VisionIpcBufExtra extra = {frame_id, timestamp_sof, timestamp_eof, false};
+       server.send(buf, &extra, false);
+diff --git a/msgq/visionipc/visionipc_server.cc b/msgq/visionipc/visionipc_server.cc
+index 0c7181c..39386b5 100644
+--- a/msgq/visionipc/visionipc_server.cc
++++ b/msgq/visionipc/visionipc_server.cc
+@@ -3,6 +3,7 @@
+ #include <cassert>
+ #include <random>
+ #include <limits>
++#include <memory>
+ #include <string>
+ #include <vector>
+ 
+@@ -45,14 +46,14 @@ void VisionIpcServer::create_buffers(VisionStreamType type, size_t num_buffers,
+ void VisionIpcServer::create_buffers_with_sizes(VisionStreamType type, size_t num_buffers, size_t width, size_t height, size_t size, size_t stride, size_t uv_offset) {
+   // Create map + alloc requested buffers
+   for (size_t i = 0; i < num_buffers; i++){
+-    VisionBuf* buf = new VisionBuf();
++    auto buf = std::make_unique<VisionBuf>();
+     buf->allocate(size);
+     buf->idx = i;
+     buf->type = type;
+ 
+     buf->init_yuv(width, height, stride, uv_offset);
+ 
+-    buffers[type].push_back(buf);
++    buffers[type].push_back(buf.release());
+   }
+ 
+   cur_idx[type] = 0;
+-- 
+2.56.0
+

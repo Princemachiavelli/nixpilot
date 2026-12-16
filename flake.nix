@@ -27,6 +27,12 @@
     # its package from the last NixOS release with it (GOAL.md, "systemd vs Linux 4.9")
     nixpkgs-systemd257 = { url = "github:NixOS/nixpkgs/nixos-25.05"; flake = false; };
     nixpkgs-systemd258 = { url = "github:NixOS/nixpkgs/nixos-25.11"; flake = false; };
+    # vamOS: comma's OS on mainline Linux (7.2) for the comma 3X and four. Its kernel patches, device trees and config
+    # for the vamOS kernel (overlays/default.nix). Cameras and GPU compute are not done there yet.
+    vamos = { url = "github:commaai/vamOS/e00a2665a973f544cfaeac9525eec936efa29f4f"; flake = false; };
+    # the two camera paths of vamOS (overlays/default.nix, vamosKernelFor): Spectra on 7.2, CAMSS on 6.18
+    vamos-spectra = { url = "github:commaai/vamOS/7626c378c3d5762df673dd14d457631057779d27"; flake = false; };
+    vamos-camss = { url = "github:commaai/vamOS/c6c24d77aaaded0ecc6e657af1bea143b4534134"; flake = false; };
   };
 
   outputs = { self, nixpkgs, ... }@inputs:
@@ -40,6 +46,8 @@
       };
       # comma device: aarch64-linux, cross-compiled
       pkgsDevice = pkgs.pkgsCross.aarch64-multiplatform;
+      # the builder of the KVM variants of the VM tests: an aarch64-linux host with /dev/kvm (nix/agnos/kvm.nix)
+      pkgsKvm = import nixpkgs { system = "aarch64-linux"; };
       lib = nixpkgs.lib;
 
       # opendbc requires Python < 3.13 (pycapnp)
@@ -63,7 +71,7 @@
       # NixOS in place of AGNOS (proof of concept, nix/agnos), one set for each patchset: the AGNOS release of its
       # tree (agnos.json), or the patchset's agnosManifest
       agnosFor = lib.mapAttrs (name: b: import ./nix/agnos {
-        inherit pkgs pkgsDevice lib nixpkgs opPackages;
+        inherit pkgs pkgsDevice pkgsKvm lib nixpkgs opPackages;
         inherit (inputs) agnos-builder agnos-kernel;
         overlay = self.overlays.default;
         openpilotSrc = b.openpilot-src;
@@ -119,7 +127,24 @@
       inherit patchsets;
 
       # Package changes against nixpkgs, also for use in other flakes
-      overlays.default = import ./overlays { inherit (inputs) agnos-kernel nixpkgs-systemd257 nixpkgs-systemd258; };
+      overlays.default = import ./overlays { inherit (inputs) agnos-kernel nixpkgs-systemd257 nixpkgs-systemd258 vamos vamos-spectra vamos-camss; };
+
+      # The VM tests with KVM in place of TCG (nix/agnos/kvm.nix): their derivations are for an aarch64-linux builder
+      # with the kvm feature (a bare-metal arm64 host as a remote builder of this x86_64 host); the images in them
+      # are the cross-built ones of packages.x86_64-linux. Real timing for the comparison with AGNOS.
+      packages.aarch64-linux = flatten (b: let a = agnosOf b; in {
+        agnos-vm-test-kvm = a.vm-test-kvm (nixosFor b);
+        agnos-vm-test-vamos-kvm = a.vm-test-kvm (a.nixosWith b.openpilot-device [ { agnos.kernel = "vamos"; } ]);
+        agnos-stock-vm-test-kvm = a.stock-vm-test-kvm { branch = b.nix-branch-vm; kernel = pkgsDevice.agnosKernel; };
+        agnos-ab-vm-test-kvm = let
+          m = a.manifest { system = nixosFor b; baseUrl = "http://127.0.0.1:8000"; };
+        in a.ab-vm-test-kvm {
+          system = nixosFor b;
+          osBranch = osBranchWith b b.nix-branch-vm m;
+          manifest = m;
+          kernel = pkgsDevice.agnosKernel;
+        };
+      });
 
       packages.${system} = flatten (b: {
         inherit (b) opendbc-src panda-fw openpilot-tree openpilot-src;
@@ -146,7 +171,12 @@
         agnos-vm-test = (agnosOf b).vm-test (nixosFor b);
         # the same image with nixpkgs' systemd in place of 257 (258+ needs Linux 5.4, 260+ 5.10): does it boot on 4.9?
         agnos-vm-test-systemd-current = (agnosOf b).vm-test ((agnosOf b).nixosWith b.openpilot-device [ { agnos.systemd = "current"; } ]);
-        agnos-vm-test-systemd258 = (agnosOf b).vm-test ((agnosOf b).nixosWith b.openpilot-device [ { agnos.systemd = "258"; } ]);
+        agnos-vm-test-systemd257 = (agnosOf b).vm-test ((agnosOf b).nixosWith b.openpilot-device [ { agnos.systemd = "257"; } ]);
+        # the image on the vamOS mainline kernel (7.3) with nixpkgs' systemd, no 4.9 patches
+        agnos-vm-test-vamos = (agnosOf b).vm-test ((agnosOf b).nixosWith b.openpilot-device [ { agnos.kernel = "vamos"; } ]);
+        # the two camera paths of vamOS: the camera does not probe in QEMU, the image must still boot
+        agnos-vm-test-vamos-spectra = (agnosOf b).vm-test ((agnosOf b).nixosWith b.openpilot-device [ { agnos.kernel = "vamos"; agnos.camera = "spectra"; } ]);
+        agnos-vm-test-vamos-camss = (agnosOf b).vm-test ((agnosOf b).nixosWith b.openpilot-device [ { agnos.kernel = "vamos"; agnos.camera = "camss"; } ]);
         # install method (1): stock AGNOS (the reference image) on the 4.9 kernel in QEMU, the nix branch installed
         agnos-stock-vm-test = (agnosOf b).stock-vm-test { branch = b.nix-branch-vm; kernel = pkgsDevice.agnosKernel; };
         # openpilot OS update of the image (agnos.json, boot and system .img.xz) and its install test with agnos.py
@@ -175,6 +205,12 @@
         # AGNOS kernel (cross-compiled) and the parts of the NixOS replacement that do not depend on the patchset
         agnos-kernel = pkgsDevice.agnosKernel;
         agnos-boot-img = agnosFor.upstream.boot-img;
+        # the vamOS mainline kernel (vamOS: Linux 7.2; here nixpkgs 7.3) and its boot.img
+        vamos-kernel = pkgsDevice.vamosKernel;
+        vamos-kernel-spectra = pkgsDevice.vamosKernelFor "spectra";
+        vamos-kernel-camss = pkgsDevice.vamosKernelFor "camss";
+        vamos-spectra-camera = (pkgsDevice.vamosKernelPackagesFor "spectra").spectra-camera;
+        vamos-boot-img = agnosFor.upstream.vamos-boot-img;
         agnos-vendor = agnosFor.upstream.vendor;
         agnos-comma-userspace = agnosFor.upstream.commaUserspace;
         # comma's AGNOS (upstream pin) against StarPilot's: versions, boot image, files, units, venv packages

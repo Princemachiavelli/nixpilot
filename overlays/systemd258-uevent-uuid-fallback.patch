@@ -1,0 +1,68 @@
+--- a/src/libsystemd/sd-device/sd-device.c
++++ b/src/libsystemd/sd-device/sd-device.c
+@@ -2793,6 +2793,11 @@
+         if (!s)
+                 return -EINVAL;
+ 
++        /* only the action without a UUID, as 257 did: below Linux 4.13 the kernel ignores a uevent write with a
++         * UUID */
++        if (!ret_uuid)
++                return sd_device_set_sysattr_value(device, "uevent", s);
++
+         r = sd_id128_randomize(&u);
+         if (r < 0)
+                 return r;
+--- a/src/udev/udevadm-trigger.c
++++ b/src/udev/udevadm-trigger.c
+@@ -2,6 +2,7 @@
+ 
+ #include <getopt.h>
+ #include <stdio.h>
++#include <sys/utsname.h>
+ 
+ #include "sd-device.h"
+ #include "sd-event.h"
+@@ -71,6 +72,19 @@
+ 
+ DEFINE_PRIVATE_STRING_TABLE_LOOKUP_FROM_STRING(scan_type, ScanType);
+ 
++static bool kernel_takes_uevent_uuid(void) {
++        static int cached = -1;
++        struct utsname u;
++        unsigned major, minor;
++
++        /* Below Linux 4.13 the kernel takes only the action in a uevent file: with a UUID it logs "unknown
++         * action-string", sends no event and the write still succeeds (no error to fall back on). */
++        if (cached < 0)
++                cached = uname(&u) < 0 || sscanf(u.release, "%u.%u", &major, &minor) != 2 ||
++                         major > 4 || (major == 4 && minor >= 13);
++        return cached;
++}
++
+ static int exec_list(
+                 sd_device_enumerator *e,
+                 sd_device_action_t action,
+@@ -98,7 +112,12 @@
+                         continue;
+ 
+                 sd_id128_t id;
+-                r = sd_device_trigger_with_uuid(d, action, &id);
++                bool have_id = kernel_takes_uevent_uuid();
++                if (have_id)
++                        r = sd_device_trigger_with_uuid(d, action, &id);
++                else
++                        /* as 257 without --settle and --uuid; such an event cannot be matched, it is not settled */
++                        r = sd_device_trigger(d, action);
+                 if (r < 0) {
+                         /* ENOENT may be returned when a device does not have /uevent or is already
+                          * removed. Hence, this is logged at debug level and ignored.
+@@ -141,6 +160,9 @@
+                 } else
+                         log_device_debug(d, "Triggered device with action '%s'.", action_str);
+ 
++                if (!have_id)
++                        continue;
++
+                 /* If the user asked for it, write event UUID to stdout */
+                 if (arg_uuid)
+                         printf(SD_ID128_UUID_FORMAT_STR "\n", SD_ID128_FORMAT_VAL(id));

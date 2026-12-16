@@ -18,6 +18,8 @@ let
       pythonPackages = ps.pythonPackages or (_: [ ]);
       # agnos.json of the AGNOS release for the NixOS image and the VM tests; null: the one of the fork's tree
       agnosManifest = ps.agnosManifest or null;
+      # the kernel of the device build: "agnos" (4.9, ION, the AGNOS headers) or "vamos" (mainline, DMA-BUF heap)
+      deviceKernel = ps.deviceKernel or "agnos";
     } // lib.optionalAttrs (ps ? nixCache) { inherit (ps) nixCache; }
     // lib.mapAttrs
       (name: _:
@@ -64,6 +66,25 @@ in
 {
   # Unmodified pins, the reference for each test
   upstream = mkPatchset { };
+
+  # The camera on the vamOS mainline kernel (agnos.kernel = "vamos"; Spectra: agnos.camera = "spectra"), from
+  # dorapilot/openpilot liberation-day-7.2 and dorapilot/msgq (Andrei Radulescu): VisionIPC buffers from the
+  # DMA-BUF heap (mainline has no ION) with CPU access synchronization, and its users in camerad and the encoders.
+  # msgq 0002: the Python API (cpu_access, is_dma_buf, server_id) ported from Cython to msgq's nanobind binding.
+  mainline = mkPatchset {
+    fork = "Princemachiavelli";
+    deviceKernel = "vamos";
+    openpilot.patches = patchesIn ./mainline/openpilot;
+    msgq.patches = patchesIn ./mainline/msgq;
+  };
+  # the CAMSS camera (agnos.camera = "camss"): mainline and camerad's V4L2 camera of dorapilot/openpilot
+  # liberation-day-camerad (camera_mainline.cc) in place of the Spectra request manager
+  mainline-camss = mkPatchset {
+    fork = "Princemachiavelli";
+    deviceKernel = "vamos";
+    openpilot.patches = patchesIn ./mainline/openpilot ++ patchesIn ./mainline-camss/openpilot;
+    msgq.patches = patchesIn ./mainline/msgq;
+  };
 
   # elkoled angle LKAS stack + our commits (Ascent 2023 enable, FW versions, rebase fixes)
   ascent-2023 = mkPatchset {
