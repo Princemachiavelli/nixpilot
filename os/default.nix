@@ -33,7 +33,7 @@ let
       if agnosManifest != null then
         agnosManifest
       else
-        "${openpilotSrc}/openpilot/common/hardware/comma/agnos.json";
+        "${openpilotSrc.src or openpilotSrc}/openpilot/common/hardware/comma/agnos.json";
   };
   vendor = pkgsDevice.callPackage ./agnos/vendor.nix { inherit reference; };
   python = pkgsDevice.python312.withPackages opPackages.run;

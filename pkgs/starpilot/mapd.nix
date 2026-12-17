@@ -18,9 +18,9 @@
   rev,
 }:
 let
-  pin =
-    lib.findFirst (d: d.path == "mapd_repo") null
-      (lib.importJSON "${src}/upstream-sync.json").dependencies;
+  pin = lib.findFirst (
+    d: d.path == "mapd_repo"
+  ) null (lib.importJSON "${src.src or src}/upstream-sync.json").dependencies;
 in
 buildGoModule (finalAttrs: {
   pname = "starpilot-mapd";

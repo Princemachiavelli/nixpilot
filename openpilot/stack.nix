@@ -77,8 +77,8 @@ in
         '') forked}
       '';
 
-      # openpilot with all submodules, the input for builds
-      openpilot-src = pkgs.runCommand "openpilot-src-${psName}" { } ''
+      # openpilot with all submodules, the input for builds (passthru.src: unpatched flake input for eval-time reads)
+      openpilot-src = pkgs.runCommand "openpilot-src-${psName}" { passthru.src = comps.openpilot.src; } ''
         cp -r ${openpilot-tree} $out
         chmod -R u+w $out
         ${lib.concatMapStrings (n: ''

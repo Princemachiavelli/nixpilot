@@ -138,7 +138,12 @@ in
         '';
         installPhase = "cp .config $out";
       };
-      allowImportFromDerivation = true;
+      # Explicit config avoids IFD on configfile (same options nixpkgs generic.nix passes to build.nix)
+      config = {
+        CONFIG_MODULES = "y";
+        CONFIG_FW_LOADER = "y";
+        CONFIG_RUST = "n";
+      };
     };
 
   # The uapi headers for openpilot on the vamOS kernel (patchsets with deviceKernel = "vamos"): Linux 7.3 with the

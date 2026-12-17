@@ -54,7 +54,12 @@ in
         '';
         installPhase = "cp .config $out";
       };
-      allowImportFromDerivation = true;
+      # Explicit config avoids IFD on configfile (same options nixpkgs generic.nix passes to build.nix)
+      config = {
+        CONFIG_MODULES = "y";
+        CONFIG_FW_LOADER = "y";
+        CONFIG_RUST = "n";
+      };
     }).overrideAttrs
       (old: {
         # 4.9 has no scripts_gdb target
