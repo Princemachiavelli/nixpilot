@@ -10,6 +10,12 @@ until "$DIR/.nixpilot/setup.sh"; do
   sleep 10
 done
 
+# Temporary fallback until QCOM models are pre-built (TODO.md): compile missing .pkl models on first boot.
+# On stock AGNOS, use the OS venv Python so tinygrad loads AGNOS's native libllvm-qcom.so and clang cleanly.
+if [ -e /dev/kgsl-3d0 ] && [ ! -e /etc/NIXOS ] && [ -x /usr/local/venv/bin/python3 ]; then
+  /usr/local/venv/bin/python3 "$DIR/.nixpilot/compile_qcom_models.py" "$DIR" || exit 1
+fi
+
 root=$(<"$DIR/.nixpilot/root")
 export PATH="$root/bin:$PATH"
 # the libraries that tinygrad loads with ctypes: the Nix ones, not the Ubuntu ones
@@ -17,4 +23,9 @@ set -a
 # shellcheck source=/dev/null
 source "$root/env"
 set +a
+
+if [ -e /dev/kgsl-3d0 ] && [ -e /etc/NIXOS ]; then
+  python3 "$DIR/.nixpilot/compile_qcom_models.py" "$DIR" || exit 1
+fi
+
 exec "$DIR/launch_chffrplus.sh"

@@ -32,7 +32,7 @@ Vehicle-specific validation checklist for the `ascent-2023` patchset. Burn these
 - [ ] **Max angle 450 deg.** This is from fleet data on other cars. bravochar used 650 deg and StarPilot 545 deg on the Ascent. Confirm that the EPS does not fault near the limit.
 - [ ] **Engage while the driver steers.** The release-wait commit holds the steering until the driver releases the wheel. Confirm that there is no EPS fault when you engage in a curve.
 - [ ] **Low-speed filter.** Confirm that there is no oscillation below 10 m/s.
-- [ ] **CVT gear.** sparkcyf reported wrong-gear disengagements on an Outback 2023 from an undefined gear value in the DBC (commaai/opendbc#4128). Check whether the Ascent has the same problem, and cherry-pick the fix if it does.
+- [x] **CVT gear.** Cherry-picked `commaai/opendbc#4128` (`a748b0a4`, maps CVT manual paddle-shift steps 1–8 to `D` in `subaru_global_2017.dbc` so tapping a paddle doesn't raise `wrongGear`). Confirm on hardware if using paddles.
 - [ ] **Brake disengage and resume.** bravochar added "disengage on brake" and "resume only when the driver is not steering". Compare them with upstream behavior and decide whether to add them.
 - [ ] **0x3C4 alert.** StarPilot detects 0x3C4 on the camera bus (`ASCENT_LKAS_ALERT`). Check whether the car sends it and what it does.
 

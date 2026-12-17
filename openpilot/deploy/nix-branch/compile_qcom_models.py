@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Compile missing tinygrad QCOM model artifacts on first boot on a comma device.
+
+Mirrors openpilot/selfdrive/modeld/SConscript for comma_arm64. This is a temporary
+fallback until QCOM models are pre-built and bundled into openpilot-device (TODO.md).
+"""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+QCOM_ENV = {
+    "DEV": "QCOM",
+    "IMAGE": "1",
+    "FLOAT16": "1",
+    "NOLOCALS": "1",
+    "JIT_BATCH_SIZE": "0",
+    "OPENPILOT_HACKS": "1",
+}
+
+
+def run_compile(
+    cmd: list[str],
+    target: Path,
+    tmp: Path,
+    cwd: Path,
+    env: dict[str, str],
+    dry_run: bool,
+) -> None:
+    print(f"nixpilot: compiling {target.name}", flush=True)
+    if dry_run:
+        print("  " + " ".join(cmd), flush=True)
+        return
+    tmp.unlink(missing_ok=True)
+    try:
+        subprocess.run(cmd, cwd=cwd, env=env, check=True)
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("basedir", type=Path, help="openpilot tree directory")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print compile commands without running them",
+    )
+    args = parser.parse_args()
+
+    basedir = args.basedir.resolve()
+    # StarPilot manages its own QCOM model artifacts (openpilot/starpilot/models/catalog.py).
+    if (basedir / "openpilot/starpilot/models/catalog.py").exists():
+        return 0
+
+    models_dir = basedir / "openpilot/selfdrive/modeld/models"
+    compiler_dir = basedir / "tinygrad_repo/examples/openpilot"
+    if not (models_dir.is_dir() and compiler_dir.is_dir()):
+        return 0
+
+    sys.path.insert(0, str(basedir))
+    from openpilot.common.transformations.camera import _ar_ox_fisheye, _os_fisheye
+    from openpilot.common.transformations.model import (
+        DM_INPUT_SIZE,
+        MEDMODEL_INPUT_SIZE,
+    )
+    from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
+
+    env = os.environ.copy()
+    env.update(QCOM_ENV)
+    py_paths = [str(basedir), str(basedir / "tinygrad_repo")]
+    if existing := env.get("PYTHONPATH"):
+        py_paths.append(existing)
+    env["PYTHONPATH"] = os.pathsep.join(py_paths)
+
+    taskset = ["taskset", "-c", "0-7"] if shutil.which("taskset") else []
+    compile_onnx = str(compiler_dir / "compile_onnx.py")
+    compile_warp = str(compiler_dir / "compile_warp.py")
+
+    for onnx_name, pkl_name in [
+        ("dmonitoring_model.onnx", "dmonitoring_model_tinygrad.pkl"),
+        ("driving_supercombo.onnx", "driving_tinygrad.pkl"),
+    ]:
+        onnx_path = models_dir / onnx_name
+        target = models_dir / pkl_name
+        if target.exists() or not onnx_path.exists():
+            continue
+        tmp = target.with_name(f"{target.name}.tmp")
+        cmd = [
+            *taskset,
+            sys.executable,
+            compile_onnx,
+            str(onnx_path),
+            str(tmp),
+            "--out-of-band",
+            "--benchmark-runs",
+            "1",
+        ]
+        run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
+
+    camera_configs = [(c.width, c.height) for c in (_ar_ox_fisheye, _os_fisheye)]
+    model_w, model_h = MEDMODEL_INPUT_SIZE
+    for cam_w, cam_h in camera_configs:
+        target = models_dir / f"driving_warp_{cam_w}x{cam_h}_tinygrad.pkl"
+        if target.exists():
+            continue
+        stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
+        tmp = target.with_name(f"{target.name}.tmp")
+        cmd = [
+            *taskset,
+            sys.executable,
+            compile_warp,
+            "--frame",
+            f"{cam_w},{cam_h},{stride},{y_height},{uv_height},{stride * (y_height + uv_height)}",
+            "--warp-to",
+            f"{model_w}x{model_h}",
+            "--layout",
+            "yuv420",
+            "--frames",
+            "2",
+            "--output",
+            str(tmp),
+        ]
+        run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
+
+    dm_w, dm_h = DM_INPUT_SIZE
+    for cam_w, cam_h in camera_configs:
+        target = models_dir / f"dm_warp_{cam_w}x{cam_h}_tinygrad.pkl"
+        if target.exists():
+            continue
+        stride, y_height, uv_height, frame_size = get_nv12_info(cam_w, cam_h)
+        tmp = target.with_name(f"{target.name}.tmp")
+        cmd = [
+            sys.executable,
+            compile_warp,
+            "--frame",
+            f"{cam_w},{cam_h},{stride},{y_height},{uv_height},{frame_size}",
+            "--warp-to",
+            f"{dm_w}x{dm_h}",
+            "--layout",
+            "luma",
+            "--border-fill",
+            "16",
+            "--transform-device",
+            "NPY",
+            "--output",
+            str(tmp),
+        ]
+        run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

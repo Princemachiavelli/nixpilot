@@ -48,6 +48,7 @@ runCommand "openpilot-nix-branch-${name}" { passthru = { inherit runtime cache; 
   fi
   mkdir $out/.nixpilot
   install -m 755 ${./setup.sh} $out/.nixpilot/setup.sh
+  install -m 755 ${./compile_qcom_models.py} $out/.nixpilot/compile_qcom_models.py
   install -m 755 ${nix}/bin/nix $out/.nixpilot/nix
   echo ${runtime} > $out/.nixpilot/root
   echo ${lib.escapeShellArg cache} > $out/.nixpilot/cache

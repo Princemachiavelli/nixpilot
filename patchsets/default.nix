@@ -174,6 +174,14 @@ in
   ascent-2023 = mkPatchset {
     kind = "vehicle";
     fork = defaultFork;
-    opendbc.patches = elkoledAngleLkas ++ patchesIn ./vehicles/ascent-2023/opendbc/local;
+    opendbc.patches =
+      elkoledAngleLkas
+      ++ patchesIn ./vehicles/ascent-2023/opendbc/local
+      ++ [
+        # commaai/opendbc #4128: don't raise wrongGear in CVT manual (paddle-shift) mode
+        (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
+          "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
+        )
+      ];
   };
 }
