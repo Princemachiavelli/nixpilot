@@ -16,8 +16,9 @@ let
     alsa-plugins = pkgs.runCommand "empty-alsa-plugins" { } "mkdir -p $out/lib/alsa-lib";
     withPipewireLib = false;
   };
-  # Mainline SDM845 firmware subset (~4.8 MiB) from linux-firmware: WCN3990 Wi-Fi, Adreno 630 GPU, QCA BT.
-  # Modem, ADSP, Venus, and Zap shader firmware come from the device's /firmware/image partition.
+  # Mainline SDM845 firmware subset (~4.8 MiB) from linux-firmware: WCN3990 Wi-Fi, Adreno 630 GPU, QCA BT,
+  # plus the device-signed Adreno 630 zap shader (a630_zap.*, 29 KiB) from AGNOS so drm/msm initializes the 3D GPU.
+  # Modem, ADSP, and Venus firmware come from the device's /firmware/image partition.
   mainlineFirmware = pkgs.runCommand "agnos-mainline-sdm845-firmware" { } ''
     mkdir -p $out/lib/firmware/ath10k/WCN3990/hw1.0 $out/lib/firmware/qcom $out/lib/firmware/qca
     cp -aL ${pkgs.linux-firmware}/lib/firmware/ath10k/WCN3990/hw1.0/{board-2.bin,firmware-5.bin,wlanmdsp.mbn} \
@@ -25,6 +26,7 @@ let
     cp -aL ${pkgs.linux-firmware}/lib/firmware/qcom/a630_* $out/lib/firmware/qcom/
     cp -aL ${pkgs.linux-firmware}/lib/firmware/qca/crbtfw21.tlv* ${pkgs.linux-firmware}/lib/firmware/qca/crnv21.bin* \
       $out/lib/firmware/qca/
+    cp -aL ${cfg.vendor}/lib/firmware/a630_zap.* $out/lib/firmware/
   '';
 in
 {
@@ -184,6 +186,7 @@ in
         SUBSYSTEM=="media", GROUP="video", MODE="0660"
         SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", MODE="0664"
         SUBSYSTEM=="backlight", KERNEL=="panel0-backlight", ACTION=="add|change", RUN+="${pkgs.coreutils}/bin/chmod 0666 /sys$devpath/brightness /sys$devpath/bl_power"
+        SUBSYSTEM=="sound", KERNEL=="controlC0", ACTION=="add", RUN+="${pkgs.runtimeShell} -c 'PATH=${alsaUtils}/bin:${pkgs.coreutils}/bin /usr/comma/sound/init_audio.sh'"
       '';
       users.groups = {
         render = { };
