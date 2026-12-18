@@ -347,4 +347,58 @@ in
       ]
       ++ patchesIn ./vehicles/ascent-2023/opendbc/local;
   };
+
+  # Subaru Ascent 2023 on Linux 7.3 mainline + Gen2 SNG auto-resume (keeps stock EyeSight ACC & AEB/RAB).
+  ascent-2023-mainline-pix-sng = mkPatchset {
+    kind = "vehicle";
+    fork = defaultFork;
+    baseDevicePatchset = "ascent-2023-mainline-pix";
+    deviceKernel = "agnos-mainline";
+    osCamera = "camss-pix";
+    osDevice = "mici";
+    osMapd = true;
+    osMapdRegion = "southern-california";
+    openpilot.patches =
+      patchesIn ./mainline-pix/openpilot
+      ++ patchesIn ./features/mapd/openpilot
+      ++ patchesIn ./features/nixos-profiles-ui/openpilot;
+    msgq.patches = patchesIn ./mainline-pix/msgq;
+    tinygrad.patches = patchesIn ./mainline-pix/tinygrad;
+    opendbc.patches =
+      elkoledAngleLkas
+      ++ [
+        (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
+          "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
+        )
+      ]
+      ++ patchesIn ./vehicles/ascent-2023/opendbc/local
+      ++ patchesIn ./features/subaru-gen2-sng/opendbc;
+  };
+
+  # Subaru Ascent 2023 on Linux 7.3 mainline + full openpilot longitudinal (DISABLE_EYESIGHT, 0x22A Auto High Beam).
+  ascent-2023-mainline-pix-long = mkPatchset {
+    kind = "vehicle";
+    fork = defaultFork;
+    baseDevicePatchset = "ascent-2023-mainline-pix";
+    deviceKernel = "agnos-mainline";
+    osCamera = "camss-pix";
+    osDevice = "mici";
+    osMapd = true;
+    osMapdRegion = "southern-california";
+    openpilot.patches =
+      patchesIn ./mainline-pix/openpilot
+      ++ patchesIn ./features/mapd/openpilot
+      ++ patchesIn ./features/nixos-profiles-ui/openpilot;
+    msgq.patches = patchesIn ./mainline-pix/msgq;
+    tinygrad.patches = patchesIn ./mainline-pix/tinygrad;
+    opendbc.patches =
+      elkoledAngleLkas
+      ++ [
+        (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
+          "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
+        )
+      ]
+      ++ patchesIn ./vehicles/ascent-2023/opendbc/local
+      ++ patchesIn ./features/subaru-gen2-long/opendbc;
+  };
 }

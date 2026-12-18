@@ -158,6 +158,26 @@
                 experimentalLongitudinal = lib.mkForce false;
               };
             };
+            mainline-pix-sng.configuration = {
+              nixpilot = {
+                kernel = lib.mkForce "agnos-mainline";
+                camera = lib.mkForce "camss-pix";
+                openpilot = lib.mkForce (opOf stacks.ascent-2023-mainline-pix-sng);
+                profile = lib.mkForce "mainline-pix-sng";
+                isSpecialisation = lib.mkForce true;
+                experimentalLongitudinal = lib.mkForce false;
+              };
+            };
+            mainline-pix-long.configuration = {
+              nixpilot = {
+                kernel = lib.mkForce "agnos-mainline";
+                camera = lib.mkForce "camss-pix";
+                openpilot = lib.mkForce (opOf stacks.ascent-2023-mainline-pix-long);
+                profile = lib.mkForce "mainline-pix-long";
+                isSpecialisation = lib.mkForce true;
+                experimentalLongitudinal = lib.mkForce true;
+              };
+            };
           };
         };
 

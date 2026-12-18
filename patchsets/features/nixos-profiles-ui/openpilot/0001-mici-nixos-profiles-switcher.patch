@@ -30,7 +30,7 @@ new file mode 100644
 index 0000000..eceb270
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/mici/layouts/settings/profiles.py
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,171 @@
 +import os
 +import subprocess
 +import threading
@@ -45,7 +45,9 @@ index 0000000..eceb270
 +  "base": "stock ACC + angle LKAS + mapd",
 +  "sng": "Gen2 SNG auto-resume + AEB",
 +  "long": "openpilot long + AHB (no AEB)",
-+  "mainline-pix": "7.3.7 · CAMSS PIX + LKAS (reboot)",
++  "mainline-pix": "7.3.7 · CAMSS PIX + LKAS",
++  "mainline-pix-sng": "7.3.7 · Gen2 SNG + AEB",
++  "mainline-pix-long": "7.3.7 · openpilot long (no AEB)",
 +}
 +
 +
@@ -176,9 +178,11 @@ index 0000000..eceb270
 +      gui_app.push_widget(BigDialog("park first", "Cannot switch NixOS profiles while driving."))
 +      return
 +
-+    is_long = name == "long"
++    is_long = name == "long" or name.endswith("-long")
 +    needs_reboot = self._needs_reboot(name)
-+    if is_long:
++    if is_long and needs_reboot:
++      title = f"reboot: {name} (no AEB)"
++    elif is_long:
 +      title = f"slide: {name} (no AEB)"
 +    elif needs_reboot:
 +      title = f"reboot: {name} (2-try)"
