@@ -11,10 +11,24 @@ index 36b111a..8dd9531 100644
      {"AssistNowToken", {PERSISTENT, STRING}},
      {"AthenadPid", {PERSISTENT, INT}},
 diff --git a/openpilot/selfdrive/car/car_events.py b/openpilot/selfdrive/car/car_events.py
-index 991e1ab..891e58c 100644
+index 991e1ab..d39e5f3 100644
 --- a/openpilot/selfdrive/car/car_events.py
 +++ b/openpilot/selfdrive/car/car_events.py
-@@ -97,6 +97,7 @@ class CarEvents:
+@@ -26,7 +26,7 @@ class CarEvents:
+     if self.CP.brand in ('body', 'mock'):
+       return Events()
+ 
+-    events = self.create_common_events(CS, CS_prev)
++    events = self.create_common_events(CS, CS_prev, CC)
+ 
+     if self.CP.brand == 'chrysler':
+       # Low speed steer alert hysteresis logic
+@@ -93,10 +93,11 @@ class CarEvents:
+ 
+     return events
+ 
+-  def create_common_events(self, CS: structs.CarState, CS_prev: car.CarState):
++  def create_common_events(self, CS: structs.CarState, CS_prev: car.CarState, CC: car.CarControl | None = None):
      events = Events()
  
      CI = interfaces[self.CP.carFingerprint]
@@ -22,7 +36,18 @@ index 991e1ab..891e58c 100644
      # TODO: cleanup the honda-specific logic
      pcm_enable = self.CP.pcmCruise and self.CP.brand != 'honda'
      # TODO: on some hyundai cars, the cancel button is also the pause/resume button,
-@@ -139,7 +140,7 @@ class CarEvents:
+@@ -109,7 +110,9 @@ class CarEvents:
+       events.add(EventName.seatbeltNotLatched)
+     if CS.gearShifter != GearShifter.drive and CS.gearShifter not in CI.DRIVABLE_GEARS:
+       events.add(EventName.wrongGear)
+-    if CS.gearShifter == GearShifter.reverse:
++      if always_on_lateral and not CS.cruiseState.enabled:
++        events.add(EventName.pcmDisable)
++    if CS.gearShifter == GearShifter.reverse and not (always_on_lateral and not CS.cruiseState.enabled and CC is not None and CC.enabled):
+       events.add(EventName.reverseGear)
+     if not CS.cruiseState.available:
+       events.add(EventName.wrongCarMode)
+@@ -139,7 +142,7 @@ class CarEvents:
        events.add(EventName.steerOverride)
      if CS.steeringDisengage and not CS_prev.steeringDisengage:
        events.add(EventName.steerDisengage)
@@ -31,7 +56,7 @@ index 991e1ab..891e58c 100644
        events.add(EventName.preEnableStandstill)
      if CS.gasPressed:
        events.add(EventName.gasPressedOverride)
-@@ -182,7 +183,10 @@ class CarEvents:
+@@ -182,7 +185,10 @@ class CarEvents:
      # we engage when pcm is active (rising edge)
      # enabling can optionally be blocked by the car interface
      if pcm_enable:
@@ -59,7 +84,7 @@ index cefc255..7e16120 100755
      controller_available = self.CI.CC is not None and openpilot_enabled_toggle and not self.CP.dashcamOnly
      self.CP.passive = not controller_available or self.CP.dashcamOnly
 diff --git a/openpilot/selfdrive/controls/controlsd.py b/openpilot/selfdrive/controls/controlsd.py
-index 0e5d410..2e2d9fb 100755
+index 0e5d410..8781662 100755
 --- a/openpilot/selfdrive/controls/controlsd.py
 +++ b/openpilot/selfdrive/controls/controlsd.py
 @@ -40,7 +40,7 @@ class Controls:
@@ -71,14 +96,16 @@ index 0e5d410..2e2d9fb 100755
      self.pm = messaging.PubMaster(['carControl', 'controlsState'])
  
      self.steer_limited_by_safety = False
-@@ -99,6 +99,10 @@ class Controls:
+@@ -99,6 +99,12 @@ class Controls:
      standstill = abs(CS.vEgo) <= max(self.CP.minSteerSpeed, 0.3) or CS.standstill
      CC.latActive = self.sm['selfdriveState'].active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
                     (not standstill or self.CP.steerAtStandstill)
 +    if self.CP.alternativeExperience & 4:
 +      low_speed_blinker = (CS.leftBlinker != CS.rightBlinker) and CS.vEgo < 20 * CV.MPH_TO_MS
++      # Avoid EPS Steer_Error_1 near full-lock parking angles (>300 deg vs 450 deg clamp) or <1 m/s manual parking crawl
++      parking_maneuver = (abs(CS.steeringAngleDeg) > 300.0) or (not CS.cruiseState.enabled and CS.vEgo < 1.0)
 +      panda_controls_allowed = any(ps.controlsAllowed for ps in self.sm['pandaStates'])
-+      CC.latActive = CC.latActive and not low_speed_blinker and panda_controls_allowed
++      CC.latActive = CC.latActive and not low_speed_blinker and not parking_maneuver and panda_controls_allowed
      CC.longActive = CC.enabled and not any(e.overrideLongitudinal for e in self.sm['onroadEvents']) and self.CP.openpilotLongitudinalControl
  
      actuators = CC.actuators
