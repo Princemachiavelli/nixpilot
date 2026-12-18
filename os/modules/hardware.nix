@@ -266,7 +266,8 @@ in
           fi
 
           echo "switching live to profile '$cmd' ($target)..."
-          exec systemd-run --unit=nixpilot-profile-switch --wait --pipe "$target/bin/switch-to-configuration" switch
+          systemctl reset-failed nixpilot-profile-switch.service 2>/dev/null || true
+          exec systemd-run --collect --unit=nixpilot-profile-switch --wait --pipe "$target/bin/switch-to-configuration" switch
         '')
       ];
 

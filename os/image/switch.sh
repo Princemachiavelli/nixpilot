@@ -49,5 +49,5 @@ if [ "$mode" = "--boot" ]; then
 fi
 
 echo "running switch-to-configuration detached via systemd-run..."
-run_ssh "sudo systemd-run --unit=nixpilot-switch --wait --pipe '$toplevel/bin/switch-to-configuration' switch"
+run_ssh "sudo systemctl reset-failed nixpilot-switch.service 2>/dev/null || true; sudo systemd-run --collect --unit=nixpilot-switch --wait --pipe '$toplevel/bin/switch-to-configuration' switch"
 echo "live switch complete: $(run_ssh cat /VERSION)"
