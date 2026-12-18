@@ -242,9 +242,14 @@ let
     ''}
     ${lib.optionalString (cfg.experimentalLongitudinal != null) ''
       if [ -d /data/params/d ]; then
-        printf '${
-          if cfg.experimentalLongitudinal then "1" else "0"
-        }' > /data/params/d/AlphaLongitudinalEnabled || true
+        want='${if cfg.experimentalLongitudinal then "1" else "0"}'
+        cur=$(cat /data/params/d/AlphaLongitudinalEnabled 2>/dev/null || echo "")
+        # Clear stale cached CarParamsPersistent only on profile transitions affecting longitudinal,
+        # so UI developer.py does not wipe AlphaLongitudinalEnabled before card.py re-fingerprints.
+        if { [ "$want" = "1" ] && [ "$cur" != "1" ]; } || { [ "$want" = "0" ] && [ "$cur" = "1" ]; }; then
+          rm -f /data/params/d/CarParamsPersistent || true
+        fi
+        printf '%s' "$want" > /data/params/d/AlphaLongitudinalEnabled || true
       fi
     ''}
 

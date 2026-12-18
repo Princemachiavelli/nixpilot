@@ -5,6 +5,8 @@
 #      whereas StarPilot's fork bumped NUM_READERS to 64.
 #   2. MAPD_BASE_PATH environment variable so mapd reads pre-fetched Nix offline OSM tiles
 #      directly from /nix/store (read-only) without runtime downloads or /data copies.
+#   3. MAPD_DEFAULTS_PATH environment variable so NixOS supplies default MapdSettings directly
+#      from /nix/store (avoiding /data/params/d/MapdSettings which upstream manager.py clears).
 {
   buildGoModule,
   pkg-config,
@@ -39,6 +41,10 @@ buildGoModule {
     substituteInPlace params/params.go \
       --replace-fail 'func GetBaseOpPath() string {' $'func GetBaseOpPath() string {\n\tif p := os.Getenv("MAPD_BASE_PATH"); p != "" {\n\t\treturn p\n\t}' \
       --replace-fail 'func GetBasePath() string {' $'func GetBasePath() string {\n\tif p := os.Getenv("MAPD_BASE_PATH"); p != "" {\n\t\treturn p\n\t}'
+
+    # Allow NixOS-supplied default settings JSON via MAPD_DEFAULTS_PATH (immutable /nix/store path)
+    substituteInPlace settings/settings.go \
+      --replace-fail '	// overwrite default values with custom defaults' $'\tif p := os.Getenv("MAPD_DEFAULTS_PATH"); p != "" {\n\t\tif b, err := os.ReadFile(p); err == nil {\n\t\t\tif err := json.Unmarshal(b, s); err != nil {\n\t\t\t\tslog.Warn("failed to load MAPD_DEFAULTS_PATH", "path", p, "error", err)\n\t\t\t}\n\t\t} else {\n\t\t\tslog.Warn("failed to read MAPD_DEFAULTS_PATH", "path", p, "error", err)\n\t\t}\n\t}\n\t// overwrite default values with custom defaults'
   '';
 
   doCheck = false;

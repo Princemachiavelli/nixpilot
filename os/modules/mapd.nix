@@ -54,12 +54,6 @@ in
             };
           }
         );
-        initSettings = pkgs.writeShellScript "mapd-init-settings" ''
-          if [ -d /data/params/d ] && [ ! -f /data/params/d/MapdSettings ]; then
-            cp ${defaultSettings} /data/params/d/MapdSettings
-            chmod 0644 /data/params/d/MapdSettings
-          fi
-        '';
       in
       {
         description = "Offline OSM speed-limit and curve-speed daemon (mapd)";
@@ -68,13 +62,13 @@ in
         environment = {
           USE_MSGQ_PREFIX = "true";
           MAPD_BASE_PATH = "${cfg.osmData}";
+          MAPD_DEFAULTS_PATH = "${defaultSettings}";
           GOMAXPROCS = "2";
           GOMEMLIMIT = "64MiB";
         };
         serviceConfig = {
           User = "comma";
           Nice = 10;
-          ExecStartPre = "${initSettings}";
           ExecStart = "${cfg.package}/bin/mapd";
           Restart = "always";
           RestartSec = "2s";
