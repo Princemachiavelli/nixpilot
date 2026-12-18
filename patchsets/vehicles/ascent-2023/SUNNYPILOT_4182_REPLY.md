@@ -25,17 +25,19 @@ Once EyeSight is silenced on 3-camera `LKAS_ANGLE`, we had to solve three things
 
 Polling `DID 0x1530` at 20 Hz with `pcmCruise = False` and button-triggered panda safety (`subaru.h`) worked cleanly on a road test: `SET/-` and `RES/+` engaged and adjusted set speed in 1 mph steps, `MAIN` cancelled, and openpilot steered smoothly down below 5 mph with zero faults.
 
-### 3. Bus-1 longitudinal findings: `0x22B` SecOC brake frame + `0x22C` + `0x221` defaults
-Even with `longActive=True` commanding positive acceleration on `0x220`/`0x221`/`0x222` (plus `0x22A` AHB), the car refused to accelerate and ECM `0x240` stayed in a rejected state (`byte3=0x04, byte4=0x2a, byte5=0x08` vs stock engaged `byte3=0xa4, byte4=0x12, byte5=0x04`).
-
+### 3. Breakthrough & remaining blocker: Openpilot acceleration WORKS via `0x22C`, while hydraulic braking is gated by `0x22B` SecOC
 Full 8-segment analysis of stock ACC logs vs disabled-EyeSight logs shows **two extra 20 Hz EyeSight frames on bus 1** absent on Gen1/older Gen2 (both stop when `03 28 03 01` silences EyeSight):
+- **`0x22C`** — 20 Hz redundant mirror of `0x221` (`ES_Distance`, identical `Cruise_Throttle` bytes `2..3`, **standard Subaru additive checksum — NO SecOC**), with `byte1_hi=0x70`, `byte3 |= 0x20`, `byte4 = 0x80`, `byte5 = 0xFF`, and `byte7 = 0x90` when engaged.
 - **`0x22B`** — **SecOC-authenticated brake frame (1:1 mirror of `0x220` `ES_Brake`, ZERO throttle/RPM):**
   - Byte `1`: exact `0x220` `Brake_Pressure` (`0x00` during 2,693/2,695 accel frames; matches `0x220` 1:1 during braking)
   - Byte `3`: bit 6 (`0x40`) = `Cruise_Brake_Active`, low nibble = 4-bit counter
   - Byte `4` top 2 bits: 2-bit freshness counter (`00`/`40`/`80`/`C0`); remaining 30 bits: rolling cryptographic MAC (across 8,646 stock frames: 8,646/8,646 unique, ~0.50 per-bit entropy, Hamming weight ~15.5/32 — textbook AUTOSAR SecOC)
-- **`0x22C`** — 20 Hz redundant mirror of `0x221` (`ES_Distance`, identical `Cruise_Throttle` bytes `2..3`, **standard Subaru additive checksum — NO SecOC**), with `byte1_hi=0x70`, `byte3 |= 0x20`, `byte4 = 0x80`, `byte5 = 0xFF`, and `byte7 = 0x90` when engaged
 
-We hadn't sent `0x22C` on our first road test (and `0x221` had `Signal1`/`Signal2`/`Signal4`/`Close_Distance` zeroed when `es_distance_msg` was empty), so we've just added `0x22C` + proper `0x221` defaults to test whether ECM/TCM throttle & engine braking work without `0x22B` (leaving only ABS/VDC friction braking gated by `0x22B` SecOC). Either way, for full friction braking without a bus-1 intercept harness, we'll need the `0x22B` SecOC key — your SSM4 `0x27` SecurityAccess extraction is super interesting here if anyone can extend it to SSM5 / EyeSight 4 (Veoneer SVS350). The rest of the openpilot longitudinal stack (early disable, keep-alives, `DID 0x1530` buttons, panda safety) is already built and verified on-road.
+**On-road verification (route `0000002c`, EyeSight 100% silenced in IG-ON before cranking):**
+- **ECM/TCM acceleration WORKS natively with ZERO SecOC key!** Once we populated the stock `0x221` defaults (`Signal1=5`, `Signal2=1`, `Signal4=1`, `Close_Distance=255`) and added 20 Hz `0x22C`, ECM `0x240` stayed healthy (`a4 1a 08` vs `04 2a 08` faulted) and the Ascent accelerated cleanly under pure openpilot longitudinal control from **3.1 → 20.4 mph at up to `+1.41 m/s²`** with no pedals touched (`cmdAccel = +1.06 → aEgo = +1.01`, `+1.11 → +1.19`, `+0.83 → +0.88`, `+0.54 → +0.47`).
+- **ABS/VDC hydraulic braking strictly requires `0x22B` SecOC:** Commanding `0x220 Brake_Pressure = 86..156` (`cmdAccel = -0.50..-0.91`) produced only `-0.15 m/s²` natural coasting drag (zero hydraulic braking). CVT engine braking (`Cruise_Throttle = 808` on `0x221`/`0x22C`) is unauthenticated, but full friction braking down to 0 mph needs `0x22B`.
+
+So the **only** remaining piece for full openpilot longitudinal (including hydraulic braking) on 3-camera `LKAS_ANGLE` Subarus is the **`0x22B` brake SecOC MAC** — your SSM4 `0x27` SecurityAccess extraction is super interesting here if anyone can extend it to SSM5 / EyeSight 4 (Veoneer SVS350) / ABS-VDC. Everything else (IG-ON disable, 3-camera keep-alives, `DID 0x1530` buttons, `0x22C` throttle mirror, AHB `0x22A`, panda safety) is already built and verified on-road.
 
 ### Patches & tooling
 - Full `DISABLE_EYESIGHT` + `DID 0x1530` + keep-alives + AHB patch (passes `opendbc` safety tests, car tests, and MISRA): https://github.com/Princemachiavelli/nixpilot/blob/main/patchsets/features/subaru-gen2-long/opendbc/0001-Subaru-Gen2-longitudinal-and-AHB.patch
