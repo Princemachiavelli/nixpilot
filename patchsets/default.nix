@@ -250,4 +250,23 @@ in
       ++ patchesIn ./vehicles/ascent-2023/opendbc/local
       ++ patchesIn ./features/subaru-gen2-sng/opendbc;
   };
+
+  # Subaru Ascent 2023 + full openpilot longitudinal (DISABLE_EYESIGHT, speed-dependent limits, 0x22A Auto High Beam).
+  ascent-2023-long = mkPatchset {
+    kind = "vehicle";
+    fork = defaultFork;
+    bootstrapNix = true;
+    osMapd = true;
+    osMapdRegion = "southern-california";
+    openpilot.patches = patchesIn ./features/mapd/openpilot;
+    opendbc.patches =
+      elkoledAngleLkas
+      ++ [
+        (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
+          "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
+        )
+      ]
+      ++ patchesIn ./vehicles/ascent-2023/opendbc/local
+      ++ patchesIn ./features/subaru-gen2-long/opendbc;
+  };
 }
