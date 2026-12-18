@@ -1,6 +1,6 @@
 # nixpilot
 
-Nix flake that packages openpilot and its forks (`upstream`, `starpilot`, `sunnypilot`, `mainline`, `mainline-camss`, plus optional vehicle patchsets) and builds a native NixOS replacement for AGNOS on comma devices.
+Nix flake that packages openpilot and its forks (`upstream`, `starpilot`, `sunnypilot`, `mainline`, `mainline-camss`, `mainline-pix`, plus optional vehicle patchsets) and builds a native NixOS replacement for AGNOS on comma devices.
 
 ## Layout
 
@@ -9,13 +9,13 @@ Nix flake that packages openpilot and its forks (`upstream`, `starpilot`, `sunny
 | `flake.nix` | Minimal flake entry point: pinned inputs + `flake-parts` module imports |
 | `flake/` | `flake-parts` modules: `pkgs`, `stacks`, `os`, `vms`, `apps`, `checks`, `devshell`, `formatting` |
 | `treefmt.nix` | Repo-wide formatters and linters (`nix fmt`, `checks.treefmt`) |
-| `overlays/` | Composed nixpkgs overlay split by reason: `kernels/` (AGNOS 4.9 & vamOS 7.3), `systemd/` (4.9 fallbacks), `packages.nix`, `python.nix` |
-| `pkgs/` | Standalone derivations (`acados`, `casadi`, `imgui`, `json11`, `raylib`, `comma-deps`, `python/`, `starpilot/`) |
+| `overlays/` | Composed nixpkgs overlay split by reason: `kernels/` (AGNOS 4.9, vamOS 7.3, & agnos-mainline 7.3), `systemd/` (4.9 fallbacks), `packages.nix`, `python.nix` |
+| `pkgs/` | Standalone derivations (`acados`, `casadi`, `imgui`, `json11`, `pd-mapper`, `raylib`, `comma-deps`, `python/`, `starpilot/`) |
 | `openpilot/` | Fork- and vehicle-agnostic openpilot build engine (`build.nix`, `stack.nix`, `python-env.nix`, `components.nix`), device delivery (`deploy/`), and PC tools (`tools/`) |
-| `os/` | Native NixOS OS for comma devices: exported NixOS `modules/`, stock AGNOS reference/blobs (`agnos/`), and boot/system images + OTA manifests (`image/`) |
+| `os/` | Native NixOS OS for comma devices: exported NixOS `modules/` (with `compat.nix`), stock AGNOS reference/blobs (`agnos/`), and boot/system images + OTA manifests (`image/`) |
 | `tests/` | All virtualized, containerized, and emulated test harnesses grouped by type (see below) |
 | `patchsets/` | Selectable forks, kernel/camera platform patchsets, and isolated vehicle patchsets (`vehicles/`) |
-| `scripts/` | Generic flake maintenance: `sync-pins`, `sync-lfs`, `export-patchset` |
+| `scripts/` | Generic flake maintenance and benchmarking: `sync-pins`, `sync-lfs`, `export-patchset`, `device-camera-bench` |
 | `GOAL.md` | AGNOS-to-NixOS replacement findings, install paths, and test results |
 | `UPSTREAM.md` | Upstream nixpkgs / systemd / tinygrad / vamOS / Renode issues and local workarounds |
 | `TODO.md` | Generic build, device, and fork engineering items |
@@ -29,6 +29,7 @@ Nix flake that packages openpilot and its forks (`upstream`, `starpilot`, `sunny
 | `sunnypilot` | fork | sunnypilot `master` + forked submodules (`opendbc`, `panda`, `msgq`, `tinygrad`, `neural_network_data`) with `pyzmq`. |
 | `mainline` | platform | vamOS mainline kernel (Linux 7.3) with DMA-BUF VisionIPC and the Spectra camera path. |
 | `mainline-camss` | platform | vamOS mainline kernel (Linux 7.3) with DMA-BUF VisionIPC and the mainline CAMSS V4L2 camera path. |
+| `mainline-pix` | platform | agnos-mainline Linux 7.3 kernel (`commaai/agnos-builder#779`, `mici` only) with CAMSS VFE170 PIX + GLES 3.1 GPU / NEON ISP (`camss-pix`), Venus V4L2, DMA-BUF VisionIPC, and open-source QRTR userspace. |
 | `ascent-2023` | vehicle | Isolated under `patchsets/vehicles/ascent-2023/`: Subaru angle LKAS stack (`commaai/opendbc` #3945-#3949) + local fixes and checklist. |
 
 ## Build Types & Outputs
@@ -57,6 +58,7 @@ nix build .#os-manifest-<ps>                # OTA update manifest (agnos.json + 
 # Shared kernels, blobs, and comparisons
 nix build .#agnos-kernel .#agnos-boot-img .#agnos-vendor .#agnos-comma-userspace
 nix build .#vamos-kernel .#vamos-kernel-spectra .#vamos-kernel-camss .#vamos-spectra-camera .#vamos-boot-img
+nix build .#agnos-mainline-kernel .#agnos-mainline-kernel-camss-pix .#agnos-mainline-boot-img
 nix build .#agnos-reference-diff            # comma AGNOS vs StarPilot AGNOS comparison report
 ```
 
@@ -77,13 +79,17 @@ Checks per patchset:
 - `panda-fw-<ps>`: STM32H7 firmware compile + `tests/test_build.py`
 - `panda-renode-test-<ps>`: STM32H7 firmware booted in Renode and tested over USB/IP
 - `mapd-preflight-starpilot` / `bundles-preflight-starpilot`: StarPilot runtime launch/ABI checks
+- `compat-invalid-*`: negative evaluation checks enforcing `os/modules/compat.nix` kernel/camera/device constraints
+- `boot-img-check-<kernel>-<device>`: Android boot image header, signature, cmdline, format, and appended DTB checks for every valid `(kernel, device)` pair
+- `camera-backend-<ps>`: verifies compiled `camerad` objects, VisionIPC buffer backend, and required shared libraries for every reference/platform patchset
+- `gpu-isp-math-test-mainline-pix`: host-side mathematical and shader invariant tests for the `camss-pix` GLES 3.1 GPU ISP
 
 ### VM, container, and emulator test types (`tests/` & `legacyPackages.<system>.vms`)
 
 | Type | Location | Outputs |
 |---|---|---|
 | **1. Device QEMU VMs (TCG / KVM)** | `tests/device-vm/` | `legacyPackages.x86_64-linux.vms.device-tcg.<ps>.{boot,stock-install,ab-update}` and `legacyPackages.aarch64-linux.vms.device-kvm.<ps>.{boot,stock-install,ab-update,baseline}` (only combinations valid for each patchset's kernel; `aarch64-linux` runs KVM over the cross-compiled images) |
-| **1b. OS Compatibility Matrix** | `tests/device-vm/`, `tests/nixos-vm/` | `legacyPackages.x86_64-linux.vms.os-matrix.{systemd-257,systemd-current,vamos-none,nixos-systemd-257}` and `legacyPackages.aarch64-linux.vms.os-matrix.vamos-none` (evaluated once against `upstream`) |
+| **1b. OS Compatibility Matrix** | `tests/device-vm/`, `tests/nixos-vm/` | Generated from `os/modules/compat.nix` for every valid `(kernel, camera)` pair (`agnos-spectra`, `vamos-{none,spectra,camss}`, `agnos-mainline-{none,camss-pix}`) on both TCG and KVM, plus `systemd-257`, `systemd-current`, and `nixos-systemd-257` |
 | **2. NixOS x86_64 VM** | `tests/nixos-vm/` | `legacyPackages.x86_64-linux.vms.os-matrix.nixos-systemd-257` (`comma-system` + `systemd-legacy` + `isolation` on Linux 6.1) |
 | **3. Container Simulation (`systemd-nspawn`)** | `tests/sim-container/` | `legacyPackages.x86_64-linux.vms.sim.<ps>.{cpu,cuda}` and `nix run .#sim-test-<ps>` (host CUDA:PTX) |
 | **4. VFIO GPU KVM Guest** | `tests/gpu-vm/` | `nix run .#gpu-vm-test`, `nix run .#gpu-vm-model-test-<ps>`, `nix run .#gpu-driver -- nvidia\|vfio\|status` |

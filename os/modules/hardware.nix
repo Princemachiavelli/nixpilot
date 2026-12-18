@@ -119,11 +119,15 @@ in
       assertions = [
         {
           assertion = lib.elem cfg.camera compat.${cfg.kernel}.cameras;
-          message = "nixpilot.camera = \"${cfg.camera}\" is not supported by nixpilot.kernel = \"${cfg.kernel}\" (allowed: ${lib.concatStringsSep ", " compat.${cfg.kernel}.cameras})";
+          message = "nixpilot.camera = \"${cfg.camera}\" is not supported by nixpilot.kernel = \"${cfg.kernel}\" (allowed: ${
+            lib.concatStringsSep ", " compat.${cfg.kernel}.cameras
+          })";
         }
         {
           assertion = lib.elem cfg.device compat.${cfg.kernel}.devices;
-          message = "nixpilot.device = \"${cfg.device}\" is not supported by nixpilot.kernel = \"${cfg.kernel}\" (supported devices: ${lib.concatStringsSep ", " compat.${cfg.kernel}.devices})";
+          message = "nixpilot.device = \"${cfg.device}\" is not supported by nixpilot.kernel = \"${cfg.kernel}\" (supported devices: ${
+            lib.concatStringsSep ", " compat.${cfg.kernel}.devices
+          })";
         }
       ];
     }

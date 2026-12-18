@@ -47,34 +47,22 @@ in
         );
 
       invalidCompatChecks = {
-        compat-invalid-agnos-mainline-spectra =
-          mkInvalidCompatCheck "agnos-mainline-spectra"
-            {
-              kernel = "agnos-mainline";
-              camera = "spectra";
-            }
-            "not supported by nixpilot.kernel = \"agnos-mainline\"";
-        compat-invalid-vamos-camss-pix =
-          mkInvalidCompatCheck "vamos-camss-pix"
-            {
-              kernel = "vamos";
-              camera = "camss-pix";
-            }
-            "not supported by nixpilot.kernel = \"vamos\"";
-        compat-invalid-agnos-none =
-          mkInvalidCompatCheck "agnos-none"
-            {
-              kernel = "agnos";
-              camera = "none";
-            }
-            "not supported by nixpilot.kernel = \"agnos\"";
-        compat-invalid-agnos-mainline-tizi =
-          mkInvalidCompatCheck "agnos-mainline-tizi"
-            {
-              kernel = "agnos-mainline";
-              device = "tizi";
-            }
-            "nixpilot.device = \"tizi\" is not supported by nixpilot.kernel = \"agnos-mainline\"";
+        compat-invalid-agnos-mainline-spectra = mkInvalidCompatCheck "agnos-mainline-spectra" {
+          kernel = "agnos-mainline";
+          camera = "spectra";
+        } "not supported by nixpilot.kernel = \"agnos-mainline\"";
+        compat-invalid-vamos-camss-pix = mkInvalidCompatCheck "vamos-camss-pix" {
+          kernel = "vamos";
+          camera = "camss-pix";
+        } "not supported by nixpilot.kernel = \"vamos\"";
+        compat-invalid-agnos-none = mkInvalidCompatCheck "agnos-none" {
+          kernel = "agnos";
+          camera = "none";
+        } "not supported by nixpilot.kernel = \"agnos\"";
+        compat-invalid-agnos-mainline-tizi = mkInvalidCompatCheck "agnos-mainline-tizi" {
+          kernel = "agnos-mainline";
+          device = "tizi";
+        } "nixpilot.device = \"tizi\" is not supported by nixpilot.kernel = \"agnos-mainline\"";
       };
 
       # Boot image check for every valid (kernel, device) pair in os/modules/compat.nix:
@@ -179,7 +167,7 @@ in
       ) compat;
 
       # Camera & VisionIPC backend build checks for every reference/platform patchset:
-      # catches header-based camerad backend mis-selection and sandbox VisionIPC mis-selection.
+      # catches header-based camerad backend selection bugs and sandbox VisionIPC mismatches.
       cameraBackendChecks = lib.concatMapAttrs (
         psName: ps:
         lib.optionalAttrs

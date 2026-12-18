@@ -99,8 +99,9 @@ let
       p:
       "echo nixpilot-vm: udev-${p} $(grep -rq '${p}' /etc/udev/rules.d 2>/dev/null && echo ok || echo missing)"
     ) expectedUdevPatterns)
-    ++ lib.optional (camera != "none")
-      "if [ -x /etc/openpilot/openpilot/system/camerad/camerad ]; then LD_LIBRARY_PATH=/run/opengl-driver/lib timeout 5 /etc/openpilot/openpilot/system/camerad/camerad >/run/camerad.log 2>&1; rc=$?; if [ \"$rc\" = \"127\" ] || [ \"$rc\" = \"139\" ] || grep -q \"error while loading shared libraries\" /run/camerad.log; then echo \"nixpilot-vm: camerad bad-exit $rc $(head -n 3 /run/camerad.log | tr '\\n' ' ')\"; else echo \"nixpilot-vm: camerad no-hw-ok rc=$rc\"; fi; fi";
+    ++
+      lib.optional (camera != "none")
+        "if [ -x /etc/openpilot/openpilot/system/camerad/camerad ]; then LD_LIBRARY_PATH=/run/opengl-driver/lib timeout 5 /etc/openpilot/openpilot/system/camerad/camerad >/run/camerad.log 2>&1; rc=$?; if [ \"$rc\" = \"127\" ] || [ \"$rc\" = \"139\" ] || grep -q \"error while loading shared libraries\" /run/camerad.log; then echo \"nixpilot-vm: camerad bad-exit $rc $(head -n 3 /run/camerad.log | tr '\\n' ' ')\"; else echo \"nixpilot-vm: camerad no-hw-ok rc=$rc\"; fi; fi";
 
   # a transient service with the drop-ins of all services; no default dependencies: the boot transaction still
   # runs (the check unit is part of it), a unit after basic.target would wait for it
@@ -240,9 +241,7 @@ runCommand
     check "nixpilot-vm: version ${version}"
     ${lib.concatMapStringsSep "\n    " (m: ''check "nixpilot-vm: mod-${m} present"'') expectedMods}
     ${lib.concatMapStringsSep "\n    " (m: ''check "nixpilot-vm: mod-${m} absent"'') forbiddenMods}
-    ${lib.concatMapStringsSep "\n    " (
-      p: ''check "nixpilot-vm: udev-${p} ok"''
-    ) expectedUdevPatterns}
+    ${lib.concatMapStringsSep "\n    " (p: ''check "nixpilot-vm: udev-${p} ok"'') expectedUdevPatterns}
     ${lib.optionalString (camera != "none") ''check "nixpilot-vm: camerad no-hw-ok"''}
     check "nixpilot-vm: done"
     mkdir $out

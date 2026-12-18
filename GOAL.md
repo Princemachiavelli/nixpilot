@@ -167,10 +167,32 @@ the same work.
   3X and comma four". It uses Linux 7.2 plus about 18 patches, with device trees `sdm845-comma-tizi` (3X) and
   `sdm845-comma-mici` (four). Working: UFS, display, touch, Wi-Fi, USB, modem, SPI (panda), GPU. Not working:
   **cameras**, Venus (encoder), sound, openpilot. The same boot.img format and test key as AGNOS.
-- tinygrad has an MSM DRM backend (`MSMIface`, Nov 2026) next to KGSL, so the models can run on mainline.
-- Cameras: mainline CAMSS gives raw frames only; there are no drivers for the comma sensors (AR0231, OX03C10,
-  OS04C10). comma plans a thin kernel layer with the ISP and sensor setup in camerad (vamOS #92, #99). This is
-  the long pole.
+- **Second mainline lineage: `agnos-mainline` (`commaai/agnos-builder#779`, `commaai/openpilot#39649`, `commaai/msgq#726`,
+  `tinygrad/tinygrad#19877`, `commaai/raylib#43`)**: Linux 7.3.9 port for comma four (`mici` only, no `tizi` DTS) built on
+  nixpkgs `linux_7_3` (7.3.7; all 22 patches apply cleanly) with out-of-tree `cam-comma-sensor`, `panel-dwo-240x536`,
+  and `qcom-pmi8998-fg`. Uses CAMSS VFE170 PIX + GLES 3.1 GPU / NEON ISP (`nixpilot.camera = "camss-pix"`, selectable at
+  runtime via `nixpilot.cameraMode` -> `CAMSS_MODE`), Venus V4L2 encoder, DMA-BUF VisionIPC (`visionbuf_dmabuf.cc`),
+  open-source QRTR daemons (`rmtfs`, `tqftpserv`, `pd-mapper`, `qrtr`), UFS BSG `abctl`, and Mesa freedreno (zero
+  closed `agnos-vendor` blobs in the system closure).
+- tinygrad has an MSM DRM backend (`MSMIface`, Nov 2026) next to KGSL, so the models can run on mainline (`tinygrad#19877`
+  also detects IR3 vs QCOMCL shader binaries from `obj.lib`, allowing precompiled `qcom-models` `.pkl` artifacts to run
+  on mainline without `libllvm-qcom.so`).
+- Cameras: vamOS carries two camera paths (`spectra` external module and `camss` with `qcom-camss-vfe.h` ioctls);
+  `agnos-mainline` carries `camss-pix` (private V4L2 controls + `cam-comma-sensor`). Valid `(kernel, camera, device)`
+  combinations are enforced by `os/modules/compat.nix`.
+
+##### Camera pipeline matrix (use `scripts/device-camera-bench comma@<ip>` for hardware rows)
+
+| Kernel | Camera | `CAMSS_MODE` | Patchset | Build & backend check | VM boot (TCG) | Device test |
+|---|---|---|---|---|---|---|
+| `agnos` 4.9 | `spectra` | - | `upstream` | pass (`camera-backend-upstream`) | pass | verified |
+| `vamos` 7.3 | `none` | - | `upstream` (`os-matrix`) | pass (`boot-img-check-vamos-*`) | pass | - |
+| `vamos` 7.3 | `spectra` | - | `mainline` | pass (`camera-backend-mainline`) | wired (`os-matrix.vamos-spectra`) | open |
+| `vamos` 7.3 | `camss` | - | `mainline-camss` | pass (`camera-backend-mainline-camss`) | wired (`os-matrix.vamos-camss`) | open |
+| `agnos-mainline` 7.3 | `none` | - | `upstream` (`os-matrix`) | pass (`boot-img-check-agnos-mainline-mici`) | pass (`os-matrix.agnos-mainline-none`) | - |
+| `agnos-mainline` 7.3 | `camss-pix` | `pix` | `mainline-pix` | pass (`camera-backend-mainline-pix`, `gpu-isp-math-test`) | pass (`os-matrix.agnos-mainline-camss-pix`) | open |
+| `agnos-mainline` 7.3 | `camss-pix` | `gpu` | `mainline-pix` | same build | - | open |
+| `agnos-mainline` 7.3 | `camss-pix` | `cpu` | `mainline-pix` | same build | - | open |
 
 ### The main constraint: systemd vs Linux 4.9
 

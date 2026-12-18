@@ -63,8 +63,9 @@ let
       kernelType,
       device ? "mici",
     }:
-    assert lib.assertMsg (lib.elem device compat.${kernelType}.devices)
-      "device \"${device}\" is not supported by kernel \"${kernelType}\"";
+    assert lib.assertMsg (lib.elem device
+      compat.${kernelType}.devices
+    ) "device \"${device}\" is not supported by kernel \"${kernelType}\"";
     let
       spec =
         {
