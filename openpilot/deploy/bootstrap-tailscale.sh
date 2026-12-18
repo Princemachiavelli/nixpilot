@@ -69,8 +69,8 @@ if [ ! -L /usr/local/bin/tailscaled ] || [ ! -L /usr/local/bin/tailscale ] || [ 
   sudo tee "$unit" >/dev/null <<'EOF'
 [Unit]
 Description=Tailscale node agent (nixpilot)
-After=network.target boot.service
-Wants=network.target
+After=network.target boot.service time-sync.target
+Wants=network.target time-sync.target
 
 [Service]
 Type=notify

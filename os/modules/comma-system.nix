@@ -9,6 +9,181 @@
 }:
 let
   cfg = config.nixpilot;
+
+  # Tinygrad ctypes library paths for the Nix glibc / libgcc of this system
+  tinygradEnv = {
+    LIBC_PATH = "${pkgs.stdenv.cc.libc}/lib/libc.so.6";
+    M_PATH = "${pkgs.stdenv.cc.libc}/lib/libm.so.6";
+    RT_PATH = "${pkgs.stdenv.cc.cc.lib}/lib/libgcc_s.so.1";
+  };
+
+  # Import Wi-Fi client profiles saved by Ubuntu netplan on stock AGNOS (/data/etc/netplan/*.yaml)
+  # into /data/etc/NetworkManager/system-connections so Wi-Fi connects automatically on first NixOS boot.
+  migrateNetplanWifi = pkgs.writeScript "migrate-netplan-wifi" ''
+    #!${cfg.python}/bin/python3
+    import os
+    import pathlib
+    import re
+    import uuid
+
+    netplan_dir = pathlib.Path("/data/etc/netplan")
+    nm_dir = pathlib.Path("/data/etc/NetworkManager/system-connections")
+    if not netplan_dir.is_dir():
+      raise SystemExit(0)
+    nm_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(nm_dir, 0o700)
+
+    existing_uuids = set()
+    for p in nm_dir.glob("*.nmconnection"):
+      try:
+        m = re.search(r"^uuid=(.+)$", p.read_text(), re.MULTILINE)
+        if m:
+          existing_uuids.add(m.group(1).strip())
+      except OSError:
+        pass
+
+    def unquote(v: str) -> str:
+      v = v.strip()
+      if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+        return v[1:-1]
+      return v
+
+    for yf in sorted(netplan_dir.glob("*.yaml")):
+      try:
+        lines = yf.read_text().splitlines()
+      except OSError:
+        continue
+      # Parse simple 90-NM-*.yaml Wi-Fi profiles (access-points -> "<ssid>" -> auth/mode/networkmanager)
+      in_ap = False
+      ap_indent = None
+      ssid = None
+      mode = "infrastructure"
+      key_mgmt = None
+      psk = None
+      conn_uuid = None
+      conn_name = None
+      for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+          continue
+        indent = len(line) - len(line.lstrip())
+        s = line.strip()
+        if s == "access-points:":
+          in_ap = True
+          ap_indent = indent
+          continue
+        if in_ap and indent <= ap_indent:
+          in_ap = False
+        if in_ap and ssid is None and indent > ap_indent and s.endswith(":"):
+          ssid = unquote(s[:-1])
+          continue
+        if ":" in s:
+          k, v = s.split(":", 1)
+          k, v = k.strip(), unquote(v)
+          if k == "mode" and in_ap:
+            mode = v
+          elif k == "key-management" and in_ap:
+            key_mgmt = v
+          elif k == "password" and in_ap:
+            psk = v
+          elif k == "uuid" and conn_uuid is None:
+            conn_uuid = v
+          elif k == "name" and conn_name is None and v != "wlan0":
+            conn_name = v
+      if not ssid or mode == "ap":
+        continue
+      conn_uuid = conn_uuid or str(uuid.uuid5(uuid.NAMESPACE_DNS, f"nixpilot-wifi-{ssid}"))
+      if conn_uuid in existing_uuids:
+        continue
+      conn_name = conn_name or f"openpilot connection {ssid}"
+      out = nm_dir / f"netplan-{conn_uuid}.nmconnection"
+      sec = ""
+      if key_mgmt == "psk" and psk:
+        sec = f"\n[wifi-security]\nauth-alg=open\nkey-mgmt=wpa-psk\npsk={psk}\n"
+      content = (
+        f"[connection]\n"
+        f"id={conn_name}\n"
+        f"uuid={conn_uuid}\n"
+        f"type=wifi\n"
+        f"interface-name=wlan0\n"
+        f"autoconnect=true\n"
+        f"autoconnect-retries=0\n"
+        f"\n[wifi]\n"
+        f"mode=infrastructure\n"
+        f"ssid={ssid}\n"
+        f"{sec}"
+        f"\n[ipv4]\n"
+        f"method=auto\n"
+        f"\n[ipv6]\n"
+        f"addr-gen-mode=default\n"
+        f"method=auto\n"
+      )
+      out.write_text(content)
+      os.chmod(out, 0o600)
+  '';
+
+  # Direct-from-/nix/store openpilot launcher for Native NixOS: keeps /data/openpilot completely untouched
+  # for the stock AGNOS fallback slot, skips AGNOS/git OTA updates, and marks the A/B boot slot successful
+  # only after /data, magic.service, and the Nix openpilot tree are ready.
+  nixpilotLaunch = pkgs.writeShellScript "nixpilot-launch" ''
+    source /etc/profile || true
+
+    echo "nixpilot: waiting for magic (/tmp/drmfd.sock)"
+    for _ in $(seq 1 2000); do
+      [ -S /tmp/drmfd.sock ] && break
+      sleep 0.01
+    done
+    if [ -S /tmp/drmfd.sock ]; then
+      echo "nixpilot: magic ready after ''${SECONDS}s"
+    else
+      echo "nixpilot: timed out waiting for magic after ''${SECONDS}s"
+    fi
+
+    if ! mountpoint -q /data; then
+      echo "nixpilot: /data not mounted, refusing to start openpilot" >&2
+      while true; do sleep 5; done
+    fi
+
+    sudo rm -f /data/etc/NetworkManager/system-connections/*.nmmeta || true
+    rm -f /data/scons_cache/config.lock || true
+
+    ${lib.optionalString cfg.disableUpdates ''
+      # Prevent openpilot's updated.py from running git fetches or AGNOS A/B OTA updates against the fallback slot
+      if [ -d /data/params/d ]; then
+        printf '1' > /data/params/d/DisableUpdates || true
+      fi
+    ''}
+
+    DIR=${cfg.openpilot}
+    if [ -f "$DIR/launch_env.sh" ]; then
+      source "$DIR/launch_env.sh"
+    fi
+
+    export PATH="${cfg.python}/bin:$PATH"
+    export PYTHONDONTWRITEBYTECODE=1
+    export PYTHONPATH="$DIR:$DIR/msgq_repo:$DIR/opendbc_repo:$DIR/rednose_repo:$DIR/teleoprtc_repo:$DIR/tinygrad_repo"
+    ${lib.concatStrings (
+      lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}\n") tinygradEnv
+    )}
+
+    ln -sfn "$DIR" /data/pythonpath
+
+    # Mark the active A/B slot successful only once both openpilot is launching AND a default
+    # network route is up (so a broken Wi-Fi/network config never locks out A/B rollback).
+    (
+      for _ in $(seq 1 90); do
+        if ip route 2>/dev/null | grep -q '^default '; then
+          sudo /run/current-system/sw/bin/abctl --set_success || true
+          break
+        fi
+        sleep 2
+      done
+    ) >/dev/null 2>&1 &
+
+    tmux capture-pane -pq -S-1000 > /tmp/launch_log 2>/dev/null || true
+
+    cd "$DIR/openpilot/system/manager"
+    exec "${cfg.python}/bin/python3" ./manager.py
+  '';
 in
 {
   options.nixpilot = {
@@ -23,6 +198,16 @@ in
     openpilot = lib.mkOption {
       type = lib.types.package;
       description = "openpilot built for this system";
+    };
+    launchFromStore = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Launch openpilot directly from cfg.openpilot in /nix/store instead of /data/continue.sh, leaving /data/openpilot untouched for the stock AGNOS fallback slot";
+    };
+    disableUpdates = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Disable openpilot's background git/AGNOS OTA updater so neither A/B slot overwrites the other";
     };
     # agnos-builder userspace/services.sh: enabled comma units -> target. hardware.nix adds the units that need
     # the device.
@@ -39,10 +224,24 @@ in
     # --- paths that comma's scripts and openpilot use. Activation runs before systemd, so they exist
     # before the first unit.
     system.activationScripts.agnos = lib.stringAfter [ "users" ] ''
-      mkdir -p /usr/local /data /persist /cache /config /firmware /dsp /system /rwtmp
+      mkdir -p /usr/local /data /persist /cache /config /firmware /dsp /system /rwtmp /etc/NetworkManager
       ln -sfn ${cfg.commaUserspace}/comma /usr/comma
       ln -sfn ${cfg.python} /usr/local/venv
+      [ -L /etc/NetworkManager/system-connections ] || rm -rf /etc/NetworkManager/system-connections
+      ln -sfn /data/etc/NetworkManager/system-connections /etc/NetworkManager/system-connections
     '';
+
+    systemd.tmpfiles.rules = [
+      "d /var/tmp/xdg 0700 comma comma -"
+      "d /var/log/journal 0755 root systemd-journal -"
+    ];
+
+    # Persist systemd journals on system_<slot> so boot logs can always be inspected offline from the fallback slot
+    services.journald.settings.Journal = {
+      Storage = "persistent";
+      SyncIntervalSec = "2s";
+      SystemMaxUse = "64M";
+    };
 
     # --- users, limits, sysctl (agnos-builder userspace/base_setup.sh)
     users.groups = {
@@ -69,6 +268,7 @@ in
         "dialout"
         "systemd-journal"
         "netdev"
+        "networkmanager"
       ];
       initialPassword = "comma";
     };
@@ -100,14 +300,109 @@ in
       avahi-ssh-publish = "multi-user.target";
     };
     systemd.packages = [ cfg.commaUserspace ];
-    systemd.services = lib.mapAttrs (_: target: { wantedBy = [ target ]; }) cfg.units // {
-      # set_ssh.sh starts sshd when the SshEnabled param is set
-      sshd.wantedBy = lib.mkForce [ ];
-    };
+    systemd.services = lib.mkMerge [
+      (lib.mapAttrs (_: target: { wantedBy = [ target ]; }) cfg.units)
+      {
+        # set_ssh.sh starts sshd when the SshEnabled param is set; order after boot.service so /data is mounted
+        sshd = {
+          aliases = [ "ssh.service" ];
+          after = [ "boot.service" ];
+          wantedBy = lib.mkForce [ ];
+        };
+        ssh-param-watcher = {
+          after = [
+            "boot.service"
+            "network.target"
+          ];
+        };
+        NetworkManager = {
+          after = [ "boot.service" ];
+          # Reload in-place via D-Bus instead of stopping NetworkManager on live NixOS switches so Wi-Fi/SSH never drops
+          reloadIfChanged = true;
+          stopIfChanged = false;
+          serviceConfig = {
+            ExecStartPre = [ "-${migrateNetplanWifi}" ];
+            # Linux 4.9 compatibility (matching stock AGNOS NetworkManager.service)
+            PrivateTmp = lib.mkForce false;
+            ProtectClock = lib.mkForce false;
+            ProtectControlGroups = lib.mkForce false;
+            ProtectKernelLogs = lib.mkForce false;
+            RestrictRealtime = lib.mkForce false;
+            RestrictSUIDSGID = lib.mkForce false;
+          };
+        };
+        # NixOS's default wpa_supplicant.service enables Linux 5.x sandboxing (ProtectProc=invisible,
+        # IPAddressDeny=any, RootDirectory) which fails on the AGNOS 4.9 kernel; match stock AGNOS.
+        wpa_supplicant = lib.mkForce {
+          description = "WPA supplicant";
+          before = [ "network.target" ];
+          after = [ "dbus.service" ];
+          wants = [ "network.target" ];
+          wantedBy = [ "multi-user.target" ];
+          aliases = [ "dbus-fi.w1.wpa_supplicant1.service" ];
+          serviceConfig = {
+            Type = "dbus";
+            BusName = "fi.w1.wpa_supplicant1";
+            ExecStart = ''${pkgs.wpa_supplicant}/bin/wpa_supplicant -u -s -O "DIR=/run/wpa_supplicant GROUP=netdev"'';
+            ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
+            Group = "netdev";
+            RuntimeDirectory = "wpa_supplicant";
+            RuntimeDirectoryMode = "0750";
+          };
+        };
+        nixpilot-remote-log = {
+          description = "Stream systemd journal live over UDP when /data/nixpilot-remote-log (<host>:<port>) exists";
+          after = [
+            "boot.service"
+            "network.target"
+          ];
+          wantedBy = [ "multi-user.target" ];
+          unitConfig.ConditionPathExists = "/data/nixpilot-remote-log";
+          serviceConfig = {
+            Restart = "always";
+            RestartSec = 3;
+            ExecStart = pkgs.writeScript "nixpilot-remote-log" ''
+              #!${cfg.python}/bin/python3
+              import pathlib, socket, subprocess, sys
+              target = pathlib.Path("/data/nixpilot-remote-log").read_text().strip()
+              if ":" not in target:
+                sys.exit(0)
+              host, port_s = target.rsplit(":", 1)
+              addr = (host, int(port_s))
+              sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+              proc = subprocess.Popen(
+                ["${config.systemd.package}/bin/journalctl", "-b", "-f", "-o", "short-monotonic", "--no-pager"],
+                stdout=subprocess.PIPE,
+              )
+              for line in proc.stdout:
+                try:
+                  sock.sendto(line[:1400], addr)
+                except OSError:
+                  pass
+            '';
+          };
+        };
+      }
+      (lib.mkIf cfg.launchFromStore {
+        comma.serviceConfig.ExecStart = lib.mkForce [
+          ""
+          "${pkgs.tmux}/bin/tmux new-session -s comma -d ${nixpilotLaunch}"
+        ];
+      })
+    ];
     systemd.paths.ssh-param-watcher.wantedBy = [ "multi-user.target" ];
 
     # --- network and remote access (AGNOS: NetworkManager, avahi, ssh started by ssh-param-watcher)
-    networking.networkmanager.enable = lib.mkDefault true;
+    networking.networkmanager = {
+      enable = lib.mkDefault true;
+      wifi.scanRandMacAddress = false;
+      # openpilot's modem.py owns cellular addressing, routes and DNS (including Quectel usb0)
+      unmanaged = [
+        "interface-name:ppp*"
+        "interface-name:wwan*"
+        "interface-name:usb*"
+      ];
+    };
     networking.firewall.enable = false;
     services.avahi = {
       enable = true;
@@ -149,18 +444,20 @@ in
       };
     };
 
-    environment.systemPackages = with pkgs; [
-      tmux
-      git
-      rsync
-      vim
-      htop
-      strace
-      lsof
-      usbutils
-      iputils
-      jq
-    ];
+    environment.systemPackages =
+      (with pkgs; [
+        tmux
+        git
+        rsync
+        vim
+        htop
+        strace
+        lsof
+        usbutils
+        iputils
+        jq
+      ])
+      ++ [ cfg.python ];
     # openpilot built by Nix. AGNOS installs openpilot to /data/openpilot at setup; the Nix tree is here for
     # the size comparison and for a later deploy that uses it directly.
     environment.etc."openpilot".source = cfg.openpilot;

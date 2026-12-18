@@ -21,13 +21,18 @@
   };
 
   # Do not block boot on NetworkManager-wait-online (tailscaled reconnects automatically once Wi-Fi
-  # or LTE comes up), and order after boot.service without requiring it so VM tests without /data pass.
+  # or LTE comes up), order after boot.service without requiring it so VM tests without /data pass,
+  # and order after time-sync.target so cold boots avoid pre-NTP x509 cert warnings.
   systemd.services.tailscaled = {
     after = lib.mkForce [
       "network.target"
       "boot.service"
+      "time-sync.target"
     ];
-    wants = lib.mkForce [ "network.target" ];
+    wants = lib.mkForce [
+      "network.target"
+      "time-sync.target"
+    ];
     serviceConfig.ExecStartPre = [ "${pkgs.coreutils}/bin/mkdir -p /data/tailscale" ];
   };
 

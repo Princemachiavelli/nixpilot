@@ -54,6 +54,7 @@
 
       components = import ../openpilot/components.nix;
       opPackages = import ../openpilot/python-env.nix;
+      nixpilotRev = inputs.self.shortRev or inputs.self.dirtyShortRev or "dirty";
       stackLib = import ../openpilot/stack.nix {
         inherit
           pkgs
@@ -62,6 +63,7 @@
           python
           components
           opPackages
+          nixpilotRev
           ;
         pkgsArm64 = pkgsKvm;
       };
@@ -92,16 +94,17 @@
           openpilotSrc = b.openpilot-src;
           inherit (patchsets.${name}) agnosManifest osCamera;
           osKernel = patchsets.${name}.deviceKernel;
+          inherit nixpilotRev;
         }
       ) stacks;
 
       nixosFor = b: osFor.${b.name}.nixos b.openpilot-device;
+      nixosWithModelsFor =
+        b: osFor.${b.name}.nixos (b.openpilot-device-with-models or b.openpilot-device);
 
-      # OTA update manifest for a patchset's NixOS image; .img.xz files go to a GitHub release of the fork
-      manifestFor =
-        b:
+      manifestWith =
+        b: sys:
         let
-          sys = nixosFor b;
           owner = patchsets.${b.name}.fork;
           ownerStr = if owner != null then owner else "commaai";
         in
@@ -109,6 +112,10 @@
           system = sys;
           baseUrl = "https://github.com/${ownerStr}/openpilot/releases/download/${sys.config.nixpilot.version}";
         };
+
+      # OTA update manifest for a patchset's NixOS image; .img.xz files go to a GitHub release of the fork
+      manifestFor = b: manifestWith b (nixosFor b);
+      manifestWithModelsFor = b: manifestWith b (nixosWithModelsFor b);
 
       # Method (2) installable branch with NixOS agnos.json and AGNOS_VERSION
       osBranchWith =
@@ -172,7 +179,9 @@
           stacks
           osFor
           nixosFor
+          nixosWithModelsFor
           manifestFor
+          manifestWithModelsFor
           osBranchWith
           osBranchFor
           deviceVmsFor

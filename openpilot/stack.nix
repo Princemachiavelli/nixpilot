@@ -6,6 +6,7 @@
   python,
   components,
   opPackages,
+  nixpilotRev ? "unknown",
 }:
 let
   applyPatches =
@@ -115,6 +116,7 @@ in
         exec "$DIR/launch_chffrplus.sh"
         EOF
         chmod 755 $out/launch_openpilot.sh
+        printf '%s\n' "scons:${psName} nixpilot=${nixpilotRev} openpilot=${shortRev comps.openpilot.src} opendbc=${shortRev ps.opendbc.src} panda=${shortRev ps.panda.src}" > $out/git_src_commit
       '';
 
       # Data for openpilot/deploy/deploy.sh
@@ -333,8 +335,10 @@ in
         if hasQcomModels then
           pkgs.runCommand "openpilot-device-with-models-${psName}" { } ''
             cp -a ${openpilot-device} $out
-            chmod -R u+w $out/openpilot/selfdrive/modeld/models
+            chmod -R u+w $out $out/openpilot/selfdrive/modeld/models
             cp ${qcom-models}/*.pkl $out/openpilot/selfdrive/modeld/models/
+            touch $out/prebuilt
+            printf '%s\n' "nix:${psName} openpilot=${openpilot-device} models=${qcom-models} opendbc=${shortRev ps.opendbc.src} panda=${shortRev ps.panda.src} nixpilot=${nixpilotRev}" > $out/git_src_commit
           ''
         else
           openpilot-device;
@@ -345,6 +349,7 @@ in
         python = pkgsDevice.python312.withPackages (withExtra opPackages.run);
         nix = pkgsDevice.pkgsStatic.nix;
         tailscale = pkgsDevice.tailscale-static;
+        inherit nixpilotRev;
         cache =
           ps.nixCache
             or (if fork != null then "https://${lib.toLower fork}.cachix.org" else "file:///data/nix-cache");

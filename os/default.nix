@@ -26,6 +26,7 @@
   agnosManifest ? null,
   osKernel ? "agnos",
   osCamera ? "none",
+  nixpilotRev ? "unknown",
 }:
 let
   reference = pkgs.callPackage ./agnos/reference.nix {
@@ -80,6 +81,7 @@ let
               commaUserspace
               python
               openpilot
+              nixpilotRev
               ;
             kernel = lib.mkDefault osKernel;
             camera = lib.mkDefault osCamera;

@@ -6,7 +6,10 @@
       pkgs,
       pkgsDevice,
       patchsets,
+      nixosFor,
+      nixosWithModelsFor,
       manifestFor,
+      manifestWithModelsFor,
       osBranchFor,
       simFor,
       flatten,
@@ -71,6 +74,58 @@
                 }
               }/bin/flash-${b.name}";
             };
+            # nix run .#switch-<ps> -- <ssh destination> [--boot]: fast incremental NixOS update on a running NixOS device
+            switch = {
+              type = "app";
+              meta.description = "Incrementally update a running Native NixOS device to ${b.name} over SSH";
+              program = "${
+                pkgs.writeShellApplication {
+                  name = "switch-${b.name}";
+                  runtimeInputs = with pkgs; [
+                    openssh
+                    gnutar
+                    gzip
+                    nix
+                  ];
+                  text = ''exec bash ${../os/image/switch.sh} ${(nixosFor b).config.system.build.toplevel} "$@"'';
+                }
+              }/bin/switch-${b.name}";
+            };
+          }
+          // lib.optionalAttrs (b ? openpilot-device-with-models) {
+            flash-with-models = {
+              type = "app";
+              meta.description = "Flash the ${b.name} NixOS image (with pre-compiled QCOM models) to the device's inactive A/B slot over SSH";
+              program = "${
+                pkgs.writeShellApplication {
+                  name = "flash-with-models-${b.name}";
+                  runtimeInputs = with pkgs; [
+                    openssh
+                    jq
+                    python3
+                  ];
+                  text = ''exec bash ${../os/image/flash.sh} ${manifestWithModelsFor b} "$@"'';
+                }
+              }/bin/flash-with-models-${b.name}";
+            };
+            switch-with-models = {
+              type = "app";
+              meta.description = "Incrementally update a running Native NixOS device to ${b.name} (with pre-compiled QCOM models) over SSH";
+              program = "${
+                pkgs.writeShellApplication {
+                  name = "switch-with-models-${b.name}";
+                  runtimeInputs = with pkgs; [
+                    openssh
+                    gnutar
+                    gzip
+                    nix
+                  ];
+                  text = ''exec bash ${../os/image/switch.sh} ${(nixosWithModelsFor b).config.system.build.toplevel} "$@"'';
+                }
+              }/bin/switch-with-models-${b.name}";
+            };
+          }
+          // {
 
             # Host evaluation & replay tools
             model-runner = {

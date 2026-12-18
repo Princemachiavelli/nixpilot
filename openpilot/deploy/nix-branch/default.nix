@@ -20,6 +20,7 @@
   cache,
   env ? { },
   publicKey ? null,
+  nixpilotRev ? "unknown",
   name,
 }:
 let
@@ -54,6 +55,7 @@ runCommand "openpilot-nix-branch-${name}" { passthru = { inherit runtime cache; 
   install -m 755 ${nix}/bin/nix $out/.nixpilot/nix
   echo ${runtime} > $out/.nixpilot/root
   echo ${lib.escapeShellArg cache} > $out/.nixpilot/cache
+  printf '%s\n' "nix-branch:${name} runtime=${runtime} tree=${tree} nixpilot=${nixpilotRev}" > $out/git_src_commit
   ${lib.optionalString (
     publicKey != null
   ) "echo ${lib.escapeShellArg publicKey} > $out/.nixpilot/public-key"}

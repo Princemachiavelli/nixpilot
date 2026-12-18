@@ -8,6 +8,11 @@
 }:
 let
   cfg = config.nixpilot;
+  # Minimal alsa-utils (only amixer is needed by boot.sh) without pulling PulseAudio/PipeWire/GStreamer
+  alsaUtils = pkgs.alsa-utils.override {
+    alsa-plugins = pkgs.runCommand "empty-alsa-plugins" { } "mkdir -p $out/lib/alsa-lib";
+    withPipewireLib = false;
+  };
 in
 {
   imports = [
@@ -39,6 +44,16 @@ in
   options.nixpilot.vendor = lib.mkOption {
     type = lib.types.package;
     description = "Qualcomm blobs (os/agnos/vendor.nix)";
+  };
+  options.nixpilot.nixpilotRev = lib.mkOption {
+    type = lib.types.str;
+    default = "unknown";
+    description = "Git revision of the nixpilot flake recorded in /BUILD for drive log provenance";
+  };
+  options.nixpilot.rebootOnBootFailure = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = "Automatically reboot if boot.service fails on real comma hardware so ABL rolls back to the fallback A/B slot hands-free";
   };
   options.nixpilot.version = lib.mkOption {
     type = lib.types.str;
@@ -126,14 +141,43 @@ in
       # Qualcomm scheduler setting (not in mainline kernels)
       boot.kernel.sysctl."kernel.sched_boost" = lib.mkIf (cfg.kernel == "agnos") 1;
 
-      system.activationScripts.agnosHardware = lib.stringAfter [ "agnos" ] ''
+      system.activationScripts.agnosHardware = lib.stringAfter [ "agnos" "udevd" ] ''
         # openpilot checks these files for the hardware
         touch /AGNOS /TICI
         # openpilot's launch script and updater compare it with AGNOS_VERSION (HARDWARE.get_os_version)
         echo -n ${lib.escapeShellArg cfg.version} > /VERSION
-        # firmware: the NixOS path (hardware.firmware) for the blobs, the kernel fallback /lib/firmware for
-        # the modem partition (AGNOS: firmware_class.path=/firmware/image)
-        mkdir -p /lib && ln -sfn /firmware/image /lib/firmware
+        # Hardware::get_init_logs() records /BUILD into initData.commands on every rlog, qlog, and bootlog
+        cat > /BUILD <<EOF
+        system=''${systemConfig:-$(readlink -f /run/current-system 2>/dev/null || echo unknown)}
+        openpilot=${cfg.openpilot}
+        version=${cfg.version}
+        nixpilot_rev=${cfg.nixpilotRev}
+        EOF
+        ${lib.optionalString (cfg.kernel == "agnos") ''
+          # Match stock AGNOS firmware layout on Linux 4.9:
+          # pil-q6v5-mss opens 25+ modem.b* blobs inside a single open("/dev/subsys_modem") syscall; if
+          # /lib/firmware is a symlink to /firmware/image, each blob traverses 4 symlinks and hits Linux 4.9's
+          # MAXSYMLINKS (40 -> -ELOOP) on modem.b09/modem.b12, preventing the modem/Wi-Fi subsystem from booting.
+          # Pointing firmware_class.path directly at /firmware/image (0 symlinks) and /lib/firmware at the
+          # vendor firmware tree (a630, CAMERA_ICP, ipa_fws, wlan/qca_cld) matches stock AGNOS 1:1.
+          if [ -e /sys/module/firmware_class/parameters/path ]; then
+            echo -n "/firmware/image" > /sys/module/firmware_class/parameters/path
+          fi
+          mkdir -p /lib && ln -sfn ${cfg.vendor}/lib/firmware /lib/firmware
+        ''}
+        ${lib.optionalString (cfg.kernel != "agnos") ''
+          mkdir -p /lib && ln -sfn /firmware/image /lib/firmware
+        ''}
+        # Qualcomm tftp_server serves modem (mpss) and ADSP RFS through /system/rfs/msm/*
+        for sub in adsp mpss; do
+          mkdir -p "/system/rfs/msm/$sub/readonly"
+          ln -sfn /firmware "/system/rfs/msm/$sub/readonly/firmware"
+          ln -sfn /data/persist/hlos_rfs/shared "/system/rfs/msm/$sub/hlos"
+          ln -sfn "/data/persist/rfs/msm/$sub" "/system/rfs/msm/$sub/readwrite"
+          ln -sfn /data/persist/rfs/shared "/system/rfs/msm/$sub/shared"
+        done
+        ln -sfn /data/tombstones/lpass /system/rfs/msm/adsp/ramdumps
+        ln -sfn /data/tombstones/modem /system/rfs/msm/mpss/ramdumps
       '';
 
       # --- Qualcomm userspace: GL/EGL for the UI, firmware
@@ -158,10 +202,53 @@ in
       };
       systemd.paths.adb-param-watcher.wantedBy = [ "multi-user.target" ];
 
-      # A/B slots: abctl (closed AGNOS program) for openpilot's OS update (agnos.py: --boot_slot, --set_active,
-      # --set_unbootable) and the launch script (sudo abctl --set_success after a good boot)
+      # Qualcomm userspace daemons (abctl, cnss_daemon, irsc_util, pdmappersvc, rmt_storage, tftp_server)
+      # plus tools used by /usr/comma/boot.sh (amixer for ADSP mixer init, mkfs.ext4 for /cache)
       environment.systemPackages = [
-        (pkgs.runCommand "abctl" { } "mkdir -p $out/bin && ln -s ${cfg.vendor}/bin/abctl $out/bin/")
+        (pkgs.runCommand "agnos-vendor-bins" { } "mkdir -p $out/bin && ln -s ${cfg.vendor}/bin/* $out/bin/")
+        alsaUtils
+        pkgs.e2fsprogs
+      ];
+
+      # Grow the ext4 rootfs to fill the full 11.6 GiB system_<slot> partition on first boot
+      systemd.services.nixpilot-grow-root = {
+        description = "Expand root ext4 filesystem to fill system_<slot> partition";
+        after = [ "boot.service" ];
+        wantedBy = [ "multi-user.target" ];
+        unitConfig.ConditionPathExists = "/dev/disk/by-partlabel/system_a";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = pkgs.writeShellScript "nixpilot-grow-root" ''
+            slot=$(sed -n 's/.*androidboot\.slot_suffix=\(_[ab]\).*/\1/p' /proc/cmdline)
+            [ -n "$slot" ] && [ -b "/dev/disk/by-partlabel/system$slot" ] || exit 0
+            ${pkgs.e2fsprogs}/bin/resize2fs "/dev/disk/by-partlabel/system$slot" || true
+          '';
+        };
+      };
+
+      # Ensure boot.sh and wifi.sh always have their runtime tools on PATH
+      systemd.services.boot = {
+        path = [
+          alsaUtils
+          pkgs.e2fsprogs
+          pkgs.util-linux
+          pkgs.coreutils
+          pkgs.gnugrep
+          pkgs.gnused
+          pkgs.findutils
+          config.systemd.package
+        ];
+        serviceConfig.ExecStopPost = lib.mkIf cfg.rebootOnBootFailure [
+          "${pkgs.runtimeShell} -c 'if [ \"$SERVICE_RESULT\" != success ] && ${pkgs.gnugrep}/bin/grep -qE \"mici|tizi|tici\" /sys/firmware/devicetree/base/model 2>/dev/null; then ${config.systemd.package}/bin/systemctl --no-block reboot; fi'"
+        ];
+      };
+      systemd.services.wifi.path = [
+        pkgs.coreutils
+        config.systemd.package
+      ];
+      systemd.services.lte.path = [
+        pkgs.usbutils
+        pkgs.coreutils
       ];
 
       # Expose the Adreno GPU to Nix builds (openpilot/qcom-models.nix) via requiredSystemFeatures = [ "qcom-gpu" ]

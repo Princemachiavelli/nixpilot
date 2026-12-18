@@ -15,19 +15,29 @@
       pkgsDevice,
       osFor,
       nixosFor,
+      nixosWithModelsFor,
       manifestFor,
+      manifestWithModelsFor,
       osBranchFor,
       flatten,
       ...
     }:
     {
       packages =
-        flatten (b: {
-          # Native NixOS system image, OTA manifest, and Method (2) os-branch matching this patchset's kernel/camera
-          os-system-img = osFor.${b.name}.system-img (nixosFor b);
-          os-manifest = manifestFor b;
-          os-branch = osBranchFor b;
-        })
+        flatten (
+          b:
+          {
+            # Native NixOS system image, OTA manifest, and Method (2) os-branch matching this patchset's kernel/camera
+            os-system-img = osFor.${b.name}.system-img (nixosFor b);
+            os-manifest = manifestFor b;
+            os-branch = osBranchFor b;
+          }
+          // pkgs.lib.optionalAttrs (b ? openpilot-device-with-models) {
+            os-toplevel-with-models = (nixosWithModelsFor b).config.system.build.toplevel;
+            os-system-img-with-models = osFor.${b.name}.system-img (nixosWithModelsFor b);
+            os-manifest-with-models = manifestWithModelsFor b;
+          }
+        )
         // {
           # Downstream AGNOS 4.9 kernel, boot image, Qualcomm blobs, and comma userspace
           agnos-kernel = pkgsDevice.agnosKernel;
