@@ -107,8 +107,10 @@ sm = messaging.SubMaster([
   "driverMonitoringState",
   "deviceState",
   "pandaStates",
+  "carParams",
   "carState",
   "selfdriveState",
+  "onroadEvents",
 ])
 
 counts = {k: 0 for k in cams}
@@ -171,13 +173,27 @@ print(f"  driverMonitoringState: {dm_state_cnt} ({dm_state_cnt/elapsed:.1f} Hz)"
 print(f"  deviceState: gpu={avg(gpu_pct):.1f}% power={avg(power_w):.2f}W max_cpu={max(cpu_temps) if cpu_temps else 0:.1f}C net={ds.networkType}/{ds.networkStrength}")
 if sm["pandaStates"]:
   ps = sm["pandaStates"][0]
-  print(f"  panda: hw={ps.pandaType} safety={ps.safetyModel} param={ps.safetyParam} v={ps.voltage/1000:.2f}V ign={ps.ignitionLine or ps.ignitionCan}")
+  print(
+    f"  panda: hw={ps.pandaType} safety={ps.safetyModel} param=0x{ps.safetyParam:x} "
+    f"txBlocked={ps.safetyTxBlocked} rxInvalid={ps.safetyRxInvalid} "
+    f"fault={ps.faultStatus} faults={list(ps.faults)} v={ps.voltage/1000:.2f}V ign={ps.ignitionLine or ps.ignitionCan}"
+  )
+if sm.seen["carParams"]:
+  cp = sm["carParams"]
+  print(f"  carParams: fp={cp.carFingerprint} pcmCruise={cp.pcmCruise} openpilotLong={cp.openpilotLongitudinalControl} flags=0x{cp.flags:x}")
 if sm.seen["carState"]:
   cs = sm["carState"]
-  print(f"  carState: vEgo={cs.vEgo:.2f} gear={cs.gearShifter} brake={cs.brakePressed} cruiseAvail={cs.cruiseState.available}")
+  print(
+    f"  carState: canValid={cs.canValid} canTimeout={cs.canTimeout} vEgo={cs.vEgo:.2f} gear={cs.gearShifter} "
+    f"brake={cs.brakePressed} steerFaultPerm={cs.steerFaultPermanent} steerFaultTemp={cs.steerFaultTemporary} "
+    f"cruiseAvail={cs.cruiseState.available} cruiseEnabled={cs.cruiseState.enabled}"
+  )
 if sm.seen["selfdriveState"]:
   ss = sm["selfdriveState"]
   print(f"  selfdriveState: state={ss.state} alertStatus={ss.alertStatus} text1={ss.alertText1!r} text2={ss.alertText2!r}")
+if sm.seen["onroadEvents"]:
+  evs = [str(e.name) for e in sm["onroadEvents"]]
+  print(f"  onroadEvents: {evs}")
 PY
 
 echo "=== LATEST ROUTE SEGMENT ==="

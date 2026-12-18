@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+TARGET="${1:-comma@192.168.4.26}"
+MODE="${2:-probe}" # probe | watch | scan
+DURATION="${3:-20}"
+
+read -r -a SSH_OPT_ARR <<< "${SSH_OPTS:--i $HOME/.ssh/personal -o ControlPath=none}"
+
+ssh "${SSH_OPT_ARR[@]}" "$TARGET" "MODE='$MODE' DURATION='$DURATION' bash -s" <<'REMOTE'
+set -euo pipefail
+
+pid=$(pgrep -f "manager\.py|system\.manager" | head -n 1 || true)
+OP_PYTHONPATH=""
+if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
+  OP_PYTHONPATH=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^PYTHONPATH=//p' | head -n 1 || true)
+fi
+if [ -z "$OP_PYTHONPATH" ]; then
+  # Fallback: read from current-system openpilot store path
+  op_dir=$(ls -1d /nix/store/*-openpilot-device-with-models-* 2>/dev/null | head -n 1 || true)
+  OP_PYTHONPATH="$op_dir:$op_dir/msgq_repo:$op_dir/opendbc_repo:$op_dir/rednose_repo:$op_dir/teleoprtc_repo:$op_dir/tinygrad_repo"
+fi
+export PYTHONPATH="$OP_PYTHONPATH"
+
+cleanup() {
+  echo "Restarting comma.service..."
+  sudo systemctl start comma.service || true
+}
+trap cleanup EXIT
+
+echo "Stopping comma.service briefly to access panda..."
+sudo systemctl stop comma.service
+sleep 0.5
+
+/usr/local/venv/bin/python3 - <<'PY'
+import os, time
+from panda import Panda
+
+mode = os.environ.get("MODE", "probe")
+duration = float(os.environ.get("DURATION", "20"))
+
+TX_ADDR = 0x787
+RX_ADDR = 0x78F
+BUS = 2
+
+def uds_xfer(p, payload: bytes, timeout: float = 0.25):
+  p.send_heartbeat()
+  # Drain stale RX
+  p.can_recv()
+  frame = bytes([len(payload)]) + payload
+  frame = frame.ljust(8, b"\x00")
+  p.can_send(TX_ADDR, frame, BUS)
+
+  buf = bytearray()
+  expected = None
+  t0 = time.monotonic()
+  while time.monotonic() - t0 < timeout:
+    for addr, dat, src in p.can_recv():
+      if addr != RX_ADDR:
+        continue
+      pci = dat[0] & 0xF0
+      if pci == 0x00:
+        n = dat[0] & 0x0F
+        return bytes(dat[1:1 + n])
+      elif pci == 0x10:
+        expected = ((dat[0] & 0x0F) << 8) | dat[1]
+        buf.extend(dat[2:8])
+        # Send FlowControl CTS
+        p.can_send(TX_ADDR, b"\x30\x00\x00\x00\x00\x00\x00\x00", BUS)
+      elif pci == 0x20 and expected is not None:
+        buf.extend(dat[1:8])
+        if len(buf) >= expected:
+          return bytes(buf[:expected])
+    time.sleep(0.001)
+  return bytes(buf) if buf else None
+
+p = Panda()
+print("Connected to panda:", p.get_serial())
+SAFETY_SILENT = 0
+SAFETY_ALLOUTPUT = 17
+SAFETY_ELM327 = 19
+p.set_safety_mode(SAFETY_ALLOUTPUT, 0)
+p.send_heartbeat()
+p.can_clear(0xFFFF)
+time.sleep(0.1)
+sample = p.can_recv()
+print(f"Pre-probe RX sample count={len(sample)}, buses={sorted({s for _,_,s in sample})}, health_tx_blk={p.health()['safety_tx_blocked']}")
+
+print("1) Extended Diagnostic Session (10 03):", (uds_xfer(p, b"\x10\x03") or b"").hex(), "tx_blk=", p.health()["safety_tx_blocked"])
+r_before = uds_xfer(p, b"\x22\x11\x30")
+print("2) DID 0x1130 BEFORE disable_ecu:", r_before.hex() if r_before else "TIMEOUT")
+
+r_dis = uds_xfer(p, b"\x28\x03\x01")
+print("3) CommunicationControl disableRxAndTx (28 03 01):", r_dis.hex() if r_dis else "TIMEOUT")
+
+r_after = uds_xfer(p, b"\x22\x11\x30")
+print("4) DID 0x1130 AFTER disable_ecu:", r_after.hex() if r_after else "TIMEOUT")
+
+if mode == "watch":
+  dids_env = os.environ.get(
+    "WATCH_DIDS",
+    ",".join([
+      "0x0201","0x0202","0x0203","0x0204","0x0205","0x0206","0x0207","0x0208","0x0209","0x020a",
+      "0x0221","0x0222","0x0223","0x0224","0x0225","0x0226","0x0227","0x022b","0x022c","0x022e","0x022f",
+      "0x0230","0x0231","0x0232","0x0233","0x0234","0x0235","0x0236","0x0237","0x0238","0x0239","0x023a","0x023b","0x023c","0x023e","0x023f",
+      "0x0250","0x0251","0x0261","0x0262","0x0263","0x0264",
+      "0x1001","0x1002","0x1003","0x1004","0x1005","0x1006","0x1007","0x1008","0x1009","0x100a","0x101c",
+    ]),
+  )
+  watch_dids = [int(x, 0) for x in dids_env.split(",") if x.strip()]
+  baseline = {}
+  for did in watch_dids:
+    r = uds_xfer(p, bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), timeout=0.05)
+    if r and r[0] == 0x62:
+      baseline[did] = r[3:]
+  print("Baseline DIDs:", {hex(k): v.hex() for k, v in baseline.items()}, flush=True)
+  print(f"\nWatching {len(baseline)} DIDs for {duration:.0f}s — press CRUISE MAIN, SET/-, RES/+, CANCEL, DIST, LKAS!", flush=True)
+  last = dict(baseline)
+  t0 = time.monotonic()
+  last_tp = t0
+  while time.monotonic() - t0 < duration:
+    now = time.monotonic()
+    if now - last_tp >= 1.0:
+      p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
+      last_tp = now
+    for did in list(baseline):
+      r = uds_xfer(p, bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), timeout=0.04)
+      if r and r[0] == 0x62:
+        val = r[3:]
+        if val != last[did]:
+          # Ignore tiny 1-2 LSB ADC jitter on 0x1005/0x1007 unless >20 counts
+          if did in (0x1004, 0x1005, 0x1006, 0x1007) and len(val) == 2 and len(last[did]) == 2:
+            v0 = int.from_bytes(last[did], "big")
+            v1 = int.from_bytes(val, "big")
+            if abs(v1 - v0) < 25:
+              continue
+          print(f"  t={now - t0:5.2f}s DID 0x{did:04x}: {last[did].hex()} -> {val.hex()}", flush=True)
+          last[did] = val
+    time.sleep(0.02)
+
+if mode == "scan":
+  print("\nScanning EyeSight DIDs (0x0000..0x02FF, 0x1000..0x13FF, 0x2000..0x22FF)...", flush=True)
+  found = []
+  last_tp = time.monotonic()
+  ranges = list(range(0x0000, 0x0300)) + list(range(0x1000, 0x1400)) + list(range(0x2000, 0x2300))
+  for did in ranges:
+    if time.monotonic() - last_tp >= 1.0:
+      p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
+      last_tp = now if 'now' in locals() else time.monotonic()
+      last_tp = time.monotonic()
+    resp = uds_xfer(p, bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), timeout=0.025)
+    if resp and resp[0] == 0x62:
+      print(f"  DID 0x{did:04x}: {resp.hex()}", flush=True)
+      found.append((did, resp.hex()))
+  print(f"Scan complete: {len(found)} DIDs found.")
+
+# Re-enable communication cleanly before exiting
+uds_xfer(p, b"\x28\x00\x01")
+uds_xfer(p, b"\x10\x01")
+p.set_safety_mode(SAFETY_SILENT)
+p.close()
+PY
+REMOTE
