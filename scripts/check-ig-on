@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Fast (~2s) IG-ON / engine-on readiness check for Native NixOS comma devices.
+#
+# Usage: [SSH_OPTS="-i ~/.ssh/personal -o ControlPath=none"] scripts/check-ig-on [comma@host]
+#   If no host is given, tries comma@192.168.4.26 then Tailscale comma@100.102.238.81.
+set -euo pipefail
+
+SSH_OPTS=${SSH_OPTS:-"-i ~/.ssh/personal -o ControlPath=none -o BatchMode=yes"}
+# Expand tilde in SSH_OPTS if present
+SSH_OPTS="${SSH_OPTS/#-i ~\//-i $HOME\/}"
+
+if [ $# -ge 1 ]; then
+  TARGET=$1
+else
+  TARGET=""
+  for cand in comma@192.168.4.26 comma@100.102.238.81; do
+    # shellcheck disable=SC2086
+    if ssh $SSH_OPTS -o ConnectTimeout=3 "$cand" true 2>/dev/null; then
+      TARGET=$cand
+      break
+    fi
+  done
+  if [ -z "$TARGET" ]; then
+    echo "error: comma device unreachable on 192.168.4.26 and 100.102.238.81" >&2
+    exit 1
+  fi
+fi
+
+# shellcheck disable=SC2086
+ssh $SSH_OPTS -o ConnectTimeout=5 "$TARGET" 'nixpilot-python -' <<'PY'
+import os, subprocess, time
+from pathlib import Path
+from openpilot.cereal import messaging
+from openpilot.common.params import Params
+from opendbc.car import structs
+
+def sh(cmd):
+    return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
+
+spec = os.path.realpath("/run/current-system")
+comma_svc = sh(["systemctl", "is-active", "comma.service"])
+mapd_svc = sh(["systemctl", "is-active", "mapd.service"])
+failed = len([l for l in sh(["systemctl", "--failed", "--no-legend"]).splitlines() if l.strip()])
+print(f"SYS: spec={Path(spec).name} comma={comma_svc} mapd={mapd_svc} failed={failed}")
+
+p = Params()
+cp_bytes = p.get("CarParams")
+if cp_bytes:
+    cp = messaging.log_from_bytes(cp_bytes, structs.CarParams)
+    print(f"CAR: fp={cp.carFingerprint} opLong={cp.openpilotLongitudinalControl} pcmCruise={cp.pcmCruise} flags=0x{cp.flags:x}")
+else:
+    print("CAR: CarParams=unset (waiting for fingerprint)")
+
+sm = messaging.SubMaster(["carState", "pandaStates", "can", "mapdOut"])
+src1, src129 = set(), set()
+src128_121, uds_78f = 0, 0
+t0 = time.monotonic()
+while time.monotonic() - t0 < 1.0:
+    sm.update(50)
+    if sm.updated["can"]:
+        for c in sm["can"]:
+            if c.src == 1 and c.address in (0x220, 0x221, 0x222, 0x22B, 0x22C, 0x23B):
+                src1.add(f"0x{c.address:03x}")
+            elif c.src == 129 and c.address in (0x220, 0x221, 0x222, 0x22C):
+                src129.add(f"0x{c.address:03x}")
+            elif c.src == 128 and c.address == 0x121:
+                src128_121 += 1
+            elif c.src == 2 and c.address == 0x78F:
+                uds_78f += 1
+
+cs = sm["carState"]
+print(f"STATE: canValid={cs.canValid} vEgo={cs.vEgo*2.237:.1f}mph steerFault=({cs.steerFaultTemporary},{cs.steerFaultPermanent}) cruise=(avail={cs.cruiseState.available},en={cs.cruiseState.enabled})")
+
+if len(sm["pandaStates"]) > 0:
+    ps = sm["pandaStates"][0]
+    print(f"PANDA: model={ps.safetyModel} param={ps.safetyParam} rxInv={ps.safetyRxChecksInvalid} ctrlAllowed={ps.controlsAllowed} ign={ps.ignitionLine} faults={list(ps.faults)}")
+else:
+    print("PANDA: no pandaStates received")
+
+print(f"CAN(1s): es_src1={sorted(src1)} op_src129={sorted(src129)} op_0x121={src128_121} uds_0x78f={uds_78f} mapdAlive={sm.alive['mapdOut']}")
+PY
