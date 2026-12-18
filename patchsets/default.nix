@@ -14,8 +14,9 @@
 #   extraSubmodules additional submodules ({ <name> = { path, src, repo }; }) beyond openpilot/components.nix
 #   agnosManifest  optional agnos.json override (null: use the fork tree's own agnos.json)
 #   bootstrapNix   true to bundle static aarch64 nix + boot mount hook in Method (0) source branch
-#   deviceKernel   "agnos" (downstream 4.9, ION) or "vamos" (mainline 7.3, DMA-BUF heap)
-#   osCamera       camera driver for vamOS mainline: "none" | "spectra" | "camss"
+#   deviceKernel   "agnos" (downstream 4.9, ION), "vamos" (mainline 7.3), or "agnos-mainline" (Linux 7.3 mici)
+#   osCamera       camera driver for deviceKernel (checked against os/modules/compat.nix)
+#   osDevice       comma device board type: "mici" (comma four, default) or "tizi" (comma 3X)
 #   baseDevicePatchset optional patchset whose compiled openpilot-device tree is reused via a thin overlay
 #                  (for vehicle/feature variants that only change opendbc and/or panda)
 #
@@ -29,9 +30,23 @@
 }:
 let
   defaultFork = "Princemachiavelli";
+  compat = import ../os/modules/compat.nix;
 
   mkPatchset =
     ps:
+    let
+      deviceKernel = ps.deviceKernel or "agnos";
+      kernelCompat =
+        assert lib.assertMsg (compat ? ${deviceKernel})
+          "unknown deviceKernel \"${deviceKernel}\" (allowed: ${lib.concatStringsSep ", " (lib.attrNames compat)})";
+        compat.${deviceKernel};
+      osCamera = ps.osCamera or kernelCompat.default;
+      osDevice = ps.osDevice or "mici";
+    in
+    assert lib.assertMsg (lib.elem osCamera kernelCompat.cameras)
+      "osCamera \"${osCamera}\" is not supported by deviceKernel \"${deviceKernel}\" (allowed: ${lib.concatStringsSep ", " kernelCompat.cameras})";
+    assert lib.assertMsg (lib.elem osDevice kernelCompat.devices)
+      "osDevice \"${osDevice}\" is not supported by deviceKernel \"${deviceKernel}\" (supported devices: ${lib.concatStringsSep ", " kernelCompat.devices})";
     {
       kind = ps.kind or "reference";
       fork = ps.fork or null;
@@ -42,8 +57,11 @@ let
       extraSubmodules = ps.extraSubmodules or { };
       agnosManifest = ps.agnosManifest or null;
       bootstrapNix = ps.bootstrapNix or false;
-      deviceKernel = ps.deviceKernel or "agnos";
-      osCamera = ps.osCamera or "none";
+      inherit
+        deviceKernel
+        osCamera
+        osDevice
+        ;
       osMapd = ps.osMapd or false;
       osMapdRegion = ps.osMapdRegion or "southern-california";
       baseDevicePatchset = ps.baseDevicePatchset or null;
@@ -213,6 +231,19 @@ in
     osCamera = "camss";
     openpilot.patches = patchesIn ./mainline/openpilot ++ patchesIn ./mainline-camss/openpilot;
     msgq.patches = patchesIn ./mainline/msgq;
+  };
+
+  # Suburbazine Linux 7.3 mainline stack (commaai/agnos-builder#779, commaai/openpilot#39649,
+  # commaai/msgq#726, tinygrad/tinygrad#19877): CAMSS VFE170 PIX + GLES 3.1 GPU / NEON ISP (mici only).
+  mainline-pix = mkPatchset {
+    kind = "platform";
+    fork = defaultFork;
+    deviceKernel = "agnos-mainline";
+    osCamera = "camss-pix";
+    osDevice = "mici";
+    openpilot.patches = patchesIn ./mainline-pix/openpilot;
+    msgq.patches = patchesIn ./mainline-pix/msgq;
+    tinygrad.patches = patchesIn ./mainline-pix/tinygrad;
   };
 
   # --- Optional vehicle-specific patchsets (isolated under patchsets/vehicles/) ---

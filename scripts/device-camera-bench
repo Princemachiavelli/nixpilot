@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Measure standardized camera pipeline metrics on a comma device over SSH and print a Markdown row for GOAL.md.
+#
+# Usage: scripts/device-camera-bench comma@<ip> [duration-seconds]
+#
+# Flash the desired patchset first with `nix run .#flash-<ps> -- comma@<ip> --reboot`.
+# For camss-pix, override CAMSS_MODE (pix, gpu, cpu) via nixpilot.cameraMode or in the device environment.
+set -euo pipefail
+
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+  sed -n '2,8p' "$0"
+  exit 1
+fi
+
+target=$1
+duration=${2:-30}
+
+ssh -o ConnectTimeout=10 "$target" "DURATION=$duration /usr/local/venv/bin/python3 -" <<'PY'
+import os, subprocess, time
+from pathlib import Path
+
+duration = int(os.environ.get("DURATION", "30"))
+kernel = os.uname().release
+camss_mode = "-"
+try:
+  pid = subprocess.check_output(["pgrep", "-x", "camerad"], text=True).split()[0]
+  env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+  for e in env:
+    if e.startswith(b"CAMSS_MODE="):
+      camss_mode = e.split(b"=", 1)[1].decode("utf-8", errors="replace")
+except Exception:
+  pid = None
+
+import cereal.messaging as messaging
+
+sm = messaging.SubMaster([
+  "roadCameraState",
+  "wideRoadCameraState",
+  "driverCameraState",
+  "modelV2",
+  "deviceState",
+])
+
+counts = {"roadCameraState": 0, "wideRoadCameraState": 0, "driverCameraState": 0}
+drops = {k: 0 for k in counts}
+last_fid = {k: None for k in counts}
+model_ms = []
+gpu_pct = []
+power_w = []
+cpu_samples = []
+
+def proc_cpu_ticks(p):
+  if not p:
+    return None
+  try:
+    parts = Path(f"/proc/{p}/stat").read_text().split()
+    return int(parts[13]) + int(parts[14])
+  except Exception:
+    return None
+
+clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
+t0 = time.monotonic()
+c0 = proc_cpu_ticks(pid)
+
+while time.monotonic() - t0 < duration:
+  sm.update(100)
+  for k in counts:
+    if sm.updated[k]:
+      counts[k] += 1
+      fid = sm[k].frameId
+      if last_fid[k] is not None and fid > last_fid[k] + 1:
+        drops[k] += fid - last_fid[k] - 1
+      last_fid[k] = fid
+  if sm.updated["modelV2"]:
+    model_ms.append(sm["modelV2"].modelExecutionTime * 1000.0)
+  if sm.updated["deviceState"]:
+    ds = sm["deviceState"]
+    gpu_pct.append(ds.gpuUsagePercent)
+    if ds.powerDrawW > 0:
+      power_w.append(ds.powerDrawW)
+
+elapsed = time.monotonic() - t0
+c1 = proc_cpu_ticks(pid)
+camerad_cpu = f"{100.0 * (c1 - c0) / (clk_tck * elapsed):.1f}%" if (c0 is not None and c1 is not None) else "n/a"
+
+def avg(xs, fmt="{:.2f}"):
+  return fmt.format(sum(xs) / len(xs)) if xs else "n/a"
+
+print("| Kernel | CAMSS_MODE | Road / Wide / Driver frames | Drops (R/W/D) | camerad CPU | GPU % | modelV2 ms | SoM W |")
+print("|---|---|---|---|---|---|---|---|")
+print(
+  f"| `{kernel}` | `{camss_mode}` | "
+  f"{counts['roadCameraState']} / {counts['wideRoadCameraState']} / {counts['driverCameraState']} | "
+  f"{drops['roadCameraState']} / {drops['wideRoadCameraState']} / {drops['driverCameraState']} | "
+  f"{camerad_cpu} | {avg(gpu_pct, '{:.1f}%')} | {avg(model_ms)} | {avg(power_w)} |"
+)
+PY

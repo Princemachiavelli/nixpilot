@@ -12,6 +12,7 @@
     overlays.default = import ../overlays {
       inherit (inputs)
         agnos-kernel
+        agnos-builder-mainline
         nixpkgs-systemd257
         nixpkgs-systemd258
         starpilot
@@ -98,12 +99,18 @@
             lib
             opPackages
             ;
-          inherit (inputs) nixpkgs agnos-builder agnos-kernel;
+          inherit (inputs)
+            nixpkgs
+            agnos-builder
+            agnos-builder-mainline
+            agnos-kernel
+            ;
           overlay = config.flake.overlays.default;
           openpilotSrc = b.openpilot-src;
           inherit (patchsets.${name})
             agnosManifest
             osCamera
+            osDevice
             osMapd
             osMapdRegion
             ;

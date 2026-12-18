@@ -17,6 +17,23 @@
         "type": "github"
       }
     },
+    "agnos-builder-mainline": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797508992,
+        "narHash": "sha256-lwNkFUErweL3rGQcnqsPL0tNZhQ3gAR1c1pgMh8wU7c=",
+        "owner": "suburbazine",
+        "repo": "agnos-builder",
+        "rev": "2285bc916f79b1e670f25c7ac50a7a3d322d851f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "suburbazine",
+        "repo": "agnos-builder",
+        "rev": "2285bc916f79b1e670f25c7ac50a7a3d322d851f",
+        "type": "github"
+      }
+    },
     "agnos-kernel": {
       "flake": false,
       "locked": {
@@ -210,6 +227,7 @@
     "root": {
       "inputs": {
         "agnos-builder": "agnos-builder",
+        "agnos-builder-mainline": "agnos-builder-mainline",
         "agnos-kernel": "agnos-kernel",
         "flake-parts": "flake-parts",
         "msgq": "msgq",

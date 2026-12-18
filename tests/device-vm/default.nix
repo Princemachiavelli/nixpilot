@@ -17,7 +17,8 @@ let
   vmTestArgs = system: {
     kernel = system.config.boot.kernelPackages.kernel;
     systemImg = os.system-img system;
-    inherit (system.config.nixpilot) version;
+    inherit (system.config.nixpilot) version camera;
+    kernelType = system.config.nixpilot.kernel;
     systemdVersion = system.config.systemd.package.version;
     mainline = system.config.nixpilot.cgroupCpus;
   };
@@ -70,7 +71,15 @@ in
   };
 
   kvm = {
-    boot = system: pkgsKvm.callPackage ./boot.nix (vmTestArgs system // kvmArgs);
+    boot =
+      system:
+      pkgsKvm.callPackage ./boot.nix (
+        vmTestArgs system
+        // {
+          tfa = null;
+          accel = "kvm";
+        }
+      );
     stock-install =
       { branch, kernel }:
       pkgsKvm.callPackage ./stock-install.nix (

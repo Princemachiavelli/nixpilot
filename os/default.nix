@@ -20,17 +20,20 @@
   nixpkgs,
   overlay,
   agnos-builder,
+  agnos-builder-mainline,
   agnos-kernel,
   openpilotSrc,
   opPackages,
   agnosManifest ? null,
   osKernel ? "agnos",
-  osCamera ? "none",
+  osCamera ? (import ./modules/compat.nix).${osKernel}.default,
+  osDevice ? "mici",
   osMapd ? false,
   osMapdRegion ? "southern-california",
   nixpilotRev ? "unknown",
 }:
 let
+  compat = import ./modules/compat.nix;
   reference = pkgs.callPackage ./agnos/reference.nix {
     manifestFile =
       if agnosManifest != null then
@@ -41,31 +44,79 @@ let
   vendor = pkgsDevice.callPackage ./agnos/vendor.nix { inherit reference; };
   python = pkgsDevice.python312.withPackages opPackages.run;
   commaUserspace = pkgsDevice.callPackage ./agnos/comma-userspace.nix { inherit reference python; };
+  commaUserspaceMainline = pkgsDevice.callPackage ./agnos/comma-userspace.nix {
+    inherit reference python agnos-builder-mainline;
+    mainline = true;
+  };
 
-  bootImgForKernel =
+  # Kernel command lines (ABL adds the root partition of the active slot).
+  cmdlines = {
+    agnos = ''console=ttyMSM0,115200n8 isolcpus=6,7 irqaffinity=0-1 quiet loglevel=3 earlycon=msm_geni_serial,0xA84000 androidboot.hardware=qcom androidboot.console=ttyMSM0 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 service_locator.enable=1 androidboot.selinux=permissive firmware_class.path=/firmware/image net.ifnames=0 dyndbg=""'';
+    vamos = "console=ttyMSM0,115200n8 isolcpus=6,7 irqaffinity=0-1 earlycon=msm_geni_serial,0xA84000 androidboot.hardware=qcom androidboot.console=ttyMSM0 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 service_locator.enable=1 androidboot.selinux=permissive net.ifnames=0";
+    # From commaai/agnos-builder#779 build_kernel.sh plus irqaffinity=0-1 for isolation.nix
+    agnos-mainline = "console=tty0 console=ttyMSM0,115200n8 fbcon=rotate:1 fbcon=font:SUN12x22 loglevel=6 panic=0 reboot=cold systemd.show_status=true isolcpus=6,7 irqaffinity=0-1 firmware_class.path=/firmware/image net.ifnames=0 module_blacklist=qcom_rng,qcom_eud,qcom_wdt,qcom_pbs,qcom_pd_mapper,pmic_glink,qcom_usb_vbus_regulator,nvmem_sec_qfprom,fastrpc,pm8916_wdt";
+  };
+
+  bootImgForSpec =
     {
       kernel,
-      vamos ? false,
+      kernelType,
+      device ? "mici",
     }:
-    pkgs.callPackage ./image/boot-img.nix {
-      inherit kernel agnos-builder vamos;
-    };
+    assert lib.assertMsg (lib.elem device
+      compat.${kernelType}.devices
+    ) "device \"${device}\" is not supported by kernel \"${kernelType}\"";
+    let
+      spec =
+        {
+          agnos = {
+            name = "agnos-boot.img";
+            kernelFormat = "image-dtb";
+            dtbs = [ ];
+          };
+          vamos = {
+            name = "vamos-${device}-boot.img";
+            kernelFormat = "gzip";
+            dtbs = [ "qcom/sdm845-comma-${device}.dtb" ];
+          };
+          agnos-mainline = {
+            name = "agnos-mainline-${device}-boot.img";
+            kernelFormat = "uncompressed-img";
+            dtbs = [ "qcom/sdm845-comma-${device}.dtb" ];
+          };
+        }
+        .${kernelType};
+    in
+    pkgs.callPackage ./image/boot-img.nix (
+      spec
+      // {
+        inherit kernel agnos-builder;
+        cmdline = cmdlines.${kernelType};
+      }
+    );
 
-  boot-img = bootImgForKernel { kernel = pkgsDevice.agnosKernel; };
-  vamos-boot-img = bootImgForKernel {
+  boot-img = bootImgForSpec {
+    kernel = pkgsDevice.agnosKernel;
+    kernelType = "agnos";
+  };
+  vamos-boot-img = bootImgForSpec {
     kernel = pkgsDevice.vamosKernel;
-    vamos = true;
+    kernelType = "vamos";
+    device = osDevice;
+  };
+  agnos-mainline-boot-img = bootImgForSpec {
+    kernel = pkgsDevice.agnosMainlineKernel;
+    kernelType = "agnos-mainline";
+    device = "mici";
   };
 
   bootImgFor =
     system:
-    if system.config.nixpilot.kernel == "vamos" then
-      bootImgForKernel {
-        kernel = system.config.boot.kernelPackages.kernel;
-        vamos = true;
-      }
-    else
-      boot-img;
+    bootImgForSpec {
+      kernel = system.config.boot.kernelPackages.kernel;
+      kernelType = system.config.nixpilot.kernel;
+      device = system.config.nixpilot.device;
+    };
 
   # extra: additional NixOS modules (e.g. OS-matrix overrides)
   nixosWith =
@@ -73,26 +124,34 @@ let
     nixpkgs.lib.nixosSystem {
       modules = [
         ./modules/device.nix
-        {
-          nixpkgs.buildPlatform = pkgs.stdenv.hostPlatform.system;
-          nixpkgs.hostPlatform = pkgsDevice.stdenv.hostPlatform.system;
-          nixpkgs.overlays = [ overlay ];
-          nixpilot = {
-            inherit
-              vendor
-              commaUserspace
-              python
-              openpilot
-              nixpilotRev
-              ;
-            kernel = lib.mkDefault osKernel;
-            camera = lib.mkDefault osCamera;
-            mapd = {
-              enable = lib.mkDefault osMapd;
-              region = lib.mkDefault osMapdRegion;
+        (
+          { config, ... }:
+          {
+            nixpkgs.buildPlatform = pkgs.stdenv.hostPlatform.system;
+            nixpkgs.hostPlatform = pkgsDevice.stdenv.hostPlatform.system;
+            nixpkgs.overlays = [ overlay ];
+            nixpilot = {
+              inherit
+                vendor
+                python
+                openpilot
+                nixpilotRev
+                ;
+              commaUserspace = lib.mkDefault (
+                if config.nixpilot.kernel == "agnos-mainline" then commaUserspaceMainline else commaUserspace
+              );
+              kernel = lib.mkDefault osKernel;
+              # Only apply the patchset's camera default when the kernel wasn't overridden by an extra module
+              # (so e.g. os-matrix overriding nixpilot.kernel falls back to compat.<kernel>.default).
+              camera = lib.mkIf (config.nixpilot.kernel == osKernel) (lib.mkDefault osCamera);
+              device = lib.mkDefault osDevice;
+              mapd = {
+                enable = lib.mkDefault osMapd;
+                region = lib.mkDefault osMapdRegion;
+              };
             };
-          };
-        }
+          }
+        )
       ]
       ++ extra;
     };
@@ -252,6 +311,8 @@ in
     commaUserspace
     boot-img
     vamos-boot-img
+    agnos-mainline-boot-img
+    bootImgForSpec
     bootImgFor
     nixos
     nixosWith

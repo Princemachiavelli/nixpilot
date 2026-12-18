@@ -155,6 +155,14 @@ stdenv.mkDerivation {
       --replace-fail "File('/dev/ion').exists()" ${
         if mainlineKernel then "False" else "'arch == \"comma_arm64\"'"
       }
+    # msgq#726 (mainline-pix): select visionbuf_dmabuf.cc for comma_arm64 on mainline kernels
+    # instead of probing /AGNOS and /dev/dma_heap/system on the build host.
+    if grep -q "File('/dev/dma_heap/system').exists()" msgq_repo/SConscript; then
+      substituteInPlace msgq_repo/SConscript \
+        --replace-fail "File('/AGNOS').exists() and File('/dev/dma_heap/system').exists()" ${
+          if mainlineKernel then "'arch == \"comma_arm64\"'" else "False"
+        }
+    fi
 
     # No .git in the sandbox, use the pinned revs for the panda version string
     substituteInPlace panda/SConscript --replace-fail \

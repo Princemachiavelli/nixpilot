@@ -446,10 +446,19 @@ in
               && ps.bundles == basePatchset.bundles
               && ps.mapd == basePatchset.mapd
               && ps.deviceKernel == basePatchset.deviceKernel
+              && ps.osCamera == basePatchset.osCamera
             )
             "patchset ${psName} diverges from baseDevicePatchset outside opendbc/panda; cannot share openpilot-device";
           true
         );
+
+      deviceKernelHeaders =
+        {
+          agnos = pkgsDevice.agnosKernelHeaders;
+          vamos = pkgsDevice.vamosKernelHeaders;
+          agnos-mainline = pkgsDevice.agnosMainlineKernelHeaders;
+        }
+        .${ps.deviceKernel};
 
       # openpilot for the comma device (comma_arm64), cross-compiled. Without the models (step 4).
       # When baseDevicePatchset is set (car/safety-only variants), reuse the base openpilot-device
@@ -468,10 +477,8 @@ in
               name = "openpilot-device-${psName}";
               device = true;
               buildPlatformBuild = openpilot-host { };
-            }
-            // lib.optionalAttrs (ps.deviceKernel == "vamos") {
-              agnosKernelHeaders = pkgsDevice.vamosKernelHeaders;
-              mainlineKernel = true;
+              agnosKernelHeaders = deviceKernelHeaders;
+              mainlineKernel = ps.deviceKernel != "agnos";
             }
           )).overrideAttrs
             (

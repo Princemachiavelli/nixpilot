@@ -1,31 +1,286 @@
 # Sandboxed `nix flake check` gate (formatting check is added automatically by flake/formatting.nix).
 { lib, ... }:
+let
+  compat = import ../os/modules/compat.nix;
+in
 {
   perSystem =
     {
+      pkgs,
+      pkgsDevice,
+      python,
+      patchsets,
+      stacks,
+      osFor,
       pandaRenodeTest,
       flatten,
       ...
     }:
+    let
+      upstreamOs = osFor.upstream;
+      upstreamDev = stacks.upstream.openpilot-device;
+
+      # Evaluation check that an invalid nixpilot.{kernel,camera,device} combination triggers a NixOS assertion
+      mkInvalidCompatCheck =
+        name: overrides: expectedSubstr:
+        let
+          sys = upstreamOs.nixosWith upstreamDev [ { nixpilot = overrides; } ];
+          failed = map (a: a.message) (lib.filter (a: !a.assertion) sys.config.assertions);
+          matched = lib.any (m: lib.hasInfix expectedSubstr m) failed;
+        in
+        pkgs.runCommand "compat-invalid-${name}" { } (
+          if failed == [ ] then
+            ''
+              echo "FAIL: expected assertion failure for ${name}, but all assertions passed" >&2
+              exit 1
+            ''
+          else if !matched then
+            ''
+              echo "FAIL: assertion messages did not contain ${lib.escapeShellArg expectedSubstr}:" >&2
+              printf '  %s\n' ${lib.escapeShellArgs failed} >&2
+              exit 1
+            ''
+          else
+            ''
+              printf '%s\n' ${lib.escapeShellArgs failed} > $out
+            ''
+        );
+
+      invalidCompatChecks = {
+        compat-invalid-agnos-mainline-spectra = mkInvalidCompatCheck "agnos-mainline-spectra" {
+          kernel = "agnos-mainline";
+          camera = "spectra";
+        } "not supported by nixpilot.kernel = \"agnos-mainline\"";
+        compat-invalid-vamos-camss-pix = mkInvalidCompatCheck "vamos-camss-pix" {
+          kernel = "vamos";
+          camera = "camss-pix";
+        } "not supported by nixpilot.kernel = \"vamos\"";
+        compat-invalid-agnos-none = mkInvalidCompatCheck "agnos-none" {
+          kernel = "agnos";
+          camera = "none";
+        } "not supported by nixpilot.kernel = \"agnos\"";
+        compat-invalid-agnos-mainline-tizi = mkInvalidCompatCheck "agnos-mainline-tizi" {
+          kernel = "agnos-mainline";
+          device = "tizi";
+        } "nixpilot.device = \"tizi\" is not supported by nixpilot.kernel = \"agnos-mainline\"";
+      };
+
+      # Boot image check for every valid (kernel, device) pair in os/modules/compat.nix:
+      # verifies Android boot header, signature trailer, cmdline, kernel format, and exact appended DTBs.
+      kernelPkgFor = {
+        agnos = pkgsDevice.agnosKernel;
+        vamos = pkgsDevice.vamosKernel;
+        agnos-mainline = pkgsDevice.agnosMainlineKernel;
+      };
+
+      bootImgChecks = lib.concatMapAttrs (
+        kernelType: spec:
+        lib.listToAttrs (
+          map (
+            device:
+            let
+              img = upstreamOs.bootImgForSpec {
+                kernel = kernelPkgFor.${kernelType};
+                inherit kernelType device;
+              };
+            in
+            lib.nameValuePair "boot-img-check-${kernelType}-${device}" (
+              pkgs.runCommand "boot-img-check-${kernelType}-${device}"
+                {
+                  nativeBuildInputs = [
+                    pkgs.python3
+                    pkgs.dtc
+                  ];
+                }
+                ''
+                  python3 - ${img} ${kernelType} ${device} ${lib.escapeShellArg img.cmdline} <<'PY' | tee $out
+                  import gzip, struct, subprocess, sys
+                  from pathlib import Path
+
+                  boot_path, kernel_type, device, expected_cmdline = sys.argv[1:5]
+                  raw = Path(boot_path).read_bytes()
+                  assert raw[:8] == b"ANDROID!", f"bad boot magic: {raw[:8]!r}"
+                  ksize, _, _, _, _, _, _, page_size = struct.unpack_from("<8I", raw, 8)
+                  cmdline = raw[64:64+512].split(b"\0", 1)[0].decode("ascii")
+                  assert cmdline == expected_cmdline, f"cmdline mismatch:\n  got:  {cmdline}\n  want: {expected_cmdline}"
+
+                  # Verify 2048-byte signature block appended after page-aligned boot image
+                  nonsecure_len = ((page_size + ksize + page_size - 1) // page_size) * page_size
+                  assert len(raw) == nonsecure_len + 2048, f"unexpected signed boot.img length {len(raw)} vs {nonsecure_len + 2048}"
+
+                  k = raw[page_size:page_size + ksize]
+
+                  def extract_fdt_models(blob: bytes) -> list[str]:
+                    models = []
+                    off = 0
+                    while True:
+                      idx = blob.find(b"\xd0\x0d\xfe\xed", off)
+                      if idx < 0:
+                        break
+                      if idx + 8 > len(blob):
+                        break
+                      totalsize = struct.unpack_from(">I", blob, idx + 4)[0]
+                      if totalsize < 40 or idx + totalsize > len(blob):
+                        off = idx + 4
+                        continue
+                      dtb = blob[idx:idx + totalsize]
+                      p = subprocess.run(["fdtget", "/dev/stdin", "/", "model"], input=dtb, capture_output=True)
+                      if p.returncode == 0:
+                        models.append(p.stdout.decode("utf-8", errors="replace").strip())
+                        off = idx + totalsize
+                      else:
+                        off = idx + 4
+                    return models
+
+                  if kernel_type == "agnos":
+                    assert k[:16] == b"UNCOMPRESSED_IMG", "agnos kernel missing UNCOMPRESSED_IMG header"
+                    img_len = struct.unpack_from("<I", k, 16)[0]
+                    assert k[20 + 56:20 + 60] == b"ARM\x64", "agnos kernel missing ARM64 magic"
+                    models = extract_fdt_models(k[20 + img_len:])
+                    assert models, "no embedded DTBs found in agnos Image-dtb"
+                  elif kernel_type == "vamos":
+                    assert k[:2] == b"\x1f\x8b", "vamos kernel is not gzipped"
+                    # Find end of gzip stream using decompressor unused_data
+                    import zlib
+                    d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                    img = d.decompress(k)
+                    assert img[56:60] == b"ARM\x64", "vamos decompressed kernel missing ARM64 magic"
+                    models = extract_fdt_models(d.unused_data)
+                    assert len(models) == 1, f"expected exactly 1 DTB for vamos/{device}, got {models}"
+                    assert device in models[0].lower(), f"expected {device} in DTB model, got {models[0]!r}"
+                  elif kernel_type == "agnos-mainline":
+                    assert k[:16] == b"UNCOMPRESSED_IMG", "agnos-mainline kernel missing UNCOMPRESSED_IMG header"
+                    img_len = struct.unpack_from("<I", k, 16)[0]
+                    assert k[20 + 56:20 + 60] == b"ARM\x64", "agnos-mainline kernel missing ARM64 magic"
+                    models = extract_fdt_models(k[20 + img_len:])
+                    assert len(models) == 1, f"expected exactly 1 DTB for agnos-mainline/{device}, got {models}"
+                    assert device in models[0].lower(), f"expected {device} in DTB model, got {models[0]!r}"
+                  else:
+                    raise AssertionError(f"unknown kernel_type {kernel_type}")
+
+                  print(f"OK {kernel_type}/{device}: format verified, DTBs={models}")
+                  PY
+                ''
+            )
+          ) spec.devices
+        )
+      ) compat;
+
+      # Camera & VisionIPC backend build checks for every reference/platform patchset:
+      # catches header-based camerad backend selection bugs and sandbox VisionIPC mismatches.
+      cameraBackendChecks = lib.concatMapAttrs (
+        psName: ps:
+        lib.optionalAttrs
+          (lib.elem ps.kind [
+            "reference"
+            "platform"
+          ])
+          {
+            "camera-backend-${psName}" =
+              let
+                dev = stacks.${psName}.openpilot-device;
+                expectObjs =
+                  {
+                    spectra = [
+                      "camera_qcom2.o"
+                      "spectra.o"
+                    ];
+                    camss = [ "camera_mainline.o" ];
+                    camss-pix = [
+                      "camera_camss.o"
+                      "gpu_isp.o"
+                    ];
+                  }
+                  .${ps.osCamera};
+                forbidObjs =
+                  {
+                    spectra = [
+                      "camera_mainline.o"
+                      "camera_camss.o"
+                    ];
+                    camss = [
+                      "camera_qcom2.o"
+                      "camera_camss.o"
+                    ];
+                    camss-pix = [
+                      "camera_qcom2.o"
+                      "camera_mainline.o"
+                    ];
+                  }
+                  .${ps.osCamera};
+                expectVisionBuf =
+                  if ps.deviceKernel == "agnos" then
+                    "visionbuf_ion.os"
+                  else if ps.deviceKernel == "agnos-mainline" then
+                    "visionbuf_dmabuf.os"
+                  else
+                    "visionbuf.os";
+                expectNeeded = lib.optionals (ps.osCamera == "camss-pix") [
+                  "libEGL.so.1"
+                  "libGLESv2.so.2"
+                  "libgbm.so.1"
+                ];
+              in
+              pkgs.runCommand "camera-backend-${psName}" { nativeBuildInputs = [ pkgs.binutils ]; } ''
+                camdir=${dev}/openpilot/system/camerad/cameras
+                for o in ${lib.escapeShellArgs expectObjs}; do
+                  test -f "$camdir/$o" || { echo "FAIL: missing expected camerad object $o in ${psName}" >&2; exit 1; }
+                done
+                for o in ${lib.escapeShellArgs forbidObjs}; do
+                  test ! -f "$camdir/$o" || { echo "FAIL: unexpected camerad object $o in ${psName}" >&2; exit 1; }
+                done
+                ar t ${dev}/msgq_repo/libvisionipc.a | grep -qx ${lib.escapeShellArg expectVisionBuf} || {
+                  echo "FAIL: libvisionipc.a in ${psName} missing ${expectVisionBuf}:" >&2
+                  ar t ${dev}/msgq_repo/libvisionipc.a >&2
+                  exit 1
+                }
+                ${lib.concatMapStringsSep "\n" (libName: ''
+                  readelf -d ${dev}/openpilot/system/camerad/camerad | grep -qF "[${libName}]" || {
+                    echo "FAIL: camerad in ${psName} missing NEEDED ${libName}" >&2
+                    exit 1
+                  }
+                '') expectNeeded}
+                echo "OK ${psName} (${ps.deviceKernel}/${ps.osCamera}): objs=${toString expectObjs}, visionbuf=${expectVisionBuf}" | tee $out
+              '';
+          }
+      ) patchsets;
+
+      # Host unit tests added by commaai/openpilot#39649 (pure Python + numpy, no GPU required)
+      gpuIspMathTest =
+        pkgs.runCommand "gpu-isp-math-test-mainline-pix" { nativeBuildInputs = [ python ]; }
+          ''
+            export PYTHONPATH=${stacks.mainline-pix.openpilot-src}
+            python3 -m unittest discover \
+              -s ${stacks.mainline-pix.openpilot-src}/openpilot/system/camerad/test \
+              -p "test_gpu_isp_math.py" -v | tee $out
+          '';
+    in
     {
-      checks = flatten (
-        b:
-        {
-          inherit (b)
-            opendbc-safety-tests
-            opendbc-misra
-            opendbc-car-tests
-            panda-fw
-            openpilot-src
-            ;
-          panda-renode-test = pandaRenodeTest b;
-        }
-        // lib.optionalAttrs (b ? mapd-preflight) {
-          inherit (b) mapd-preflight;
-        }
-        // lib.optionalAttrs (b ? bundles-preflight) {
-          inherit (b) bundles-preflight;
-        }
-      );
+      checks =
+        flatten (
+          b:
+          {
+            inherit (b)
+              opendbc-safety-tests
+              opendbc-misra
+              opendbc-car-tests
+              panda-fw
+              openpilot-src
+              ;
+            panda-renode-test = pandaRenodeTest b;
+          }
+          // lib.optionalAttrs (b ? mapd-preflight) {
+            inherit (b) mapd-preflight;
+          }
+          // lib.optionalAttrs (b ? bundles-preflight) {
+            inherit (b) bundles-preflight;
+          }
+        )
+        // invalidCompatChecks
+        // bootImgChecks
+        // cameraBackendChecks
+        // {
+          gpu-isp-math-test-mainline-pix = gpuIspMathTest;
+        };
     };
 }

@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Suburbazine <69400343+suburbazine@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:33:39 -0500
+Subject: [PATCH 07/11] [MICI] lint: fix ty and codespell diagnostics
+
+---
+ openpilot/selfdrive/modeld/dmabuf_qcom.py        |  2 +-
+ openpilot/selfdrive/modeld/dmonitoringmodeld.py  |  2 +-
+ openpilot/system/camerad/cameras/camera_camss.cc | 10 +++++-----
+ 3 files changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/openpilot/selfdrive/modeld/dmabuf_qcom.py b/openpilot/selfdrive/modeld/dmabuf_qcom.py
+index 24580f3c3..f7fd1390e 100644
+--- a/openpilot/selfdrive/modeld/dmabuf_qcom.py
++++ b/openpilot/selfdrive/modeld/dmabuf_qcom.py
+@@ -42,7 +42,7 @@ def supports_qcom_dmabuf(device: str) -> bool:
+ 
+ def import_qcom_dmabuf_tensor(device: str, buf: Any, nbytes: int) -> Tensor:
+   dev = Device[device]
+-  iface = dev.iface
++  iface: Any = getattr(dev, 'iface')
+   from tinygrad.runtime.autogen import msm_drm
+ 
+   fd = int(buf.fd)
+diff --git a/openpilot/selfdrive/modeld/dmonitoringmodeld.py b/openpilot/selfdrive/modeld/dmonitoringmodeld.py
+index a79ef2404..2f2e08a53 100755
+--- a/openpilot/selfdrive/modeld/dmonitoringmodeld.py
++++ b/openpilot/selfdrive/modeld/dmonitoringmodeld.py
+@@ -74,7 +74,7 @@ class ModelState:
+         frame_tensor = import_qcom_dmabuf_tensor(self.DEV, buf, self.frame_buf_params[3])
+         self._blob_cache[cache_key] = frame_tensor
+     elif not self._supports_from_blob:
+-      if self._staging_frame is None:
++      if self._staging_frame is None or self._staging_frame_np is None or self._staging_frame_host is None:
+         self._staging_frame_np = np.zeros(self.frame_buf_params[3], dtype=np.uint8)
+         self._staging_frame_host = Tensor(self._staging_frame_np, device='NPY')._buffer()
+         self._staging_frame = Tensor(self._staging_frame_np, device=self.DEV).realize()
+diff --git a/openpilot/system/camerad/cameras/camera_camss.cc b/openpilot/system/camerad/cameras/camera_camss.cc
+index 9c193d64b..18afdd9c0 100644
+--- a/openpilot/system/camerad/cameras/camera_camss.cc
++++ b/openpilot/system/camerad/cameras/camera_camss.cc
+@@ -674,11 +674,11 @@ static void debayer_os04c10_neon_impl(const uint8_t *raw, uint32_t raw_stride,
+       uint8x16_t r0 = vld1q_u8(r0t + x), r1 = vld1q_u8(r1t + x);
+       uint8x16_t g0 = vld1q_u8(g0t + x), g1 = vld1q_u8(g1t + x);
+       uint8x16_t b0 = vld1q_u8(b0t + x), b1 = vld1q_u8(b1t + x);
+-      int16x8_t ra = vreinterpretq_s16_u16(vrshrq_n_u16(vaddq_u16(vpaddlq_u8(r0), vpaddlq_u8(r1)), 2));
+-      int16x8_t ga = vreinterpretq_s16_u16(vrshrq_n_u16(vaddq_u16(vpaddlq_u8(g0), vpaddlq_u8(g1)), 2));
+-      int16x8_t ba = vreinterpretq_s16_u16(vrshrq_n_u16(vaddq_u16(vpaddlq_u8(b0), vpaddlq_u8(b1)), 2));
+-      int16x8_t du = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(ra, -38), ga, -74), ba, 112);
+-      int16x8_t dv = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(ra, 112), ga, -94), ba, -18);
++      int16x8_t r_avg = vreinterpretq_s16_u16(vrshrq_n_u16(vaddq_u16(vpaddlq_u8(r0), vpaddlq_u8(r1)), 2));
++      int16x8_t g_avg = vreinterpretq_s16_u16(vrshrq_n_u16(vaddq_u16(vpaddlq_u8(g0), vpaddlq_u8(g1)), 2));
++      int16x8_t b_avg = vreinterpretq_s16_u16(vrshrq_n_u16(vaddq_u16(vpaddlq_u8(b0), vpaddlq_u8(b1)), 2));
++      int16x8_t du = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(r_avg, -38), g_avg, -74), b_avg, 112);
++      int16x8_t dv = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(r_avg, 112), g_avg, -94), b_avg, -18);
+       uint8x8_t u8 = vadd_u8(vreinterpret_u8_s8(vrshrn_n_s16(du, 8)), vdup_n_u8(128));
+       uint8x8_t v8 = vadd_u8(vreinterpret_u8_s8(vrshrn_n_s16(dv, 8)), vdup_n_u8(128));
+       uint8x8x2_t uv_pair = {{u8, v8}};

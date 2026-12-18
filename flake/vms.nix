@@ -3,14 +3,17 @@
 #
 # Only sensible patchset x OS combinations are instantiated:
 #   - AGNOS 4.9 patchsets (upstream, ascent-2023, starpilot): 4.9 boot, stock-install, ab-update (+ KVM baseline)
-#   - vamOS mainline patchsets (mainline -> spectra, mainline-camss -> camss): matched vamOS boot
-#   - OS compatibility matrix (systemd 257/current, vamOS without camera, x86_64 NixOS systemd-257): once on upstream
+#   - Mainline patchsets (mainline -> vamos/spectra, mainline-camss -> vamos/camss, mainline-pix -> agnos-mainline/camss-pix): matched boot
+#   - OS compatibility matrix: generated from os/modules/compat.nix for every valid (kernel, camera) pair,
+#     plus legacy systemd 257/current and x86_64 NixOS systemd-257 on upstream
 {
   lib,
   withSystem,
   ...
 }:
 let
+  compat = import ../os/modules/compat.nix;
+
   mkDeviceVmSet =
     {
       runner,
@@ -56,10 +59,61 @@ let
         }
       else
         {
-          # vamOS mainline patchset (spectra or camss): boots the matched vamOS kernel & camera config
+          # Mainline patchset (vamos spectra/camss or agnos-mainline camss-pix): boots matched kernel & camera config
           boot = vms.boot sys;
         }
     ) stacks;
+
+  # Generate one os-matrix.<kernel>-<camera> boot test per valid pair in os/modules/compat.nix
+  mkCompatMatrix =
+    {
+      runnerFor,
+      stacks,
+      patchsets,
+      osFor,
+      nixosFor,
+    }:
+    let
+      upstreamOs = osFor.upstream;
+      upstreamDev = stacks.upstream.openpilot-device;
+      matchingPatchset =
+        kernel: camera:
+        lib.findFirst (
+          n:
+          let
+            ps = patchsets.${n};
+          in
+          lib.elem ps.kind [
+            "reference"
+            "platform"
+          ]
+          && ps.deviceKernel == kernel
+          && ps.osCamera == camera
+        ) null (lib.attrNames patchsets);
+    in
+    lib.concatMapAttrs (
+      kernel: spec:
+      lib.listToAttrs (
+        map (
+          camera:
+          let
+            psName = matchingPatchset kernel camera;
+            sys =
+              if psName != null then
+                nixosFor stacks.${psName}
+              else
+                upstreamOs.nixosWith upstreamDev [
+                  {
+                    nixpilot.kernel = kernel;
+                    nixpilot.camera = camera;
+                  }
+                ];
+            vmRunner = runnerFor (if psName != null then psName else "upstream");
+          in
+          lib.nameValuePair "${kernel}-${camera}" (vmRunner.boot sys)
+        ) spec.cameras
+      )
+    ) compat;
 in
 {
   perSystem =
@@ -96,20 +150,29 @@ in
             ;
         };
 
-        # OS-layer compatibility matrix (evaluated once against upstream, not duplicated per patchset)
-        os-matrix = {
-          systemd-257 = upstreamTcg.boot (upstreamOs.nixosWith upstreamDev [ { nixpilot.systemd = "257"; } ]);
-          systemd-current = upstreamTcg.boot (
-            upstreamOs.nixosWith upstreamDev [ { nixpilot.systemd = "current"; } ]
-          );
-          vamos-none = upstreamTcg.boot (upstreamOs.nixosWith upstreamDev [ { nixpilot.kernel = "vamos"; } ]);
-          # Type 2: x86_64 NixOS VM on Linux 6.1 testing comma-system + systemd-legacy + isolation
-          nixos-systemd-257 = import ../tests/nixos-vm/systemd-legacy.nix {
-            inherit pkgs;
-            os = upstreamOs;
-            stack = stacks.upstream;
+        # OS-layer compatibility matrix: every valid (kernel, camera) pair from compat.nix + legacy systemd checks
+        os-matrix =
+          mkCompatMatrix {
+            runnerFor = name: deviceVmsFor.${name}.tcg;
+            inherit
+              stacks
+              patchsets
+              osFor
+              nixosFor
+              ;
+          }
+          // {
+            systemd-257 = upstreamTcg.boot (upstreamOs.nixosWith upstreamDev [ { nixpilot.systemd = "257"; } ]);
+            systemd-current = upstreamTcg.boot (
+              upstreamOs.nixosWith upstreamDev [ { nixpilot.systemd = "current"; } ]
+            );
+            # Type 2: x86_64 NixOS VM on Linux 6.1 testing comma-system + systemd-legacy + isolation
+            nixos-systemd-257 = import ../tests/nixos-vm/systemd-legacy.nix {
+              inherit pkgs;
+              os = upstreamOs;
+              stack = stacks.upstream;
+            };
           };
-        };
 
         # Type 3: systemd-nspawn container live simulation on the demo route
         sim = lib.mapAttrs (_: s: {
@@ -132,10 +195,6 @@ in
       deviceVmsFor,
       ...
     }:
-    let
-      upstreamOs = osFor.upstream;
-      upstreamDev = stacks.upstream.openpilot-device;
-    in
     {
       device-kvm = mkDeviceVmSet {
         runner = name: deviceVmsFor.${name}.kvm;
@@ -150,10 +209,14 @@ in
           ;
       };
 
-      os-matrix = {
-        vamos-none = deviceVmsFor.upstream.kvm.boot (
-          upstreamOs.nixosWith upstreamDev [ { nixpilot.kernel = "vamos"; } ]
-        );
+      os-matrix = mkCompatMatrix {
+        runnerFor = name: deviceVmsFor.${name}.kvm;
+        inherit
+          stacks
+          patchsets
+          osFor
+          nixosFor
+          ;
       };
     }
   );
