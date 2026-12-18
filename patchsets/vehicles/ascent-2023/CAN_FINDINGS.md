@@ -38,12 +38,19 @@ Observed on bus 2 (`src == 2`) during active driving (needed if implementing `DI
 ## Auto High Beam (`0x22A` `ES_HighBeamAssist`)
 
 - **Bus & rate:** Bus 2 → Bus 0 at **20 Hz** (intercepted by the `subaru_d` harness).
-- **Observed payload (day/standby):** `60 2a 0c 00 80 ff 7f 00`
+- **Observed payloads (day + night route `00000008--0931016ec8`):**
   - Byte 0: Subaru additive checksum
   - Byte 1 low nibble: rolling 4-bit counter (`0x0`–`0xF`)
   - Byte 1 high nibble (`0x2`): bit 13 (`HBA_Available = 1`)
-  - Bytes 2–7: `0c 00 80 ff 7f 00` (static in daylight; capture one dark toggle of auto high beams to identify the exact high-beam-on bit in bytes 2–7).
-- **Longitudinal / `DISABLE_EYESIGHT` implication:** Because openpilot already owns `0x22A` on bus 2 (`create_es_highbeamassist` in `subarucan.py` currently sends `HBA_Available = False` as a keep-alive), Auto High Beam **can be re-implemented directly in openpilot** from the road camera (lead + oncoming headlight detection) even when EyeSight is disabled for full longitudinal control.
+  - Byte 2: `0x0C` (daylight/low-beam standby), `0x00` (night low-beam idle), `0x1C` (night ADB/target tracking), **`0x3C` / `0x2C` / `0x38`** (bit `0x20` = high-beam request active)
+  - Bytes 3–7: `00 80 ff 7f 00` (standby & open-road high-beam request)
+- **3-camera EyeSight extra bus-2 idle payloads (route `00000008--0931016ec8`):**
+  - `0x324`, `0x326`, `0x327`: `00 00 00 00 00 00 00 00` (2417/2417 frames)
+  - `0x325` (`ES_STATIC_1`): `byte1_hi = 0x70`, `byte2 = 0xC0`, `bytes[3..7] = 00 00 00 00 00` (2405/2417 frames)
+  - `0x3C5`: `00 00 00 10 40 00 00 00` (2417/2417 frames)
+  - `0x3C6`: `00 00 00 00 00 0a 0a 0a` (idle)
+- **`0x240` (`CruiseControl`, bus 1):** Byte 5 (`Cruise_On` / `Cruise_Activated`) stays `0x00` on 2023 Ascent (unlike Gen1); steering-wheel cruise buttons on Gen2 require UDS DID `0x1130` (`03 22 11 30 00 00 00 00` on `0x787`) when `DISABLE_EYESIGHT` silences `0x222`/`0x321`.
+- **Longitudinal / `DISABLE_EYESIGHT` implementation (`ascent-2023-long`):** `create_es_highbeamassist` in `subarucan.py` re-implements Auto High Beam directly on `0x22A` (requesting `0x3C` when engaged `> 22 mph` with no lead vehicle ahead, dipping to `0x0C` when a lead is present or speed drops).
 
 ## `0x3C4` (`ES_LKAS_Alert`) Payloads & Suppression (`local/0006`)
 

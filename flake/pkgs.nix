@@ -104,9 +104,43 @@
         }
       ) stacks;
 
-      nixosFor = b: osFor.${b.name}.nixos b.openpilot-device;
+      # Multi-profile NixOS specialisations bundled into one closure (shared kernel, QCOM models, Python, mapd/OSM).
+      # Switch on device in ~1s via: `sudo nixpilot-profile <base|sng|long> [--boot]`
+      specialisationsFor =
+        b: withModels:
+        let
+          opOf =
+            s:
+            if withModels then (s.openpilot-device-with-models or s.openpilot-device) else s.openpilot-device;
+        in
+        lib.optional (b.name == "ascent-2023") {
+          nixpilot.experimentalLongitudinal = false;
+          specialisation = {
+            sng.configuration = {
+              nixpilot = {
+                openpilot = lib.mkForce (opOf stacks.ascent-2023-sng);
+                profile = lib.mkForce "sng";
+                isSpecialisation = lib.mkForce true;
+                experimentalLongitudinal = lib.mkForce false;
+              };
+            };
+            long.configuration = {
+              nixpilot = {
+                openpilot = lib.mkForce (opOf stacks.ascent-2023-long);
+                profile = lib.mkForce "long";
+                isSpecialisation = lib.mkForce true;
+                experimentalLongitudinal = lib.mkForce true;
+              };
+            };
+          };
+        };
+
+      nixosFor = b: osFor.${b.name}.nixosWith b.openpilot-device (specialisationsFor b false);
       nixosWithModelsFor =
-        b: osFor.${b.name}.nixos (b.openpilot-device-with-models or b.openpilot-device);
+        b:
+        osFor.${b.name}.nixosWith (b.openpilot-device-with-models or b.openpilot-device) (
+          specialisationsFor b true
+        );
 
       manifestWith =
         b: sys:

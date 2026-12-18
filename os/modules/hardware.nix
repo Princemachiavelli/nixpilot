@@ -50,6 +50,16 @@ in
     default = "unknown";
     description = "Git revision of the nixpilot flake recorded in /BUILD for drive log provenance";
   };
+  options.nixpilot.profile = lib.mkOption {
+    type = lib.types.str;
+    default = "base";
+    description = "Active NixOS profile/specialisation name recorded in /BUILD (e.g. base, sng, long)";
+  };
+  options.nixpilot.isSpecialisation = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = "Internal flag set by specialisations so /etc/nixpilot-base-system stays pinned to the root toplevel";
+  };
   options.nixpilot.rebootOnBootFailure = lib.mkOption {
     type = lib.types.bool;
     default = true;
@@ -152,7 +162,13 @@ in
         openpilot=${cfg.openpilot}
         version=${cfg.version}
         nixpilot_rev=${cfg.nixpilotRev}
+        profile=${cfg.profile}
         EOF
+        ${lib.optionalString (!cfg.isSpecialisation) ''
+          if [ -n "''${systemConfig:-}" ] && [ -d "$systemConfig" ]; then
+            echo -n "$systemConfig" > /etc/nixpilot-base-system
+          fi
+        ''}
         ${lib.optionalString (cfg.kernel == "agnos") ''
           # Match stock AGNOS firmware layout on Linux 4.9:
           # pil-q6v5-mss opens 25+ modem.b* blobs inside a single open("/dev/subsys_modem") syscall; if
@@ -208,6 +224,50 @@ in
         (pkgs.runCommand "agnos-vendor-bins" { } "mkdir -p $out/bin && ln -s ${cfg.vendor}/bin/* $out/bin/")
         alsaUtils
         pkgs.e2fsprogs
+        (pkgs.writeShellScriptBin "nixpilot-profile" ''
+          set -euo pipefail
+          base=""
+          if [ -f /etc/nixpilot-base-system ]; then
+            base=$(cat /etc/nixpilot-base-system)
+          elif [ -L /sbin/init ]; then
+            base=$(dirname "$(readlink -f /sbin/init)")
+          else
+            base=$(readlink -f /run/current-system)
+          fi
+
+          cmd=''${1:-status}
+          flag=''${2:-}
+
+          if [ "$cmd" = "status" ] || [ "$cmd" = "list" ]; then
+            echo "=== active (/BUILD) ==="
+            cat /BUILD 2>/dev/null || true
+            echo "=== available profiles (root: $base) ==="
+            echo "  base"
+            if [ -d "$base/specialisation" ]; then
+              for p in "$base"/specialisation/*; do
+                [ -e "$p" ] && echo "  $(basename "$p")"
+              done
+            fi
+            exit 0
+          fi
+
+          if [ "$cmd" = "base" ]; then
+            target="$base"
+          elif [ -d "$base/specialisation/$cmd" ]; then
+            target="$base/specialisation/$cmd"
+          else
+            echo "error: unknown profile '$cmd' (run 'nixpilot-profile list')" >&2
+            exit 1
+          fi
+
+          if [ "$flag" = "--boot" ]; then
+            ln -sfn "$target/init" /sbin/init
+            echo "set default boot profile -> $cmd ($target)"
+          fi
+
+          echo "switching live to profile '$cmd' ($target)..."
+          exec systemd-run --unit=nixpilot-profile-switch --wait --pipe "$target/bin/switch-to-configuration" switch
+        '')
       ];
 
       # Grow the ext4 rootfs to fill the full 11.6 GiB system_<slot> partition on first boot

@@ -240,6 +240,13 @@ let
         printf '1' > /data/params/d/DisableUpdates || true
       fi
     ''}
+    ${lib.optionalString (cfg.experimentalLongitudinal != null) ''
+      if [ -d /data/params/d ]; then
+        printf '${
+          if cfg.experimentalLongitudinal then "1" else "0"
+        }' > /data/params/d/ExperimentalLongitudinalEnabled || true
+      fi
+    ''}
 
     DIR=${cfg.openpilot}
     if [ -f "$DIR/launch_env.sh" ]; then
@@ -296,6 +303,11 @@ in
       type = lib.types.bool;
       default = true;
       description = "Disable openpilot's background git/AGNOS OTA updater so neither A/B slot overwrites the other";
+    };
+    experimentalLongitudinal = lib.mkOption {
+      type = lib.types.nullOr lib.types.bool;
+      default = null;
+      description = "When non-null, synchronize /data/params/d/ExperimentalLongitudinalEnabled on launch (used by NixOS specialisations)";
     };
     # agnos-builder userspace/services.sh: enabled comma units -> target. hardware.nix adds the units that need
     # the device.

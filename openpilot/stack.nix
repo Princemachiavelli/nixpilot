@@ -336,7 +336,7 @@ in
           pkgs.runCommand "openpilot-device-with-models-${psName}" { } ''
             cp -a ${openpilot-device} $out
             chmod -R u+w $out $out/openpilot/selfdrive/modeld/models
-            cp ${qcom-models}/*.pkl $out/openpilot/selfdrive/modeld/models/
+            ln -sf ${qcom-models}/*.pkl $out/openpilot/selfdrive/modeld/models/
             touch $out/prebuilt
             printf '%s\n' "nix:${psName} openpilot=${openpilot-device} models=${qcom-models} opendbc=${shortRev ps.opendbc.src} panda=${shortRev ps.panda.src}" > $out/git_src_commit
           ''
