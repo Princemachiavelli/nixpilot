@@ -1,0 +1,234 @@
+diff --git a/opendbc/car/subaru/carcontroller.py b/opendbc/car/subaru/carcontroller.py
+index e4d0bcc..1d0a591 100644
+--- a/opendbc/car/subaru/carcontroller.py
++++ b/opendbc/car/subaru/carcontroller.py
+@@ -171,7 +171,8 @@ class CarController(CarControllerBase):
+         if self.CP.flags & SubaruFlags.SNG:
+           if self.sng_cooldown > 0:
+             self.sng_cooldown -= 1
+-          sng_armed = (CC.enabled and CS.out.standstill and not CS.out.gasPressed and not CS.out.brakePressed and
++          sng_armed = (CC.enabled and CS.out.cruiseState.enabled and CS.out.standstill and
++                       not CS.out.gasPressed and not CS.out.brakePressed and
+                        CS.out.gearShifter == structs.CarState.GearShifter.drive and
+                        CS.es_dashstatus_msg.get("Cruise_State") == 3)
+           close_dist = float(CS.es_distance_msg.get("Close_Distance", 0.0))
+diff --git a/opendbc/safety/__init__.py b/opendbc/safety/__init__.py
+index 3205f31..77542df 100644
+--- a/opendbc/safety/__init__.py
++++ b/opendbc/safety/__init__.py
+@@ -5,5 +5,6 @@ LEN_TO_DLC = {length: dlc for (dlc, length) in enumerate(DLC_TO_LEN)}
+ 
+ class ALTERNATIVE_EXPERIENCE:
+   DEFAULT = 0
++  ALWAYS_ON_LATERAL = 4
+   RAISE_LONGITUDINAL_LIMITS_TO_ISO_MAX = 8
+   ALLOW_AEB = 16
+diff --git a/opendbc/safety/declarations.h b/opendbc/safety/declarations.h
+index d282ea2..edd87da 100644
+--- a/opendbc/safety/declarations.h
++++ b/opendbc/safety/declarations.h
+@@ -44,6 +44,8 @@
+ #define SAFETY_MG 38U
+ #endif
+ 
++#define ALT_EXP_ALWAYS_ON_LATERAL 4U
++
+ #define GET_FLAG(value, mask) (((value) & (mask)) == (mask))
+ 
+ // length of an RX check array; fails to compile if it has more checks than rx_status can track:
+@@ -288,6 +290,7 @@ typedef struct {
+   bool steering_disengage;
+   bool steering_disengage_prev;
+   bool cruise_engaged_prev;
++  bool cruise_main_prev;
+   struct sample_t vehicle_speed;
+   struct sample_t vehicle_speed_2;
+   bool vehicle_moving;
+diff --git a/opendbc/safety/modes/subaru.h b/opendbc/safety/modes/subaru.h
+index bb14f53..79664af 100644
+--- a/opendbc/safety/modes/subaru.h
++++ b/opendbc/safety/modes/subaru.h
+@@ -77,6 +77,11 @@ static uint32_t subaru_compute_checksum(const CANPacket_t *msg) {
+   return checksum;
+ }
+ 
++static bool subaru_mads_enabled(void) {
++  return safety_setup.subaru_sng &&
++         (((unsigned int)safety_setup.alternative_experience & ALT_EXP_ALWAYS_ON_LATERAL) != 0U);
++}
++
+ static void subaru_rx_hook(const CANPacket_t *msg) {
+   const unsigned int alt_main_bus = safety_setup.subaru_gen2 ? SUBARU_ALT_BUS : SUBARU_MAIN_BUS;
+ 
+@@ -93,9 +98,25 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
+   }
+ 
+   // enter controls on rising edge of ACC, exit controls on ACC off
++  // when MADS (always-on lateral) is active on SNG, Cruise_On from ES_DashStatus owns controls_allowed
+   if (safety_setup.subaru_lkas_angle && msg_matches(msg, MSG_SUBARU_ES_Status, alt_main_bus)) {
+     bool cruise_engaged = GET_BIT(msg, 29U);
+-    pcm_cruise_check(cruise_engaged);
++    if (subaru_mads_enabled()) {
++      safety.cruise_engaged_prev = cruise_engaged;
++    } else {
++      pcm_cruise_check(cruise_engaged);
++    }
++  }
++  if (subaru_mads_enabled() && msg_matches(msg, MSG_SUBARU_ES_DashStatus, SUBARU_CAM_BUS)) {
++    bool cruise_main = GET_BIT(msg, 49U) && !GET_BIT(msg, 48U);
++    if (!cruise_main) {
++      exit_controls();
++    } else if (!safety.cruise_main_prev || safety.heartbeat_engaged) {
++      enter_controls();
++    } else {
++      // cruise main remains on without active openpilot heartbeat (e.g. parked)
++    }
++    safety.cruise_main_prev = cruise_main;
+   }
+   if (!safety_setup.subaru_lkas_angle && msg_matches(msg, MSG_SUBARU_CruiseControl, alt_main_bus)) {
+     bool cruise_engaged = GET_BIT(msg, 41U);
+@@ -135,7 +156,7 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
+ 
+   if (safety_setup.subaru_sng && msg_matches(msg, MSG_SUBARU_ES_Distance, alt_main_bus)) {
+     uint8_t close_dist = msg->data[5];
+-    if (safety.vehicle_moving || !safety.controls_allowed) {
++    if (safety.vehicle_moving || !safety.controls_allowed || !safety.cruise_engaged_prev) {
+       safety.subaru_sng_lead_departing = false;
+       safety.subaru_sng_prev_close_dist = 0U;
+     } else {
+@@ -204,7 +225,7 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
+ 
+   // Gen2 SNG bus-2 Throttle pulse check: standstill + lead departing + bounded pedal/tap fields
+   if (msg->addr == MSG_SUBARU_Throttle) {
+-    bool sng_ok = safety.controls_allowed && !safety.vehicle_moving &&
++    bool sng_ok = safety.controls_allowed && safety.cruise_engaged_prev && !safety.vehicle_moving &&
+                   !safety.brake_pressed && !safety.gas_pressed &&
+                   safety.subaru_sng_throttle_valid && safety.subaru_sng_lead_departing;
+     bool csum_ok = (subaru_get_checksum(msg) == subaru_compute_checksum(msg));
+@@ -299,6 +320,7 @@ static safety_config subaru_init(uint16_t param) {
+       SUBARU_COMMON_RX_CHECKS(SUBARU_ALT_BUS, MSG_SUBARU_ES_Status)
+       {.msg = {{MSG_SUBARU_Steering_2, SUBARU_MAIN_BUS, 8, 50U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+       {.msg = {{MSG_SUBARU_ES_Distance, SUBARU_ALT_BUS, 8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},
++      {.msg = {{MSG_SUBARU_ES_DashStatus, SUBARU_CAM_BUS, 8, 10U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+     };
+     if (safety_setup.subaru_sng) {
+       ret = BUILD_SAFETY_CFG(subaru_lkas_angle_gen2_sng_rx_checks, SUBARU_LKAS_ANGLE_GEN2_ALERT_SNG_TX_MSGS);
+diff --git a/opendbc/safety/safety.h b/opendbc/safety/safety.h
+index 0a64237..5a43ec2 100644
+--- a/opendbc/safety/safety.h
++++ b/opendbc/safety/safety.h
+@@ -316,9 +316,14 @@ static void disengage_on_press(bool pressed, bool *pressed_prev, bool while_held
+ 
+ static void generic_rx_checks(void) {
+   safety.gas_pressed_prev = safety.gas_pressed;
+-  // brake and regen also exit controls while held and moving
+-  disengage_on_press(safety.brake_pressed, &safety.brake_pressed_prev, safety.vehicle_moving);
+-  disengage_on_press(safety.regen_braking, &safety.regen_braking_prev, safety.vehicle_moving);
++  if (((unsigned int)safety_setup.alternative_experience & ALT_EXP_ALWAYS_ON_LATERAL) != 0U) {
++    safety.brake_pressed_prev = safety.brake_pressed;
++    safety.regen_braking_prev = safety.regen_braking;
++  } else {
++    // brake and regen also exit controls while held and moving
++    disengage_on_press(safety.brake_pressed, &safety.brake_pressed_prev, safety.vehicle_moving);
++    disengage_on_press(safety.regen_braking, &safety.regen_braking_prev, safety.vehicle_moving);
++  }
+   disengage_on_press(safety.steering_disengage, &safety.steering_disengage_prev, false);
+ }
+ 
+diff --git a/opendbc/safety/tests/test_subaru.py b/opendbc/safety/tests/test_subaru.py
+index 402c498..9f7bd2c 100755
+--- a/opendbc/safety/tests/test_subaru.py
++++ b/opendbc/safety/tests/test_subaru.py
+@@ -8,6 +8,7 @@ from opendbc.car.subaru.carcontroller import get_safety_CP
+ from opendbc.car.subaru.values import CarControllerParams, SubaruSafetyFlags
+ from opendbc.car.structs import CarParams
+ from opendbc.car.vehicle_model import VehicleModel
++from opendbc.safety import ALTERNATIVE_EXPERIENCE
+ import opendbc.safety.tests.common as common
+ from functools import partial
+ 
+@@ -218,6 +219,11 @@ class TestSubaruGen2AngleAlertSngSafety(TestSubaruGen2AngleAlertStockLongitudina
+                                                SubaruMsg.ES_Infotainment, SubaruMsg.ES_LKAS_Alert),
+                              SUBARU_CAM_BUS: (SubaruMsg.Throttle,)}
+ 
++  def _es_dashstatus_msg(self, cruise_on, cruise_fault=0):
++    return self.packer.make_can_msg_safety("ES_DashStatus", SUBARU_CAM_BUS, {
++      "Cruise_On": cruise_on, "Cruise_Fault": cruise_fault,
++    })
++
+   def _es_distance_msg(self, close_dist_raw):
+     return self.packer.make_can_msg_safety("ES_Distance", SUBARU_ALT_BUS, {"Close_Distance": close_dist_raw * 0.019607})
+ 
+@@ -243,6 +249,7 @@ class TestSubaruGen2AngleAlertSngSafety(TestSubaruGen2AngleAlertStockLongitudina
+     self.assertFalse(self._tx(self._sng_throttle_msg(15)))
+ 
+     self.safety.set_controls_allowed(True)
++    self._rx(self._pcm_status_msg(1))
+     self._rx(self._speed_msg(0))
+     self._rx(self._user_brake_msg(0))
+     self.assertFalse(self._tx(self._sng_throttle_msg(15)))  # no bus-0 throttle yet
+@@ -319,6 +326,64 @@ class TestSubaruGen2AngleAlertSngSafety(TestSubaruGen2AngleAlertStockLongitudina
+     self.safety.set_safety_hooks(self.SAFETY_MODEL, SubaruSafetyFlags.GEN2 | SubaruSafetyFlags.LKAS_ANGLE | SubaruSafetyFlags.SNG)
+     self.assertFalse(self._tx(self._sng_throttle_msg(15)))
+ 
++  def test_mads_always_on_lateral(self):
++    self.safety.set_alternative_experience(ALTERNATIVE_EXPERIENCE.ALWAYS_ON_LATERAL)
++    self.assertFalse(self.safety.get_controls_allowed())
++
++    # Cruise_On rising edge enters controls; Cruise_Fault or Cruise_On=0 exits immediately
++    self._rx(self._es_dashstatus_msg(0))
++    self.assertFalse(self.safety.get_controls_allowed())
++    self._rx(self._es_dashstatus_msg(1, cruise_fault=1))
++    self.assertFalse(self.safety.get_controls_allowed())
++    self._rx(self._es_dashstatus_msg(1))
++    self.assertTrue(self.safety.get_controls_allowed())
++
++    # Brake (standstill + moving) and gas presses do not exit controls in MADS
++    self._rx(self._speed_msg(10))
++    self._rx(self._user_brake_msg(1))
++    self.assertTrue(self.safety.get_controls_allowed())
++    self._rx(self._user_brake_msg(0))
++    self._rx(self._speed_msg(0))
++    self._rx(self._user_brake_msg(1))
++    self.assertTrue(self.safety.get_controls_allowed())
++    self._rx(self._user_brake_msg(0))
++    self._rx(self._bus0_throttle_msg(pedal=25, counter=1, rpm=900))
++    self.assertTrue(self.safety.get_controls_allowed())
++    self._rx(self._bus0_throttle_msg(pedal=0, counter=2, rpm=700))
++
++    # Stock ACC Cruise_Activated=0 keeps MADS controls_allowed, but blocks SNG throttle TX
++    self._rx(self._pcm_status_msg(0))
++    self.assertTrue(self.safety.get_controls_allowed())
++    self._rx(self._es_distance_msg(100))
++    self._rx(self._es_distance_msg(160))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15, rpm=700)))
++
++    # Once stock ACC Cruise_Activated=1, SNG throttle TX is allowed on lead departure
++    self._rx(self._pcm_status_msg(1))
++    self._rx(self._es_distance_msg(100))
++    self._rx(self._es_distance_msg(160))
++    self.safety.set_timer(200_000)
++    self.assertTrue(self._tx(self._sng_throttle_msg(15, rpm=700)))
++    self._rx(self._pcm_status_msg(0))
++    self.assertTrue(self.safety.get_controls_allowed())
++    self.assertFalse(self._tx(self._sng_throttle_msg(15, rpm=700)))
++
++    # Heartbeat timeout drops controls_allowed (e.g. parked), re-arms when openpilot heartbeat engages
++    self.safety.safety_heartbeat(False)
++    for _ in range(3):
++      self.safety.safety_heartbeat_check()
++    self.assertFalse(self.safety.get_controls_allowed())
++    self._rx(self._es_dashstatus_msg(1))
++    self.assertFalse(self.safety.get_controls_allowed())
++    self.safety.safety_heartbeat(True)
++    self._rx(self._es_dashstatus_msg(1))
++    self.assertTrue(self.safety.get_controls_allowed())
++
++    # Cruise_On=0 exits controls even when heartbeat_engaged is True
++    self._rx(self._es_dashstatus_msg(0))
++    self.assertFalse(self.safety.get_controls_allowed())
++    self.safety.safety_heartbeat(False)
++
+ 
+ if __name__ == "__main__":
+   unittest.main()

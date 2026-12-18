@@ -1,0 +1,180 @@
+diff --git a/openpilot/common/params_keys.h b/openpilot/common/params_keys.h
+index 36b111a..8dd9531 100644
+--- a/openpilot/common/params_keys.h
++++ b/openpilot/common/params_keys.h
+@@ -10,6 +10,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
+     {"AdbEnabled", {PERSISTENT, BOOL}},
+     {"AlwaysOnDM", {PERSISTENT, BOOL}},
+     {"AlwaysOnDMLock", {PERSISTENT, BOOL}},
++    {"AlwaysOnLateral", {PERSISTENT, BOOL, "1"}},
+     {"ApiCache_FirehoseStats", {PERSISTENT, JSON}},
+     {"AssistNowToken", {PERSISTENT, STRING}},
+     {"AthenadPid", {PERSISTENT, INT}},
+diff --git a/openpilot/selfdrive/car/car_events.py b/openpilot/selfdrive/car/car_events.py
+index 991e1ab..891e58c 100644
+--- a/openpilot/selfdrive/car/car_events.py
++++ b/openpilot/selfdrive/car/car_events.py
+@@ -97,6 +97,7 @@ class CarEvents:
+     events = Events()
+ 
+     CI = interfaces[self.CP.carFingerprint]
++    always_on_lateral = bool(self.CP.alternativeExperience & 4)
+     # TODO: cleanup the honda-specific logic
+     pcm_enable = self.CP.pcmCruise and self.CP.brand != 'honda'
+     # TODO: on some hyundai cars, the cancel button is also the pause/resume button,
+@@ -139,7 +140,7 @@ class CarEvents:
+       events.add(EventName.steerOverride)
+     if CS.steeringDisengage and not CS_prev.steeringDisengage:
+       events.add(EventName.steerDisengage)
+-    if CS.brakePressed and CS.standstill:
++    if CS.brakePressed and CS.standstill and not always_on_lateral:
+       events.add(EventName.preEnableStandstill)
+     if CS.gasPressed:
+       events.add(EventName.gasPressedOverride)
+@@ -182,7 +183,10 @@ class CarEvents:
+     # we engage when pcm is active (rising edge)
+     # enabling can optionally be blocked by the car interface
+     if pcm_enable:
+-      if CS.cruiseState.enabled and not CS_prev.cruiseState.enabled and not CS.blockPcmEnable:
++      if always_on_lateral:
++        if not CS.cruiseState.available:
++          events.add(EventName.pcmDisable)
++      elif CS.cruiseState.enabled and not CS_prev.cruiseState.enabled and not CS.blockPcmEnable:
+         events.add(EventName.pcmEnable)
+       elif not CS.cruiseState.enabled:
+         events.add(EventName.pcmDisable)
+diff --git a/openpilot/selfdrive/car/card.py b/openpilot/selfdrive/car/card.py
+index cefc255..7e16120 100755
+--- a/openpilot/selfdrive/car/card.py
++++ b/openpilot/selfdrive/car/card.py
+@@ -110,6 +110,10 @@ class Car:
+       self.RI = RI
+ 
+     self.CP.alternativeExperience = 0
++    if (not self.CP.openpilotLongitudinalControl and self.CP.brand == "subaru" and
++        self.params.get_bool("AlwaysOnLateral") and
++        len(self.CP.safetyConfigs) > 0 and (self.CP.safetyConfigs[0].safetyParam & 32)):
++      self.CP.alternativeExperience |= 4
+     openpilot_enabled_toggle = self.params.get_bool("OpenpilotEnabledToggle")
+     controller_available = self.CI.CC is not None and openpilot_enabled_toggle and not self.CP.dashcamOnly
+     self.CP.passive = not controller_available or self.CP.dashcamOnly
+diff --git a/openpilot/selfdrive/controls/controlsd.py b/openpilot/selfdrive/controls/controlsd.py
+index 0e5d410..2e2d9fb 100755
+--- a/openpilot/selfdrive/controls/controlsd.py
++++ b/openpilot/selfdrive/controls/controlsd.py
+@@ -40,7 +40,7 @@ class Controls:
+ 
+     self.sm = messaging.SubMaster(['lateralDelay', 'vehicleParameters', 'lateralTorqueParameters', 'modelV2', 'selfdriveState',
+                                    'extrinsicsCalibration', 'deviceMotion', 'longitudinalPlan', 'lateralManeuverPlan', 'carState', 'carOutput',
+-                                   'driverMonitoringState', 'onroadEvents', 'driverAssistance'], poll='selfdriveState')
++                                   'driverMonitoringState', 'onroadEvents', 'driverAssistance', 'pandaStates'], poll='selfdriveState')
+     self.pm = messaging.PubMaster(['carControl', 'controlsState'])
+ 
+     self.steer_limited_by_safety = False
+@@ -99,6 +99,10 @@ class Controls:
+     standstill = abs(CS.vEgo) <= max(self.CP.minSteerSpeed, 0.3) or CS.standstill
+     CC.latActive = self.sm['selfdriveState'].active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
+                    (not standstill or self.CP.steerAtStandstill)
++    if self.CP.alternativeExperience & 4:
++      low_speed_blinker = (CS.leftBlinker != CS.rightBlinker) and CS.vEgo < 20 * CV.MPH_TO_MS
++      panda_controls_allowed = any(ps.controlsAllowed for ps in self.sm['pandaStates'])
++      CC.latActive = CC.latActive and not low_speed_blinker and panda_controls_allowed
+     CC.longActive = CC.enabled and not any(e.overrideLongitudinal for e in self.sm['onroadEvents']) and self.CP.openpilotLongitudinalControl
+ 
+     actuators = CC.actuators
+diff --git a/openpilot/selfdrive/selfdrived/selfdrived.py b/openpilot/selfdrive/selfdrived/selfdrived.py
+index 7c12ee4..66ff1c3 100755
+--- a/openpilot/selfdrive/selfdrived/selfdrived.py
++++ b/openpilot/selfdrive/selfdrived/selfdrived.py
+@@ -61,6 +61,7 @@ class SelfdriveD:
+       self.CP = CP
+ 
+     self.car_events = CarEvents(self.CP)
++    self.always_on_lateral = bool(self.CP.alternativeExperience & 4)
+ 
+     self.pose_calibrator = PoseCalibrator()
+     self.calibrated_pose: Pose | None = None
+@@ -254,15 +255,16 @@ class SelfdriveD:
+           self.events.add(EventName.pcmEnable)
+ 
+       # Disable on rising edge of accelerator or brake. Also disable on brake when speed > 0
+-      if (CS.gasPressed and not self.CS_prev.gasPressed and self.disengage_on_accelerator) or \
+-        (CS.brakePressed and (not self.CS_prev.brakePressed or not CS.standstill)) or \
+-        (CS.regenBraking and (not self.CS_prev.regenBraking or not CS.standstill)):
+-        self.events.add(EventName.pedalPressed)
++      if not self.always_on_lateral:
++        if (CS.gasPressed and not self.CS_prev.gasPressed and self.disengage_on_accelerator) or \
++          (CS.brakePressed and (not self.CS_prev.brakePressed or not CS.standstill)) or \
++          (CS.regenBraking and (not self.CS_prev.regenBraking or not CS.standstill)):
++          self.events.add(EventName.pedalPressed)
+ 
+       # Audible alert when stock cruise was already on at startup, since openpilot will cancel it
+       if not self.startup_cruise_checked:
+         self.startup_cruise_checked = True
+-        if CS.cruiseState.enabled and not self.events.contains(ET.ENABLE) and not REPLAY:
++        if CS.cruiseState.enabled and not self.always_on_lateral and not self.events.contains(ET.ENABLE) and not REPLAY:
+           self.events.add(EventName.startupCruiseCanceled)
+ 
+     # Create events for temperature, disk space, and memory
+@@ -474,6 +476,13 @@ class SelfdriveD:
+         self.params.put('LongitudinalPersonality', self.personality)
+         self.events.add(EventName.personalityChanged)
+ 
++    # Always-on lateral (MADS): engage whenever Cruise Main is on and no entry/disable blockers exist
++    if self.always_on_lateral and CS.canValid and self.initialized:
++      if CS.cruiseState.available and not self.enabled and not CS.blockPcmEnable and \
++         not self.events.contains(ET.NO_ENTRY) and not self.events.contains(ET.SOFT_DISABLE) and \
++         not self.events.contains(ET.IMMEDIATE_DISABLE):
++        self.events.add(EventName.pcmEnable)
++
+   def data_sample(self):
+     _car_state = messaging.recv_one(self.car_state_sock)
+     CS = _car_state.carState if _car_state else self.CS_prev
+@@ -518,6 +527,8 @@ class SelfdriveD:
+     if self.enabled and any(not ps.controlsAllowed for ps in self.sm['pandaStates']
+            if ps.safetyModel not in IGNORED_SAFETY_MODES):
+       self.mismatch_counter += 1
++    elif self.always_on_lateral:
++      self.mismatch_counter = 0
+ 
+     return CS
+ 
+diff --git a/openpilot/selfdrive/ui/mici/layouts/settings/driving.py b/openpilot/selfdrive/ui/mici/layouts/settings/driving.py
+index aece778..3d2186c 100644
+--- a/openpilot/selfdrive/ui/mici/layouts/settings/driving.py
++++ b/openpilot/selfdrive/ui/mici/layouts/settings/driving.py
+@@ -25,6 +25,12 @@ class DrivingLayoutMici(NavScroller):
+                                  description="Warn when you drift across a detected lane line.\n" +
+                                              "Only above 31 mph (50 km/h), with no turn signal.")
+     always_on_dm_toggle = BigParamControl("always-on driver monitor", "AlwaysOnDM", description="Monitor the driver even when openpilot is not engaged.")
++    self._always_on_lateral_toggle = BigParamControl("always-on lateral", "AlwaysOnLateral", toggle_callback=restart_needed_callback,
++                                                     description="Keep openpilot steering active while Cruise Main is on, including through braking and stops.")
++    self._always_on_lateral_toggle.set_visible(lambda: ui_state.CP is None or (
++      ui_state.CP.brand == "subaru" and not ui_state.has_longitudinal_control and
++      bool(ui_state.CP.safetyConfigs) and bool(ui_state.CP.safetyConfigs[0].safetyParam & 32)
++    ))
+     enable_openpilot = BigParamControl("enable openpilot", "OpenpilotEnabledToggle", toggle_callback=restart_needed_callback,
+                                        description="Enable to use openpilot driver assistance.\n" +
+                                                    "Disable to use your car's stock driver assistance.")
+@@ -32,6 +38,7 @@ class DrivingLayoutMici(NavScroller):
+     self._scroller.add_widgets([
+       self._personality_toggle,
+       self._initial_cruise_speed,
++      self._always_on_lateral_toggle,
+       always_on_dm_toggle,
+       ldw_toggle,
+       enable_openpilot,
+@@ -39,11 +46,13 @@ class DrivingLayoutMici(NavScroller):
+ 
+     # Toggle lists
+     self._refresh_toggles = (
++      ("AlwaysOnLateral", self._always_on_lateral_toggle),
+       ("IsLdwEnabled", ldw_toggle),
+       ("AlwaysOnDM", always_on_dm_toggle),
+       ("OpenpilotEnabledToggle", enable_openpilot),
+     )
+ 
++    self._always_on_lateral_toggle.set_enabled(lambda: not ui_state.engaged)
+     enable_openpilot.set_enabled(lambda: not ui_state.engaged)
+     always_on_dm_toggle.set_enabled(not ui_state.params.get_bool("AlwaysOnDMLock"))
+ 
