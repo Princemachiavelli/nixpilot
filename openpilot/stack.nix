@@ -6,6 +6,7 @@
   python,
   components,
   opPackages,
+  agnosVendor ? null,
   nixpilotRev ? "unknown",
 }:
 let
@@ -545,34 +546,56 @@ in
             );
 
       # Shared QCOM tinygrad model artifacts (aarch64-linux, requiredSystemFeatures = [ "qcom-gpu" ]).
-      # Keyed solely on the ONNX files, tinygrad_repo, and the four camera/NV12 metadata files so all
-      # patchsets sharing the same model & tinygrad pin evaluate to the exact same derivation hash.
+      # Keyed solely on the ONNX files, tinygrad_repo, kernel GPU ioctl ABI (KGSL vs MSM), and the
+      # camera/NV12 metadata files so all patchsets sharing those inputs evaluate to one cached store path.
+      # Mainline kernels use MSM DRM (DRM_IOCTL_MSM_GEM_SUBMIT baked into the compiled hcq2 linear by
+      # QCOMComputeQueue.submit) and apply tinygrad patches; KGSL (AGNOS 4.9) stays unchanged.
       lfsManifest = lib.importJSON ./lfs.json;
       hasQcomModels =
         !(ps.vendored or false)
         && lfsManifest ? "openpilot/selfdrive/modeld/models/driving_supercombo.onnx"
         && lfsManifest ? "openpilot/selfdrive/modeld/models/dmonitoring_model.onnx";
 
+      isMsmModels = ps.deviceKernel != "agnos";
+      qcomTinygradSrc =
+        if comps.tinygrad.patches == [ ] then
+          comps.tinygrad.src
+        else
+          pkgs.applyPatches {
+            name = "tinygrad-qcom-src";
+            inherit (comps.tinygrad) src patches;
+          };
+
       qcom-models =
         if hasQcomModels then
-          import ./qcom-models.nix {
-            inherit pkgsArm64;
-            tinygradSrc = comps.tinygrad.src;
-            drivingOnnxOid = lfsManifest."openpilot/selfdrive/modeld/models/driving_supercombo.onnx".oid;
-            dmonitoringOnnxOid = lfsManifest."openpilot/selfdrive/modeld/models/dmonitoring_model.onnx".oid;
-            cameraPy = builtins.path {
-              path = "${comps.openpilot.src}/openpilot/common/transformations/camera.py";
-              name = "camera.py";
-            };
-            modelPy = builtins.path {
-              path = "${comps.openpilot.src}/openpilot/common/transformations/model.py";
-              name = "model.py";
-            };
-            nv12InfoPy = builtins.path {
-              path = "${comps.openpilot.src}/openpilot/system/camerad/cameras/nv12_info.py";
-              name = "nv12_info.py";
-            };
-          }
+          import ./qcom-models.nix (
+            {
+              inherit pkgsArm64;
+              tinygradSrc = if isMsmModels then qcomTinygradSrc else comps.tinygrad.src;
+              drivingOnnxOid = lfsManifest."openpilot/selfdrive/modeld/models/driving_supercombo.onnx".oid;
+              dmonitoringOnnxOid = lfsManifest."openpilot/selfdrive/modeld/models/dmonitoring_model.onnx".oid;
+              cameraPy = builtins.path {
+                path = "${comps.openpilot.src}/openpilot/common/transformations/camera.py";
+                name = "camera.py";
+              };
+              modelPy = builtins.path {
+                path = "${comps.openpilot.src}/openpilot/common/transformations/model.py";
+                name = "model.py";
+              };
+              nv12InfoPy = builtins.path {
+                path = "${comps.openpilot.src}/openpilot/system/camerad/cameras/nv12_info.py";
+                name = "nv12_info.py";
+              };
+            }
+            // lib.optionalAttrs isMsmModels {
+              kernelInterface = "MSM";
+              libllvmQcom =
+                assert lib.assertMsg (
+                  agnosVendor != null
+                ) "MSM qcom-models requires agnosVendor for libllvm-qcom.so";
+                "${agnosVendor}/lib/libllvm-qcom.so";
+            }
+          )
         else
           null;
 

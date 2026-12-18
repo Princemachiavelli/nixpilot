@@ -15,7 +15,8 @@ fi
 target=$1
 duration=${2:-30}
 
-ssh -o ConnectTimeout=10 "$target" "DURATION=$duration /usr/local/venv/bin/python3 -" <<'PY'
+# shellcheck disable=SC2086
+ssh ${SSH_OPTS:-} -o ConnectTimeout=10 "$target" "DURATION=$duration /usr/local/venv/bin/python3 -" <<'PY'
 import os, subprocess, time
 from pathlib import Path
 
@@ -32,16 +33,21 @@ except Exception:
   pid = None
 
 import cereal.messaging as messaging
+from cereal.services import SERVICE_LIST
+
+road_svc = "narrowRoadCameraState" if "narrowRoadCameraState" in SERVICE_LIST else "roadCameraState"
+wide_svc = "wideRoadCameraState"
+driver_svc = "cabinCameraState" if "cabinCameraState" in SERVICE_LIST else "driverCameraState"
 
 sm = messaging.SubMaster([
-  "roadCameraState",
-  "wideRoadCameraState",
-  "driverCameraState",
+  road_svc,
+  wide_svc,
+  driver_svc,
   "modelV2",
   "deviceState",
 ])
 
-counts = {"roadCameraState": 0, "wideRoadCameraState": 0, "driverCameraState": 0}
+counts = {road_svc: 0, wide_svc: 0, driver_svc: 0}
 drops = {k: 0 for k in counts}
 last_fid = {k: None for k in counts}
 model_ms = []
@@ -90,8 +96,8 @@ print("| Kernel | CAMSS_MODE | Road / Wide / Driver frames | Drops (R/W/D) | cam
 print("|---|---|---|---|---|---|---|---|")
 print(
   f"| `{kernel}` | `{camss_mode}` | "
-  f"{counts['roadCameraState']} / {counts['wideRoadCameraState']} / {counts['driverCameraState']} | "
-  f"{drops['roadCameraState']} / {drops['wideRoadCameraState']} / {drops['driverCameraState']} | "
+  f"{counts[road_svc]} / {counts[wide_svc]} / {counts[driver_svc]} | "
+  f"{drops[road_svc]} / {drops[wide_svc]} / {drops[driver_svc]} | "
   f"{camerad_cpu} | {avg(gpu_pct, '{:.1f}%')} | {avg(model_ms)} | {avg(power_w)} |"
 )
 PY

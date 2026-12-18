@@ -97,6 +97,9 @@ stdenv.mkDerivation {
                -e 's|systemctl stop ssh.socket ssh$|systemctl stop sshd|' \
                $out/comma/set_ssh.sh
 
+        # ppp's chat binary lives in /run/current-system/sw/bin on NixOS
+        sed -i 's|/usr/sbin/chat|/run/current-system/sw/bin/chat|g' $out/comma/modem.py
+
         # Show "NixOS  slot _a" (or _b) on the boot splash screen drawn by magic.py so the active OS and
         # A/B slot are immediately visible on boot (stock AGNOS shows only the plain comma logo).
         ${buildPackages.python3}/bin/python3 - "$out/comma/magic.py" <<'PY'

@@ -16,8 +16,11 @@
   cameraPy,
   modelPy,
   nv12InfoPy,
+  kernelInterface ? "KGSL",
+  libllvmQcom ? null,
 }:
 let
+  isMsm = kernelInterface == "MSM";
   python = pkgsArm64.python312.withPackages (p: [ p.numpy ]);
   fetchLfs =
     name: oid:
@@ -28,9 +31,31 @@ let
     };
   drivingOnnx = fetchLfs "driving_supercombo.onnx" drivingOnnxOid;
   dmonitoringOnnx = fetchLfs "dmonitoring_model.onnx" dmonitoringOnnxOid;
+  stageLibllvmQcom =
+    if libllvmQcom != null then
+      ''ln -s "${libllvmQcom}" "$TMPDIR/qcom-lib/libllvm-qcom.so"''
+    else
+      ''
+        for d in /run/opengl-driver/lib /usr/lib/aarch64-linux-gnu; do
+          if [ -e "$d/libllvm-qcom.so" ]; then
+            ln -s "$d/libllvm-qcom.so" "$TMPDIR/qcom-lib/libllvm-qcom.so"
+            break
+          fi
+        done
+        if [ ! -e "$TMPDIR/qcom-lib/libllvm-qcom.so" ]; then
+          echo "missing libllvm-qcom.so in /run/opengl-driver/lib or /usr/lib/aarch64-linux-gnu" >&2
+          exit 1
+        fi'';
+  msmGuard = pkgsArm64.lib.optionalString isMsm ''
+    if [ ! -e /dev/dri/renderD128 ] || [ -e /dev/kgsl-3d0 ]; then
+      echo "openpilot-qcom-models-msm requires an MSM DRM Adreno GPU (/dev/dri/renderD128 without /dev/kgsl-3d0)" >&2
+      exit 1
+    fi
+
+  '';
 in
 pkgsArm64.stdenvNoCC.mkDerivation {
-  name = "openpilot-qcom-models";
+  name = if isMsm then "openpilot-qcom-models-msm" else "openpilot-qcom-models";
   dontUnpack = true;
   requiredSystemFeatures = [ "qcom-gpu" ];
 
@@ -46,7 +71,7 @@ pkgsArm64.stdenvNoCC.mkDerivation {
   buildPhase = ''
     runHook preBuild
 
-    workdir="$TMPDIR/openpilot"
+    ${msmGuard}workdir="$TMPDIR/openpilot"
     mkdir -p \
       "$workdir/openpilot/common/transformations" \
       "$workdir/openpilot/system/camerad/cameras" \
@@ -76,16 +101,7 @@ pkgsArm64.stdenvNoCC.mkDerivation {
     # Stage ONLY libllvm-qcom.so into a private dir so host /usr/lib/aarch64-linux-gnu/libc.so.6
     # never shadows Nix's glibc when python3 starts (works on both native NixOS and stock AGNOS).
     mkdir -p "$TMPDIR/qcom-lib"
-    for d in /run/opengl-driver/lib /usr/lib/aarch64-linux-gnu; do
-      if [ -e "$d/libllvm-qcom.so" ]; then
-        ln -s "$d/libllvm-qcom.so" "$TMPDIR/qcom-lib/libllvm-qcom.so"
-        break
-      fi
-    done
-    if [ ! -e "$TMPDIR/qcom-lib/libllvm-qcom.so" ]; then
-      echo "missing libllvm-qcom.so in /run/opengl-driver/lib or /usr/lib/aarch64-linux-gnu" >&2
-      exit 1
-    fi
+    ${stageLibllvmQcom}
     export LD_LIBRARY_PATH="$TMPDIR/qcom-lib:${pkgsArm64.stdenv.cc.cc.lib}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
     python3 ${./deploy/nix-branch/compile_qcom_models.py} "$workdir"

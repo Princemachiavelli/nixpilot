@@ -172,9 +172,11 @@ in
     })
     (lib.mkIf (cfg.kernel == "agnos-mainline") {
       boot.kernelPackages = pkgs.agnosMainlineKernelPackagesFor cfg.camera;
-      # Mainline Linux device permissions (commaai/agnos-builder#779 99-comma.rules)
+      # Mainline Linux device permissions (commaai/agnos-builder#779 99-comma.rules;
+      # renderD* is 0666 so Nix sandbox builds with requiredSystemFeatures = [ "qcom-gpu" ] can open it)
       services.udev.extraRules = ''
-        SUBSYSTEM=="drm", KERNEL=="card*|renderD*", GROUP="gpu", MODE="0660"
+        SUBSYSTEM=="drm", KERNEL=="card*", GROUP="gpu", MODE="0660"
+        SUBSYSTEM=="drm", KERNEL=="renderD*", GROUP="gpu", MODE="0666"
         SUBSYSTEM=="dma_heap", GROUP="gpu", MODE="0660"
         SUBSYSTEM=="input", KERNEL=="event*", MODE="0666"
         SUBSYSTEM=="spidev", MODE="0666"
@@ -359,10 +361,16 @@ in
       environment.systemPackages = [
         alsaUtils
         pkgs.e2fsprogs
+        pkgs.ppp
+        pkgs.psmisc
       ]
       ++ lib.optional (cfg.kernel != "agnos-mainline") (
         pkgs.runCommand "agnos-vendor-bins" { } "mkdir -p $out/bin && ln -s ${cfg.vendor}/bin/* $out/bin/"
       );
+
+      systemd.tmpfiles.rules = [
+        "d /etc/ppp 0755 root root -"
+      ];
 
       # Grow the ext4 rootfs to fill the full 11.6 GiB system_<slot> partition on first boot
       systemd.services.nixpilot-grow-root = {
@@ -405,6 +413,14 @@ in
       systemd.services.lte.path = [
         pkgs.usbutils
         pkgs.coreutils
+      ];
+      systemd.services.modem.path = [
+        "/run/wrappers"
+        pkgs.ppp
+        pkgs.psmisc
+        pkgs.iproute2
+        pkgs.coreutils
+        config.systemd.package
       ];
 
       # Expose the Adreno GPU to Nix builds (openpilot/qcom-models.nix) via requiredSystemFeatures = [ "qcom-gpu" ]

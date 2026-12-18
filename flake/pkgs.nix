@@ -68,6 +68,7 @@
           nixpilotRev
           ;
         pkgsArm64 = pkgsKvm;
+        agnosVendor = osFor.upstream.vendor;
       };
       patchsets = import ../patchsets {
         inherit
