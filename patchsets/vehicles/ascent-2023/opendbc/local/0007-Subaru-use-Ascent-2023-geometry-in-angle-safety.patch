@@ -1,4 +1,4 @@
-From 511c2267522b57dd955e60eb113a51f94ee77a69 Mon Sep 17 00:00:00 2001
+From a13cbc0c411a3f563a44825d2904096a4381b1e3 Mon Sep 17 00:00:00 2001
 From: nixpilot <nixpilot@localhost>
 Date: Thu, 17 Dec 2026 16:51:58 -0800
 Subject: [PATCH] Subaru: use Ascent 2023 geometry in angle safety and

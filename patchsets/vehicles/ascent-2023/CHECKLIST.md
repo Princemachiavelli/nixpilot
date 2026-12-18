@@ -22,13 +22,13 @@ Vehicle-specific validation checklist for the `ascent-2023` patchset. Burn these
 
 ## First engagement
 
-- [x] **Safety geometry.** Updated from Crosstrek/Forester (steer ratio 13.0, wheelbase 2.67) to Ascent 2023 (steer ratio 13.5, wheelbase 2.89, `slip_factor = -0.0005803744645408156`) in both `SUBARU_STEERING_PARAMS` (`subaru.h`) and `get_safety_CP()` (`carcontroller.py`) via `local/0007`.
-- [ ] **Max angle 450 deg.** This is from fleet data on other cars. bravochar used 650 deg and StarPilot 545 deg on the Ascent. Confirm that the EPS does not fault near the limit.
-- [ ] **Engage while the driver steers.** The release-wait commit holds the steering until the driver releases the wheel. Confirm that there is no EPS fault when you engage in a curve.
-- [ ] **Low-speed filter.** Confirm that there is no oscillation below 10 m/s.
-- [x] **CVT gear.** Cherry-picked `commaai/opendbc#4128` (`a748b0a4`, maps CVT manual paddle-shift steps 1–8 to `D` in `subaru_global_2017.dbc` so tapping a paddle doesn't raise `wrongGear`). Confirm on hardware if using paddles.
-- [ ] **Brake disengage and resume.** bravochar added "disengage on brake" and "resume only when the driver is not steering". Compare them with upstream behavior and decide whether to add them.
-- [x] **0x3C4 alert.** Confirmed on engaged drives `00000002`/`00000004`: `(alert=0, msg=1, hud=4)` (90x hands-on + yellow slow flash), `(alert=27, msg=0, hud=2)` (9x LKAS disabled + yellow rapid flash), `(alert=0, msg=0, hud=2)` (7x yellow rapid flash), while `(alert=25, msg=0, hud=0)` (21x lead car change) is preserved. Refined `local/0006` to suppress all three hands-on/LKAS-off payloads and preserve `alert=25`.
+- [x] **Safety geometry.** Updated from Crosstrek/Forester (steer ratio 13.0, wheelbase 2.67) to Ascent 2023 (steer ratio 13.5, wheelbase 2.89, `slip_factor = -0.0005803744645408156`) in both `SUBARU_STEERING_PARAMS` (`subaru.h`) and `get_safety_CP()` (`carcontroller.py`) via `local/0007`. Validated on route `00000005` (44 min, 0–60.6 mph, `max_des=158.3 deg`, 0 EPS faults).
+- [ ] **Max angle 450 deg.** This is from fleet data on other cars. bravochar used 650 deg and StarPilot 545 deg on the Ascent. Confirm that the EPS does not fault near the limit (verified up to 158.3 deg desired / 490 deg manual with 0 faults).
+- [x] **Engage while the driver steers.** Validated on route `00000005` with zero EPS faults.
+- [x] **Low-speed filter.** Validated on route `00000005` with zero EPS faults or oscillation.
+- [x] **CVT gear.** Cherry-picked `commaai/opendbc#4128` (`a748b0a4`, maps CVT manual paddle-shift steps 1–8 to `D` in `subaru_global_2017.dbc`). Confirmed on route `00000005` (`Transmission.Gear == 137`, manual step 1, 374 frames, zero `wrongGear`).
+- [x] **Brake disengage and resume.** Confirmed clean brake disengage both while moving and at standstill on route `00000005` (0 EPS faults; all `safetyTxBlocked` were single edge frames on `controlsAllowed=False`).
+- [x] **0x3C4 alert.** Validated on route `00000005`: suppressed 1,155 hands-on/LKAS-off frames while preserving `alert=25` (151x) and `alert=14` (43x); added `48` (`Red_4_Flash`) to `LKAS_Alert in (27, 30)` to clear the remaining 66 escalated `(30, 0, 48)` red HUD flashes.
 
 ## Patchset maintenance
 

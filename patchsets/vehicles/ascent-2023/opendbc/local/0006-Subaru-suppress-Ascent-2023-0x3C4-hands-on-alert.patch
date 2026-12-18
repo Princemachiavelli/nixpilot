@@ -1,4 +1,4 @@
-From 699f0a8c12acc5aa510e5f1304f51939091be7c6 Mon Sep 17 00:00:00 2001
+From 7ae841c2a7bb2e6c16ba027304df0b06fe5bf48e Mon Sep 17 00:00:00 2001
 From: nixpilot <nixpilot@localhost>
 Date: Thu, 17 Dec 2026 15:59:27 -0800
 Subject: [PATCH] Subaru: suppress Ascent 2023 0x3C4 hands-on alert while
@@ -14,14 +14,14 @@ safety alerts untouched).
  opendbc/car/subaru/carcontroller.py           |  4 ++
  opendbc/car/subaru/carstate.py                |  6 +-
  opendbc/car/subaru/interface.py               |  4 ++
- opendbc/car/subaru/subarucan.py               | 30 +++++++++
- opendbc/car/subaru/tests/test_subaru.py       | 67 ++++++++++++++++++-
+ opendbc/car/subaru/subarucan.py               | 30 ++++++++
+ opendbc/car/subaru/tests/test_subaru.py       | 72 ++++++++++++++++++-
  opendbc/car/subaru/values.py                  |  2 +
  .../dbc/generator/subaru/_subaru_global.dbc   | 14 ++++
  opendbc/safety/declarations.h                 |  1 +
- opendbc/safety/modes/subaru.h                 | 19 +++++-
- opendbc/safety/tests/test_subaru.py           | 23 +++++++
- 10 files changed, 166 insertions(+), 4 deletions(-)
+ opendbc/safety/modes/subaru.h                 | 19 ++++-
+ opendbc/safety/tests/test_subaru.py           | 23 ++++++
+ 10 files changed, 171 insertions(+), 4 deletions(-)
 
 diff --git a/opendbc/car/subaru/carcontroller.py b/opendbc/car/subaru/carcontroller.py
 index e451616..95a7aee 100644
@@ -86,7 +86,7 @@ index e2c9556..80e8dda 100644
      ret.steerLimitTimer = 0.4
      ret.steerActuatorDelay = 0.1
 diff --git a/opendbc/car/subaru/subarucan.py b/opendbc/car/subaru/subarucan.py
-index 8f824a5..658840a 100644
+index 8f824a5..ae9b906 100644
 --- a/opendbc/car/subaru/subarucan.py
 +++ b/opendbc/car/subaru/subarucan.py
 @@ -26,6 +26,36 @@ def create_steering_status(packer):
@@ -115,7 +115,7 @@ index 8f824a5..658840a 100644
 +    elif values["LKAS_Alert_Msg"] == 0:
 +      if values["LKAS_Alert"] in (27, 30):
 +        values["LKAS_Alert"] = 0
-+        if values["LKAS_HUD_Lights"] in (1, 2, 4):
++        if values["LKAS_HUD_Lights"] in (1, 2, 4, 48):
 +          values["LKAS_HUD_Lights"] = 0
 +      elif values["LKAS_Alert"] == 0 and values["LKAS_HUD_Lights"] == 2:
 +        values["LKAS_HUD_Lights"] = 0
@@ -127,7 +127,7 @@ index 8f824a5..658840a 100644
    values = {s: es_distance_msg[s] for s in [
      "CHECKSUM",
 diff --git a/opendbc/car/subaru/tests/test_subaru.py b/opendbc/car/subaru/tests/test_subaru.py
-index 72278e1..84656e7 100644
+index 72278e1..81a98d1 100644
 --- a/opendbc/car/subaru/tests/test_subaru.py
 +++ b/opendbc/car/subaru/tests/test_subaru.py
 @@ -1,12 +1,14 @@
@@ -147,7 +147,7 @@ index 72278e1..84656e7 100644
  
  
  class TestSubaruFingerprint(unittest.TestCase):
-@@ -44,3 +46,64 @@ class TestSubaruGear(unittest.TestCase):
+@@ -44,3 +46,69 @@ class TestSubaruGear(unittest.TestCase):
                        (GearShifter.neutral, self.NEUTRAL), (GearShifter.unknown, 0), (GearShifter.unknown, 200)):
        with self.subTest(gear=gear, raw=raw):
          assert self._gear_shifter(CAR.SUBARU_OUTBACK, raw) == gear
@@ -191,6 +191,11 @@ index 72278e1..84656e7 100644
 +    # Stock LKAS-disabled chime + yellow rapid flash (observed on Ascent 2023 when EyeSight drops out) suppressed
 +    lkas_off = dict(base, LKAS_Alert=27, LKAS_Alert_Msg=0, LKAS_HUD_Lights=2)
 +    out = self._decode(create_es_lkas_alert(packer, lkas_off, True, VisualAlert.none))
++    assert out["LKAS_Alert"] == 0 and out["LKAS_Alert_Msg"] == 0 and out["LKAS_HUD_Lights"] == 0
++
++    # Escalated hands-on beep + red 4-LED flash (observed as (30, 0, 48) on Ascent 2023) suppressed
++    red_hands_on = dict(base, LKAS_Alert=30, LKAS_Alert_Msg=0, LKAS_HUD_Lights=48)
++    out = self._decode(create_es_lkas_alert(packer, red_hands_on, True, VisualAlert.none))
 +    assert out["LKAS_Alert"] == 0 and out["LKAS_Alert_Msg"] == 0 and out["LKAS_HUD_Lights"] == 0
 +
 +    yellow_flash = dict(base, LKAS_Alert=0, LKAS_Alert_Msg=0, LKAS_HUD_Lights=2)
