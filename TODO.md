@@ -26,6 +26,7 @@ Generic nixpilot build, deployment, OS, and fork items. Vehicle-specific checkli
 - [ ] **`agnos-mainline` comma 3X (`tizi`) support.** `commaai/agnos-builder#779` ships only `sdm845-comma-mici.dts` (no `tizi` device tree); `os/modules/compat.nix` and `nixpilot.device` reject `tizi` on `agnos-mainline`.
 - [ ] **Mainline camera hardware benchmark (`mainline-pix`, `mainline`, `mainline-camss`).** Flash each mainline patchset to the inactive slot on comma four (`mici`) and run `scripts/device-camera-bench comma@<ip>` (including `nixpilot.cameraMode = "pix" | "gpu" | "cpu"` for `mainline-pix`) to populate the comparison table in `GOAL.md` and verify ABL boots single-DTB `vamos` and `agnos-mainline` boot images.
 - [ ] **Remove `sudo` privilege escalation from services and scripts.** Audit and eliminate `sudo` calls inside systemd services and helper scripts (e.g., `/usr/comma/modem.py` running `sudo pppd`/`ip`/`resolvectl`/`systemctl`, `nixpilot-boot-watchdog`, `comma-system.nix` hooks, UI profile switcher) in favor of proper systemd service privileges, capabilities (`CAP_NET_ADMIN`), polkit/D-Bus policies, or dedicated privileged helper units.
+- [ ] **Separate SSH admin user from `comma` service user.** Currently both SSH login sessions and `comma.service` run as UID 1000 (`comma`), sharing IPC namespace / `/dev/shm/msgq_*` (mitigated for now via `RemoveIPC = false`). Consider running openpilot under a dedicated system user (`DynamicUser` or system UID < 1000) isolated from interactive SSH sessions.
 
 ## Test without the device
 

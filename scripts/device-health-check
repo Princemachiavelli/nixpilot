@@ -52,22 +52,26 @@ echo "=== OPENPILOT PROCESSES ==="
 pgrep -af "camerad|modeld|dmonitoringmodeld|encoderd|pandad|soundd|micd|mapd|sensord|ubloxd|pigeond|selfdrived|controlsd|ui\.ui" \
   | grep -v "pgrep" | sort || echo "(none running)"
 
-# Discover PYTHONPATH from a running openpilot process (works on both Native NixOS and stock AGNOS).
-OP_PYTHONPATH=""
-for pat in "openpilot\.selfdrive\.ui\.ui" "openpilot\.system\.manager" "openpilot\.selfdrive\.selfdrived"; do
-  pid=$(pgrep -f "$pat" | head -n 1 || true)
-  if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
-    OP_PYTHONPATH=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^PYTHONPATH=//p' | head -n 1 || true)
-    [ -n "$OP_PYTHONPATH" ] && break
+# Prefer nixpilot-python on Native NixOS (exact active openpilot python + PYTHONPATH);
+# otherwise discover PYTHONPATH from a running openpilot process (stock AGNOS fallback).
+if command -v nixpilot-python >/dev/null 2>&1; then
+  PYBIN=$(command -v nixpilot-python)
+else
+  OP_PYTHONPATH=""
+  for pat in "openpilot\.selfdrive\.ui\.ui" "openpilot\.system\.manager" "openpilot\.selfdrive\.selfdrived"; do
+    pid=$(pgrep -f "$pat" | head -n 1 || true)
+    if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
+      OP_PYTHONPATH=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^PYTHONPATH=//p' | head -n 1 || true)
+      [ -n "$OP_PYTHONPATH" ] && break
+    fi
+  done
+  if [ -z "$OP_PYTHONPATH" ] && [ -d /data/openpilot ]; then
+    OP_PYTHONPATH="/data/openpilot:/data/openpilot/msgq_repo:/data/openpilot/opendbc_repo:/data/openpilot/rednose_repo:/data/openpilot/teleoprtc_repo:/data/openpilot/tinygrad_repo"
   fi
-done
-if [ -z "$OP_PYTHONPATH" ] && [ -d /data/openpilot ]; then
-  OP_PYTHONPATH="/data/openpilot:/data/openpilot/msgq_repo:/data/openpilot/opendbc_repo:/data/openpilot/rednose_repo:/data/openpilot/teleoprtc_repo:/data/openpilot/tinygrad_repo"
+  export PYTHONPATH="${OP_PYTHONPATH}${PYTHONPATH:+:$PYTHONPATH}"
+  PYBIN=/usr/local/venv/bin/python3
+  [ -x "$PYBIN" ] || PYBIN=$(command -v python3)
 fi
-export PYTHONPATH="${OP_PYTHONPATH}${PYTHONPATH:+:$PYTHONPATH}"
-
-PYBIN=/usr/local/venv/bin/python3
-[ -x "$PYBIN" ] || PYBIN=$(command -v python3)
 
 echo "=== LIVE CEREAL TELEMETRY (${DURATION}s) ==="
 "$PYBIN" - <<'PY'

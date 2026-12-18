@@ -397,6 +397,15 @@ let
       os.chmod(out, 0o600)
   '';
 
+  openpilotPythonPath = "${lib.optionalString pkgs.stdenv.hostPlatform.isAarch64 "${qcomDcacheFlush.pkg}:"}${cfg.openpilot}:${cfg.openpilot}/msgq_repo:${cfg.openpilot}/opendbc_repo:${cfg.openpilot}/rednose_repo:${cfg.openpilot}/teleoprtc_repo:${cfg.openpilot}/tinygrad_repo";
+
+  nixpilotPython = pkgs.writeShellScriptBin "nixpilot-python" ''
+    export PATH="${cfg.python}/bin:$PATH"
+    export PYTHONDONTWRITEBYTECODE=1
+    export PYTHONPATH="${openpilotPythonPath}''${PYTHONPATH:+:$PYTHONPATH}"
+    exec "${cfg.python}/bin/python3" "$@"
+  '';
+
   # Direct-from-/nix/store openpilot launcher for Native NixOS: keeps /data/openpilot completely untouched
   # for the stock AGNOS fallback slot, skips AGNOS/git OTA updates, and marks the A/B boot slot successful
   # only after /data, magic.service, and the Nix openpilot tree are ready.
@@ -448,7 +457,7 @@ let
 
     export PATH="${cfg.python}/bin:$PATH"
     export PYTHONDONTWRITEBYTECODE=1
-    export PYTHONPATH="${lib.optionalString pkgs.stdenv.hostPlatform.isAarch64 "${qcomDcacheFlush.pkg}:"}$DIR:$DIR/msgq_repo:$DIR/opendbc_repo:$DIR/rednose_repo:$DIR/teleoprtc_repo:$DIR/tinygrad_repo"
+    export PYTHONPATH="${openpilotPythonPath}"
     ${lib.concatStrings (
       lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}\n") (tinygradEnv // cfg.extraEnv)
     )}
@@ -538,6 +547,9 @@ in
       "d /var/tmp/xdg 0700 comma comma -"
       "d /var/log/journal 0755 root systemd-journal -"
     ];
+
+    # Prevent systemd-logind from unlinking /dev/shm/msgq_* owned by UID 1000 (comma) when an SSH session closes
+    services.logind.settings.Login.RemoveIPC = false;
 
     # Persist systemd journals on system_<slot> so boot logs can always be inspected offline from the fallback slot
     services.journald.settings.Journal = {
@@ -776,6 +788,7 @@ in
       ])
       ++ [
         cfg.python
+        nixpilotPython
         fastfetchWrapped
       ];
     # openpilot built by Nix. AGNOS installs openpilot to /data/openpilot at setup; the Nix tree is here for
