@@ -42,6 +42,8 @@ let
       bootstrapNix = ps.bootstrapNix or false;
       deviceKernel = ps.deviceKernel or "agnos";
       osCamera = ps.osCamera or "none";
+      osMapd = ps.osMapd or false;
+      osMapdRegion = ps.osMapdRegion or "southern-california";
     }
     // lib.optionalAttrs (ps ? nixCache) { inherit (ps) nixCache; }
     // lib.mapAttrs (
@@ -211,11 +213,14 @@ in
   };
 
   # --- Optional vehicle-specific patchsets (isolated under patchsets/vehicles/) ---
-  # Subaru Ascent 2023: elkoled angle LKAS stack + local enable, FW versions, and rebase fixes.
+  # Subaru Ascent 2023: elkoled angle LKAS stack + local enable, FW versions, and rebase fixes + offline mapd (SoCal).
   ascent-2023 = mkPatchset {
     kind = "vehicle";
     fork = defaultFork;
     bootstrapNix = true;
+    osMapd = true;
+    osMapdRegion = "southern-california";
+    openpilot.patches = patchesIn ./features/mapd/openpilot;
     opendbc.patches =
       elkoledAngleLkas
       ++ [

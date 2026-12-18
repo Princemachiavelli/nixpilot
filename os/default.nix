@@ -26,6 +26,8 @@
   agnosManifest ? null,
   osKernel ? "agnos",
   osCamera ? "none",
+  osMapd ? false,
+  osMapdRegion ? "southern-california",
   nixpilotRev ? "unknown",
 }:
 let
@@ -85,6 +87,10 @@ let
               ;
             kernel = lib.mkDefault osKernel;
             camera = lib.mkDefault osCamera;
+            mapd = {
+              enable = lib.mkDefault osMapd;
+              region = lib.mkDefault osMapdRegion;
+            };
           };
         }
       ]

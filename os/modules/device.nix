@@ -7,6 +7,7 @@
     "${modulesPath}/profiles/minimal.nix"
     ./comma-system.nix
     ./hardware.nix
+    ./mapd.nix
     ./systemd-legacy.nix
   ];
   system.stateVersion = "26.11";

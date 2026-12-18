@@ -5,6 +5,7 @@
   agnos-kernel,
   nixpkgs-systemd257,
   nixpkgs-systemd258,
+  starpilot,
   vamos,
   vamos-spectra,
   vamos-camss,
@@ -23,6 +24,10 @@ let
     })
     (import ./packages.nix)
     (import ./python.nix)
+    (f: _: {
+      nixpilot-mapd = f.callPackage ../pkgs/mapd { src = starpilot; };
+      nixpilotOsmData = region: f.callPackage ../pkgs/mapd/osm-data.nix { inherit region; };
+    })
   ];
 in
 prev.lib.composeManyExtensions overlays final prev

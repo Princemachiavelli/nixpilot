@@ -5,6 +5,7 @@
     comma-system = ../os/modules/comma-system.nix;
     hardware = ../os/modules/hardware.nix;
     isolation = ../os/modules/isolation.nix;
+    mapd = ../os/modules/mapd.nix;
     systemd-legacy = ../os/modules/systemd-legacy.nix;
     tailscale = ../os/modules/tailscale.nix;
   };

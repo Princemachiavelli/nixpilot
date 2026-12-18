@@ -14,6 +14,7 @@
         agnos-kernel
         nixpkgs-systemd257
         nixpkgs-systemd258
+        starpilot
         vamos
         vamos-spectra
         vamos-camss
@@ -92,7 +93,12 @@
           inherit (inputs) nixpkgs agnos-builder agnos-kernel;
           overlay = config.flake.overlays.default;
           openpilotSrc = b.openpilot-src;
-          inherit (patchsets.${name}) agnosManifest osCamera;
+          inherit (patchsets.${name})
+            agnosManifest
+            osCamera
+            osMapd
+            osMapdRegion
+            ;
           osKernel = patchsets.${name}.deviceKernel;
           inherit nixpilotRev;
         }
