@@ -1,0 +1,55 @@
+From 511c2267522b57dd955e60eb113a51f94ee77a69 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Thu, 17 Dec 2026 16:51:58 -0800
+Subject: [PATCH] Subaru: use Ascent 2023 geometry in angle safety and
+ controller
+
+Replace Crosstrek/Forester safety geometry (wheelbase 2.67 m, steer_ratio 13.0) with Subaru Ascent 2023 values (wheelbase 2.89 m, steer_ratio 13.5, slip_factor -0.0005803744645408156) in both SUBARU_STEERING_PARAMS and get_safety_CP().
+---
+ opendbc/car/subaru/carcontroller.py | 7 ++-----
+ opendbc/safety/modes/subaru.h       | 8 ++++----
+ 2 files changed, 6 insertions(+), 9 deletions(-)
+
+diff --git a/opendbc/car/subaru/carcontroller.py b/opendbc/car/subaru/carcontroller.py
+index 95a7aee..b1c673f 100644
+--- a/opendbc/car/subaru/carcontroller.py
++++ b/opendbc/car/subaru/carcontroller.py
+@@ -15,12 +15,9 @@ MAX_STEER_RATE_FRAMES = 7  # tx control frames needed before torque can be cut
+ 
+ 
+ def get_safety_CP():
+-  # match safety: Crosstrek 2024+ steer ratio (13.0), the lowest of the angle LKAS cars
+-  # Forester 2022 has the same wheelbase and mass as the Crosstrek
++  # match safety: Ascent 2023 geometry (wheelbase 2.89 m, steer_ratio 13.5)
+   from opendbc.car.subaru.interface import CarInterface
+-  CP = CarInterface.get_non_essential_params(CAR.SUBARU_FORESTER_2022)
+-  CP.steerRatio = 13.0
+-  return CP
++  return CarInterface.get_non_essential_params(CAR.SUBARU_ASCENT_2023)
+ 
+ 
+ class CarController(CarControllerBase):
+diff --git a/opendbc/safety/modes/subaru.h b/opendbc/safety/modes/subaru.h
+index 0fd3c9e..083f1ac 100644
+--- a/opendbc/safety/modes/subaru.h
++++ b/opendbc/safety/modes/subaru.h
+@@ -145,12 +145,12 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
+       .frequency = 50U,
+     };
+ 
+-    // NOTE: based off the Crosstrek 2024-2026
++    // NOTE: Ascent 2023 geometry (wheelbase 2.89 m, steer_ratio 13.5)
+     // referenced also at get_safety_CP() in carcontroller.py
+     const AngleSteeringParams SUBARU_STEERING_PARAMS = {
+-      .slip_factor = -0.0006281955319491566,  // calc_slip_factor(VM)
+-      .steer_ratio = 13.0,
+-      .wheelbase = 2.67,
++      .slip_factor = -0.0005803744645408156,  // calc_slip_factor(VM)
++      .steer_ratio = 13.5,
++      .wheelbase = 2.89,
+     };
+ 
+     int desired_angle = GET_BYTES_LE(msg, 5, 3) & 0x1FFFFU;
+-- 
+2.56.0
+
