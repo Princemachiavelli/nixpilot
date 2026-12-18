@@ -64,4 +64,14 @@ in
 
   # not in nixpkgs: openpilot's JSON library (comma-deps-json11, UPSTREAM.md)
   json11 = final.callPackage ../pkgs/json11.nix { };
+
+  # Standalone static tailscaled (with ts_include_cli) for stock AGNOS where /nix/store glibc does not exist.
+  # Cross-compiled Go in nixpkgs defaults to -linkmode=external even with CGO_ENABLED=0; forcing -linkmode=internal
+  # emits a pure static ELF with no PT_INTERP or libc dependency while reusing the upstream go-modules derivation.
+  tailscale-static = prev.tailscale.overrideAttrs (o: {
+    outputs = [ "out" ];
+    subPackages = [ "cmd/tailscaled" ];
+    ldflags = (o.ldflags or [ ]) ++ [ "-linkmode=internal" ];
+    postInstall = "ln -s tailscaled $out/bin/tailscale";
+  });
 }

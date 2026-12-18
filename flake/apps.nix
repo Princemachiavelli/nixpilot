@@ -200,7 +200,7 @@
                   curl
                   jq
                 ];
-                text = ''exec bash ${../openpilot/deploy/bootstrap-tailscale-ssh.sh} ${pkgsDevice.tailscale}/bin/.tailscaled-wrapped ${../openpilot/deploy/bootstrap-tailscale.sh} "$@"'';
+                text = ''exec bash ${../openpilot/deploy/bootstrap-tailscale-ssh.sh} ${pkgsDevice.tailscale-static}/bin/tailscaled ${../openpilot/deploy/bootstrap-tailscale.sh} "$@"'';
               }
             }/bin/bootstrap-tailscale";
           };

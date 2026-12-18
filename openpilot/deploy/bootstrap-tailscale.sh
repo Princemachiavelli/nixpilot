@@ -38,31 +38,34 @@ if [ ! -e /dev/net/tun ] || [ ! -d /run/systemd/system ]; then
   exit 0
 fi
 
-sudo mkdir -p /data/tailscale/bin /run/tailscale
+sudo mkdir -p /data/tailscale /data/tailscale-bin /run/tailscale
 sudo chmod 700 /data/tailscale
+sudo chmod 755 /data/tailscale-bin
 
+updated_bin=0
 if [ -n "$ts_src" ] && [ -f "$ts_src" ]; then
-  if [ ! -x /data/tailscale/bin/tailscaled ] || ! cmp -s "$ts_src" /data/tailscale/bin/tailscaled; then
-    echo "nixpilot: installing static tailscaled to /data/tailscale/bin/tailscaled"
-    sudo install -m 755 "$ts_src" /data/tailscale/bin/tailscaled.tmp
-    sudo mv -f /data/tailscale/bin/tailscaled.tmp /data/tailscale/bin/tailscaled
-    sudo ln -sfn tailscaled /data/tailscale/bin/tailscale
+  if [ ! -x /data/tailscale-bin/tailscaled ] || ! cmp -s "$ts_src" /data/tailscale-bin/tailscaled; then
+    echo "nixpilot: installing static tailscaled to /data/tailscale-bin/tailscaled"
+    sudo install -m 755 "$ts_src" /data/tailscale-bin/tailscaled.tmp
+    sudo mv -f /data/tailscale-bin/tailscaled.tmp /data/tailscale-bin/tailscaled
+    sudo ln -sfn tailscaled /data/tailscale-bin/tailscale
+    updated_bin=1
   fi
 fi
 
-if [ ! -x /data/tailscale/bin/tailscaled ]; then
+if [ ! -x /data/tailscale-bin/tailscaled ]; then
   exit 0
 fi
 
 unit=/etc/systemd/system/tailscaled.service
 want=/etc/systemd/system/multi-user.target.wants/tailscaled.service
-if [ ! -L /usr/local/bin/tailscaled ] || [ ! -L /usr/local/bin/tailscale ] || [ ! -f "$unit" ] || [ ! -L "$want" ]; then
+if [ ! -L /usr/local/bin/tailscaled ] || [ ! -L /usr/local/bin/tailscale ] || [ "$(readlink /usr/local/bin/tailscaled)" != "/data/tailscale-bin/tailscaled" ] || [ ! -f "$unit" ] || [ ! -L "$want" ]; then
   echo "nixpilot: installing tailscaled.service and /usr/local/bin/tailscale* on read-only root"
   sudo mount -o remount,rw /
   trap 'sudo mount -o remount,ro / || true' EXIT
   sudo mkdir -p /usr/local/bin /etc/systemd/system/multi-user.target.wants
-  sudo ln -sfn /data/tailscale/bin/tailscaled /usr/local/bin/tailscaled
-  sudo ln -sfn /data/tailscale/bin/tailscale /usr/local/bin/tailscale
+  sudo ln -sfn /data/tailscale-bin/tailscaled /usr/local/bin/tailscaled
+  sudo ln -sfn /data/tailscale-bin/tailscale /usr/local/bin/tailscale
   sudo tee "$unit" >/dev/null <<'EOF'
 [Unit]
 Description=Tailscale node agent (nixpilot)
@@ -73,7 +76,7 @@ Wants=network.target
 Type=notify
 RuntimeDirectory=tailscale
 ExecStartPre=/bin/mkdir -p /data/tailscale
-ExecStart=/data/tailscale/bin/tailscaled --state=/data/tailscale/tailscaled.state --socket=/run/tailscale/tailscaled.sock --tun=tailscale0
+ExecStart=/data/tailscale-bin/tailscaled --state=/data/tailscale/tailscaled.state --socket=/run/tailscale/tailscaled.sock --tun=tailscale0
 Restart=on-failure
 RestartSec=5
 
@@ -84,28 +87,33 @@ EOF
   sudo mount -o remount,ro /
   trap - EXIT
   sudo systemctl daemon-reload
+  updated_bin=1
 fi
 
-sudo systemctl start tailscaled.service
+if [ "$updated_bin" = 1 ]; then
+  sudo systemctl restart tailscaled.service
+else
+  sudo systemctl start tailscaled.service
+fi
 
 autoconnect() {
   local keyfile=/data/tailscale/authkey
-  [ -f "$keyfile" ] || return 0
+  sudo test -f "$keyfile" || return 0
   local state
   for _ in $(seq 1 30); do
-    state=$(/data/tailscale/bin/tailscale status --json --peers=false 2>/dev/null | sed -n 's/.*"BackendState":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)
+    state=$(/data/tailscale-bin/tailscale status --json --peers=false 2>/dev/null | sed -n 's/.*"BackendState":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)
     case "$state" in
     Running)
-      [ -f /data/tailscale/keep-authkey ] || sudo rm -f "$keyfile"
+      sudo test -f /data/tailscale/keep-authkey || sudo rm -f "$keyfile"
       return 0
       ;;
     NeedsLogin | NeedsMachineAuth | Stopped)
-      if sudo /data/tailscale/bin/tailscale up \
+      if sudo /data/tailscale-bin/tailscale up \
         --auth-key="file:$keyfile" \
         --hostname="$(uname -n)" \
         --accept-dns=true \
         --accept-routes=false; then
-        [ -f /data/tailscale/keep-authkey ] || sudo rm -f "$keyfile"
+        sudo test -f /data/tailscale/keep-authkey || sudo rm -f "$keyfile"
         return 0
       fi
       ;;
@@ -115,7 +123,7 @@ autoconnect() {
   return 1
 }
 
-if [ -f /data/tailscale/authkey ]; then
+if sudo test -f /data/tailscale/authkey; then
   if [ "$wait_up" = 1 ]; then
     autoconnect
   else

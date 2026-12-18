@@ -13,8 +13,8 @@ done
 root=$(<"$DIR/.nixpilot/root")
 
 # Ensure persistent Tailscale (/data/tailscale) is running on stock AGNOS (no-op in chroots / NixOS).
-if [ -x "$root/bin/.tailscaled-wrapped" ]; then
-  "$DIR/.nixpilot/bootstrap-tailscale.sh" --from "$root/bin/.tailscaled-wrapped" || true
+if [ -x "$root/bin/tailscaled" ]; then
+  "$DIR/.nixpilot/bootstrap-tailscale.sh" --from "$root/bin/tailscaled" || true
 fi
 
 # Temporary fallback until QCOM models are pre-built (TODO.md): compile missing .pkl models on first boot.

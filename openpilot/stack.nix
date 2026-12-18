@@ -94,7 +94,7 @@ in
         cp -r ${openpilot-tree} $out
         chmod -R u+w $out
         mkdir -p $out/.nixpilot
-        install -m 755 ${pkgsDevice.tailscale}/bin/.tailscaled-wrapped $out/.nixpilot/tailscaled
+        install -m 755 ${pkgsDevice.tailscale-static}/bin/tailscaled $out/.nixpilot/tailscaled
         install -m 755 ${./deploy/bootstrap-tailscale.sh} $out/.nixpilot/bootstrap-tailscale.sh
         ${lib.optionalString ps.bootstrapNix ''
           install -m 755 ${pkgsDevice.pkgsStatic.nix}/bin/nix $out/.nixpilot/nix
@@ -285,7 +285,7 @@ in
         tree = openpilot-device;
         python = pkgsDevice.python312.withPackages (withExtra opPackages.run);
         nix = pkgsDevice.pkgsStatic.nix;
-        inherit (pkgsDevice) tailscale;
+        tailscale = pkgsDevice.tailscale-static;
         cache =
           ps.nixCache
             or (if fork != null then "https://${lib.toLower fork}.cachix.org" else "file:///data/nix-cache");

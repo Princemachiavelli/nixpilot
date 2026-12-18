@@ -102,7 +102,7 @@ is_nixos=$(ssh "${ssh_opts[@]}" "$device" '[ -e /etc/NIXOS ] && echo yes || echo
 
 if [ "$is_nixos" = "no" ]; then
   local_sha=$(sha256sum "$ts_bin" | awk '{print $1}')
-  remote_sha=$(ssh "${ssh_opts[@]}" "$device" 'sha256sum /data/tailscale/bin/tailscaled 2>/dev/null | awk "{print \$1}"' || true)
+  remote_sha=$(ssh "${ssh_opts[@]}" "$device" 'sha256sum /data/tailscale-bin/tailscaled 2>/dev/null | awk "{print \$1}"' || true)
   if [ "$local_sha" != "$remote_sha" ]; then
     echo "uploading static aarch64 tailscaled to $device..."
     ssh "${ssh_opts[@]}" "$device" 'cat > /tmp/nixpilot-tailscaled && chmod 755 /tmp/nixpilot-tailscaled' <"$ts_bin"
@@ -128,8 +128,8 @@ fi
 
 if [ -z "$auth_key" ]; then
   echo "no auth key provided; running interactive tailscale up on $device..."
-  ssh -t "${ssh_opts[@]}" "$device" 'sudo tailscale up --hostname="$(uname -n)" --accept-dns=true --accept-routes=false'
+  ssh -t "${ssh_opts[@]}" "$device" 'sudo PATH="$PATH:/usr/local/bin" tailscale up --hostname="$(uname -n)" --accept-dns=true --accept-routes=false'
 fi
 
 echo "Tailscale status on $device:"
-ssh "${ssh_opts[@]}" "$device" 'tailscale status --peers=false && tailscale ip -4'
+ssh "${ssh_opts[@]}" "$device" 'PATH="$PATH:/usr/local/bin" tailscale status --peers=false && PATH="$PATH:/usr/local/bin" tailscale ip -4'
