@@ -100,6 +100,11 @@ in
     default = true;
     description = "Automatically reboot if boot.service fails on real comma hardware so ABL rolls back to the fallback A/B slot hands-free";
   };
+  options.nixpilot.quietBoot = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = "Suppress early framebuffer kernel and systemd boot logs (quiet loglevel=3, systemd.show_status=false) for a clean boot straight into the splash screen";
+  };
   options.nixpilot.version = lib.mkOption {
     type = lib.types.str;
     # changes with each part of the image, so that openpilot's updater flashes a new image (it compares /VERSION
