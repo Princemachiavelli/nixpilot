@@ -190,7 +190,6 @@ in
       openpilotArgs = {
         src = openpilot-src;
         inherit opPackages;
-        pandaVersion = "${shortRev ps.panda.src}-${shortRev ps.opendbc.src}-${psName}";
         # build.json (common/version.py): no .git in the tree, selfdrived and the UI read the version from it
         buildMetadata = {
           channel = psName;
@@ -274,10 +273,39 @@ in
         '';
       openpilot-host-full = openpilot-host { minimal = false; };
 
+      # Minimal opendbc subset for panda-fw: only opendbc/__init__.py (for INCLUDE_PATH) and
+      # C safety headers (opendbc/**/*.h, excluding tests/), so Python car code, DBCs, and safety
+      # unit tests never influence the compiled STM32H7 firmware.
+      opendbc-safety = pkgs.runCommand "opendbc-safety-${psName}" { } ''
+        mkdir -p $out/opendbc
+        cp ${opendbc-src}/opendbc/__init__.py $out/opendbc/
+        (
+          cd ${opendbc-src}
+          find opendbc -type f -name '*.h' ! -path '*/tests/*' | while IFS= read -r h; do
+            install -Dm644 "$h" "$out/$h"
+          done
+        )
+      '';
+
       # STM32H7 panda firmware with the safety code of this patchset's opendbc.
       # Signed with the public debug key and built with -DALLOW_DEBUG, like an on-device dev build.
       # arm-none-eabi-gcc from nixpkgs (newer than comma's 13.2.1, see TODO.md). The check runs panda's
       # tests/test_build.py: release has no debug features, only the bootstub writes flash.
+      #
+      # Content-addressed GITVERSION (panda_version.py) + normalized __FILE__ (-fmacro-prefix-map):
+      # GITVERSION hashes only panda/SConscript + panda/board/** (excluding board/obj/) and
+      # opendbc/safety/** (excluding tests/), omitting psName and non-safety opendbc files. Two builds
+      # with identical C safety/firmware sources produce bit-for-bit identical panda_h7.bin.signed and
+      # RSA-1024 signatures, so pandad.py's live Panda.up_to_date() signature check skips redundant
+      # STM32H7 NOR Flash erase/program cycles without trusting closure-transition metadata.
+      #
+      # Future follow-up (see `unifyPandaSafety` in patchsets/default.nix):
+      # Specialisations that patch opendbc/safety/ differently (e.g. base/sng/long) still flash when
+      # switching between them. We could later unify opendbc/safety/ across those specialisations behind
+      # runtime `safety_param` bitflags to eliminate inter-specialisation flashes too, but ONLY after
+      # adding live cryptographic confirmation that the panda sees the expected `safety_param` bitflags
+      # (e.g. have the panda emit a PCR-like measurement hash of `(memory, safety_param_bitflags)` and
+      # verify it against a value statically calculated in the specialisation's `boot.json`/`build.json`).
       panda-fw = pkgs.clangStdenv.mkDerivation {
         name = "panda-fw-${psName}";
         strictDeps = true;
@@ -296,10 +324,16 @@ in
 
         postPatch = ''
           patchShebangs board/crypto/sign.py
-          # No .git in the sandbox, use the pinned revs for the version string
-          substituteInPlace SConscript --replace-fail \
-            'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
-            'git = "${shortRev ps.panda.src}-${shortRev ps.opendbc.src}-${psName}"'
+          # No .git in the sandbox: derive GITVERSION strictly from panda + opendbc/safety C sources
+          # so unrelated openpilot/car/DBC/profile changes keep the exact same firmware signature.
+          panda_ver=$(python3 ${./panda_version.py} . ${opendbc-safety})
+          substituteInPlace SConscript \
+            --replace-fail \
+              'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
+              "git = \"$panda_ver\"" \
+            --replace-fail \
+              'common_flags = []' \
+              'common_flags = ["-fmacro-prefix-map=panda/board/=board/", "-fmacro-prefix-map=./board/=board/", f"-fmacro-prefix-map={opendbc.INCLUDE_PATH}/="]'
           # StarPilot also reads the repository root from git (for its upstream-sync.json)
           substituteInPlace SConscript --replace-quiet \
             'Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], encoding='"'"'utf8'"'"').strip())' \
@@ -308,8 +342,8 @@ in
 
         enableParallelBuilding = true;
         dontAddPrefix = true;
-        # SConscript imports opendbc for the safety headers
-        preBuild = "export PYTHONPATH=${opendbc-src}";
+        # SConscript imports opendbc for the safety headers only
+        preBuild = "export PYTHONPATH=${opendbc-safety}";
 
         doCheck = true;
         checkPhase = ''

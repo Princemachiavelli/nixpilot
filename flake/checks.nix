@@ -259,6 +259,45 @@ in
       bootRollbackTest = pkgs.runCommand "boot-rollback-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
         python3 ${../os/image/bootctl_test.py} ${../os/image/bootctl.py} | tee $out
       '';
+
+      # Verify content-addressed panda-fw determinism:
+      # - Patchsets with identical panda + opendbc/safety C code (ascent-2023 vs ascent-2023-mainline-pix)
+      #   must produce bit-for-bit identical panda_h7.bin.signed, bootstub.panda_h7.bin, and version.
+      # - Patchsets with different opendbc/safety C code (base vs sng vs long) must produce distinct
+      #   versions and signatures so pandad.py's live Panda.up_to_date() check always triggers a reflash.
+      pandaFwDeterminismCheck = pkgs.runCommand "panda-fw-determinism" { } ''
+        base=${stacks.ascent-2023.panda-fw}
+        pix=${stacks.ascent-2023-mainline-pix.panda-fw}
+        sng=${stacks.ascent-2023-sng.panda-fw}
+        long=${stacks.ascent-2023-long.panda-fw}
+
+        for f in panda_h7.bin.signed bootstub.panda_h7.bin version; do
+          cmp -s "$base/$f" "$pix/$f" || {
+            echo "FAIL: ascent-2023 and ascent-2023-mainline-pix differ in $f" >&2
+            exit 1
+          }
+        done
+
+        for pair in "base:$base sng:$sng" "base:$base long:$long" "sng:$sng long:$long"; do
+          set -- $pair
+          n1=''${1%%:*}; p1=''${1#*:}
+          n2=''${2%%:*}; p2=''${2#*:}
+          if cmp -s "$p1/panda_h7.bin.signed" "$p2/panda_h7.bin.signed"; then
+            echo "FAIL: $n1 and $n2 unexpectedly share identical panda_h7.bin.signed" >&2
+            exit 1
+          fi
+          if cmp -s "$p1/version" "$p2/version"; then
+            echo "FAIL: $n1 and $n2 unexpectedly share identical version" >&2
+            exit 1
+          fi
+        done
+
+        {
+          echo "base/pix: $(cat "$base/version")"
+          echo "sng:      $(cat "$sng/version")"
+          echo "long:     $(cat "$long/version")"
+        } | tee $out
+      '';
     in
     {
       checks =
@@ -287,6 +326,7 @@ in
         // {
           gpu-isp-math-test-mainline-pix = gpuIspMathTest;
           boot-rollback-test = bootRollbackTest;
+          panda-fw-determinism = pandaFwDeterminismCheck;
         };
     };
 }

@@ -19,6 +19,13 @@
 #   osDevice       comma device board type: "mici" (comma four, default) or "tizi" (comma 3X)
 #   baseDevicePatchset optional patchset whose compiled openpilot-device tree is reused via a thin overlay
 #                  (for vehicle/feature variants that only change opendbc and/or panda)
+#   unifyPandaSafety (NOT YET IMPLEMENTED, default false) future opt-in to unify opendbc/safety/ across
+#                  specialisations (e.g. base/sng/long) behind runtime `safety_param` bitflags to eliminate
+#                  inter-specialisation STM32H7 flashes. Prerequisite before enabling: add live cryptographic
+#                  verification that the panda sees the expected `safety_param` bitflags (e.g. have the panda
+#                  emit a PCR-like measurement hash of `(memory, safety_param_bitflags)` verified against a
+#                  value statically calculated in the specialisation's `boot.json`/`build.json`, rather than
+#                  assuming flash state from closure-to-closure transition metadata).
 #
 # To try a different fork temporarily:
 #   nix build .#panda-fw-upstream --override-input opendbc git+https://github.com/<owner>/opendbc?rev=<rev>
@@ -65,6 +72,13 @@ let
       osMapd = ps.osMapd or false;
       osMapdRegion = ps.osMapdRegion or "southern-california";
       baseDevicePatchset = ps.baseDevicePatchset or null;
+      # Future gate for Option 1 (unified opendbc/safety/ across specialisations to eliminate inter-spec flashes).
+      # Guarded until panda emits a PCR-like hash of (memory, safety_param_bitflags) verified against the
+      # specialisation's statically computed boot.json/build.json.
+      unifyPandaSafety =
+        assert lib.assertMsg (!(ps.unifyPandaSafety or false))
+          "unifyPandaSafety is not yet implemented: requires live panda PCR-like measurement of (memory, safety_param_bitflags) verified against boot.json/build.json";
+        false;
     }
     // lib.optionalAttrs (ps ? nixCache) { inherit (ps) nixCache; }
     // lib.mapAttrs (
