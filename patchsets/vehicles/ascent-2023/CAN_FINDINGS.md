@@ -85,11 +85,19 @@ When `visualAlert == VisualAlert.steerRequired` (e.g., `turn exceeds limit`), `0
   - `ES_Distance` (`0x221`, bus 1): `Cruise_Throttle == 808`, `Cruise_Resume == 0`, `Close_Distance` raw byte 5 = `62–136` (`~1.2–2.7 m` behind stopped lead; rises cleanly to `226–255` when lead departs)
   - `0x22C` (bus 1): byte 5 mirrors `Close_Distance` (`0x3e`–`0x88` → `0xe2`/`0xff`); byte 7 mirrors `Cruise_Resume` (`0x90` → `0x94`, bit 2)
 - **Observed resume triggers:**
-  - **Gas tap (`0x040` `Throttle_Pedal`):** `ped = 15` (smallest observed tap) cleanly flips `0x221` `Cruise_Throttle` `808 → 2208` and clears HOLD.
+  - **Gas tap (`0x040` `Throttle_Pedal`):** `ped = 5..15` cleanly flips `0x221` `Cruise_Throttle` `808 → 2208` and clears HOLD. Empirical bytes on route `0000000b--8` (`t=5426.66s`): idle `ad 0c 98 02 00 00 00 c7` (`Off_Accel=0xC`, `Throttle_Cruise=0`, `Throttle_Combo=0`) → gentle tap `c7 0c 1d 03 05 28 28 06` (`Throttle_Pedal=5`, `Throttle_Cruise=40`, `Throttle_Combo=40`, `Off_Accel=0`).
+  - **Bus-2 `0x040` SNG test (`0000000b--8/9`):** Sending `0x040` on bus 2 with `Throttle_Pedal=15` while leaving `Off_Accel=0xC` and `Throttle_Cruise/Combo=0` transmitted cleanly (`src=130`) but did NOT clear HOLD; updated `subaru-gen2-sng` to set `Off_Accel=0`, `Throttle_Cruise=40`, `Throttle_Combo=40`, and ±100 RPM tolerance in `subaru.h` to determine whether Gen2 EyeSight reads `0x040` from bus 2 or strictly from bus 1 (`alt`).
   - **`RES/+` button:** flips `0x221` `Cruise_Resume = 1` (`0x22C` byte 7 `0x90 → 0x94`) and `Cruise_Throttle` `808 → 2208` with `ped = 0`.
+- **Empirical `DISABLE_EYESIGHT` / `subaru-gen2-long` test (`0000000c`, `0000000d`):**
+  - **UDS silence works on 3-camera Ascent 2023:** `02 10 03` → `06 50 03 00 32 01 c2` and `03 28 03 01` → `02 68 03` on bus 2 (`0x787`/`0x78F`) cleanly silenced EyeSight on BOTH bus 1 (`0x222` stopped at `8.48s`) and bus 2 (`0x321` stopped at `8.43s`).
+  - **Remaining blockers before `long` is drivable:**
+    1. `carstate.py` still required `ES_Distance`/`ES_Brake`/`ES_Status` (bus 1) and `ES_DashStatus`/`ES_LKAS_State`/`ES_Infotainment` (bus 2) when `DISABLE_EYESIGHT` was active, triggering `CAN Bus Disconnected` 0.5 s after silence.
+    2. 256 ms gap between `disable_ecu()` (`8.494s`) and `panda` entering `subaru` safety (`8.750s`), plus missing 3-camera bus-2 keep-alives (`0x122`, `0x324`, `0x326`, `0x327`, `0x3C5`, `0x3C6`), triggered latched EPS `steerFaultPermanent` (`Steer_Error_1 = 1`).
+    3. `0x240` (`CruiseControl`) byte 5 stays `0x00`; needs UDS DID `0x1130` button-press capture & polling in `carcontroller.py`/`carstate.py`.
+    4. Bus-1 `0x220`/`0x221`/`0x222` `.check_relay = true` in `subaru.h` trips `Harness Relay Malfunction` if EyeSight is still alive on bus 1 when `panda` starts (`0000000c`).
 - **Two longitudinal paths:**
-  1. **Stock ACC + Gen2 SNG auto-resume (keeps AEB/RAB):** verify whether spoofing `0x040` (`ped=5..15`) and/or `0x139` (3 kph pulse) on **bus 2** wakes EyeSight (since `0x040` and `0x139` appear on both bus 0 → bus 2 and bus 1), or if EyeSight only reads bus 1.
-  2. **Full openpilot longitudinal (removes 20 mph floor + full SNG + vision/curve speed control):** requires reverting `commaai/opendbc#3689`, adding speed-dependent longitudinal safety limits, and either (a) `DISABLE_EYESIGHT` via UDS on bus 2 (loses stock AEB/RAB; must verify keep-alives for `0x324–0x327` and `0x3C4–0x3C6`; can re-implement Auto High Beam via `0x22A`), or (b) a dual-bus harness intercepting bus 1 at EyeSight so AEB can stay enabled.
+  1. **Stock ACC + Gen2 SNG auto-resume (keeps AEB/RAB):** testing bus-2 `0x040` with `Off_Accel=0`, `Throttle_Cruise/Combo=40` (`subaru-gen2-sng`).
+  2. **Full openpilot longitudinal (removes 20 mph floor + full SNG + vision/curve speed control):** address the 4 `DISABLE_EYESIGHT` blockers above (or use a dual-bus harness intercepting bus 1 at EyeSight so AEB stays enabled).
 
 ## Auto Vehicle Hold (`0x6BB` / `0x32B`)
 

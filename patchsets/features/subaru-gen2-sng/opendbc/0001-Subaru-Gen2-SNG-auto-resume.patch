@@ -79,7 +79,7 @@ diff --git a/opendbc/car/subaru/subarucan.py b/opendbc/car/subaru/subarucan.py
 index ae9b906..ca5d042 100644
 --- a/opendbc/car/subaru/subarucan.py
 +++ b/opendbc/car/subaru/subarucan.py
-@@ -303,6 +303,21 @@ def create_es_static_1(packer):
+@@ -303,6 +303,23 @@ def create_es_static_1(packer):
    return packer.make_can_msg("ES_STATIC_1", CanBus.main, values)
  
  
@@ -88,13 +88,15 @@ index ae9b906..ca5d042 100644
 +    "Signal1",
 +    "Engine_RPM",
 +    "Neutral",
-+    "Throttle_Cruise",
-+    "Throttle_Combo",
 +    "Signal3",
-+    "Off_Accel",
 +  ]}
 +  values["COUNTER"] = (int(throttle_msg["COUNTER"]) + 1) % 0x10
 +  values["Throttle_Pedal"] = throttle_pedal
++  # Match empirical Ascent 2023 gentle gas tap (0x40: ped=5..15, Cruise=0x28, Combo=0x28, Off_Accel=0)
++  # so EyeSight sees an active accelerator press rather than Off_Accel=0xC (foot off pedal).
++  values["Throttle_Cruise"] = 40
++  values["Throttle_Combo"] = 40
++  values["Off_Accel"] = 0
 +  return packer.make_can_msg("Throttle", CanBus.camera, values)
 +
 +
@@ -191,23 +193,28 @@ index 083f1ac..af83284 100644
    }
  }
  
-@@ -174,6 +202,26 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
+@@ -174,6 +202,31 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
      violation |= (subaru_get_checksum(msg) != subaru_compute_checksum(msg));
    }
  
-+  // Gen2 SNG bus-2 Throttle pulse check: standstill + lead departing + byte-identical except checksum/counter/pedal
++  // Gen2 SNG bus-2 Throttle pulse check: standstill + lead departing + bounded pedal/tap fields
 +  if (msg->addr == MSG_SUBARU_Throttle) {
 +    bool sng_ok = safety.controls_allowed && !safety.vehicle_moving &&
 +                  !safety.brake_pressed && !safety.gas_pressed &&
 +                  safety.subaru_sng_throttle_valid && safety.subaru_sng_lead_departing;
 +    bool csum_ok = (subaru_get_checksum(msg) == subaru_compute_checksum(msg));
 +    bool pedal_ok = (msg->data[4] >= SUBARU_SNG_MIN_PEDAL) && (msg->data[4] <= SUBARU_SNG_MAX_PEDAL);
++    int tx_rpm = (int)(GET_BYTES_LE(msg, 2, 2) & 0x1FFFU);
++    int rx_rpm = (int)((uint32_t)safety.subaru_sng_last_throttle[1] |
++                       (((uint32_t)safety.subaru_sng_last_throttle[2] & 0x1FU) << 8U));
++    bool rpm_ok = (tx_rpm >= (rx_rpm - 100)) && (tx_rpm <= (rx_rpm + 100));
 +    bool bytes_ok = ((msg->data[1] & 0xF0U) == safety.subaru_sng_last_throttle[0]) &&
-+                    (msg->data[2] == safety.subaru_sng_last_throttle[1]) &&
-+                    ((msg->data[3] & 0x9FU) == safety.subaru_sng_last_throttle[2]) &&
-+                    (msg->data[5] == safety.subaru_sng_last_throttle[3]) &&
-+                    (msg->data[6] == safety.subaru_sng_last_throttle[4]) &&
-+                    (msg->data[7] == safety.subaru_sng_last_throttle[5]);
++                    rpm_ok &&
++                    ((msg->data[3] & 0x80U) == (safety.subaru_sng_last_throttle[2] & 0x80U)) &&
++                    (msg->data[5] <= 40U) &&
++                    (msg->data[6] <= 40U) &&
++                    ((msg->data[7] & 0xF0U) == 0U) &&
++                    ((msg->data[7] & 0x0FU) == (safety.subaru_sng_last_throttle[5] & 0x0FU));
 +    if (sng_ok && csum_ok && pedal_ok && bytes_ok) {
 +      safety.subaru_sng_tx_ts = microsecond_timer_get();
 +    } else {
@@ -286,7 +293,7 @@ diff --git a/opendbc/safety/tests/test_subaru.py b/opendbc/safety/tests/test_sub
 index 29a462b..fee127c 100755
 --- a/opendbc/safety/tests/test_subaru.py
 +++ b/opendbc/safety/tests/test_subaru.py
-@@ -210,5 +210,110 @@ class TestSubaruGen2AngleAlertStockLongitudinalSafety(TestSubaruGen2AngleStockLo
+@@ -210,5 +210,115 @@ class TestSubaruGen2AngleAlertStockLongitudinalSafety(TestSubaruGen2AngleStockLo
      self.assertFalse(self._tx(msg))
  
  
@@ -301,14 +308,16 @@ index 29a462b..fee127c 100755
 +  def _es_distance_msg(self, close_dist_raw):
 +    return self.packer.make_can_msg_safety("ES_Distance", SUBARU_ALT_BUS, {"Close_Distance": close_dist_raw * 0.019607})
 +
-+  def _sng_throttle_msg(self, pedal, counter=1, signal1=0, rpm=700, combo=0):
++  def _sng_throttle_msg(self, pedal, counter=1, signal1=0, rpm=700, cruise=40, combo=40, off_accel=0, signal3=7):
 +    return self.packer.make_can_msg_safety("Throttle", SUBARU_CAM_BUS, {
-+      "COUNTER": counter, "Signal1": signal1, "Engine_RPM": rpm, "Throttle_Pedal": pedal, "Throttle_Combo": combo,
++      "COUNTER": counter, "Signal1": signal1, "Engine_RPM": rpm, "Throttle_Pedal": pedal,
++      "Throttle_Cruise": cruise, "Throttle_Combo": combo, "Off_Accel": off_accel, "Signal3": signal3,
 +    })
 +
-+  def _bus0_throttle_msg(self, pedal=0, counter=0, signal1=0, rpm=700, combo=0):
++  def _bus0_throttle_msg(self, pedal=0, counter=0, signal1=0, rpm=700, cruise=0, combo=0, off_accel=12, signal3=7):
 +    return self.packer.make_can_msg_safety("Throttle", SUBARU_MAIN_BUS, {
-+      "COUNTER": counter, "Signal1": signal1, "Engine_RPM": rpm, "Throttle_Pedal": pedal, "Throttle_Combo": combo,
++      "COUNTER": counter, "Signal1": signal1, "Engine_RPM": rpm, "Throttle_Pedal": pedal,
++      "Throttle_Cruise": cruise, "Throttle_Combo": combo, "Off_Accel": off_accel, "Signal3": signal3,
 +    })
 +
 +  def test_sng_throttle_tx_and_fwd_lease(self):
@@ -342,24 +351,27 @@ index 29a462b..fee127c 100755
 +    self._rx(self._es_distance_msg(100))
 +    self._rx(self._es_distance_msg(160))
 +
-+    # Pedal out of [5, 15], bad checksum, or non-pedal byte modified -> denied
++    # Pedal out of [5, 15], bad checksum, or invalid fields -> denied
 +    self.assertFalse(self._tx(self._sng_throttle_msg(4)))
 +    self.assertFalse(self._tx(self._sng_throttle_msg(16)))
 +    bad_csum = self._sng_throttle_msg(15)
 +    bad_csum.data[0] ^= 0xFF
 +    self.assertFalse(self._tx(bad_csum))
 +    self.assertFalse(self._tx(self._sng_throttle_msg(15, signal1=1)))
-+    self.assertFalse(self._tx(self._sng_throttle_msg(15, rpm=800)))
-+    self.assertFalse(self._tx(self._sng_throttle_msg(15, combo=5)))
-+    for byte_idx in (3, 5, 7):
-+      bad = self._sng_throttle_msg(15)
-+      bad.data[byte_idx] ^= 0x01
-+      bad.data[0] = (bad.data[0] + 1) & 0xFF
-+      self.assertFalse(self._tx(bad))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15, rpm=850)))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15, rpm=550)))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15, cruise=41)))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15, combo=41)))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15, off_accel=12)))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15, signal3=6)))
++    bad_neutral = self._sng_throttle_msg(15)
++    bad_neutral.data[3] ^= 0x80
++    bad_neutral.data[0] = (bad_neutral.data[0] + 0x80) & 0xFF
++    self.assertFalse(self._tx(bad_neutral))
 +
-+    # Valid SNG pulse allowed and activates <25ms bus 0->2 forwarding block
++    # Valid SNG pulse (including small idle RPM drift) allowed and activates <25ms bus 0->2 forwarding block
 +    self.safety.set_timer(100_000)
-+    self.assertTrue(self._tx(self._sng_throttle_msg(15)))
++    self.assertTrue(self._tx(self._sng_throttle_msg(15, rpm=715)))
 +    self.assertEqual(-1, self.safety.safety_fwd_hook(SUBARU_MAIN_BUS, SubaruMsg.Throttle))
 +
 +    # Pressing brake or gas immediately restores transparent forwarding and blocks TX

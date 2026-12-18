@@ -128,7 +128,14 @@ let
 
     echo "switching live to profile '$cmd' ($target)..."
     systemctl reset-failed nixpilot-profile-switch.service 2>/dev/null || true
-    exec systemd-run --collect --unit=nixpilot-profile-switch --wait --pipe "$target/bin/switch-to-configuration" switch
+    # Never attach --pipe to the caller: when invoked from the touchscreen UI (inside comma.service),
+    # switch-to-configuration stops comma.service, closing the pipe and aborting switch-to-configuration
+    # with SIGPIPE before comma.service is restarted. Always log to journald, and detach immediately
+    # when invoked from inside comma.service.
+    if grep -q "comma\.service" /proc/self/cgroup 2>/dev/null; then
+      exec systemd-run --collect --unit=nixpilot-profile-switch --no-block "$target/bin/switch-to-configuration" switch
+    fi
+    exec systemd-run --collect --unit=nixpilot-profile-switch --wait "$target/bin/switch-to-configuration" switch
   '';
 in
 {
