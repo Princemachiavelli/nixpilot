@@ -1,6 +1,7 @@
 # Native NixOS OS layer: exported NixOS modules, shared kernel/blob artifacts, and per-patchset OS images.
 {
   flake.nixosModules = {
+    boot-rollback = ../os/modules/boot-rollback.nix;
     device = ../os/modules/device.nix;
     comma-system = ../os/modules/comma-system.nix;
     hardware = ../os/modules/hardware.nix;

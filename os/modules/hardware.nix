@@ -29,6 +29,7 @@ let
 in
 {
   imports = [
+    ./boot-rollback.nix
     ./isolation.nix
     ./tailscale.nix
   ];
@@ -284,6 +285,8 @@ in
         version=${cfg.version}
         nixpilot_rev=${cfg.nixpilotRev}
         profile=${cfg.profile}
+        kernel=${cfg.kernel}
+        camera=${cfg.camera}
         EOF
         ${lib.optionalString (!cfg.isSpecialisation) ''
           if [ -n "''${systemConfig:-}" ] && [ -d "$systemConfig" ]; then
@@ -353,51 +356,6 @@ in
       environment.systemPackages = [
         alsaUtils
         pkgs.e2fsprogs
-        (pkgs.writeShellScriptBin "nixpilot-profile" ''
-          set -euo pipefail
-          base=""
-          if [ -f /etc/nixpilot-base-system ]; then
-            base=$(cat /etc/nixpilot-base-system)
-          elif [ -L /sbin/init ]; then
-            base=$(dirname "$(readlink -f /sbin/init)")
-          else
-            base=$(readlink -f /run/current-system)
-          fi
-
-          cmd=''${1:-status}
-          flag=''${2:-}
-
-          if [ "$cmd" = "status" ] || [ "$cmd" = "list" ]; then
-            echo "=== active (/BUILD) ==="
-            cat /BUILD 2>/dev/null || true
-            echo "=== available profiles (root: $base) ==="
-            echo "  base"
-            if [ -d "$base/specialisation" ]; then
-              for p in "$base"/specialisation/*; do
-                [ -e "$p" ] && echo "  $(basename "$p")"
-              done
-            fi
-            exit 0
-          fi
-
-          if [ "$cmd" = "base" ]; then
-            target="$base"
-          elif [ -d "$base/specialisation/$cmd" ]; then
-            target="$base/specialisation/$cmd"
-          else
-            echo "error: unknown profile '$cmd' (run 'nixpilot-profile list')" >&2
-            exit 1
-          fi
-
-          if [ "$flag" = "--boot" ]; then
-            ln -sfn "$target/init" /sbin/init
-            echo "set default boot profile -> $cmd ($target)"
-          fi
-
-          echo "switching live to profile '$cmd' ($target)..."
-          systemctl reset-failed nixpilot-profile-switch.service 2>/dev/null || true
-          exec systemd-run --collect --unit=nixpilot-profile-switch --wait --pipe "$target/bin/switch-to-configuration" switch
-        '')
       ]
       ++ lib.optional (cfg.kernel != "agnos-mainline") (
         pkgs.runCommand "agnos-vendor-bins" { } "mkdir -p $out/bin && ln -s ${cfg.vendor}/bin/* $out/bin/"

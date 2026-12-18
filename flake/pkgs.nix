@@ -119,8 +119,9 @@
         }
       ) stacks;
 
-      # Multi-profile NixOS specialisations bundled into one closure (shared kernel, QCOM models, Python, mapd/OSM).
-      # Switch on device in ~1s via: `sudo nixpilot-profile <base|sng|long> [--boot]`
+      # Multi-profile NixOS specialisations bundled into one closure:
+      # - Same-kernel (AGNOS 4.9): `base`, `sng`, `long` live-switch in ~7s via `sudo nixpilot-profile <name> [--boot]`
+      # - Cross-kernel (Linux 7.3.7): `mainline-pix` flashes `boot_<slot>` + arms NixOS 2-try rollback + reboots
       specialisationsFor =
         b: withModels:
         let
@@ -145,6 +146,16 @@
                 profile = lib.mkForce "long";
                 isSpecialisation = lib.mkForce true;
                 experimentalLongitudinal = lib.mkForce true;
+              };
+            };
+            mainline-pix.configuration = {
+              nixpilot = {
+                kernel = lib.mkForce "agnos-mainline";
+                camera = lib.mkForce "camss-pix";
+                openpilot = lib.mkForce (opOf stacks.ascent-2023-mainline-pix);
+                profile = lib.mkForce "mainline-pix";
+                isSpecialisation = lib.mkForce true;
+                experimentalLongitudinal = lib.mkForce false;
               };
             };
           };

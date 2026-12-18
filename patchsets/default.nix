@@ -308,4 +308,29 @@ in
       ++ patchesIn ./vehicles/ascent-2023/opendbc/local
       ++ patchesIn ./features/subaru-gen2-long/opendbc;
   };
+
+  # Subaru Ascent 2023 on suburbazine Linux 7.3 mainline (agnos-mainline + camss-pix, mici only) + offline mapd.
+  ascent-2023-mainline-pix = mkPatchset {
+    kind = "vehicle";
+    fork = defaultFork;
+    deviceKernel = "agnos-mainline";
+    osCamera = "camss-pix";
+    osDevice = "mici";
+    osMapd = true;
+    osMapdRegion = "southern-california";
+    openpilot.patches =
+      patchesIn ./mainline-pix/openpilot
+      ++ patchesIn ./features/mapd/openpilot
+      ++ patchesIn ./features/nixos-profiles-ui/openpilot;
+    msgq.patches = patchesIn ./mainline-pix/msgq;
+    tinygrad.patches = patchesIn ./mainline-pix/tinygrad;
+    opendbc.patches =
+      elkoledAngleLkas
+      ++ [
+        (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
+          "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
+        )
+      ]
+      ++ patchesIn ./vehicles/ascent-2023/opendbc/local;
+  };
 }

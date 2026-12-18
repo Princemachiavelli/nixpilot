@@ -30,7 +30,7 @@ new file mode 100644
 index 0000000..eceb270
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/mici/layouts/settings/profiles.py
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,167 @@
 +import os
 +import subprocess
 +import threading
@@ -45,13 +45,14 @@ index 0000000..eceb270
 +  "base": "stock ACC + angle LKAS + mapd",
 +  "sng": "Gen2 SNG auto-resume + AEB",
 +  "long": "openpilot long + AHB (no AEB)",
++  "mainline-pix": "7.3.7 · CAMSS PIX + LKAS (reboot)",
 +}
 +
 +
-+def read_nixpilot_build() -> dict[str, str]:
++def _read_kv_file(path: str) -> dict[str, str]:
 +  info: dict[str, str] = {}
 +  try:
-+    with open("/BUILD") as f:
++    with open(path) as f:
 +      for line in f:
 +        if "=" in line:
 +          k, v = line.strip().split("=", 1)
@@ -61,20 +62,43 @@ index 0000000..eceb270
 +  return info
 +
 +
-+def list_nixpilot_profiles() -> list[str]:
-+  profiles = ["base"]
-+  base = ""
++def read_nixpilot_build() -> dict[str, str]:
++  return _read_kv_file("/BUILD")
++
++
++def _base_system_dir() -> str:
 +  try:
 +    with open("/etc/nixpilot-base-system") as f:
-+      base = f.read().strip()
++      return f.read().strip()
 +  except OSError:
-+    pass
++    return ""
++
++
++def list_nixpilot_profiles() -> list[str]:
++  profiles = ["base"]
++  base = _base_system_dir()
 +  spec_dir = os.path.join(base, "specialisation") if base else ""
 +  if spec_dir and os.path.isdir(spec_dir):
 +    for name in sorted(os.listdir(spec_dir)):
 +      if name not in profiles:
 +        profiles.append(name)
 +  return profiles
++
++
++def read_profile_meta(name: str) -> dict[str, str]:
++  base = _base_system_dir()
++  if not base:
++    return {}
++  target = base if name == "base" else os.path.join(base, "specialisation", name)
++  return _read_kv_file(os.path.join(target, "nixpilot-meta"))
++
++
++def read_trial_state() -> str:
++  try:
++    with open("/run/nixpilot-trial-state") as f:
++      return f.read().strip()
++  except OSError:
++    return ""
 +
 +
 +def _iface_ip(iface: str) -> str:
@@ -94,6 +118,7 @@ index 0000000..eceb270
 +    self._switching = False
 +    self._build = read_nixpilot_build()
 +    self._active_profile = self._build.get("profile", "base")
++    self._active_kernel = self._build.get("kernel", "")
 +    self._profile_btns: dict[str, BigButton] = {}
 +
 +    txt_icon = gui_app.texture("icons_mici/settings/software.png", 64, 75)
@@ -105,7 +130,10 @@ index 0000000..eceb270
 +    widgets = []
 +    for name in list_nixpilot_profiles():
 +      is_active = name == self._active_profile
-+      subtitle = "active" if is_active else PROFILE_DESCRIPTIONS.get(name, "NixOS specialisation")
++      meta = read_profile_meta(name)
++      needs_reboot = bool(self._active_kernel and meta.get("kernel") and meta["kernel"] != self._active_kernel)
++      default_desc = f"reboot: {meta.get('kernel', 'NixOS')}" if needs_reboot else "NixOS specialisation"
++      subtitle = "active" if is_active else PROFILE_DESCRIPTIONS.get(name, default_desc)
 +      btn = BigButton(name, subtitle, icon=txt_check if is_active else txt_icon,
 +                      description=PROFILE_DESCRIPTIONS.get(name, f"Switch NixOS specialisation to {name}."))
 +      if not is_active:
@@ -122,14 +150,24 @@ index 0000000..eceb270
 +  def _refresh_status(self):
 +    self._build = read_nixpilot_build()
 +    self._active_profile = self._build.get("profile", "base")
++    self._active_kernel = self._build.get("kernel", "")
 +    rev = self._build.get("nixpilot_rev", "unknown")
++    krel = os.uname().release.split("-", 1)[0]
++    trial = read_trial_state()
 +    wlan = _iface_ip("wlan0")
 +    ts = _iface_ip("tailscale0")
-+    self._info_card.set_value(f"{self._active_profile} · {rev}\nwifi {wlan}\nts {ts}")
++    header = f"{self._active_profile} · {krel} · {rev}"
++    if trial and trial != "confirmed":
++      header += f"\n{trial}"
++    self._info_card.set_value(f"{header}\nwifi {wlan}\nts {ts}")
 +
 +  def show_event(self):
 +    super().show_event()
 +    self._refresh_status()
++
++  def _needs_reboot(self, name: str) -> bool:
++    meta = read_profile_meta(name)
++    return bool(self._active_kernel and meta.get("kernel") and meta["kernel"] != self._active_kernel)
 +
 +  def _on_select_profile(self, name: str):
 +    if name == self._active_profile:
@@ -139,16 +177,22 @@ index 0000000..eceb270
 +      return
 +
 +    is_long = name == "long"
-+    title = f"slide: {name} (no AEB)" if is_long else f"slide to switch: {name}"
-+    icon = self._txt_warn if is_long else self._txt_check
-+    dlg = BigConfirmationDialog(title, icon, lambda: self._switch_profile(name), red=is_long)
++    needs_reboot = self._needs_reboot(name)
++    if is_long:
++      title = f"slide: {name} (no AEB)"
++    elif needs_reboot:
++      title = f"reboot: {name} (2-try)"
++    else:
++      title = f"slide to switch: {name}"
++    icon = self._txt_warn if (is_long or needs_reboot) else self._txt_check
++    dlg = BigConfirmationDialog(title, icon, lambda: self._switch_profile(name, needs_reboot), red=is_long)
 +    gui_app.push_widget(dlg)
 +
-+  def _switch_profile(self, name: str):
++  def _switch_profile(self, name: str, needs_reboot: bool = False):
 +    self._switching = True
 +    btn = self._profile_btns.get(name)
 +    if btn is not None:
-+      btn.set_value("switching...")
++      btn.set_value("rebooting..." if needs_reboot else "switching...")
 +
 +    def run():
 +      subprocess.run(["sudo", "/run/current-system/sw/bin/nixpilot-profile", name, "--boot"], check=False)

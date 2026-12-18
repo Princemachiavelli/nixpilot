@@ -254,6 +254,11 @@ in
               -s ${stacks.mainline-pix.openpilot-src}/openpilot/system/camerad/test \
               -p "test_gpu_isp_math.py" -v | tee $out
           '';
+
+      # Host unit tests for NixOS cross-kernel boot counter & two-layer rollback (os/image/bootctl.py)
+      bootRollbackTest = pkgs.runCommand "boot-rollback-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+        python3 ${../os/image/bootctl_test.py} ${../os/image/bootctl.py} | tee $out
+      '';
     in
     {
       checks =
@@ -281,6 +286,7 @@ in
         // cameraBackendChecks
         // {
           gpu-isp-math-test-mainline-pix = gpuIspMathTest;
+          boot-rollback-test = bootRollbackTest;
         };
     };
 }

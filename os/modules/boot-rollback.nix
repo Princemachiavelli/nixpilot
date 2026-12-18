@@ -1,0 +1,178 @@
+# Cross-kernel NixOS specialisation support, two-layer boot counter / automatic rollback,
+# and the `nixpilot-profile` switcher for the comma device (hardware.nix).
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.nixpilot;
+
+  bootctlPkg = pkgs.writeShellScriptBin "nixpilot-bootctl" ''
+    export NIXPILOT_SYSTEMCTL="${config.systemd.package}/bin/systemctl"
+    export NIXPILOT_REBOOT="${pkgs.util-linux}/bin/reboot"
+    export NIXPILOT_LIBC="${pkgs.stdenv.cc.libc}/lib/libc.so.6"
+    exec ${cfg.python}/bin/python3 ${../image/bootctl.py} "$@"
+  '';
+
+  profileScript = pkgs.writeShellScriptBin "nixpilot-profile" ''
+    set -euo pipefail
+    base=""
+    if [ -f /etc/nixpilot-base-system ]; then
+      base=$(cat /etc/nixpilot-base-system)
+    elif [ -L /sbin/init ]; then
+      base=$(dirname "$(readlink -f /sbin/init)")
+    else
+      base=$(readlink -f /run/current-system)
+    fi
+
+    meta_val() {
+      local f="$1" key="$2"
+      [ -f "$f" ] || return 0
+      sed -n "s/^''${key}=//p" "$f" | head -n 1
+    }
+
+    current=$(readlink -f /run/current-system)
+    cur_kernel=$(meta_val "$current/nixpilot-meta" kernel)
+    [ -n "$cur_kernel" ] || cur_kernel=$(meta_val /BUILD kernel)
+
+    cmd=''${1:-status}
+    shift || true
+
+    case "$cmd" in
+      status|list)
+        echo "=== active (/BUILD) ==="
+        cat /BUILD 2>/dev/null || true
+        echo "=== boot counter / GPT ==="
+        ${bootctlPkg}/bin/nixpilot-bootctl status || true
+        echo "=== available profiles (root: $base) ==="
+        bk=$(meta_val "$base/nixpilot-meta" kernel)
+        bc=$(meta_val "$base/nixpilot-meta" camera)
+        btag=""
+        if [ -n "$bk" ] && [ -n "$cur_kernel" ] && [ "$bk" != "$cur_kernel" ]; then
+          btag=" [reboot: $bk/$bc]"
+        elif [ -n "$bk" ]; then
+          btag=" [$bk/$bc]"
+        fi
+        echo "  base$btag"
+        if [ -d "$base/specialisation" ]; then
+          for p in "$base"/specialisation/*; do
+            [ -e "$p" ] || continue
+            pname=$(basename "$p")
+            pk=$(meta_val "$p/nixpilot-meta" kernel)
+            pc=$(meta_val "$p/nixpilot-meta" camera)
+            ptag=""
+            if [ -n "$pk" ] && [ -n "$cur_kernel" ] && [ "$pk" != "$cur_kernel" ]; then
+              ptag=" [reboot: $pk/$pc]"
+            elif [ -n "$pk" ]; then
+              ptag=" [$pk/$pc]"
+            fi
+            echo "  $pname$ptag"
+          done
+        fi
+        exit 0
+        ;;
+      confirm)
+        exec ${bootctlPkg}/bin/nixpilot-bootctl confirm
+        ;;
+      rollback)
+        exec ${bootctlPkg}/bin/nixpilot-bootctl rollback "$@"
+        ;;
+    esac
+
+    if [ "$cmd" = "base" ]; then
+      target="$base"
+    elif [ -d "$base/specialisation/$cmd" ]; then
+      target="$base/specialisation/$cmd"
+    else
+      echo "error: unknown profile '$cmd' (run 'nixpilot-profile list')" >&2
+      exit 1
+    fi
+
+    target=$(readlink -f "$target")
+    target_kernel=$(meta_val "$target/nixpilot-meta" kernel)
+
+    boot_flag=0
+    once_flag=0
+    no_reboot_flag=0
+    for arg in "$@"; do
+      case "$arg" in
+        --boot) boot_flag=1 ;;
+        --once) once_flag=1 ;;
+        --no-reboot) no_reboot_flag=1 ;;
+        *)
+          echo "error: unknown flag '$arg' (allowed: --boot, --once, --no-reboot)" >&2
+          exit 1
+          ;;
+      esac
+    done
+
+    # Cross-kernel specialisation: flash boot_<slot>, arm NixOS boot counter + ABL retries, and reboot
+    if [ -n "$cur_kernel" ] && [ -n "$target_kernel" ] && [ "$cur_kernel" != "$target_kernel" ]; then
+      arm_args=()
+      [ "$once_flag" -eq 1 ] && arm_args+=(--once)
+      [ "$no_reboot_flag" -eq 1 ] && arm_args+=(--no-reboot)
+      echo "cross-kernel switch ($cur_kernel -> $target_kernel) to profile '$cmd'..."
+      exec ${bootctlPkg}/bin/nixpilot-bootctl arm "$target" "$current" "''${arm_args[@]}"
+    fi
+
+    if [ "$once_flag" -eq 1 ]; then
+      echo "note: --once applies to cross-kernel switches; performing live non-persistent switch"
+    fi
+
+    if [ "$boot_flag" -eq 1 ]; then
+      ln -sfn "$target/init" /sbin/init
+      echo "set default boot profile -> $cmd ($target)"
+    fi
+
+    echo "switching live to profile '$cmd' ($target)..."
+    systemctl reset-failed nixpilot-profile-switch.service 2>/dev/null || true
+    exec systemd-run --collect --unit=nixpilot-profile-switch --wait --pipe "$target/bin/switch-to-configuration" switch
+  '';
+in
+{
+  options.nixpilot.bootImg = lib.mkOption {
+    type = lib.types.nullOr lib.types.package;
+    default = null;
+    description = "Signed Android boot.img for this NixOS system's kernel and device (used for cross-kernel specialisations and rollback)";
+  };
+
+  config = {
+    system.systemBuilderCommands = lib.optionalString (cfg.bootImg != null) ''
+      ln -s ${cfg.bootImg} $out/nixpilot-boot.img
+      cat > $out/nixpilot-meta <<EOF
+      kernel=${cfg.kernel}
+      camera=${cfg.camera}
+      device=${cfg.device}
+      profile=${cfg.profile}
+      boot_img=${cfg.bootImg}
+      EOF
+    '';
+
+    # Run before systemd starts so a broken trial boot rolls slot _a back to the previous kernel cleanly
+    boot.postBootCommands = lib.mkBefore ''
+      ${bootctlPkg}/bin/nixpilot-bootctl boot-gate || true
+    '';
+
+    # Active only while /etc/nixpilot-boot-trial exists: reboots or rolls back if network/openpilot fails to confirm
+    systemd.services.nixpilot-boot-watchdog = {
+      description = "NixOS cross-kernel boot trial watchdog (auto-rollback if unconfirmed)";
+      after = [
+        "boot.service"
+        "network.target"
+      ];
+      wantedBy = [ "multi-user.target" ];
+      unitConfig.ConditionPathExists = "/etc/nixpilot-boot-trial";
+      serviceConfig = {
+        Type = "simple";
+        ExecStart = "${bootctlPkg}/bin/nixpilot-bootctl watchdog --timeout 210";
+      };
+    };
+
+    environment.systemPackages = [
+      bootctlPkg
+      profileScript
+    ];
+  };
+}

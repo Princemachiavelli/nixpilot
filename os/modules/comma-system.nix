@@ -267,12 +267,17 @@ let
 
     ln -sfn "$DIR" /data/pythonpath
 
-    # Mark the active A/B slot successful only once both openpilot is launching AND a default
-    # network route is up (so a broken Wi-Fi/network config never locks out A/B rollback).
+    # Mark the active A/B slot successful (and confirm any NixOS cross-kernel boot trial) only once
+    # both openpilot is launching AND a default network route is up (so a broken Wi-Fi/network config
+    # never locks out rollback).
     (
       for _ in $(seq 1 90); do
         if ip route 2>/dev/null | grep -q '^default '; then
-          sudo /run/current-system/sw/bin/abctl --set_success || true
+          if [ -x /run/current-system/sw/bin/nixpilot-bootctl ]; then
+            sudo /run/current-system/sw/bin/nixpilot-bootctl confirm || true
+          else
+            sudo /run/current-system/sw/bin/abctl --set_success || true
+          fi
           break
         fi
         sleep 2

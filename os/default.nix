@@ -145,6 +145,16 @@ let
               # (so e.g. os-matrix overriding nixpilot.kernel falls back to compat.<kernel>.default).
               camera = lib.mkIf (config.nixpilot.kernel == osKernel) (lib.mkDefault osCamera);
               device = lib.mkDefault osDevice;
+              bootImg = lib.mkDefault (
+                if lib.elem config.nixpilot.device compat.${config.nixpilot.kernel}.devices then
+                  bootImgForSpec {
+                    kernel = config.boot.kernelPackages.kernel;
+                    kernelType = config.nixpilot.kernel;
+                    device = config.nixpilot.device;
+                  }
+                else
+                  null
+              );
               mapd = {
                 enable = lib.mkDefault osMapd;
                 region = lib.mkDefault osMapdRegion;
