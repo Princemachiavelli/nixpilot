@@ -166,6 +166,7 @@ in
         name: script:
         pkgs.stdenv.mkDerivation {
           name = "opendbc-${name}-${psName}";
+          strictDeps = true;
           src = opendbc-src;
           nativeBuildInputs = [
             testPython
@@ -279,13 +280,19 @@ in
       # tests/test_build.py: release has no debug features, only the bootstub writes flash.
       panda-fw = pkgs.clangStdenv.mkDerivation {
         name = "panda-fw-${psName}";
+        strictDeps = true;
         src = panda-src;
         nativeBuildInputs = [
           pkgs.scons
           pkgs.gcc-arm-embedded
           pkgs.git
+          pkgs.removeReferencesTo
           python
         ];
+        disallowedReferences = [
+          pkgs.gcc-arm-embedded
+        ]
+        ++ (pkgs.gcc-arm-embedded.passthru.unwrappedPaths or [ ]);
 
         postPatch = ''
           patchShebangs board/crypto/sign.py
@@ -319,8 +326,14 @@ in
           runHook preInstall
           mkdir -p $out
           cp board/obj/*.bin board/obj/*.bin.signed board/obj/version $out/
-          # the ELF files (with symbols) of each project, for the emulator (Renode) and debuggers
+          # the ELF files (with symbols) of each project, for the emulator (Renode) and debuggers;
+          # scrub arm-none-eabi-gcc DWARF header paths so device closures don't pull ~400 MiB of host toolchain.
           for e in board/obj/*/*.elf; do install -Dm644 $e $out/elf/$(basename $(dirname $e))/$(basename $e); done
+          find $out/elf -type f -exec remove-references-to ${
+            lib.concatMapStringsSep " " (p: "-t ${p}") (
+              [ pkgs.gcc-arm-embedded ] ++ (pkgs.gcc-arm-embedded.passthru.unwrappedPaths or [ ])
+            )
+          } {} +
           runHook postInstall
         '';
       };

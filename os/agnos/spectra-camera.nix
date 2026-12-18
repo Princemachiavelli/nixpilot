@@ -12,6 +12,7 @@
 stdenv.mkDerivation {
   pname = "spectra-camera";
   version = "${kernel.version}-vamos";
+  strictDeps = true;
   inherit src;
   outputs = [
     "out"

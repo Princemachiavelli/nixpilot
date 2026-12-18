@@ -23,6 +23,7 @@ let
   qcomDcacheFlush = lib.optionalAttrs pkgs.stdenv.hostPlatform.isAarch64 {
     pkg = pkgs.stdenv.mkDerivation {
       name = "nixpilot-qcom-dcache-flush";
+      strictDeps = true;
       dontUnpack = true;
       allowedReferences = [ ];
       buildPhase = ''
@@ -562,7 +563,7 @@ in
     environment.systemPackages =
       (with pkgs; [
         tmux
-        git
+        gitMinimal
         rsync
         vim
         htop
@@ -576,6 +577,10 @@ in
     # openpilot built by Nix. AGNOS installs openpilot to /data/openpilot at setup; the Nix tree is here for
     # the size comparison and for a later deploy that uses it directly.
     environment.etc."openpilot".source = cfg.openpilot;
+
+    # Don't pin the 211 MiB nixpkgs source tree into /etc/nix/registry.json or legacy channels on device
+    nix.registry = lib.mkForce { };
+    nix.channel.enable = false;
 
     documentation.enable = false;
   };

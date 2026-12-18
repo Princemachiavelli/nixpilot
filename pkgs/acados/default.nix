@@ -54,6 +54,7 @@ in
 stdenv.mkDerivation {
   pname = "acados";
   version = "0-unstable-2023-07-04";
+  strictDeps = true;
   src = fetchFromGitHub {
     owner = "acados";
     repo = "acados";

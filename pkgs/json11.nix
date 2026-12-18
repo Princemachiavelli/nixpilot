@@ -8,6 +8,7 @@
 stdenv.mkDerivation {
   pname = "json11";
   version = "0-unstable-2017-04-11";
+  strictDeps = true;
   src = fetchFromGitHub {
     owner = "dropbox";
     repo = "json11";

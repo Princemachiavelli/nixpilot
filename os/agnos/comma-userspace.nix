@@ -19,6 +19,7 @@ let
 in
 stdenv.mkDerivation {
   name = "agnos-comma-userspace${lib.optionalString mainline "-mainline"}";
+  strictDeps = true;
   dontUnpack = true;
   # patchShebangs --host: bash scripts get the target (aarch64) bash, python scripts get the openpilot Python
   buildInputs = [
@@ -37,6 +38,9 @@ stdenv.mkDerivation {
         cp -a ${reference}/rootfs/usr/comma $out/comma
         cp -a ${reference}/rootfs/usr/lib/systemd/system $out/lib/systemd/system
         chmod -R u+w $out
+        # Unused prebuilt Ubuntu binaries (123 MiB, unpatched for Nix glibc); Native NixOS launches
+        # openpilot directly from /nix/store and manages OS updates via NixOS/flash.sh.
+        rm -rf $out/comma/agnos-apps $out/comma/setup $out/comma/reset $out/comma/updater
         ${lib.optionalString mainline ''
           # Overlay mainline Linux 7.3 userspace scripts, systemd units, UFS BSG abctl, and asound.conf
           # from commaai/agnos-builder#779 (excluding LFS pointers like agnos-apps.tar.xz).

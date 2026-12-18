@@ -50,6 +50,7 @@ in
       inherit src;
       configfile = final.stdenv.mkDerivation {
         name = "agnos-mainline${lib.optionalString (camera != "none") "-${camera}"}-kernel-config";
+        strictDeps = true;
         inherit src;
         depsBuildBuild = [ final.buildPackages.stdenv.cc ];
         nativeBuildInputs = with final.buildPackages; [

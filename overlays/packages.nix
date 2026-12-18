@@ -43,15 +43,97 @@ in
   # arm-none-eabi-gcc for the panda firmware, built from source: the nixpkgs package is Arm's prebuilt toolchain.
   # The GCC and binutils of nixpkgs for arm-none-eabi (pkgsCross.arm-embedded, with newlib); newer than Arm's 15.3
   # and comma's 13.2.1. The firmware links with -nostdlib.
-  gcc-arm-embedded = final.symlinkJoin {
-    name = "arm-none-eabi-gcc-${final.pkgsCross.arm-embedded.buildPackages.gcc.version}";
-    paths = with final.pkgsCross.arm-embedded.buildPackages; [
-      gcc
-      binutils
-    ];
-    inherit (final.pkgsCross.arm-embedded.buildPackages.gcc) version;
-    meta.mainProgram = "arm-none-eabi-gcc";
-  };
+  gcc-arm-embedded =
+    let
+      armPkgs = final.pkgsCross.arm-embedded.buildPackages;
+    in
+    final.symlinkJoin {
+      name = "arm-none-eabi-gcc-${armPkgs.gcc.version}";
+      paths = [
+        armPkgs.gcc
+        armPkgs.binutils
+      ];
+      inherit (armPkgs.gcc) version;
+      passthru.unwrappedPaths = [
+        armPkgs.gcc
+        armPkgs.gcc.cc
+        armPkgs.binutils
+      ];
+      meta.mainProgram = "arm-none-eabi-gcc";
+    };
+
+  # Slim headless Adreno (freedreno) Mesa for mainline SDM845 devices: GLES 3.1 + EGL + GBM via ir3
+  # with zero LLVM (~534 MiB), zero X11/Wayland/Vulkan bloat (~230 MiB), and zero Python 3.14 runtime refs.
+  mesa-freedreno =
+    (prev.mesa.override {
+      galliumDrivers = [ "freedreno" ];
+      vulkanDrivers = [ ];
+      vulkanLayers = [ ];
+      eglPlatforms = [ ];
+      enablePatentEncumberedCodecs = false;
+      withValgrind = false;
+    }).overrideAttrs
+      (old: {
+        pname = "mesa-freedreno";
+        outputs = [ "out" ];
+        preConfigure = "";
+        mesonAutoFeatures = "auto";
+        mesonFlags =
+          (lib.filter (
+            f:
+            !(lib.hasPrefix "-Dgallium-rusticl" f)
+            && !(lib.hasPrefix "-Dclang-libdir" f)
+            && !(lib.hasPrefix "-Dteflon" f)
+            && !(lib.hasPrefix "-Dintel-rt" f)
+            && !(lib.hasPrefix "-Dfreedreno-kmds" f)
+            && !(lib.hasPrefix "-Damdgpu-virtio" f)
+            && !(lib.hasPrefix "-Dmesa-clc" f)
+            && !(lib.hasPrefix "-Dprecomp-compiler" f)
+            && !(lib.hasPrefix "-Dtools" f)
+            && !(lib.hasPrefix "-Dinstall-mesa-clc" f)
+            && !(lib.hasPrefix "-Dinstall-precomp-compiler" f)
+            && !(lib.hasPrefix "-Dgallium-extra-hud" f)
+          ) old.mesonFlags)
+          ++ [
+            "-Dllvm=disabled"
+            "-Dgallium-rusticl=false"
+            "-Dteflon=false"
+            "-Dgallium-extra-hud=false"
+            "-Dfreedreno-kmds=msm"
+            "-Dglx=disabled"
+            "-Dxlib-lease=disabled"
+            "-Degl=enabled"
+            "-Dgles1=disabled"
+            "-Dgles2=enabled"
+            "-Dopengl=true"
+          ];
+        buildInputs = [
+          final.expat
+          final.libdrm
+          final.libgbm
+          final.libglvnd
+          final.libunwind
+          final.udev
+          final.zlib
+          final.zstd
+        ];
+        postInstall = "";
+        postFixup = ''
+          shopt -s nullglob
+          for js in $out/share/glvnd/egl_vendor.d/*.json; do
+            substituteInPlace "$js" --replace-fail '"libEGL_' '"'"$out/lib/libEGL_"
+          done
+          rm -f $out/lib/pkgconfig/dri.pc
+          for header in ${toString final.mesa-gl-headers.headers}; do
+            rm -f $out/$header
+          done
+          find $out -type d -empty -delete
+        '';
+        disallowedReferences = [
+          final.llvmPackages.libllvm
+          final.python3
+        ];
+      });
 
   # Renode (the panda emulation, tests/panda-renode) with fixes for the STM32H7 panda firmware (UPSTREAM.md):
   # Cortex-M MSR/MRS keep the APSR GE bits (DSP extension, the CPU self-test checks them); a USB control read ends

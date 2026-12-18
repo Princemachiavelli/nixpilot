@@ -75,6 +75,7 @@ let
     stdenv.cc.libc_dev
     gccStdenv.cc.cc # libstdc++ headers, clang uses the libstdc++ of gcc
   ]
+  ++ (armGcc.passthru.unwrappedPaths or [ ])
   ++ lib.optional device agnosKernelHeaders
   ++ lib.optional (buildPlatformBuild != null) buildPlatformBuild;
 in
@@ -285,6 +286,12 @@ stdenv.mkDerivation {
         sed -i "1s|.*|$(head -1 "$src/''${f#$out/}" | sed 's/[|&\]/\\&/g')|" "$f"
       fi
     done
+    # Strip intermediate panda firmware .o/.elf debug objects on device builds: pandad only flashes
+    # the signed .bin files, and DWARF sections in .elf/.o drag arm-none-eabi-gcc (~368 MiB) into closure.
+    ${lib.optionalString device ''
+      rm -rf $out/panda/board/board/obj $out/panda/board/body/board/obj $out/panda/board/crypto/board/obj
+      find $out/panda/board/obj -name '*.elf' -delete 2>/dev/null || true
+    ''}
     find $out -type f -exec remove-references-to ${
       lib.concatMapStringsSep " " (p: "-t ${p}") buildOnly
     } {} +

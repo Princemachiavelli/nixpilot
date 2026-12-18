@@ -9,6 +9,7 @@
 stdenv.mkDerivation (finalAttrs: {
   pname = "hev-socks5-tunnel";
   version = "2.18.0";
+  strictDeps = true;
   src = fetchFromGitHub {
     owner = "heiher";
     repo = "hev-socks5-tunnel";

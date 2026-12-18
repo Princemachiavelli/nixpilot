@@ -36,6 +36,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   name = "agnos-reference";
+  strictDeps = true;
   dontUnpack = true;
   nativeBuildInputs = [
     android-tools

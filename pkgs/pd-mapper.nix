@@ -10,6 +10,7 @@
 stdenv.mkDerivation {
   pname = "pd-mapper";
   version = "1.1-unstable-2026-01-01";
+  strictDeps = true;
 
   src = fetchFromGitHub {
     owner = "linux-msm";

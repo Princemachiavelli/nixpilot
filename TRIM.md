@@ -49,8 +49,20 @@ Baseline measured on `os-toplevel-with-models-ascent-2023` at commit `f1433f5` (
 - Deduplicate shared static/LFS assets between 4.9 `openpilot-device` and 7.3.7 `openpilot-device` (e.g., ONNX models, UI assets, fonts, icons — ~150+ MiB).
 - Audit `vim` (`43.8 MiB`) → `vim-minimal` or `nano`, `gnupg` (`13.7 MiB`), and duplicate `hwdb.bin` (`13.2 MiB` × 2, expected across systemd 258 vs 262).
 
-## Execution Order
+## Execution Status
 
-1. Finish live comma four verification of `f1433f5` (live specialisation switch, 7.3.7 reboot test, simulated failed-boot slot-`_a` rollback).
-2. Implement TRIM items 1–6 in clean, verifiable commits (each verified with `nix path-info -Sh`, `nix flake check`, and VM boot tests).
-3. Redeploy trimmed closure to comma four and prune dead `/nix/store` paths on `/dev/root`.
+- [x] **1. Strip `linux-4.9.103-agnos` `source`/`build` symlinks** (`overlays/kernels/agnos.nix`) — dropped `linux-4.9-dev` + host gcc/binutils/perl/python (`~860 MiB`).
+- [x] **2. Freedreno-only `mesa-freedreno` without LLVM** (`overlays/packages.nix`, `os/modules/hardware.nix`) — dropped `llvm-21.1.8-lib` + desktop drivers + Python layer scripts (`~760 MiB`; `mesa-freedreno` closure is `92.9 MiB`).
+- [x] **3. Strip panda `.o`/`.elf` debug refs to `arm-none-eabi-gcc`** (`openpilot/build.nix`, `openpilot/stack.nix`, `overlays/packages.nix`) — dropped `arm-none-eabi-gcc` + `nolibc` (`~400 MiB`); `panda-renode-test-ascent-2023-sng` still passes.
+- [x] **4. Remove unused prebuilt Ubuntu `agnos-apps`** (`os/agnos/comma-userspace.nix`) — dropped `~246 MiB` across 4.9 and mainline userspaces.
+- [x] **5. Disable `nix.registry` and `nix.channel.enable`** (`os/modules/comma-system.nix`) — dropped `211 MiB` nixpkgs source tarball.
+- [x] **6. Eliminate duplicate Python 3.14** (`git` → `gitMinimal` + `mesa-freedreno`) — zero `python3-3.14` in closure; `python312` remains explicitly required by upstream `pycapnp 2.1.0` + `qcom-models`.
+- [x] **Enable `strictDeps = true`** across all custom derivations in `pkgs/`, `os/`, `openpilot/`, and `overlays/kernels/` without rebuilding upstream `stdenv`.
+
+**Measured result (`os-toplevel-with-models-ascent-2023`, all 4 profiles across 4.9 + 7.3.7):** **`5.46 GiB` → `2.8 GiB` (-49%)**, zero LLVM / Python 3.14 / `arm-none-eabi-gcc` / `linux-4.9-dev` / `agnos-apps` / `nixpkgs` source remaining.
+
+## Next
+
+1. Finish live comma four verification (live specialisation switch, 7.3.7 reboot test, simulated failed-boot slot-`_a` rollback).
+2. Redeploy trimmed `2.8 GiB` closure to comma four and prune dead `/nix/store` paths on `/dev/root`.
+3. Optional Item 7: deduplicate shared static/LFS assets between 4.9 and 7.3.7 `openpilot-device` trees.

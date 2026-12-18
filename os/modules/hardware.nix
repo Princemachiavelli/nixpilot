@@ -331,7 +331,7 @@ in
 
       # --- Qualcomm userspace: GL/EGL for the UI, firmware
       hardware.graphics.enable = true;
-      hardware.graphics.package = lib.mkIf (cfg.kernel == "agnos") cfg.vendor;
+      hardware.graphics.package = if cfg.kernel == "agnos" then cfg.vendor else pkgs.mesa-freedreno;
       hardware.firmware = lib.mkIf (cfg.kernel == "agnos") [ cfg.vendor ];
 
       # --- comma units that need the device

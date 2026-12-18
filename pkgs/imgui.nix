@@ -24,6 +24,7 @@ in
 stdenv.mkDerivation {
   pname = "imgui-comma";
   version = "1.92.7";
+  strictDeps = true;
   src = fetchFromGitHub {
     owner = "ocornut";
     repo = "imgui";

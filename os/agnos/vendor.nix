@@ -18,6 +18,7 @@
 }:
 stdenv.mkDerivation {
   name = "agnos-vendor";
+  strictDeps = true;
   dontUnpack = true;
   nativeBuildInputs = [ buildPackages.autoPatchelfHook ];
   # Ubuntu libraries that the blobs link against. The others (libcutils, liblog, ...) come with them.

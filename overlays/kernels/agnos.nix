@@ -32,6 +32,7 @@ in
       src = agnos-kernel;
       configfile = final.stdenv.mkDerivation {
         name = "agnos-kernel-config";
+        strictDeps = true;
         src = agnos-kernel;
         depsBuildBuild = [ final.buildPackages.stdenv.cc ];
         nativeBuildInputs = with final.buildPackages; [
@@ -81,9 +82,10 @@ in
           mkdir -p $out
           cp $buildRoot/arch/arm64/boot/Image-dtb $out/
         '';
-        # nixpkgs joins the per-module certificates of its newer module signing (kmodigest), 4.9 makes none
+        # nixpkgs joins the per-module certificates of its newer module signing (kmodigest), 4.9 makes none;
+        # also drop the /lib/modules/4.9.103/{source,build} symlinks that drag -dev + host gcc (~860 MiB) into device closures.
         postInstall =
-          lib.replaceStrings
+          (lib.replaceStrings
             [
               "cat > modules.cer\n"
               "xargs -d'\\n' rm\n"
@@ -92,6 +94,10 @@ in
               "cat > /dev/null || true\n"
               "xargs -d'\\n' rm -f\n"
             ]
-            old.postInstall;
+            old.postInstall
+          )
+          + ''
+            rm -f $modules/lib/modules/*/source $modules/lib/modules/*/build
+          '';
       });
 }
