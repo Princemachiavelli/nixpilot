@@ -230,6 +230,19 @@ in
     msgq.patches = patchesIn ./mainline/msgq;
   };
 
+  # Suburbazine Linux 7.3 mainline stack (commaai/agnos-builder#779, commaai/openpilot#39649,
+  # commaai/msgq#726, tinygrad/tinygrad#19877): CAMSS VFE170 PIX + GLES 3.1 GPU / NEON ISP (mici only).
+  mainline-pix = mkPatchset {
+    kind = "platform";
+    fork = defaultFork;
+    deviceKernel = "agnos-mainline";
+    osCamera = "camss-pix";
+    osDevice = "mici";
+    openpilot.patches = patchesIn ./mainline-pix/openpilot;
+    msgq.patches = patchesIn ./mainline-pix/msgq;
+    tinygrad.patches = patchesIn ./mainline-pix/tinygrad;
+  };
+
   # --- Optional vehicle-specific patchsets (isolated under patchsets/vehicles/) ---
   # Subaru Ascent 2023: elkoled angle LKAS stack + local enable, FW versions, and rebase fixes + offline mapd (SoCal).
   ascent-2023 = mkPatchset {

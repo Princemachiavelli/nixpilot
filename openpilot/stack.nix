@@ -269,6 +269,14 @@ in
         '';
       openpilot-host-full = openpilot-host { minimal = false; };
 
+      deviceKernelHeaders =
+        {
+          agnos = pkgsDevice.agnosKernelHeaders;
+          vamos = pkgsDevice.vamosKernelHeaders;
+          agnos-mainline = pkgsDevice.agnosMainlineKernelHeaders;
+        }
+        .${ps.deviceKernel};
+
       # openpilot for the comma device (comma_arm64), cross-compiled. Without the models (step 4).
       openpilot-device =
         (pkgsDevice.callPackage ./build.nix (
@@ -277,10 +285,8 @@ in
             name = "openpilot-device-${psName}";
             device = true;
             buildPlatformBuild = openpilot-host { };
-          }
-          // lib.optionalAttrs (ps.deviceKernel == "vamos") {
-            agnosKernelHeaders = pkgsDevice.vamosKernelHeaders;
-            mainlineKernel = true;
+            agnosKernelHeaders = deviceKernelHeaders;
+            mainlineKernel = ps.deviceKernel != "agnos";
           }
         )).overrideAttrs
           (

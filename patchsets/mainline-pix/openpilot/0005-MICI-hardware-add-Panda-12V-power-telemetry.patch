@@ -1,0 +1,131 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Suburbazine <69400343+suburbazine@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:14:26 -0500
+Subject: [PATCH 05/11] [MICI] hardware: add Panda 12V power telemetry
+
+---
+ openpilot/system/hardware/hardwared.py        |  6 ++--
+ openpilot/system/hardware/power_monitoring.py | 17 +++++++++--
+ .../hardware/tests/test_power_monitoring.py   | 30 ++++++++++++++++++-
+ 3 files changed, 47 insertions(+), 6 deletions(-)
+
+diff --git a/openpilot/system/hardware/hardwared.py b/openpilot/system/hardware/hardwared.py
+index 9f7484cab..0662eb7f1 100755
+--- a/openpilot/system/hardware/hardwared.py
++++ b/openpilot/system/hardware/hardwared.py
+@@ -24,7 +24,7 @@ from openpilot.common.hardware.usb import CHESTNUT_FW_VERSION, CHESTNUT_USB_PROD
+ from openpilot.common.linux import LinuxSystemStats
+ from openpilot.system.loggerd.config import get_available_percent
+ from openpilot.common.swaglog import cloudlog
+-from openpilot.system.hardware.power_monitoring import PowerMonitoring
++from openpilot.system.hardware.power_monitoring import PowerMonitoring, resolve_power_draw
+ from openpilot.system.hardware.fan_controller import FanController
+ from openpilot.system.hardware.chestnut.monitoring import chestnut_state_thread
+ from openpilot.system.hardware.chestnut.status import ChestnutStatus
+@@ -429,10 +429,10 @@ def hardware_thread(end_event, hw_queue) -> None:
+ 
+     # Offroad power monitoring
+     voltage = None if peripheralState.pandaType == log.PandaState.PandaType.unknown else peripheralState.voltage
+-    power_monitor.calculate(voltage, onroad_conditions["ignition"])
++    current_power_draw = resolve_power_draw(HARDWARE.get_current_power_draw(), peripheralState, sm.alive['peripheralState'])
++    power_monitor.calculate(voltage, onroad_conditions["ignition"], power_draw=current_power_draw)
+     msg.deviceState.offroadPowerUsageUwh = power_monitor.get_power_used()
+     msg.deviceState.carBatteryCapacityUwh = max(0, power_monitor.get_car_battery_capacity())
+-    current_power_draw = HARDWARE.get_current_power_draw()
+     msg.deviceState.powerDrawW = current_power_draw
+ 
+     som_power_draw = HARDWARE.get_som_power_draw()
+diff --git a/openpilot/system/hardware/power_monitoring.py b/openpilot/system/hardware/power_monitoring.py
+index 816d5e37d..18df99f30 100644
+--- a/openpilot/system/hardware/power_monitoring.py
++++ b/openpilot/system/hardware/power_monitoring.py
+@@ -1,6 +1,7 @@
+ import time
+ import threading
+ 
++from openpilot.cereal import log
+ from openpilot.common.params import Params
+ from openpilot.common.hardware import HARDWARE
+ from openpilot.common.swaglog import cloudlog
+@@ -17,6 +18,18 @@ MIN_ON_TIME_S = 3600
+ DELAY_SHUTDOWN_TIME_S = 300 # Wait at least DELAY_SHUTDOWN_TIME_S seconds after offroad_time to shutdown.
+ VOLTAGE_SHUTDOWN_MIN_OFFROAD_TIME_S = 60
+ 
++
++def resolve_power_draw(hw_power_draw: float, peripheral_state, peripheral_alive: bool = True) -> float:
++  if hw_power_draw > 0:
++    return hw_power_draw
++  if (peripheral_alive and peripheral_state is not None and
++      peripheral_state.pandaType != log.PandaState.PandaType.unknown and
++      peripheral_state.voltage > 0 and peripheral_state.current > 0):
++    # peripheralState reports 12V harness voltage (mV) and current (mA)
++    return (peripheral_state.voltage * peripheral_state.current) / 1e6
++  return hw_power_draw
++
++
+ class PowerMonitoring:
+   def __init__(self):
+     self.params = Params()
+@@ -34,7 +47,7 @@ class PowerMonitoring:
+     self.car_battery_capacity_uWh = max((CAR_BATTERY_CAPACITY_uWh / 10), car_battery_capacity_uWh)
+ 
+   # Calculation tick
+-  def calculate(self, voltage: float | None, ignition: bool):
++  def calculate(self, voltage: float | None, ignition: bool, power_draw: float | None = None):
+     try:
+       now = time.monotonic()
+ 
+@@ -74,7 +87,7 @@ class PowerMonitoring:
+           self.last_measurement_time = now
+       else:
+         # Get current power draw somehow
+-        current_power = HARDWARE.get_current_power_draw()
++        current_power = HARDWARE.get_current_power_draw() if power_draw is None else power_draw
+ 
+         # Do the integration
+         self._perform_integration(now, current_power)
+diff --git a/openpilot/system/hardware/tests/test_power_monitoring.py b/openpilot/system/hardware/tests/test_power_monitoring.py
+index 8f68dab17..0e32fe7a0 100644
+--- a/openpilot/system/hardware/tests/test_power_monitoring.py
++++ b/openpilot/system/hardware/tests/test_power_monitoring.py
+@@ -1,7 +1,10 @@
+ 
++from types import SimpleNamespace
++
++from openpilot.cereal import log
+ from openpilot.common.test import OpenpilotTestCase
+ from openpilot.common.params import Params
+-from openpilot.system.hardware.power_monitoring import PowerMonitoring, CAR_BATTERY_CAPACITY_uWh, \
++from openpilot.system.hardware.power_monitoring import PowerMonitoring, resolve_power_draw, CAR_BATTERY_CAPACITY_uWh, \
+                                                 CAR_CHARGING_RATE_W, VBATT_PAUSE_CHARGING, DELAY_SHUTDOWN_TIME_S
+ 
+ # Create fake time
+@@ -195,3 +198,28 @@ class TestPowerMonitoring(OpenpilotTestCase):
+                                        offroad_timestamp,
+                                        started_seen), \
+                     f"Should shutdown after {DELAY_SHUTDOWN_TIME_S} seconds offroad time"
++
++  def test_resolve_power_draw_fallback_to_peripheral_state(self):
++    cuatro = SimpleNamespace(
++      pandaType=log.PandaState.PandaType.cuatro,
++      voltage=13574,
++      current=638,
++    )
++    assert abs(resolve_power_draw(0.0, cuatro, True) - (13574 * 638 / 1e6)) < 1e-6
++    assert resolve_power_draw(5.25, cuatro, True) == 5.25
++    assert resolve_power_draw(0.0, cuatro, False) == 0.0
++
++    unknown = SimpleNamespace(pandaType=log.PandaState.PandaType.unknown, voltage=12500, current=150)
++    assert resolve_power_draw(0.0, unknown, True) == 0.0
++
++    zero_current = SimpleNamespace(pandaType=log.PandaState.PandaType.cuatro, voltage=12500, current=0)
++    assert resolve_power_draw(0.0, zero_current, True) == 0.0
++
++  def test_offroad_integration_with_explicit_power_draw(self, mocker):
++    pm_patch(mocker, "HARDWARE.get_current_power_draw", 0.0)
++    pm = PowerMonitoring()
++    power_draw = 1.5
++    for _ in range(TEST_DURATION_S + 1):
++      pm.calculate(GOOD_VOLTAGE, False, power_draw=power_draw)
++    expected_power_usage = ((TEST_DURATION_S / 3600) * power_draw * 1e6)
++    assert abs(pm.get_power_used() - expected_power_usage) < 10

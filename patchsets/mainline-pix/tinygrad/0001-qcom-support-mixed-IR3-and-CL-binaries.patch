@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Suburbazine <69400343+suburbazine@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 23:18:44 -0800
+Subject: [PATCH 1/2] qcom: support mixed IR3 and CL binaries
+
+---
+ tinygrad/runtime/ops_qcom.py              | 9 ++++++++-
+ tinygrad/runtime/support/compiler_qcom.py | 5 ++++-
+ 2 files changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/tinygrad/runtime/ops_qcom.py b/tinygrad/runtime/ops_qcom.py
+index 9968b7c..ccda458 100644
+--- a/tinygrad/runtime/ops_qcom.py
++++ b/tinygrad/runtime/ops_qcom.py
+@@ -196,9 +196,16 @@ class QCOMComputeQueue(HWQueue):
+     req = iface.submit_req(ib.getaddr(self.devs) + ib_off, cmdbuf.max_numel(), ctx)
+     return qcom_submit(req.after(cmdbuf), UOp.alloc((1,), dtypes.int32, device=self.devs[0], name="submit_ret"), fd, iface.submit_ioctl)
+ 
++def _is_ir3_lib(lib:bytes) -> bool:
++  v_sz, cs_sz = ctypes.sizeof(mesa.struct_ir3_shader_variant), ctypes.sizeof(mesa.struct_ir3_const_state)
++  if len(lib) < v_sz + cs_sz: return False
++  v = mesa.struct_ir3_shader_variant.from_buffer_copy(lib)
++  return (v.type == mesa.MESA_SHADER_COMPUTE and v.info.size > 0 and
++          v_sz + cs_sz + v.imm_state.count * 4 + v.info.size == len(lib))
++
+ class QCOMProgramData:
+   def __init__(self, dev:str, obj:TinyELF):
+-    self.signature, self.name, self.NIR = obj.signature, obj.name, isinstance(Device.renderer_for(dev), IR3Renderer)
++    self.signature, self.name, self.NIR = obj.signature, obj.name, _is_ir3_lib(obj.lib)
+ 
+     if self.NIR:
+       from tinygrad.runtime.support.compiler_mesa import IR3Compiler
+diff --git a/tinygrad/runtime/support/compiler_qcom.py b/tinygrad/runtime/support/compiler_qcom.py
+index 5574e90..4515bbc 100644
+--- a/tinygrad/runtime/support/compiler_qcom.py
++++ b/tinygrad/runtime/support/compiler_qcom.py
+@@ -20,7 +20,10 @@ class QCOMCompiler(Compiler):
+                                                 f"-e PYTHONPATH={root} -e QEMU_CPU=max,pauth=off gcr.io/distroless/static python3"), arch)
+     super().__init__(f"compile_qcomcl_{arch}")
+ 
+-  def __del__(self): llvm_qcom.cl_compiler_destroy_llvm_instance(self.llvm_inst) if platform.machine() == "aarch64" else self.compiler_process.kill()
++  def __del__(self):
++    if platform.machine() == "aarch64":
++      if hasattr(self, "llvm_inst"): llvm_qcom.cl_compiler_destroy_llvm_instance(self.llvm_inst)
++    elif getattr(self, "compiler_process", None) is not None: self.compiler_process.kill()
+ 
+   def __reduce__(self): return QCOMCompiler, (self.arch,)
+ 

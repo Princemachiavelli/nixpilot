@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Suburbazine <69400343+suburbazine@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:34:15 -0500
+Subject: [PATCH 2/2] visionipc: gate dmabuf on AGNOS and fix cpplint
+
+---
+ SConscript                         | 2 +-
+ msgq/visionipc/visionbuf_dmabuf.cc | 4 ++--
+ 2 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/SConscript b/SConscript
+index 5022426..ce45df9 100644
+--- a/SConscript
++++ b/SConscript
+@@ -38,7 +38,7 @@ msgq_python = envNanobind.Program(f'msgq/_ipc{python_suffix}', ['msgq/ipc_py.cc'
+ vipc_files = ['visionipc.cc', 'visionipc_server.cc', 'visionipc_client.cc']
+ if File('/dev/ion').exists():
+   vipc_files += ['visionbuf_ion.cc']
+-elif File('/dev/dma_heap/system').exists():
++elif File('/AGNOS').exists() and File('/dev/dma_heap/system').exists():
+   vipc_files += ['visionbuf_dmabuf.cc']
+ else:
+   vipc_files += ['visionbuf.cc']
+diff --git a/msgq/visionipc/visionbuf_dmabuf.cc b/msgq/visionipc/visionbuf_dmabuf.cc
+index 8faadd2..8aa62d4 100644
+--- a/msgq/visionipc/visionbuf_dmabuf.cc
++++ b/msgq/visionipc/visionbuf_dmabuf.cc
+@@ -105,9 +105,9 @@ int VisionBuf::free() {
+     this->addr = nullptr;
+   }
+   if (this->fd >= 0) {
+-    int cerr = close(this->fd);
++    int close_err = close(this->fd);
+     this->fd = -1;
+-    if (err == 0) err = cerr;
++    if (err == 0) err = close_err;
+   }
+   return err;
+ }

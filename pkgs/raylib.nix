@@ -9,6 +9,7 @@
   lib,
   stdenv,
   fetchFromGitHub,
+  fetchurl,
   python,
   libGL,
   libx11,
@@ -28,6 +29,13 @@ let
     rev = "eed079308644246c9655b74422c1a4cec26d65c1";
     hash = "sha256-ZQAQgdEM6d1hfPmLVaZ6mh1I5r0tAG5/he/YVbXCyEk=";
   };
+  # commaai/raylib#43: runtime fallback to DRM dumb buffers + cache-tiled CPU rotation + DRM page flip
+  # event on mainline kernels without /dev/ion or /dev/video2 (sde_rotator); 4.9 ION path stays unchanged.
+  mainlineDrmPatch = fetchurl {
+    name = "commaai-raylib-43-mainline-drm.patch";
+    url = "https://github.com/commaai/raylib/commit/bde152546a04c32b06c00c460343a92f084c8352.patch";
+    hash = "sha256-C3v5UjYJ1Kt0LryIxFTqVNJlnr8VFkScWRpXNhyjKuI=";
+  };
   # raylib/_backend.py: host_backends()
   backends = [ "desktop" ] ++ lib.optional stdenv.hostPlatform.isAarch64 "comma" ++ [ "headless" ];
 in
@@ -45,6 +53,7 @@ python.pkgs.buildPythonPackage {
   postUnpack = ''
     cp -r ${raylib-src} $sourceRoot/raylib-src
     chmod -R u+w $sourceRoot/raylib-src
+    patch -d $sourceRoot/raylib-src -p1 < ${mainlineDrmPatch}
   '';
   postPatch = ''
     sed -i '/^if \[ ! -d "raylib-src\/.git" \]/,/^git reset --hard/d' build.sh

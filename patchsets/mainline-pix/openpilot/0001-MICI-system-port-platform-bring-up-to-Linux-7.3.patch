@@ -1,0 +1,523 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Suburbazine <69400343+suburbazine@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:14:17 -0500
+Subject: [PATCH 01/11] [MICI] system: port platform bring-up to Linux 7.3
+
+---
+ SConstruct                                  |   3 +-
+ openpilot/common/gpio.py                    |  53 +++++++-
+ openpilot/common/hardware/comma/hardware.h  |  15 ++-
+ openpilot/common/hardware/comma/hardware.py | 135 +++++++++++++++-----
+ openpilot/common/utils.py                   |  17 ++-
+ openpilot/system/manager/process_config.py  |   2 +-
+ openpilot/system/micd.py                    |  11 +-
+ openpilot/system/sensord/sensord.py         |  30 +++--
+ openpilot/system/ubloxd/pigeond.py          |   8 +-
+ 9 files changed, 216 insertions(+), 58 deletions(-)
+
+diff --git a/SConstruct b/SConstruct
+index 6e3ff28b6..1813c8fca 100644
+--- a/SConstruct
++++ b/SConstruct
+@@ -128,6 +128,7 @@ env = Environment(
+     "-Wno-c99-designator",
+     "-Wno-reorder-init-list",
+     "-Wno-vla-cxx-extension",
++    "-Wno-macro-redefined",
+   ],
+   CFLAGS=["-std=gnu11"],
+   CXXFLAGS=["-std=c++1z"],
+@@ -224,7 +225,7 @@ envNanobind = env.Clone(LIBS=[])
+ nanobind_dir = os.path.dirname(nanobind.__file__)
+ envNanobind.Append(CPPPATH=[sysconfig.get_paths()['include'], nanobind.include_dir(), os.path.join(nanobind_dir, "ext", "robin_map", "include"),
+                             os.path.join(eigen.INCLUDE_DIR, "eigen3")],
+-                   CCFLAGS=["-fvisibility=hidden"])
++                   CCFLAGS=["-fvisibility=hidden", "-Wno-macro-redefined"])
+ envNanobind["CCFLAGS"] = [f for f in envNanobind["CCFLAGS"] if not f.startswith("-Wshadow")]
+ envNanobind["NANOBIND_SOURCE"] = os.path.join(nanobind_dir, "src", "nb_combined.cpp")
+ if arch == "Darwin":
+diff --git a/openpilot/common/gpio.py b/openpilot/common/gpio.py
+index 5f4295e7b..4da6994d0 100644
+--- a/openpilot/common/gpio.py
++++ b/openpilot/common/gpio.py
+@@ -1,18 +1,61 @@
++import glob
+ import os
+ import fcntl
+ import ctypes
+ from functools import cache
+ 
++@cache
++def _tlmm_gpio_base() -> int:
++  for chip in sorted(glob.glob("/sys/class/gpio/gpiochip*")):
++    try:
++      with open(os.path.join(chip, "label")) as f:
++        label = f.read().strip()
++      if "pinctrl" in label or "3400000" in label:
++        with open(os.path.join(chip, "base")) as f:
++          return int(f.read().strip())
++    except OSError:
++      continue
++  return 0
++
++@cache
++def _tlmm_gpiochip_id() -> int:
++  for dev in sorted(glob.glob("/sys/bus/gpio/devices/gpiochip*")):
++    try:
++      compat_path = os.path.join(dev, "of_node", "compatible")
++      if os.path.exists(compat_path):
++        with open(compat_path, "rb") as f:
++          compat = f.read()
++        if b"sdm845-pinctrl" in compat or b"tlmm" in compat:
++          return int(os.path.basename(dev).removeprefix("gpiochip"))
++    except (OSError, ValueError):
++      continue
++  return 0
++
++def _resolve_sysfs_pin(pin: int) -> int:
++  if os.path.exists(f"/sys/class/gpio/gpio{pin}"):
++    return pin
++  base = _tlmm_gpio_base()
++  resolved = pin + base
++  if not os.path.exists(f"/sys/class/gpio/gpio{resolved}"):
++    try:
++      with open("/sys/class/gpio/export", "wb") as f:
++        f.write(str(resolved).encode())
++    except OSError:
++      pass
++  return resolved
++
+ def gpio_init(pin: int, output: bool) -> None:
+   try:
+-    with open(f"/sys/class/gpio/gpio{pin}/direction", 'wb') as f:
++    rpin = _resolve_sysfs_pin(pin)
++    with open(f"/sys/class/gpio/gpio{rpin}/direction", 'wb') as f:
+       f.write(b"out" if output else b"in")
+   except Exception as e:
+     print(f"Failed to set gpio {pin} direction: {e}")
+ 
+ def gpio_set(pin: int, high: bool) -> None:
+   try:
+-    with open(f"/sys/class/gpio/gpio{pin}/value", 'wb') as f:
++    rpin = _resolve_sysfs_pin(pin)
++    with open(f"/sys/class/gpio/gpio{rpin}/value", 'wb') as f:
+       f.write(b"1" if high else b"0")
+   except Exception as e:
+     print(f"Failed to set gpio {pin} value: {e}")
+@@ -20,7 +63,8 @@ def gpio_set(pin: int, high: bool) -> None:
+ def gpio_read(pin: int) -> bool | None:
+   val = None
+   try:
+-    with open(f"/sys/class/gpio/gpio{pin}/value", 'rb') as f:
++    rpin = _resolve_sysfs_pin(pin)
++    with open(f"/sys/class/gpio/gpio{rpin}/value", 'rb') as f:
+       val = bool(int(f.read().strip()))
+   except Exception as e:
+     print(f"Failed to set gpio {pin} value: {e}")
+@@ -67,6 +111,9 @@ def gpiochip_get_ro_value_fd(label: str, gpiochip_id: int, pin: int) -> int:
+   GPIOHANDLE_REQUEST_INPUT = 0x1
+   GPIO_GET_LINEEVENT_IOCTL = 0xc030b404
+ 
++  if gpiochip_id == 0:
++    gpiochip_id = _tlmm_gpiochip_id()
++
+   rq = gpioevent_request()
+   rq.lineoffset = pin
+   rq.handleflags = GPIOHANDLE_REQUEST_INPUT
+diff --git a/openpilot/common/hardware/comma/hardware.h b/openpilot/common/hardware/comma/hardware.h
+index 58da5fa20..ab0d10444 100644
+--- a/openpilot/common/hardware/comma/hardware.h
++++ b/openpilot/common/hardware/comma/hardware.h
+@@ -34,6 +34,15 @@ public:
+       return;
+     }
+ 
++    if (util::file_exists("/sys/class/leds/ir:torch/brightness")) {
++      int max_b = 255;
++      std::string max_s = util::read_file("/sys/class/leds/ir:torch/max_brightness");
++      if (!max_s.empty()) max_b = std::stoi(max_s);
++      int value = util::map_val(std::clamp(percent, 0, 100), 0, 100, 0, max_b);
++      std::ofstream("/sys/class/leds/ir:torch/brightness") << value << "\n";
++      return;
++    }
++
+     int value = util::map_val(std::clamp(percent, 0, 100), 0, 100, 0, 300);
+     std::ofstream("/sys/class/leds/led:switch_2/brightness") << 0 << "\n";
+     std::ofstream("/sys/class/leds/led:torch_2/brightness") << value << "\n";
+@@ -41,10 +50,14 @@ public:
+   }
+ 
+   static std::map<std::string, std::string> get_init_logs(bool route_log = false) {
++    std::string som_id = util::read_file("/sys/devices/platform/vendor/vendor:gpio-som-id/som_id");
++    if (som_id.empty() && get_name() == "mici") {
++      som_id = "1\n";
++    }
+     std::map<std::string, std::string> ret = {
+       {"/BUILD", util::read_file("/BUILD")},
+       {"lsblk", util::check_output("lsblk -o NAME,SIZE,STATE,VENDOR,MODEL,REV,SERIAL")},
+-      {"SOM ID", util::read_file("/sys/devices/platform/vendor/vendor:gpio-som-id/som_id")},
++      {"SOM ID", som_id},
+     };
+ 
+     std::string bs = util::check_output("abctl --boot_slot");
+diff --git a/openpilot/common/hardware/comma/hardware.py b/openpilot/common/hardware/comma/hardware.py
+index d0d1378b0..d3f9510b5 100644
+--- a/openpilot/common/hardware/comma/hardware.py
++++ b/openpilot/common/hardware/comma/hardware.py
+@@ -23,20 +23,35 @@ NetworkType = log.DeviceState.NetworkType
+ NetworkStrength = log.DeviceState.NetworkStrength
+ 
+ 
+-def affine_irq(val, action):
++def _write_if_exists(val: str, path: str) -> None:
++  if os.path.exists(path):
++    sudo_write(val, path)
++
++
++def affine_irq(val, action, quiet: bool = False):
+   irqs = get_irqs_for_action(action)
+   if len(irqs) == 0:
+-    print(f"No IRQs found for '{action}'")
+-    return
++    if not quiet:
++      print(f"No IRQs found for '{action}'")
++    return 0
+ 
+   # power save takes the big cores offline; their IRQs stay where the kernel moved them until the cores come back
+   # and the IRQs are affined again
+   online = Path(f"/sys/devices/system/cpu/cpu{val}/online")
+   if online.exists() and online.read_text().strip() == "0":
+-    return
++    return 0
+ 
+   for i in irqs:
+     sudo_write(str(val), f"/proc/irq/{i}/smp_affinity_list")
++  return len(irqs)
++
++
++def affine_irqs(val, actions: tuple[str, ...]) -> None:
++  found = 0
++  for action in actions:
++    found += affine_irq(val, action, quiet=True)
++  if found == 0:
++    print(f"No IRQs found for {actions}")
+ 
+ _hwmon: dict[str, tuple[Path | None, float]] = {}
+ def hwmon(name: str) -> Path | None:
+@@ -129,6 +144,16 @@ class HardwareComma(HardwareBase):
+     if self.get_device_type() == "tizi":
+       return
+ 
++    if os.path.exists("/sys/class/leds/ir:torch/brightness"):
++      try:
++        with open("/sys/class/leds/ir:torch/max_brightness") as f:
++          max_b = int(f.read().strip())
++      except OSError:
++        max_b = 255
++      value = int((percent / 100) * max_b)
++      _write_if_exists(f"{value}\n", "/sys/class/leds/ir:torch/brightness")
++      return
++
+     value = int((percent / 100) * 300)
+     with open("/sys/class/leds/led:switch_2/brightness", "w") as f:
+       f.write("0\n")
+@@ -280,6 +305,28 @@ class HardwareComma(HardwareBase):
+       intake = ThermalZone("intake")
+       exhaust = ThermalZone("exhaust")
+       bottomSoc = ThermalZone("bottom_soc")
++
++    zone_types = set()
++    try:
++      for p in glob.glob("/sys/devices/virtual/thermal/thermal_zone*/type"):
++        zone_types.add(Path(p).read_text().strip())
++    except OSError:
++      pass
++
++    if "cpu0-thermal" in zone_types:
++      pmic_zones = [ThermalZone("pm8998-thermal")]
++      if "pm8005-thermal" in zone_types:
++        pmic_zones.append(ThermalZone("pm8005-thermal"))
++      return ThermalConfig(cpu=[ThermalZone(f"cpu{i}-thermal") for i in range(8)],
++                           gpu=[ThermalZone("gpu-top-thermal"), ThermalZone("gpu-bottom-thermal")],
++                           dsp=ThermalZone("q6-hvx-thermal"),
++                           memory=ThermalZone("mem-thermal"),
++                           pmic=pmic_zones,
++                           intake=intake,
++                           exhaust=exhaust,
++                           gnss=gnss,
++                           bottomSoc=bottomSoc)
++
+     return ThermalConfig(cpu=[ThermalZone(f"cpu{i}-silver-usr") for i in range(4)] +
+                              [ThermalZone(f"cpu{i}-gold-usr") for i in range(4)],
+                          gpu=[ThermalZone("gpu0-usr"), ThermalZone("gpu1-usr")],
+@@ -336,29 +383,50 @@ class HardwareComma(HardwareBase):
+     for n in ('0', '4'):
+       if powersave_enabled and n == '4':
+         continue
+-      gov = 'ondemand' if powersave_enabled else 'performance'
+-      sudo_write(gov, f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_governor')
++      avail_path = f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_available_governors'
++      avail = Path(avail_path).read_text().split() if os.path.exists(avail_path) else []
++      if powersave_enabled:
++        gov = 'ondemand' if ('ondemand' in avail or not avail) else ('schedutil' if 'schedutil' in avail else avail[0])
++      else:
++        gov = 'performance' if ('performance' in avail or not avail) else avail[0]
++      _write_if_exists(gov, f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_governor')
+       if not powersave_enabled:
+         # cap max core freq to 1689 Mhz
+-        sudo_write('1689600', f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_max_freq')
++        _write_if_exists('1689600', f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_max_freq')
++
++    if os.path.exists('/sys/class/devfreq/5000000.gpu/governor'):
++      _write_if_exists('simple_ondemand' if powersave_enabled else 'performance',
++                       '/sys/class/devfreq/5000000.gpu/governor')
+ 
+     # *** IRQ config ***
+ 
+     # GPU, modeld core
+-    affine_irq(7, "kgsl-3d0")
++    affine_irqs(7, ("kgsl-3d0", "gpu-irq"))
+ 
+     # camerad core
+-    camera_irqs = ("a5", "cci", "cpas_camnoc", "cpas-cdm", "csid", "ife", "csid-lite", "ife-lite")
+-    for n in camera_irqs:
+-      affine_irq(6, n)
++    camera_irqs = (
++      "a5", "cci", "cpas_camnoc", "cpas-cdm", "csid", "ife", "csid-lite", "ife-lite",
++      "camss", "csid0", "csid1", "csid2", "vfe0", "vfe1", "vfe_lite",
++      "ac4a000.cci",
++      "acb3000.camss_msm_csiphy0", "acb3000.camss_msm_csiphy1", "acb3000.camss_msm_csiphy2",
++      "acb3000.camss_msm_vfe0", "acb3000.camss_msm_vfe1", "acb3000.camss_msm_vfe2",
++      "acb3000.camss_msm_csid0", "acb3000.camss_msm_csid1", "acb3000.camss_msm_csid2",
++    )
++    affine_irqs(6, camera_irqs)
+ 
+   def get_gpu_usage_percent(self):
+     try:
+-      with open('/sys/class/kgsl/kgsl-3d0/gpubusy') as f:
+-        used, total = f.read().strip().split()
+-      return 100.0 * int(used) / int(total)
++      if os.path.exists('/sys/class/kgsl/kgsl-3d0/gpubusy'):
++        with open('/sys/class/kgsl/kgsl-3d0/gpubusy') as f:
++          used, total = f.read().strip().split()
++        return 100.0 * int(used) / int(total)
++      if os.path.exists('/sys/class/devfreq/5000000.gpu/cur_freq'):
++        cur_f = int(Path('/sys/class/devfreq/5000000.gpu/cur_freq').read_text().strip())
++        max_f = int(Path('/sys/class/devfreq/5000000.gpu/max_freq').read_text().strip())
++        return 100.0 * cur_f / max_f if max_f > 0 else 0
+     except Exception:
+-      return 0
++      pass
++    return 0
+ 
+   def initialize_hardware(self):
+     if self.amplifier is not None:
+@@ -374,33 +442,34 @@ class HardwareComma(HardwareBase):
+     # *** IRQ config ***
+ 
+     # move these off the default core, and off the cores AGNOS keeps for everything but openpilot
+-    affine_irq(2, "msm_vidc")  # encoders
+-    affine_irq(2, "i2c_geni")  # sensors
++    affine_irqs(2, ("msm_vidc", "venus"))                    # encoders
++    affine_irqs(2, ("i2c_geni", "890000.i2c", "894000.i2c")) # sensors
+ 
+     # *** GPU config ***
+     # https://github.com/commaai/agnos-kernel-sdm845/blob/master/arch/arm64/boot/dts/qcom/sdm845-gpu.dtsi#L216
+-    affine_irq(5, "fts_ts")    # touch
+-    affine_irq(5, "msm_drm")   # display
+-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/min_pwrlevel")
+-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/max_pwrlevel")
+-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/force_bus_on")
+-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/force_clk_on")
+-    sudo_write("1", "/sys/class/kgsl/kgsl-3d0/force_rail_on")
+-    sudo_write("1000", "/sys/class/kgsl/kgsl-3d0/idle_timer")
+-    sudo_write("performance", "/sys/class/kgsl/kgsl-3d0/devfreq/governor")
+-    sudo_write("710", "/sys/class/kgsl/kgsl-3d0/max_clock_mhz")
++    affine_irqs(5, ("fts_ts", "ft6336u"))                    # touch
++    affine_irq(5, "msm_drm", quiet=True)                     # display
++    _write_if_exists("1", "/sys/class/kgsl/kgsl-3d0/min_pwrlevel")
++    _write_if_exists("1", "/sys/class/kgsl/kgsl-3d0/max_pwrlevel")
++    _write_if_exists("1", "/sys/class/kgsl/kgsl-3d0/force_bus_on")
++    _write_if_exists("1", "/sys/class/kgsl/kgsl-3d0/force_clk_on")
++    _write_if_exists("1", "/sys/class/kgsl/kgsl-3d0/force_rail_on")
++    _write_if_exists("1000", "/sys/class/kgsl/kgsl-3d0/idle_timer")
++    _write_if_exists("performance", "/sys/class/kgsl/kgsl-3d0/devfreq/governor")
++    _write_if_exists("710", "/sys/class/kgsl/kgsl-3d0/max_clock_mhz")
++    _write_if_exists("performance", "/sys/class/devfreq/5000000.gpu/governor")
+ 
+     # setup governors
+-    sudo_write("performance", "/sys/class/devfreq/soc:qcom,cpubw/governor")
+-    sudo_write("performance", "/sys/class/devfreq/soc:qcom,memlat-cpu0/governor")
+-    sudo_write("performance", "/sys/class/devfreq/soc:qcom,memlat-cpu4/governor")
++    _write_if_exists("performance", "/sys/class/devfreq/soc:qcom,cpubw/governor")
++    _write_if_exists("performance", "/sys/class/devfreq/soc:qcom,memlat-cpu0/governor")
++    _write_if_exists("performance", "/sys/class/devfreq/soc:qcom,memlat-cpu4/governor")
+ 
+     # *** VIDC (encoder) config ***
+-    sudo_write("N", "/sys/kernel/debug/msm_vidc/clock_scaling")
+-    sudo_write("Y", "/sys/kernel/debug/msm_vidc/disable_thermal_mitigation")
++    _write_if_exists("N", "/sys/kernel/debug/msm_vidc/clock_scaling")
++    _write_if_exists("Y", "/sys/kernel/debug/msm_vidc/disable_thermal_mitigation")
+ 
+     # pandad core
+-    affine_irq(3, "spi_geni")         # SPI
++    affine_irqs(3, ("spi_geni", "880000.spi"))                # SPI
+     try:
+       pid = subprocess.check_output(["pgrep", "-f", "spi0"], encoding='utf8').strip()
+       subprocess.call(["sudo", "chrt", "-f", "-p", "1", pid])
+diff --git a/openpilot/common/utils.py b/openpilot/common/utils.py
+index 6a95e61ee..fa8fc4888 100644
+--- a/openpilot/common/utils.py
++++ b/openpilot/common/utils.py
+@@ -36,13 +36,16 @@ def sudo_write(val: str, path: str) -> None:
+     with open(path, 'w') as f:
+       f.write(str(val))
+   except PermissionError:
+-    subprocess.run(f"sudo chmod a+w {path}", shell=True)
+-    try:
+-      with open(path, 'w') as f:
+-        f.write(str(val))
+-    except PermissionError:
+-      # fallback for debugfs files
+-      subprocess.run(f"sudo su -c 'echo {val} > {path}'", shell=True)
++    if not path.startswith("/proc/"):
++      subprocess.run(["sudo", "chmod", "a+w", "--", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
++      try:
++        with open(path, 'w') as f:
++          f.write(str(val))
++        return
++      except PermissionError:
++        pass
++    subprocess.run(["sudo", "tee", path], input=f"{val}\n", text=True,
++                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+ 
+ 
+ def sudo_read(path: str) -> str:
+diff --git a/openpilot/system/manager/process_config.py b/openpilot/system/manager/process_config.py
+index c9c514fd8..3109a2faa 100644
+--- a/openpilot/system/manager/process_config.py
++++ b/openpilot/system/manager/process_config.py
+@@ -23,7 +23,7 @@ def logging(started: bool, params: Params, CP: car.CarParams) -> bool:
+   return started and run
+ 
+ def ublox_available() -> bool:
+-  return os.path.exists('/dev/ttyHS0') and not os.path.exists('/persist/comma/use-quectel-gps')
++  return (os.path.exists('/dev/ttyHS0') or os.path.exists('/dev/ttyHS1')) and not os.path.exists('/persist/comma/use-quectel-gps')
+ 
+ def ublox(started: bool, params: Params, CP: car.CarParams) -> bool:
+   use_ublox = ublox_available()
+diff --git a/openpilot/system/micd.py b/openpilot/system/micd.py
+index 7167aad13..c6234e926 100755
+--- a/openpilot/system/micd.py
++++ b/openpilot/system/micd.py
+@@ -85,13 +85,18 @@ class Mic:
+     Logged A-weighted equivalents are rough approximations of the human-perceived loudness.
+     """
+     msg = messaging.new_message('rawAudioData', valid=True)
+-    audio_data_int_16 = (indata[:, 0] * 32767).astype(np.int16)
++    if indata.dtype == np.int16:
++      audio_data_int_16 = indata[:, 0]
++      samples_f32 = audio_data_int_16.astype(np.float32) * (1.0 / 32768.0)
++    else:
++      samples_f32 = indata[:, 0]
++      audio_data_int_16 = (samples_f32 * 32767).astype(np.int16)
+     msg.rawAudioData.data = audio_data_int_16.tobytes()
+     msg.rawAudioData.sampleRate = SAMPLE_RATE
+     self.pm.send('rawAudioData', msg)
+ 
+     with self.lock:
+-      self.measurements = np.concatenate((self.measurements, indata[:, 0]))
++      self.measurements = np.concatenate((self.measurements, samples_f32))
+ 
+       while self.measurements.size >= FFT_SAMPLES:
+         measurements = self.measurements[:FFT_SAMPLES]
+@@ -107,7 +112,7 @@ class Mic:
+     # reload sounddevice to reinitialize portaudio
+     sd._terminate()
+     sd._initialize()
+-    return sd.InputStream(channels=1, samplerate=SAMPLE_RATE, callback=self.callback, blocksize=SAMPLE_BUFFER)
++    return sd.InputStream(channels=1, samplerate=SAMPLE_RATE, dtype='int16', callback=self.callback, blocksize=SAMPLE_BUFFER)
+ 
+   def micd_thread(self):
+     # sounddevice must be imported after forking processes
+diff --git a/openpilot/system/sensord/sensord.py b/openpilot/system/sensord/sensord.py
+index 4dbe962c2..92a96454c 100755
+--- a/openpilot/system/sensord/sensord.py
++++ b/openpilot/system/sensord/sensord.py
+@@ -17,7 +17,17 @@ from openpilot.system.sensord.sensors.lsm6ds3_accel import LSM6DS3_Accel
+ from openpilot.system.sensord.sensors.lsm6ds3_gyro import LSM6DS3_Gyro
+ from openpilot.system.sensord.sensors.lsm6ds3_temp import LSM6DS3_Temp
+ 
+-I2C_BUS_IMU = 1
++import glob
++
++def _detect_imu_i2c_bus() -> int:
++  for p in sorted(glob.glob("/sys/bus/platform/devices/890000.i2c/i2c-*")):
++    try:
++      return int(os.path.basename(p).removeprefix("i2c-"))
++    except ValueError:
++      continue
++  return 1
++
++I2C_BUS_IMU = _detect_imu_i2c_bus()
+ 
+ def interrupt_loop(sensors: list[tuple[Sensor, str, bool]], event) -> None:
+   pm = messaging.PubMaster([service for sensor, service, interrupt in sensors if interrupt])
+@@ -51,13 +61,17 @@ def interrupt_loop(sensors: list[tuple[Sensor, str, bool]], event) -> None:
+     dat = os.read(fd, ctypes.sizeof(gpioevent_data)*16)
+     evd = gpioevent_data.from_buffer_copy(dat)
+ 
+-    cur_offset = time.time_ns() - time.monotonic_ns()
+-    if abs(cur_offset - offset) > 10 * 1e6:  # ms
+-      cloudlog.warning(f"time jumped: {cur_offset} {offset}")
+-      offset = cur_offset
+-      continue
+-
+-    ts = evd.timestamp - cur_offset
++    now_mono = time.monotonic_ns()
++    cur_offset = time.time_ns() - now_mono
++    if abs(evd.timestamp - now_mono) < abs((evd.timestamp - cur_offset) - now_mono):
++      # Mainline gpiolib timestamps use CLOCK_MONOTONIC directly.
++      ts = evd.timestamp
++    else:
++      if abs(cur_offset - offset) > 10 * 1e6:  # ms
++        cloudlog.warning(f"time jumped: {cur_offset} {offset}")
++        offset = cur_offset
++        continue
++      ts = evd.timestamp - cur_offset
+     for sensor, service, interrupt in sensors:
+       if interrupt:
+         try:
+diff --git a/openpilot/system/ubloxd/pigeond.py b/openpilot/system/ubloxd/pigeond.py
+index e40a06222..3e8d40f4b 100755
+--- a/openpilot/system/ubloxd/pigeond.py
++++ b/openpilot/system/ubloxd/pigeond.py
+@@ -18,7 +18,9 @@ from openpilot.common.hardware import COMMA_HARDWARE
+ from openpilot.common.gpio import gpio_init, gpio_set
+ from openpilot.common.hardware.comma.pins import GPIO
+ 
+-UBLOX_TTY = "/dev/ttyHS0"
++import os
++
++UBLOX_TTY = "/dev/ttyHS0" if os.path.exists("/dev/ttyHS0") else "/dev/ttyHS1"
+ 
+ UBLOX_ACK = b"\xb5\x62\x05\x01\x02\x00"
+ UBLOX_NACK = b"\xb5\x62\x05\x00\x02\x00"
+@@ -76,6 +78,9 @@ def get_assistnow_messages() -> list[bytes]:
+ 
+ class TTYPigeon:
+   def __init__(self):
++    # Reopen once after initial termios so mainline qcom_geni_serial latches
++    # S_CLK and RX_WORD_LEN before issuing UART_START_READ on first boot.
++    Serial(UBLOX_TTY, baudrate=9600, timeout=0).close()
+     self.tty = Serial(UBLOX_TTY, baudrate=9600, timeout=0)
+ 
+   def send(self, dat: bytes) -> None:
+@@ -246,6 +251,7 @@ def init_pigeon(pigeon: TTYPigeon) -> bool:
+       break
+     except TimeoutError:
+       cloudlog.warning("Initialization failed, trying again!")
++      init_baudrate(pigeon)
+   else:
+     cloudlog.warning("Failed to initialize pigeon")
+     return False
