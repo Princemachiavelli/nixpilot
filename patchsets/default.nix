@@ -16,6 +16,8 @@
 #   bootstrapNix   true to bundle static aarch64 nix + boot mount hook in Method (0) source branch
 #   deviceKernel   "agnos" (downstream 4.9, ION) or "vamos" (mainline 7.3, DMA-BUF heap)
 #   osCamera       camera driver for vamOS mainline: "none" | "spectra" | "camss"
+#   baseDevicePatchset optional patchset whose compiled openpilot-device tree is reused via a thin overlay
+#                  (for vehicle/feature variants that only change opendbc and/or panda)
 #
 # To try a different fork temporarily:
 #   nix build .#panda-fw-upstream --override-input opendbc git+https://github.com/<owner>/opendbc?rev=<rev>
@@ -44,6 +46,7 @@ let
       osCamera = ps.osCamera or "none";
       osMapd = ps.osMapd or false;
       osMapdRegion = ps.osMapdRegion or "southern-california";
+      baseDevicePatchset = ps.baseDevicePatchset or null;
     }
     // lib.optionalAttrs (ps ? nixCache) { inherit (ps) nixCache; }
     // lib.mapAttrs (
@@ -237,6 +240,7 @@ in
   ascent-2023-sng = mkPatchset {
     kind = "vehicle";
     fork = defaultFork;
+    baseDevicePatchset = "ascent-2023";
     bootstrapNix = true;
     osMapd = true;
     osMapdRegion = "southern-california";
@@ -257,6 +261,7 @@ in
   ascent-2023-long = mkPatchset {
     kind = "vehicle";
     fork = defaultFork;
+    baseDevicePatchset = "ascent-2023";
     bootstrapNix = true;
     osMapd = true;
     osMapdRegion = "southern-california";

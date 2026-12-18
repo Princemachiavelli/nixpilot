@@ -78,7 +78,15 @@
       };
 
       # One attrset of openpilot build derivations per patchset
-      stacks = lib.mapAttrs (name: ps: stackLib.mkStack name ps) patchsets;
+      stacks = lib.mapAttrs (
+        name: ps:
+        stackLib.mkStack name ps (
+          lib.optionalAttrs (ps.baseDevicePatchset != null) {
+            baseDevice = stacks.${ps.baseDevicePatchset}.openpilot-device;
+            basePatchset = patchsets.${ps.baseDevicePatchset};
+          }
+        )
+      ) patchsets;
 
       # Native NixOS OS layer per patchset (uses the patchset's agnos.json, kernel, and camera)
       osFor = lib.mapAttrs (

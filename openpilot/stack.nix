@@ -22,6 +22,10 @@ in
 {
   mkStack =
     psName: ps:
+    {
+      baseDevice ? null,
+      basePatchset ? null,
+    }:
     let
       comps = lib.filterAttrs (n: _: components ? ${n}) ps;
       # the Python packages of the tree: openpilot's (python-env.nix) and those that the fork adds
@@ -269,35 +273,222 @@ in
         '';
       openpilot-host-full = openpilot-host { minimal = false; };
 
+      # STM32H7 panda firmware with the safety code of this patchset's opendbc.
+      # Signed with the public debug key and built with -DALLOW_DEBUG, like an on-device dev build.
+      # arm-none-eabi-gcc from nixpkgs (newer than comma's 13.2.1, see TODO.md). The check runs panda's
+      # tests/test_build.py: release has no debug features, only the bootstub writes flash.
+      panda-fw = pkgs.clangStdenv.mkDerivation {
+        name = "panda-fw-${psName}";
+        src = panda-src;
+        nativeBuildInputs = [
+          pkgs.scons
+          pkgs.gcc-arm-embedded
+          pkgs.git
+          python
+        ];
+
+        postPatch = ''
+          patchShebangs board/crypto/sign.py
+          # No .git in the sandbox, use the pinned revs for the version string
+          substituteInPlace SConscript --replace-fail \
+            'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
+            'git = "${shortRev ps.panda.src}-${shortRev ps.opendbc.src}-${psName}"'
+          # StarPilot also reads the repository root from git (for its upstream-sync.json)
+          substituteInPlace SConscript --replace-quiet \
+            'Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], encoding='"'"'utf8'"'"').strip())' \
+            'Path(".")'
+        '';
+
+        enableParallelBuilding = true;
+        dontAddPrefix = true;
+        # SConscript imports opendbc for the safety headers
+        preBuild = "export PYTHONPATH=${opendbc-src}";
+
+        doCheck = true;
+        checkPhase = ''
+          runHook preCheck
+          # test_build.py copies the files of `git ls-files`. board/obj/.placeholder is tracked upstream but ignored.
+          git init -q && git add -A && git add -f board/obj/.placeholder
+          # StarPilot's test_build.py runs `python -m SCons` (the scons command finds its module itself)
+          export PYTHONPATH=$PYTHONPATH:${pkgs.scons}/${pkgs.python3.sitePackages}
+          python -m unittest -v tests/test_build.py
+          runHook postCheck
+        '';
+
+        installPhase = ''
+          runHook preInstall
+          mkdir -p $out
+          cp board/obj/*.bin board/obj/*.bin.signed board/obj/version $out/
+          # the ELF files (with symbols) of each project, for the emulator (Renode) and debuggers
+          for e in board/obj/*/*.elf; do install -Dm644 $e $out/elf/$(basename $(dirname $e))/$(basename $e); done
+          runHook postInstall
+        '';
+      };
+
+      # Assemble a thin symlink overlay (~20 KB) over a compiled openpilot-device tree without duplicating
+      # its ~370 MB binaries/sources. Directories whose children resolve realpath(__file__)/.resolve() or
+      # traverse "../../../" from cwd (openpilot/common/basedir.py, openpilot/selfdrive/modeld/helpers.py,
+      # openpilot/selfdrive/pandad, openpilot/system/loggerd, panda/python/constants.py) are materialized
+      # as real directories/files so BASEDIR, MODELS_DIR, FW_PATH, and git_src_commit resolve to $out.
+      mkDeviceOverlay =
+        {
+          name,
+          base,
+          overrideCar ? false,
+          withModels ? false,
+        }:
+        let
+          carCommitTag =
+            if overrideCar then
+              "opendbc=${opendbc-src} panda=${panda-fw}"
+            else
+              "opendbc=${shortRev ps.opendbc.src} panda=${shortRev ps.panda.src}";
+        in
+        pkgs.runCommand name { nativeBuildInputs = lib.optional overrideCar pkgs.python3; } ''
+          set -euo pipefail
+          link_dir() {
+            local src="$1" dst="$2"
+            shift 2
+            mkdir -p "$dst"
+            shopt -s dotglob nullglob
+            for p in "$src"/*; do
+              local b
+              b=$(basename "$p")
+              local skip=0
+              for ex in "$@"; do
+                if [ "$b" = "$ex" ]; then
+                  skip=1
+                  break
+                fi
+              done
+              if [ "$skip" -eq 0 ]; then
+                ln -s "$p" "$dst/$b"
+              fi
+            done
+          }
+
+          # Top-level tree
+          link_dir ${base} $out openpilot build.json prebuilt git_src_commit \
+            ${lib.optionalString overrideCar "opendbc_repo panda"}
+
+          # Materialize real directories along BASEDIR, loggerd, pandad, and modeld paths
+          link_dir ${base}/openpilot $out/openpilot __pycache__ common selfdrive system
+          link_dir ${base}/openpilot/common $out/openpilot/common __pycache__ basedir.py
+          cp ${base}/openpilot/common/basedir.py $out/openpilot/common/basedir.py
+
+          link_dir ${base}/openpilot/system $out/openpilot/system __pycache__ loggerd
+          link_dir ${base}/openpilot/system/loggerd $out/openpilot/system/loggerd __pycache__
+
+          link_dir ${base}/openpilot/selfdrive $out/openpilot/selfdrive __pycache__ pandad \
+            ${lib.optionalString withModels "modeld"}
+          link_dir ${base}/openpilot/selfdrive/pandad $out/openpilot/selfdrive/pandad __pycache__
+
+          ${lib.optionalString withModels ''
+            link_dir ${base}/openpilot/selfdrive/modeld $out/openpilot/selfdrive/modeld __pycache__ helpers.py models
+            cp ${base}/openpilot/selfdrive/modeld/helpers.py $out/openpilot/selfdrive/modeld/helpers.py
+            link_dir ${base}/openpilot/selfdrive/modeld/models $out/openpilot/selfdrive/modeld/models
+            ln -sf ${qcom-models}/*.pkl $out/openpilot/selfdrive/modeld/models/
+            touch $out/prebuilt
+            printf '%s\n' "nix:${psName} openpilot=${base} models=${qcom-models} ${carCommitTag}" > $out/git_src_commit
+          ''}
+
+          ${lib.optionalString overrideCar ''
+            # Guard compile-time ABI headers shared between openpilot C++ and opendbc/panda
+            cmp -s ${base}/opendbc_repo/opendbc/car/car.capnp ${opendbc-src}/opendbc/car/car.capnp \
+              || { echo "ERROR: car.capnp differs from baseDevice; cannot share compiled openpilot-device"; exit 1; }
+            cmp -s ${base}/panda/board/health.h ${panda-src}/board/health.h \
+              || { echo "ERROR: panda/board/health.h differs from baseDevice; cannot share compiled openpilot-device"; exit 1; }
+            cmp -s ${base}/panda/board/can.h ${panda-src}/board/can.h \
+              || { echo "ERROR: panda/board/can.h differs from baseDevice; cannot share compiled openpilot-device"; exit 1; }
+
+            # Pure-Python opendbc source tree (~7.3 MB)
+            ln -s ${opendbc-src} $out/opendbc_repo
+
+            # Panda tree with variant's compiled STM32H7 firmware (~1.5 MB) and real constants.py
+            link_dir ${panda-src} $out/panda board python
+            link_dir ${panda-src}/board $out/panda/board obj
+            ln -s ${panda-fw} $out/panda/board/obj
+            link_dir ${panda-src}/python $out/panda/python __pycache__ constants.py
+            cp ${panda-src}/python/constants.py $out/panda/python/constants.py
+
+            # Refresh build.json channel metadata for this variant
+            python3 ${./build_metadata.py} $out ${lib.escapeShellArg (builtins.toJSON openpilotArgs.buildMetadata)}
+            ${lib.optionalString (!withModels) ''
+              printf '%s\n' "nix:${psName} openpilot=${base} ${carCommitTag}" > $out/git_src_commit
+            ''}
+          ''}
+
+          ${lib.optionalString (!overrideCar) ''
+            ln -s ${base}/build.json $out/build.json
+          ''}
+        '';
+
+      # Verify that a car-variant patchset reusing baseDevice matches on all non-opendbc/panda components
+      sharedCoreComps = [
+        "openpilot"
+        "msgq"
+        "rednose"
+        "teleoprtc"
+        "tinygrad"
+      ];
+      canReuseBaseDevice =
+        baseDevice != null
+        && (
+          assert lib.assertMsg (basePatchset != null) "baseDevice requires basePatchset";
+          assert lib.assertMsg
+            (
+              builtins.all (
+                c:
+                ps.${c}.src.outPath == basePatchset.${c}.src.outPath && ps.${c}.patches == basePatchset.${c}.patches
+              ) sharedCoreComps
+              && ps.extraSubmodules == basePatchset.extraSubmodules
+              && ps.vendored == basePatchset.vendored
+              && ps.bundles == basePatchset.bundles
+              && ps.mapd == basePatchset.mapd
+              && ps.deviceKernel == basePatchset.deviceKernel
+            )
+            "patchset ${psName} diverges from baseDevicePatchset outside opendbc/panda; cannot share openpilot-device";
+          true
+        );
+
       # openpilot for the comma device (comma_arm64), cross-compiled. Without the models (step 4).
+      # When baseDevicePatchset is set (car/safety-only variants), reuse the base openpilot-device
+      # tree via a thin overlay swapping only opendbc_repo + panda/board/obj (~8.8 MB vs ~371 MB).
       openpilot-device =
-        (pkgsDevice.callPackage ./build.nix (
-          openpilotArgs
-          // {
+        if canReuseBaseDevice then
+          mkDeviceOverlay {
             name = "openpilot-device-${psName}";
-            device = true;
-            buildPlatformBuild = openpilot-host { };
+            base = baseDevice;
+            overrideCar = true;
           }
-          // lib.optionalAttrs (ps.deviceKernel == "vamos") {
-            agnosKernelHeaders = pkgsDevice.vamosKernelHeaders;
-            mainlineKernel = true;
-          }
-        )).overrideAttrs
-          (
-            o:
-            lib.optionalAttrs ps.bundles {
-              # StarPilot's runtime programs, built by Nix (bundles.nix); frpc_asset.py starts only the file with its digest
-              postInstall = o.postInstall + ''
-                sp=$out/openpilot/starpilot
-                cp -r --no-preserve=mode ${bundles}/galaxy ${bundles}/soloist $sp/
-                chmod 755 $sp/galaxy/bin/*_linux_arm64 $sp/soloist/bluealsa/bin/* $sp/soloist/bluealsa/lib/*
-                substituteInPlace $sp/galaxy/frpc_asset.py \
-                  --replace-fail 'FRPC_BINARY_SHA256 = "3cac9073e39f5c3044b291dcb9f96b4d4af4788db95ad763872dde4eb0a2f25b"' \
-                    "FRPC_BINARY_SHA256 = \"$(< ${bundles}/frpc-sha256)\"" \
-                  --replace-fail 'FRPC_VERSION = "0.67.0"' "FRPC_VERSION = \"$(< ${bundles}/frpc-version)\""
-              '';
+        else
+          (pkgsDevice.callPackage ./build.nix (
+            openpilotArgs
+            // {
+              name = "openpilot-device-${psName}";
+              device = true;
+              buildPlatformBuild = openpilot-host { };
             }
-          );
+            // lib.optionalAttrs (ps.deviceKernel == "vamos") {
+              agnosKernelHeaders = pkgsDevice.vamosKernelHeaders;
+              mainlineKernel = true;
+            }
+          )).overrideAttrs
+            (
+              o:
+              lib.optionalAttrs ps.bundles {
+                # StarPilot's runtime programs, built by Nix (bundles.nix); frpc_asset.py starts only the file with its digest
+                postInstall = o.postInstall + ''
+                  sp=$out/openpilot/starpilot
+                  cp -r --no-preserve=mode ${bundles}/galaxy ${bundles}/soloist $sp/
+                  chmod 755 $sp/galaxy/bin/*_linux_arm64 $sp/soloist/bluealsa/bin/* $sp/soloist/bluealsa/lib/*
+                  substituteInPlace $sp/galaxy/frpc_asset.py \
+                    --replace-fail 'FRPC_BINARY_SHA256 = "3cac9073e39f5c3044b291dcb9f96b4d4af4788db95ad763872dde4eb0a2f25b"' \
+                      "FRPC_BINARY_SHA256 = \"$(< ${bundles}/frpc-sha256)\"" \
+                    --replace-fail 'FRPC_VERSION = "0.67.0"' "FRPC_VERSION = \"$(< ${bundles}/frpc-version)\""
+                '';
+              }
+            );
 
       # Shared QCOM tinygrad model artifacts (aarch64-linux, requiredSystemFeatures = [ "qcom-gpu" ]).
       # Keyed solely on the ONNX files, tinygrad_repo, and the four camera/NV12 metadata files so all
@@ -333,13 +524,12 @@ in
 
       openpilot-device-with-models =
         if hasQcomModels then
-          pkgs.runCommand "openpilot-device-with-models-${psName}" { } ''
-            cp -a ${openpilot-device} $out
-            chmod -R u+w $out $out/openpilot/selfdrive/modeld/models
-            ln -sf ${qcom-models}/*.pkl $out/openpilot/selfdrive/modeld/models/
-            touch $out/prebuilt
-            printf '%s\n' "nix:${psName} openpilot=${openpilot-device} models=${qcom-models} opendbc=${shortRev ps.opendbc.src} panda=${shortRev ps.panda.src}" > $out/git_src_commit
-          ''
+          mkDeviceOverlay {
+            name = "openpilot-device-with-models-${psName}";
+            base = if canReuseBaseDevice then baseDevice else openpilot-device;
+            overrideCar = canReuseBaseDevice;
+            withModels = true;
+          }
         else
           openpilot-device;
 
@@ -548,56 +738,6 @@ in
           opendbc.car.tests.test_docs
       '';
 
-      # STM32H7 panda firmware with the safety code of this patchset's opendbc.
-      # Signed with the public debug key and built with -DALLOW_DEBUG, like an on-device dev build.
-      # arm-none-eabi-gcc from nixpkgs (newer than comma's 13.2.1, see TODO.md). The check runs panda's
-      # tests/test_build.py: release has no debug features, only the bootstub writes flash.
-      panda-fw = pkgs.clangStdenv.mkDerivation {
-        name = "panda-fw-${psName}";
-        src = panda-src;
-        nativeBuildInputs = [
-          pkgs.scons
-          pkgs.gcc-arm-embedded
-          pkgs.git
-          python
-        ];
-
-        postPatch = ''
-          patchShebangs board/crypto/sign.py
-          # No .git in the sandbox, use the pinned revs for the version string
-          substituteInPlace SConscript --replace-fail \
-            'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
-            'git = "${shortRev ps.panda.src}-${shortRev ps.opendbc.src}-${psName}"'
-          # StarPilot also reads the repository root from git (for its upstream-sync.json)
-          substituteInPlace SConscript --replace-quiet \
-            'Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], encoding='"'"'utf8'"'"').strip())' \
-            'Path(".")'
-        '';
-
-        enableParallelBuilding = true;
-        dontAddPrefix = true;
-        # SConscript imports opendbc for the safety headers
-        preBuild = "export PYTHONPATH=${opendbc-src}";
-
-        doCheck = true;
-        checkPhase = ''
-          runHook preCheck
-          # test_build.py copies the files of `git ls-files`. board/obj/.placeholder is tracked upstream but ignored.
-          git init -q && git add -A && git add -f board/obj/.placeholder
-          # StarPilot's test_build.py runs `python -m SCons` (the scons command finds its module itself)
-          export PYTHONPATH=$PYTHONPATH:${pkgs.scons}/${pkgs.python3.sitePackages}
-          python -m unittest -v tests/test_build.py
-          runHook postCheck
-        '';
-
-        installPhase = ''
-          runHook preInstall
-          mkdir -p $out
-          cp board/obj/*.bin board/obj/*.bin.signed board/obj/version $out/
-          # the ELF files (with symbols) of each project, for the emulator (Renode) and debuggers
-          for e in board/obj/*/*.elf; do install -Dm644 $e $out/elf/$(basename $(dirname $e))/$(basename $e); done
-          runHook postInstall
-        '';
-      };
+      inherit panda-fw;
     };
 }
