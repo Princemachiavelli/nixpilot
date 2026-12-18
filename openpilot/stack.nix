@@ -338,7 +338,7 @@ in
             chmod -R u+w $out $out/openpilot/selfdrive/modeld/models
             cp ${qcom-models}/*.pkl $out/openpilot/selfdrive/modeld/models/
             touch $out/prebuilt
-            printf '%s\n' "nix:${psName} openpilot=${openpilot-device} models=${qcom-models} opendbc=${shortRev ps.opendbc.src} panda=${shortRev ps.panda.src} nixpilot=${nixpilotRev}" > $out/git_src_commit
+            printf '%s\n' "nix:${psName} openpilot=${openpilot-device} models=${qcom-models} opendbc=${shortRev ps.opendbc.src} panda=${shortRev ps.panda.src}" > $out/git_src_commit
           ''
         else
           openpilot-device;

@@ -158,7 +158,7 @@ let
       source "$DIR/launch_env.sh"
     fi
 
-    export PATH="${cfg.python}/bin:$PATH"
+    export PATH="${cfg.python}/bin:${pkgs.llvmPackages.clang-unwrapped}/bin:$PATH"
     export PYTHONDONTWRITEBYTECODE=1
     export PYTHONPATH="$DIR:$DIR/msgq_repo:$DIR/opendbc_repo:$DIR/rednose_repo:$DIR/teleoprtc_repo:$DIR/tinygrad_repo"
     ${lib.concatStrings (
