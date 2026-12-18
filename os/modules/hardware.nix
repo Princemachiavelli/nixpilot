@@ -10,7 +10,10 @@ let
   cfg = config.nixpilot;
 in
 {
-  imports = [ ./isolation.nix ];
+  imports = [
+    ./isolation.nix
+    ./tailscale.nix
+  ];
 
   # "vamos": the mainline kernel of vamOS (its 7.2 patches on nixpkgs 7.3, overlays/kernels/vamos.nix) with nixpkgs'
   # systemd. Not the Qualcomm blobs: they need the downstream KGSL driver (mainline has msm DRM, Mesa freedreno).

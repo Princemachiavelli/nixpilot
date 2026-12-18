@@ -88,26 +88,27 @@ in
         '') (lib.attrNames submodules)}
       '';
 
-      # Method (0) source tree for deploy.sh: optionally bundles static aarch64 nix + boot mount hook
-      # without polluting openpilot-src (host/device builds and tests).
-      deploy-tree =
-        if !ps.bootstrapNix then
-          openpilot-tree
-        else
-          pkgs.runCommand "openpilot-deploy-tree-${psName}" { } ''
-            cp -r ${openpilot-tree} $out
-            chmod -R u+w $out
-            mkdir -p $out/.nixpilot
-            install -m 755 ${pkgsDevice.pkgsStatic.nix}/bin/nix $out/.nixpilot/nix
-            install -m 755 ${./deploy/bootstrap-nix.sh} $out/.nixpilot/bootstrap-nix.sh
-            cat > $out/launch_openpilot.sh <<'EOF'
-            #!/usr/bin/env bash
-            DIR="$(cd "$(dirname "''${BASH_SOURCE[0]}")" && pwd)"
-            "$DIR/.nixpilot/bootstrap-nix.sh" --from "$DIR/.nixpilot/nix" || true
-            exec "$DIR/launch_chffrplus.sh"
-            EOF
-            chmod 755 $out/launch_openpilot.sh
-          '';
+      # Method (0) source tree for deploy.sh: bundles static aarch64 tailscaled + boot hook on all
+      # patchsets (and static aarch64 nix when bootstrapNix = true), without polluting openpilot-src.
+      deploy-tree = pkgs.runCommand "openpilot-deploy-tree-${psName}" { } ''
+        cp -r ${openpilot-tree} $out
+        chmod -R u+w $out
+        mkdir -p $out/.nixpilot
+        install -m 755 ${pkgsDevice.tailscale}/bin/.tailscaled-wrapped $out/.nixpilot/tailscaled
+        install -m 755 ${./deploy/bootstrap-tailscale.sh} $out/.nixpilot/bootstrap-tailscale.sh
+        ${lib.optionalString ps.bootstrapNix ''
+          install -m 755 ${pkgsDevice.pkgsStatic.nix}/bin/nix $out/.nixpilot/nix
+          install -m 755 ${./deploy/bootstrap-nix.sh} $out/.nixpilot/bootstrap-nix.sh
+        ''}
+        cat > $out/launch_openpilot.sh <<'EOF'
+        #!/usr/bin/env bash
+        DIR="$(cd "$(dirname "''${BASH_SOURCE[0]}")" && pwd)"
+        ${lib.optionalString ps.bootstrapNix ''"$DIR/.nixpilot/bootstrap-nix.sh" --from "$DIR/.nixpilot/nix" || true''}
+        "$DIR/.nixpilot/bootstrap-tailscale.sh" --from "$DIR/.nixpilot/tailscaled" || true
+        exec "$DIR/launch_chffrplus.sh"
+        EOF
+        chmod 755 $out/launch_openpilot.sh
+      '';
 
       # Data for openpilot/deploy/deploy.sh
       manifest = pkgs.writeText "deploy-${psName}.json" (
@@ -284,6 +285,7 @@ in
         tree = openpilot-device;
         python = pkgsDevice.python312.withPackages (withExtra opPackages.run);
         nix = pkgsDevice.pkgsStatic.nix;
+        inherit (pkgsDevice) tailscale;
         cache =
           ps.nixCache
             or (if fork != null then "https://${lib.toLower fork}.cachix.org" else "file:///data/nix-cache");

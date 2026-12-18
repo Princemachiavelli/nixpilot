@@ -185,6 +185,25 @@
               }
             }/bin/bootstrap-nix";
           };
+
+          # Bootstrap and register Tailscale (/data/tailscale) on a comma device over SSH (stock AGNOS or NixOS)
+          bootstrap-tailscale = {
+            type = "app";
+            meta.description = "Install and register Tailscale (/data/tailscale) on a comma device over SSH";
+            program = "${
+              pkgs.writeShellApplication {
+                name = "bootstrap-tailscale";
+                runtimeInputs = with pkgs; [
+                  openssh
+                  coreutils
+                  gawk
+                  curl
+                  jq
+                ];
+                text = ''exec bash ${../openpilot/deploy/bootstrap-tailscale-ssh.sh} ${pkgsDevice.tailscale}/bin/.tailscaled-wrapped ${../openpilot/deploy/bootstrap-tailscale.sh} "$@"'';
+              }
+            }/bin/bootstrap-tailscale";
+          };
         };
     };
 }

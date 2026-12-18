@@ -98,6 +98,7 @@ Checks per patchset:
 | `nix run .#deploy-os-<ps> [-- --dry-run]` | Method (2): push `<ps>-os` branch and publish NixOS OTA release images |
 | `nix run .#flash-<ps> -- comma@<ip> [--reboot]` | Development flash of the NixOS image to the inactive A/B slot over SSH |
 | `nix run .#bootstrap-nix -- comma@<ip>` | Install persistent static aarch64 Nix (`/data/nix` → `/nix`) on stock AGNOS over SSH |
+| `nix run .#bootstrap-tailscale -- comma@<ip> [--oauth \| --auth-key KEY]` | Install and register Tailscale (`/data/tailscale`) on stock AGNOS or NixOS over SSH |
 
 ## Openpilot Host & Device Builds
 

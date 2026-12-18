@@ -16,6 +16,7 @@
   tree,
   python,
   nix,
+  tailscale ? null,
   cache,
   env ? { },
   publicKey ? null,
@@ -24,7 +25,7 @@
 let
   runtime = symlinkJoin {
     name = "nixpilot-runtime-${name}";
-    paths = [ python ];
+    paths = [ python ] ++ lib.optional (tailscale != null) tailscale;
     postBuild = ''
       ln -s ${tree} $out/tree
       cp ${
@@ -48,6 +49,7 @@ runCommand "openpilot-nix-branch-${name}" { passthru = { inherit runtime cache; 
   fi
   mkdir $out/.nixpilot
   install -m 755 ${./setup.sh} $out/.nixpilot/setup.sh
+  install -m 755 ${../bootstrap-tailscale.sh} $out/.nixpilot/bootstrap-tailscale.sh
   install -m 755 ${./compile_qcom_models.py} $out/.nixpilot/compile_qcom_models.py
   install -m 755 ${nix}/bin/nix $out/.nixpilot/nix
   echo ${runtime} > $out/.nixpilot/root
