@@ -96,9 +96,12 @@ When `visualAlert == VisualAlert.steerRequired` (e.g., `turn exceeds limit`), `0
     1. `CAN Bus Disconnected` — **FIXED** (`canValid=True`, `canTimeout=False`; EyeSight `ES_*` reads guarded behind `not DISABLE_EYESIGHT`).
     2. `Harness Relay Malfunction` — **FIXED** (`txBlocked=0`, `faults=[]`; `.check_relay = false` on bus-1 `0x220`/`0x221`/`0x222`).
     3. `LKAS Fault` (`Steer_Error_1 = 1`) — **FIXED** (`steerFaultPermanent=False`, zero dash errors/warnings; 50 Hz neutral `0x122` + 10 Hz `0x324`/`0x326`/`0x327`/`0x3C5`/`0x3C6` keep-alives satisfied EPS with bus-0 relay open).
-  - **Remaining blockers before `long` can engage & drive:**
-    1. **Cruise buttons when EyeSight is silenced:** DID `0x1130` returns `7F 22 31` (`requestOutOfRange`) on 2023 Ascent EyeSight. Scanned `0x0000`–`0x02FF`, `0x1000`–`0x13FF`, `0x2000`–`0x22FF` (53 live DIDs after `28 03 01`, including `0x0201`–`0x0264` and `0x1001`–`0x101E`), none of which changed when all steering-wheel buttons were pressed twice under `28 03 01`. Next probe: scan all 256 availability bitmask pages (`0x0000`–`0xFF00`) + UDS Service `0x21` (SSM ReadDataByLocalIdentifier) + test `03 28 01 01` (`disableTx` only, preserving RX).
-    2. **Engine-running `disable_ecu` (`7F 28 22`):** Test whether `03 28 01 01` (`disableTx`) is accepted while `RPM > 0`, or whether IG-ON start (or faster pre-crank `disable_ecu`) is required.
+  - **Cruise buttons via EyeSight UDS DID `0x1530` (`scripts/probe-subaru-uds`, verified after `28 03 01`):**
+    - `03 28 01 01` (`disableTx`) returned `7F 28 12` (`subFunctionNotSupported`); `03 28 03 01` (`disableRxAndTx`) is the only supported sub-function.
+    - Full 256-page DID discovery (`0x0000`–`0xFF00`) found live EyeSight switch DID **`0x1530`** (`03 22 15 30` on `0x787` bus 2 → single-frame `04 62 15 30 XX` on `0x78F`), which stays 100% live after `03 28 03 01` and reports the exact button bitmask: `0x01` = Main/Cancel, `0x02` = Set/-, `0x04` = Res/+.
+    - Wired into `subaru-gen2-long` (`carcontroller.py` 20 Hz poll, `carstate.py` `buttonEvents`, `interface.py` `pcmCruise=False`, `subaru_global_2017.dbc` `ES_UDS_Response`, `subaru.h` RX check + falling-edge `SET`/`RES` `enter_controls()` + rising-edge `CANCEL` `exit_controls()`, passing `opendbc-safety-tests`, `opendbc-car-tests`, and `opendbc-misra`).
+  - **Remaining caveat for `long`:**
+    - **Engine-running `disable_ecu` (`7F 28 22`):** Because EyeSight rejects `03 28 03 01` while `RPM > 0`, start the car in **IG-ON (2 presses without brake)** for ~10 s so `disable_ecu` returns `02 68 03`, then start the engine (EyeSight stays 100% silent afterward).
 - **Two longitudinal paths:**
   1. **Stock ACC + Gen2 SNG auto-resume (keeps AEB/RAB):** testing bus-2 `0x040` with `Off_Accel=0`, `Throttle_Cruise/Combo=40` (`subaru-gen2-sng`).
   2. **Full openpilot longitudinal (removes 20 mph floor + full SNG + vision/curve speed control):** address the 4 `DISABLE_EYESIGHT` blockers above (or use a dual-bus harness intercepting bus 1 at EyeSight so AEB stays enabled).

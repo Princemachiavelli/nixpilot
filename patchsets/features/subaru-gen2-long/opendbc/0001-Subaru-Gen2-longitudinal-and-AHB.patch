@@ -2,7 +2,17 @@ diff --git a/opendbc/car/subaru/carcontroller.py b/opendbc/car/subaru/carcontrol
 index b1c673f..7aea107 100644
 --- a/opendbc/car/subaru/carcontroller.py
 +++ b/opendbc/car/subaru/carcontroller.py
-@@ -150,13 +150,14 @@ class CarController(CarControllerBase):
+@@ -100,7 +100,8 @@ class CarController(CarControllerBase):
+       apply_brake = int(round(np.interp(actuators.accel, CarControllerParams.BRAKE_LOOKUP_BP, CarControllerParams.BRAKE_LOOKUP_V)))
+ 
+       # limit min and max values
+-      cruise_throttle = np.clip(apply_throttle, CarControllerParams.THROTTLE_MIN, CarControllerParams.THROTTLE_MAX)
++      throttle_max = int(np.interp(CS.out.vEgo, [20.0, 35.0], [CarControllerParams.THROTTLE_MAX, 2800]))
++      cruise_throttle = np.clip(apply_throttle, CarControllerParams.THROTTLE_MIN, throttle_max)
+       cruise_rpm = np.clip(apply_rpm, CarControllerParams.RPM_MIN, CarControllerParams.RPM_MAX)
+       cruise_brake = np.clip(apply_brake, CarControllerParams.BRAKE_MIN, CarControllerParams.BRAKE_MAX)
+     else:
+@@ -150,13 +151,14 @@ class CarController(CarControllerBase):
  
        if self.CP.openpilotLongitudinalControl:
          if self.frame % 5 == 0:
@@ -20,11 +30,15 @@ index b1c673f..7aea107 100644
                                                          self.CP.openpilotLongitudinalControl, cruise_brake > 0, cruise_throttle))
        else:
          if pcm_cancel_cmd:
-@@ -169,15 +170,22 @@ class CarController(CarControllerBase):
+@@ -169,15 +171,26 @@ class CarController(CarControllerBase):
          if self.frame % 100 == 0:
            can_sends.append(make_tester_present_msg(GLOBAL_ES_ADDR, CanBus.camera, suppress_response=True))
  
 -        # Create all of the other eyesight messages to keep the rest of the car happy when eyesight is disabled
++        # Poll EyeSight steering-wheel cruise buttons via UDS DID 0x1530 (20 Hz, staggered from TesterPresent)
++        if self.frame % 5 == 2:
++          can_sends.append((GLOBAL_ES_ADDR, b"\x03\x22\x15\x30\x00\x00\x00\x00", CanBus.camera))
++
 +        # Auto High Beam (0x22A, 20 Hz): active when engaged > 22 mph and no lead vehicle ahead
          if self.frame % 5 == 0:
 -          can_sends.append(subarucan.create_es_highbeamassist(self.packer))
@@ -50,7 +64,31 @@ diff --git a/opendbc/car/subaru/carstate.py b/opendbc/car/subaru/carstate.py
 index 057403c..bc939f8 100644
 --- a/opendbc/car/subaru/carstate.py
 +++ b/opendbc/car/subaru/carstate.py
-@@ -29,8 +29,9 @@ class CarState(CarStateBase):
+@@ -1,19 +1,22 @@
+ import copy
+ from opendbc.can import CANDefine, CANParser
+-from opendbc.car import Bus, structs
++from opendbc.car import Bus, create_button_events, structs
+ from opendbc.car.common.conversions import Conversions as CV
+ from opendbc.car.interfaces import CarStateBase
+ from opendbc.car.subaru.values import DBC, CanBus, SubaruFlags
+ from opendbc.car import CanSignalRateCalculator
+ 
++ButtonType = structs.CarState.ButtonEvent.Type
++
+ 
+ class CarState(CarStateBase):
+   def __init__(self, CP):
+     super().__init__(CP)
+     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
+     self.shifter_values = can_define.dv["Transmission"]["Gear"]
+ 
+     self.angle_rate_calulator = CanSignalRateCalculator(50)
++    self.uds_buttons = 0
+ 
+   def update(self, can_parsers) -> structs.CarState:
+     cp = can_parsers[Bus.pt]
+@@ -29,8 +32,9 @@ class CarState(CarStateBase):
        cp_brakes = cp_alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else cp
        ret.brakePressed = cp_brakes.vl["Brake_Status"]["Brake"] == 1
  
@@ -61,7 +99,7 @@ index 057403c..bc939f8 100644
        eyesight_fault = bool(cp_es_distance.vl["ES_Distance"]["Cruise_Fault"])
  
        # if openpilot is controlling long, an eyesight fault is a non-critical fault. otherwise it's an ACC fault
-@@ -83,7 +84,7 @@ class CarState(CarStateBase):
+@@ -83,7 +87,7 @@ class CarState(CarStateBase):
      cp_cruise = cp_alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else cp
      cp_es_brake = cp_alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else cp_cam
  
@@ -70,7 +108,25 @@ index 057403c..bc939f8 100644
        # ES_DashStatus->Cruise_Activated_Dash is likely intended for the dash display only, as it falls
        # during user gas override and at standstill. ES_Status is missing on hybrid, so we use ES_Brake instead
  
-@@ -96,7 +97,10 @@ class CarState(CarStateBase):
+@@ -93,10 +97,28 @@ class CarState(CarStateBase):
+       cruise_msg = "ES_Status" if self.CP.flags & SubaruFlags.LKAS_ANGLE else "ES_Brake"
+       ret.cruiseState.enabled = cp_es_brake.vl[cruise_msg]['Cruise_Activated'] != 0
+       ret.cruiseState.available = cp_cam.vl["ES_DashStatus"]['Cruise_On'] != 0
++    elif eyesight_disabled and (self.CP.flags & SubaruFlags.LKAS_ANGLE):
++      # 3-camera Ascent 2023 steering-wheel cruise buttons arrive via EyeSight UDS DID 0x1530 (0x78F):
++      # bit 0 (0x01) = Main/Cancel, bit 1 (0x02) = Set/-, bit 2 (0x04) = Res/+
++      prev_uds_buttons = self.uds_buttons
++      for hdr, data0 in zip(cp_cam.vl_all["ES_UDS_Response"]["UDS_Header"],
++                            cp_cam.vl_all["ES_UDS_Response"]["Data0"], strict=True):
++        if int(hdr) == 0x30156204:
++          self.uds_buttons = int(data0) & 0x07
++      ret.buttonEvents = [
++        *create_button_events(int(bool(self.uds_buttons & 0x01)), int(bool(prev_uds_buttons & 0x01)), {1: ButtonType.cancel}),
++        *create_button_events(int(bool(self.uds_buttons & 0x02)), int(bool(prev_uds_buttons & 0x02)), {1: ButtonType.decelCruise}),
++        *create_button_events(int(bool(self.uds_buttons & 0x04)), int(bool(prev_uds_buttons & 0x04)), {1: ButtonType.accelCruise}),
++      ]
++      ret.cruiseState.available = True
++      ret.cruiseState.enabled = False
      else:
        ret.cruiseState.enabled = cp_cruise.vl["CruiseControl"]["Cruise_Activated"] != 0
        ret.cruiseState.available = cp_cruise.vl["CruiseControl"]["Cruise_On"] != 0
@@ -82,7 +138,7 @@ index 057403c..bc939f8 100644
  
      if (self.CP.flags & SubaruFlags.PREGLOBAL and cp.vl["Dash_State2"]["UNITS"] == 1) or \
         (not (self.CP.flags & SubaruFlags.PREGLOBAL) and cp.vl["Dashlights"]["UNITS"] == 1):
-@@ -114,38 +118,44 @@ class CarState(CarStateBase):
+@@ -114,38 +135,49 @@ class CarState(CarStateBase):
        self.ready = not cp_cam.vl["ES_DashStatus"]["Not_Ready_Startup"]
      else:
        ret.steerFaultTemporary = cp.vl["Steering_Torque"]["Steer_Warning"] == 1
@@ -143,7 +199,12 @@ index 057403c..bc939f8 100644
    @staticmethod
    def get_can_parsers(CP):
 -    cam_msgs = [("ES_LKAS_Alert", 0)] if CP.flags & SubaruFlags.ASCENT_LKAS_ALERT else []
-+    cam_msgs = [("ES_LKAS_Alert", 0)] if (CP.flags & SubaruFlags.ASCENT_LKAS_ALERT and not (CP.flags & SubaruFlags.DISABLE_EYESIGHT)) else []
++    if CP.flags & SubaruFlags.DISABLE_EYESIGHT:
++      cam_msgs = [("ES_UDS_Response", 0)]
++    elif CP.flags & SubaruFlags.ASCENT_LKAS_ALERT:
++      cam_msgs = [("ES_LKAS_Alert", 0)]
++    else:
++      cam_msgs = []
      return {
        Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus.main),
        Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam_msgs, CanBus.camera),
@@ -151,7 +212,7 @@ diff --git a/opendbc/car/subaru/interface.py b/opendbc/car/subaru/interface.py
 index 80e8dda..02a2ebb 100644
 --- a/opendbc/car/subaru/interface.py
 +++ b/opendbc/car/subaru/interface.py
-@@ -98,10 +98,11 @@ class CarInterface(CarInterfaceBase):
+@@ -98,10 +98,12 @@ class CarInterface(CarInterfaceBase):
      else:
        raise ValueError(f"unknown car: {candidate}")
  
@@ -163,9 +224,25 @@ index 80e8dda..02a2ebb 100644
      ret.openpilotLongitudinalControl = alpha_long and ret.alphaLongitudinalAvailable
 +    if ret.openpilotLongitudinalControl:
 +      ret.autoResumeSng = True
++      ret.pcmCruise = False
  
      if ret.flags & SubaruFlags.GLOBAL_GEN2 and ret.openpilotLongitudinalControl:
        ret.flags |= SubaruFlags.DISABLE_EYESIGHT.value
+diff --git a/opendbc/dbc/generator/subaru/subaru_global_2017.dbc b/opendbc/dbc/generator/subaru/subaru_global_2017.dbc
+index 6a3e2c4..e7189c0 100644
+--- a/opendbc/dbc/generator/subaru/subaru_global_2017.dbc
++++ b/opendbc/dbc/generator/subaru/subaru_global_2017.dbc
+@@ -52,6 +52,10 @@ BO_ 576 CruiseControl: 8 XXX
+  SG_ Cruise_Activated : 41|1@1+ (1,0) [0|1] "" XXX
+  SG_ Signal2 : 42|22@1+ (1,0) [0|4194303] "" XXX
+ 
++BO_ 1935 ES_UDS_Response: 8 XXX
++ SG_ UDS_Header : 0|32@1+ (1,0) [0|4294967295] "" XXX
++ SG_ Data0 : 32|8@1+ (1,0) [0|255] "" XXX
++
+ CM_ SG_ 545 Cruise_Throttle "RPM-like output signal";
+ CM_ SG_ 545 Cruise_EPB "1 = Electric Parking Brake set";
+ CM_ SG_ 545 Distance_Swap "Switch from Close to Far distance";
 diff --git a/opendbc/car/subaru/subarucan.py b/opendbc/car/subaru/subarucan.py
 index ae9b906..2fbfcf2 100644
 --- a/opendbc/car/subaru/subarucan.py
@@ -341,11 +418,12 @@ index 083f1ac..d7a8512 100644
  #define MSG_SUBARU_ES_Distance           0x221U
  #define MSG_SUBARU_ES_Status             0x222U
  #define MSG_SUBARU_ES_DashStatus         0x321U
-@@ -36,8 +37,19 @@
+@@ -36,8 +37,24 @@
  #define MSG_SUBARU_ES_Infotainment       0x323U
  #define MSG_SUBARU_ES_LKAS_Alert         0x3C4U
  
 +#define MSG_SUBARU_ES_UDS_Request        0x787U
++#define MSG_SUBARU_ES_UDS_Response       0x78FU
 +#define MSG_SUBARU_ES_HighBeamAssist     0x22AU
 +#define MSG_SUBARU_ES_STATIC_1           0x325U
 +#define MSG_SUBARU_ES_STATIC_2           0x121U
@@ -355,13 +433,17 @@ index 083f1ac..d7a8512 100644
 +#define MSG_SUBARU_ES_ASCENT_3C5         0x3C5U
 +#define MSG_SUBARU_ES_ASCENT_3C6         0x3C6U
 +
++#define SUBARU_BTN_CANCEL                1U
++#define SUBARU_BTN_SET                   2U
++#define SUBARU_BTN_RESUME                4U
++
  #define SUBARU_MAIN_BUS 0U
  #define SUBARU_ALT_BUS  1U
 +#define SUBARU_CAM_BUS  2U
  
  #define SUBARU_BASE_TX_MSGS(alt_bus, lkas_msg) \
    {(lkas_msg),                   SUBARU_MAIN_BUS, 8, .check_relay = true},  \
-@@ -48,6 +60,23 @@
+@@ -48,6 +65,23 @@
  #define SUBARU_COMMON_TX_MSGS(alt_bus) \
    {MSG_SUBARU_ES_Distance, (alt_bus), 8, .check_relay = false}, \
  
@@ -385,7 +467,7 @@ index 083f1ac..d7a8512 100644
  #define SUBARU_COMMON_RX_CHECKS(alt_bus, cruise_msg)                                                                                           \
    {.msg = {{MSG_SUBARU_Throttle,        SUBARU_MAIN_BUS, 8, 100U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}}, \
    {.msg = {{MSG_SUBARU_Steering_Torque, SUBARU_MAIN_BUS, 8, 50U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
-@@ -63,6 +92,12 @@ static uint8_t subaru_get_counter(const CANPacket_t *msg) {
+@@ -63,6 +97,12 @@ static uint8_t subaru_get_counter(const CANPacket_t *msg) {
    return (uint8_t)(msg->data[1] & 0xFU);
  }
  
@@ -398,20 +480,36 @@ index 083f1ac..d7a8512 100644
  static uint32_t subaru_compute_checksum(const CANPacket_t *msg) {
    uint32_t len = GET_LEN(msg);
    uint8_t checksum = (uint8_t)(msg->addr) + (uint8_t)((unsigned int)(msg->addr) >> 8U);
-@@ -88,11 +123,12 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
+@@ -88,11 +128,27 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
    }
  
    // enter controls on rising edge of ACC, exit controls on ACC off
 -  if (safety_setup.subaru_lkas_angle && msg_matches(msg, MSG_SUBARU_ES_Status, alt_main_bus)) {
-+  bool use_es_status_cruise = safety_setup.subaru_lkas_angle && !safety_setup.subaru_longitudinal;
-+  if (use_es_status_cruise && msg_matches(msg, MSG_SUBARU_ES_Status, alt_main_bus)) {
++  // For 3-camera Ascent longitudinal (DISABLE_EYESIGHT), use EyeSight UDS DID 0x1530 cruise buttons
++  if (safety_setup.subaru_lkas_angle && safety_setup.subaru_longitudinal) {
++    if (msg_matches(msg, MSG_SUBARU_ES_UDS_Response, SUBARU_CAM_BUS) &&
++        (GET_BYTES_LE(msg, 0, 4) == 0x30156204U)) {
++      uint8_t button = msg->data[4] & 0x7U;
++      bool set = ((button & SUBARU_BTN_SET) == 0U) && ((safety.cruise_button_prev & SUBARU_BTN_SET) != 0U);
++      bool res = ((button & SUBARU_BTN_RESUME) == 0U) && ((safety.cruise_button_prev & SUBARU_BTN_RESUME) != 0U);
++      if ((set || res) && ((button & SUBARU_BTN_CANCEL) == 0U)) {
++        enter_controls();
++      }
++      if ((button & SUBARU_BTN_CANCEL) != 0U) {
++        exit_controls();
++      }
++      safety.cruise_button_prev = button;
++    }
++  } else if (safety_setup.subaru_lkas_angle && msg_matches(msg, MSG_SUBARU_ES_Status, alt_main_bus)) {
      bool cruise_engaged = GET_BIT(msg, 29U);
      pcm_cruise_check(cruise_engaged);
-   }
+-  }
 -  if (!safety_setup.subaru_lkas_angle && msg_matches(msg, MSG_SUBARU_CruiseControl, alt_main_bus)) {
-+  if (!use_es_status_cruise && msg_matches(msg, MSG_SUBARU_CruiseControl, alt_main_bus)) {
++  } else if (!safety_setup.subaru_lkas_angle && msg_matches(msg, MSG_SUBARU_CruiseControl, alt_main_bus)) {
      bool cruise_engaged = GET_BIT(msg, 41U);
      pcm_cruise_check(cruise_engaged);
++  } else {
++    // non-cruise messages handled below
    }
 @@ -160,28 +196,78 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
      violation |= steer_angle_cmd_checks_vm(desired_angle, lkas_request, SUBARU_ANGLE_STEERING_LIMITS, SUBARU_STEERING_PARAMS);
@@ -494,13 +592,13 @@ index 083f1ac..d7a8512 100644
 +  if (msg->addr == MSG_SUBARU_ES_UDS_Request) {
 +    // tester present ('\x02\x3E\x80\x00\x00\x00\x00\x00') keeps eyesight disabled
 +    bool is_tester_present = (GET_BYTES_LE(msg, 0, 4) == 0x00803E02U) && (GET_BYTES_LE(msg, 4, 4) == 0x0U);
-+    // reading ES button data by identifier (b'\x03\x22\x11\x30\x00\x00\x00\x00') (DID 0x1130)
-+    bool is_button_rdbi = (GET_BYTES_LE(msg, 0, 4) == 0x30112203U) && (GET_BYTES_LE(msg, 4, 4) == 0x0U);
++    // reading ES button data by identifier (b'\x03\x22\x15\x30\x00\x00\x00\x00') (DID 0x1530)
++    bool is_button_rdbi = (GET_BYTES_LE(msg, 0, 4) == 0x30152203U) && (GET_BYTES_LE(msg, 4, 4) == 0x0U);
 +    violation |= !(is_tester_present || is_button_rdbi);
    }
  
    if (violation) {
-@@ -213,27 +299,39 @@ static safety_config subaru_init(uint16_t param) {
+@@ -213,27 +299,40 @@ static safety_config subaru_init(uint16_t param) {
      {MSG_SUBARU_ES_LKAS_Alert, SUBARU_MAIN_BUS, 8, .check_relay = true},
    };
  
@@ -537,6 +635,7 @@ index 083f1ac..d7a8512 100644
 +    static const RxCheck subaru_lkas_angle_gen2_long_rx_checks[] = {
 +      SUBARU_COMMON_RX_CHECKS(SUBARU_ALT_BUS, MSG_SUBARU_CruiseControl)
 +      {.msg = {{MSG_SUBARU_Steering_2, SUBARU_MAIN_BUS, 8, 50U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},
++      {.msg = {{MSG_SUBARU_ES_UDS_Response, SUBARU_CAM_BUS, 8, 20U, .ignore_checksum = true, .ignore_counter = true, .ignore_quality_flag = true}, { 0 }, { 0 }}},
 +    };
 +    if (safety_setup.subaru_longitudinal) {
 +      ret = BUILD_SAFETY_CFG(subaru_lkas_angle_gen2_long_rx_checks, SUBARU_LKAS_ANGLE_GEN2_ALERT_LONG_TX_MSGS);
@@ -556,7 +655,7 @@ index 29a462b..00e5614 100755
  from functools import partial
  
  
-@@ -24,7 +25,18 @@ class SubaruMsg(enum.IntEnum):
+@@ -24,7 +25,19 @@ class SubaruMsg(enum.IntEnum):
    ES_DashStatus     = 0x321
    ES_LKAS_State     = 0x322
    ES_Infotainment   = 0x323
@@ -564,6 +663,7 @@ index 29a462b..00e5614 100755
 +  ES_Status         = 0x222
    ES_LKAS_Alert     = 0x3c4
 +  ES_UDS_Request    = 0x787
++  ES_UDS_Response   = 0x78f
 +  ES_HighBeamAssist = 0x22A
 +  ES_STATIC_1       = 0x325
 +  ES_STATIC_2       = 0x121
@@ -575,7 +675,7 @@ index 29a462b..00e5614 100755
  
  
  SUBARU_MAIN_BUS = 0
-@@ -210,5 +222,107 @@ class TestSubaruGen2AngleAlertStockLongitudinalSafety(TestSubaruGen2AngleStockLo
+@@ -210,5 +223,144 @@ class TestSubaruGen2AngleAlertStockLongitudinalSafety(TestSubaruGen2AngleStockLo
      self.assertFalse(self._tx(msg))
  
  
@@ -620,9 +720,22 @@ index 29a462b..00e5614 100755
 +  MAX_RPM = 3600
 +  MAX_POSSIBLE_RPM = 2**13
 +
++  # Ascent 2023 openpilot longitudinal enters/exits controls via EyeSight UDS DID 0x1530 buttons
++  def test_disable_control_allowed_from_cruise(self):
++    pass
++
++  def test_enable_control_allowed_from_cruise(self):
++    pass
++
++  def test_cruise_engaged_prev(self):
++    pass
++
 +  def _pcm_status_msg(self, enable):
 +    values = {"Cruise_Activated": enable}
 +    return self.packer.make_can_msg_safety("CruiseControl", self.ALT_MAIN_BUS, values)
++
++  def _uds_button_msg(self, btn, hdr=b"\x04\x62\x15\x30"):
++    return libsafety_py.make_CANPacket(SubaruMsg.ES_UDS_Response, SUBARU_CAM_BUS, hdr + bytes([btn, 0, 0, 0]))
 +
 +  def _send_brake_msg(self, brake):
 +    return self.packer.make_can_msg_safety("ES_Brake", self.ALT_MAIN_BUS, {"Brake_Pressure": brake})
@@ -666,15 +779,39 @@ index 29a462b..00e5614 100755
 +
 +  def test_es_uds_message(self):
 +    tester_present = b'\x02\x3E\x80\x00\x00\x00\x00\x00'
-+    button_rdbi = b'\x03\x22\x11\x30\x00\x00\x00\x00'
++    button_rdbi = b'\x03\x22\x15\x30\x00\x00\x00\x00'
++    old_rdbi = b'\x03\x22\x11\x30\x00\x00\x00\x00'
 +    bad_hi = b'\x02\x3E\x80\x00\x01\x00\x00\x00'
-+    bad_rdbi_hi = b'\x03\x22\x11\x30\x01\x00\x00\x00'
++    bad_rdbi_hi = b'\x03\x22\x15\x30\x01\x00\x00\x00'
 +    bad_cmd = b'\x03\xAA\xAA\x00\x00\x00\x00\x00'
 +    self.assertTrue(self._tx(libsafety_py.make_CANPacket(SubaruMsg.ES_UDS_Request, SUBARU_CAM_BUS, tester_present)))
 +    self.assertTrue(self._tx(libsafety_py.make_CANPacket(SubaruMsg.ES_UDS_Request, SUBARU_CAM_BUS, button_rdbi)))
++    self.assertFalse(self._tx(libsafety_py.make_CANPacket(SubaruMsg.ES_UDS_Request, SUBARU_CAM_BUS, old_rdbi)))
 +    self.assertFalse(self._tx(libsafety_py.make_CANPacket(SubaruMsg.ES_UDS_Request, SUBARU_CAM_BUS, bad_hi)))
 +    self.assertFalse(self._tx(libsafety_py.make_CANPacket(SubaruMsg.ES_UDS_Request, SUBARU_CAM_BUS, bad_rdbi_hi)))
 +    self.assertFalse(self._tx(libsafety_py.make_CANPacket(SubaruMsg.ES_UDS_Request, SUBARU_CAM_BUS, bad_cmd)))
++
++  def test_uds_set_resume_cancel_buttons(self):
++    for btn_prev in range(8):
++      for btn_cur in range(8):
++        self._rx(self._uds_button_msg(0))
++        self.safety.set_controls_allowed(False)
++        for _ in range(3):
++          self._rx(self._uds_button_msg(btn_prev))
++          self.assertFalse(self.safety.get_controls_allowed())
++        set_fall = ((btn_cur & 2) == 0) and ((btn_prev & 2) != 0)
++        res_fall = ((btn_cur & 4) == 0) and ((btn_prev & 4) != 0)
++        should_enable = (set_fall or res_fall) and ((btn_cur & 1) == 0)
++        self._rx(self._uds_button_msg(btn_cur))
++        self.assertEqual(should_enable, self.safety.get_controls_allowed())
++    # Cancel (bit 0) exits controls immediately
++    self.safety.set_controls_allowed(True)
++    self._rx(self._uds_button_msg(1))
++    self.assertFalse(self.safety.get_controls_allowed())
++    # Non-0x1530 UDS response must be ignored
++    self.safety.set_controls_allowed(True)
++    self._rx(self._uds_button_msg(1, hdr=b"\x04\x62\x11\x30"))
++    self.assertTrue(self.safety.get_controls_allowed())
 +
 +  def test_long_requires_ascent_alert(self):
 +    self.safety.set_safety_hooks(self.SAFETY_MODEL, SubaruSafetyFlags.GEN2 | SubaruSafetyFlags.LKAS_ANGLE | SubaruSafetyFlags.LONG)
