@@ -51,7 +51,7 @@ let
 
   # Kernel command lines (ABL adds the root partition of the active slot).
   cmdlines = {
-    agnos = ''console=ttyMSM0,115200n8 isolcpus=6,7 irqaffinity=0-1 quiet loglevel=3 earlycon=msm_geni_serial,0xA84000 androidboot.hardware=qcom androidboot.console=ttyMSM0 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 service_locator.enable=1 androidboot.selinux=permissive firmware_class.path=/firmware/image net.ifnames=0 dyndbg=\"\"'';
+    agnos = ''console=ttyMSM0,115200n8 isolcpus=6,7 irqaffinity=0-1 quiet loglevel=3 earlycon=msm_geni_serial,0xA84000 androidboot.hardware=qcom androidboot.console=ttyMSM0 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 service_locator.enable=1 androidboot.selinux=permissive firmware_class.path=/firmware/image net.ifnames=0 dyndbg=""'';
     vamos = "console=ttyMSM0,115200n8 isolcpus=6,7 irqaffinity=0-1 earlycon=msm_geni_serial,0xA84000 androidboot.hardware=qcom androidboot.console=ttyMSM0 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 service_locator.enable=1 androidboot.selinux=permissive net.ifnames=0";
     # From commaai/agnos-builder#779 build_kernel.sh plus irqaffinity=0-1 for isolation.nix
     agnos-mainline = "console=tty0 console=ttyMSM0,115200n8 fbcon=rotate:1 fbcon=font:SUN12x22 loglevel=6 panic=0 reboot=cold systemd.show_status=true isolcpus=6,7 irqaffinity=0-1 firmware_class.path=/firmware/image net.ifnames=0 module_blacklist=qcom_rng,qcom_eud,qcom_wdt,qcom_pbs,qcom_pd_mapper,pmic_glink,qcom_usb_vbus_regulator,nvmem_sec_qfprom,fastrpc,pm8916_wdt";

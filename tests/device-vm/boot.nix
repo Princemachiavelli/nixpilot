@@ -20,6 +20,8 @@
   dtc,
   tfa,
   kernel,
+  kernelType ? "agnos",
+  camera ? "spectra",
   systemImg,
   version,
   systemdVersion,
@@ -43,35 +45,97 @@ let
       }"
     else
       "${kvm.setup}qemu-system-aarch64 ${kvm.args} -nographic -no-reboot";
+  # Camera kernel modules expected to be present or absent for this (kernelType, camera) pair
+  expectedMods =
+    if kernelType == "vamos" && camera == "spectra" then
+      [ "spectra_camera" ]
+    else if kernelType == "vamos" && camera == "camss" then
+      [
+        "qcom-camss"
+        "ox03c10"
+        "os04c10"
+      ]
+    else if kernelType == "agnos-mainline" && camera == "camss-pix" then
+      [
+        "qcom-camss"
+        "cam-comma-sensor"
+        "i2c-qcom-cci"
+      ]
+    else
+      [ ];
+  forbiddenMods =
+    if kernelType == "vamos" && camera == "none" then
+      [
+        "spectra_camera"
+        "qcom-camss"
+      ]
+    else if kernelType == "agnos-mainline" && camera == "none" then
+      [
+        "qcom-camss"
+        "cam-comma-sensor"
+      ]
+    else
+      [ ];
+  expectedUdevPatterns =
+    if kernelType == "vamos" && camera == "spectra" then
+      [
+        "cam-req-mgr"
+        "dma_heap"
+      ]
+    else if kernelType == "agnos-mainline" && camera == "camss-pix" then
+      [
+        "dma_heap"
+        "video4linux"
+        "media"
+      ]
+    else
+      [ ];
+  cameraChecks =
+    (map (
+      m:
+      "echo nixpilot-vm: mod-${m} $(find -L /run/booted-system/kernel-modules/lib/modules -name '${m}.ko*' 2>/dev/null | grep -q . && echo present || echo absent)"
+    ) (expectedMods ++ forbiddenMods))
+    ++ (map (
+      p:
+      "echo nixpilot-vm: udev-${p} $(grep -rq '${p}' /etc/udev/rules.d 2>/dev/null && echo ok || echo missing)"
+    ) expectedUdevPatterns)
+    ++ lib.optional (camera != "none")
+      "if [ -x /etc/openpilot/openpilot/system/camerad/camerad ]; then LD_LIBRARY_PATH=/run/opengl-driver/lib timeout 5 /etc/openpilot/openpilot/system/camerad/camerad >/run/camerad.log 2>&1; rc=$?; if [ \"$rc\" = \"127\" ] || [ \"$rc\" = \"139\" ] || grep -q \"error while loading shared libraries\" /run/camerad.log; then echo \"nixpilot-vm: camerad bad-exit $rc $(head -n 3 /run/camerad.log | tr '\\n' ' ')\"; else echo \"nixpilot-vm: camerad no-hw-ok rc=$rc\"; fi; fi";
+
   # a transient service with the drop-ins of all services; no default dependencies: the boot transaction still
   # runs (the check unit is part of it), a unit after basic.target would wait for it
   run = "systemd-run -q --wait -P -E PATH -p DefaultDependencies=no";
   checks = lib.concatStringsSep "; " (
-    lib.filter (c: c != "") [
-      "echo nixpilot-vm: kernel $(uname -r)"
-      "echo nixpilot-vm: $(systemctl --version | head -1)"
-      "echo nixpilot-vm: cgroup $(stat -fc %T /sys/fs/cgroup) unified-dir $(test -e /sys/fs/cgroup/unified && echo yes || echo no)"
-      (lib.optionalString mainline "echo nixpilot-vm: system-slice cpus $(cat /sys/fs/cgroup/system.slice/cpuset.cpus.effective)")
-      # the placement of AGNOS' background group: PID 1, and a service (a transient one: the drop-in for all services)
-      "echo nixpilot-vm: pid1-cpus $(grep Cpus_allowed_list /proc/1/status | cut -f2)"
-      "echo nixpilot-vm: background cpus $(${run} grep Cpus_allowed_list /proc/self/status | cut -f2) nice $(${run} nice) io $(${run} ionice) rtprio $(${run} prlimit --rtprio --noheadings -o SOFT) end"
-      "echo nixpilot-vm: irq-default $(cat /proc/irq/default_smp_affinity) end"
-      # the app group (run_in_app_group.sh in AGNOS): comma.service needs the device, so its settings, not its process
-      "echo nixpilot-vm: app $(systemctl show -p CPUAffinity -p Nice -p IOSchedulingClass -p IOSchedulingPriority -p Slice comma.service | sort) end"
-      "echo nixpilot-vm: version $(cat /VERSION)"
-      # boot done: no running start job but this unit's own. multi-user.target (it wants this unit, systemd.wants) and
-      # the units after it wait for this unit: is-system-running --wait would wait for ever. Three samples in a row
-      # without a running job (a job can start between two calls), the report from one list. A hung job keeps its ID,
-      # a restart of a unit without its device (magic.service) is a new job: only the running jobs that are still
-      # there 5 s later count. "none": grep -c prints nothing with an empty pattern file
-      "for i in $(seq 150); do if [ $(systemctl list-jobs --no-legend | grep -v kernel-command-line | grep -c running) = 0 ]; then echo >> /run/nixpilot-vm-idle; else rm -f /run/nixpilot-vm-idle; fi; [ $(cat /run/nixpilot-vm-idle 2>/dev/null | wc -l) -ge 3 ] && break; sleep 2; done"
-      "systemctl list-jobs --no-legend | grep -v kernel-command-line > /run/nixpilot-vm-jobs"
-      "sed s/^/nixpilot-vm-job:/ /run/nixpilot-vm-jobs"
-      "sleep 5; (echo none; systemctl list-jobs --no-legend | grep -v kernel-command-line | grep running | sed s/[[:space:]].*//) > /run/nixpilot-vm-jobs-later"
-      "echo nixpilot-vm: jobs-running $(grep running /run/nixpilot-vm-jobs | sed s/[[:space:]].*// | grep -cxFf /run/nixpilot-vm-jobs-later)"
-      "systemctl --failed --no-legend --plain | sed s/^/nixpilot-vm-failed:/"
-      "echo nixpilot-vm: done"
-    ]
+    lib.filter (c: c != "") (
+      [
+        "echo nixpilot-vm: kernel $(uname -r)"
+        "echo nixpilot-vm: $(systemctl --version | head -1)"
+        "echo nixpilot-vm: cgroup $(stat -fc %T /sys/fs/cgroup) unified-dir $(test -e /sys/fs/cgroup/unified && echo yes || echo no)"
+        (lib.optionalString mainline "echo nixpilot-vm: system-slice cpus $(cat /sys/fs/cgroup/system.slice/cpuset.cpus.effective)")
+        # the placement of AGNOS' background group: PID 1, and a service (a transient one: the drop-in for all services)
+        "echo nixpilot-vm: pid1-cpus $(grep Cpus_allowed_list /proc/1/status | cut -f2)"
+        "echo nixpilot-vm: background cpus $(${run} grep Cpus_allowed_list /proc/self/status | cut -f2) nice $(${run} nice) io $(${run} ionice) rtprio $(${run} prlimit --rtprio --noheadings -o SOFT) end"
+        "echo nixpilot-vm: irq-default $(cat /proc/irq/default_smp_affinity) end"
+        # the app group (run_in_app_group.sh in AGNOS): comma.service needs the device, so its settings, not its process
+        "echo nixpilot-vm: app $(systemctl show -p CPUAffinity -p Nice -p IOSchedulingClass -p IOSchedulingPriority -p Slice comma.service | sort) end"
+        "echo nixpilot-vm: version $(cat /VERSION)"
+      ]
+      ++ cameraChecks
+      ++ [
+        # boot done: no running start job but this unit's own. multi-user.target (it wants this unit, systemd.wants) and
+        # the units after it wait for this unit: is-system-running --wait would wait for ever. Three samples in a row
+        # without a running job (a job can start between two calls), the report from one list. A hung job keeps its ID,
+        # a restart of a unit without its device (magic.service) is a new job: only the running jobs that are still
+        # there 5 s later count. "none": grep -c prints nothing with an empty pattern file
+        "for i in $(seq 150); do if [ $(systemctl list-jobs --no-legend | grep -v kernel-command-line | grep -c running) = 0 ]; then echo >> /run/nixpilot-vm-idle; else rm -f /run/nixpilot-vm-idle; fi; [ $(cat /run/nixpilot-vm-idle 2>/dev/null | wc -l) -ge 3 ] && break; sleep 2; done"
+        "systemctl list-jobs --no-legend | grep -v kernel-command-line > /run/nixpilot-vm-jobs"
+        "sed s/^/nixpilot-vm-job:/ /run/nixpilot-vm-jobs"
+        "sleep 5; (echo none; systemctl list-jobs --no-legend | grep -v kernel-command-line | grep running | sed s/[[:space:]].*//) > /run/nixpilot-vm-jobs-later"
+        "echo nixpilot-vm: jobs-running $(grep running /run/nixpilot-vm-jobs | sed s/[[:space:]].*// | grep -cxFf /run/nixpilot-vm-jobs-later)"
+        "systemctl --failed --no-legend --plain | sed s/^/nixpilot-vm-failed:/"
+        "echo nixpilot-vm: done"
+      ]
+    )
   );
   # padded with newlines to whole 512 byte sectors (the disk)
   checkScript = writeText "nixpilot-vm-check.sh" ''
@@ -120,7 +184,7 @@ let
   ];
 in
 runCommand
-  "agnos-vm-test-${lib.optionalString mainline "mainline-"}systemd${lib.versions.major systemdVersion}${
+  "agnos-vm-test-${kernelType}-${camera}-systemd${lib.versions.major systemdVersion}${
     lib.optionalString (kvm != null) "-kvm"
   }"
   (
@@ -140,6 +204,7 @@ runCommand
   )
   ''
     ${checkDisk}
+    touch console.log
     ${qemuStart} -kernel ${kernel}/Image -append ${lib.escapeShellArg cmdline} \
       ${checkDrive} \
       -drive file=${systemImg},if=none,id=root,format=raw,snapshot=on,readonly=off -device virtio-blk-device,drive=root \
@@ -158,7 +223,7 @@ runCommand
     kill $qemu 2>/dev/null || true
     wait $qemu || true
     wait $tail || true
-    grep -a "nixpilot-vm" console.log
+    grep -a "nixpilot-vm" console.log || { tail -n 80 console.log >&2; exit 1; }
     check() { grep -aq "$1" console.log || { echo "check failed: $1" >&2; exit 1; }; }
     check "nixpilot-vm: kernel ${kernel.modDirVersion}"
     check "nixpilot-vm: systemd ${lib.versions.major systemdVersion} "
@@ -173,6 +238,12 @@ runCommand
     unexpected=$(grep -a "nixpilot-vm-failed:" console.log | grep -avE "failed:(${lib.concatStringsSep "|" hardwareUnits})\.service " || true)
     [ -z "$unexpected" ] || { echo "unexpected failed units: $unexpected" >&2; exit 1; }
     check "nixpilot-vm: version ${version}"
+    ${lib.concatMapStringsSep "\n    " (m: ''check "nixpilot-vm: mod-${m} present"'') expectedMods}
+    ${lib.concatMapStringsSep "\n    " (m: ''check "nixpilot-vm: mod-${m} absent"'') forbiddenMods}
+    ${lib.concatMapStringsSep "\n    " (
+      p: ''check "nixpilot-vm: udev-${p} ok"''
+    ) expectedUdevPatterns}
+    ${lib.optionalString (camera != "none") ''check "nixpilot-vm: camerad no-hw-ok"''}
     check "nixpilot-vm: done"
     mkdir $out
     cp console.log $out/

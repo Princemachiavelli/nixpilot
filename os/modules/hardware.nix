@@ -367,7 +367,7 @@ in
           config.systemd.package
         ];
         serviceConfig.ExecStopPost = lib.mkIf cfg.rebootOnBootFailure [
-          "${pkgs.runtimeShell} -c 'if [ \"$SERVICE_RESULT\" != success ] && ${pkgs.gnugrep}/bin/grep -qE \"mici|tizi|tici\" /sys/firmware/devicetree/base/model 2>/dev/null; then ${config.systemd.package}/bin/systemctl --no-block reboot; fi'"
+          "${pkgs.runtimeShell} -c 'if [ \"$SERVICE_RESULT\" != success ] && ${pkgs.gnugrep}/bin/grep -qaE \"mici|tizi|tici\" /sys/firmware/devicetree/base/model 2>/dev/null && ${pkgs.gnugrep}/bin/grep -qa \"qcom,sdm845\" /sys/firmware/devicetree/base/compatible 2>/dev/null; then ${config.systemd.package}/bin/systemctl --no-block reboot; fi'"
         ];
       };
       systemd.services.wifi.path = [

@@ -72,7 +72,7 @@ runCommand name
     mkbootimg \
       --kernel Image-dtb \
       --ramdisk /dev/null \
-      --cmdline "${cmdline}" \
+      --cmdline ${lib.escapeShellArg cmdline} \
       --pagesize 4096 \
       --base 0x80000000 \
       --kernel_offset 0x8000 \
