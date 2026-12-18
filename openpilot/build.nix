@@ -22,7 +22,6 @@
   opPackages,
   src,
   name,
-  pandaVersion,
   # build.json content (channel, openpilot.git_commit, ...); version and release_notes come from the tree
   buildMetadata ? { },
   minimal ? true,
@@ -164,10 +163,20 @@ stdenv.mkDerivation {
         }
     fi
 
-    # No .git in the sandbox, use the pinned revs for the panda version string
-    substituteInPlace panda/SConscript --replace-fail \
-      'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
-      'git = "${pandaVersion}"'
+    # No .git in the sandbox: derive GITVERSION strictly from panda + opendbc/safety C sources
+    # and normalize __FILE__ so openpilot-device and standalone panda-fw emit bit-for-bit identical
+    # STM32H7 binaries (avoiding spurious reflashes when non-safety files or profile names change).
+    panda_ver=$(python3 ${./panda_version.py} panda opendbc_repo)
+    substituteInPlace panda/SConscript \
+      --replace-fail \
+        'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
+        "git = \"$panda_ver\"" \
+      --replace-fail \
+        'common_flags = []' \
+        'common_flags = ["-fmacro-prefix-map=panda/board/=board/", "-fmacro-prefix-map=./board/=board/", f"-fmacro-prefix-map={opendbc.INCLUDE_PATH}/="]'
+    substituteInPlace panda/SConscript --replace-quiet \
+      'Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], encoding='"'"'utf8'"'"').strip())' \
+      'Path(".")'
   ''
   + lib.optionalString device ''
     # The models are compiled on the device: tinygrad DEV=QCOM needs the device GPU
