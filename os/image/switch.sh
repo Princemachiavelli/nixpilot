@@ -40,6 +40,17 @@ else
   echo "store already up to date (0 new paths)"
 fi
 
+target_kernel=$(sed -n 's/^kernel=//p' "$toplevel/nixpilot-meta" 2>/dev/null | head -n 1 || true)
+remote_kernel=$(run_ssh "sed -n 's/^kernel=//p' /run/current-system/nixpilot-meta /BUILD 2>/dev/null | head -n 1" || true)
+
+if [ -n "$target_kernel" ] && [ -n "$remote_kernel" ] && [ "$target_kernel" != "$remote_kernel" ]; then
+  echo "cross-kernel update ($remote_kernel -> $target_kernel): arming via nixpilot-bootctl..."
+  arm_flag=""
+  [ "$mode" = "--boot" ] && arm_flag="--no-reboot"
+  run_ssh "sudo /run/current-system/sw/bin/nixpilot-bootctl arm '$toplevel' /run/current-system $arm_flag"
+  exit 0
+fi
+
 run_ssh "sudo ln -sfn '$toplevel/init' /sbin/init"
 echo "updated /sbin/init -> $toplevel/init"
 
