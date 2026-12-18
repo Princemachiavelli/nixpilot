@@ -244,7 +244,7 @@ let
       if [ -d /data/params/d ]; then
         printf '${
           if cfg.experimentalLongitudinal then "1" else "0"
-        }' > /data/params/d/ExperimentalLongitudinalEnabled || true
+        }' > /data/params/d/AlphaLongitudinalEnabled || true
       fi
     ''}
 
@@ -307,7 +307,7 @@ in
     experimentalLongitudinal = lib.mkOption {
       type = lib.types.nullOr lib.types.bool;
       default = null;
-      description = "When non-null, synchronize /data/params/d/ExperimentalLongitudinalEnabled on launch (used by NixOS specialisations)";
+      description = "When non-null, synchronize /data/params/d/AlphaLongitudinalEnabled on launch (used by NixOS specialisations)";
     };
     # agnos-builder userspace/services.sh: enabled comma units -> target. hardware.nix adds the units that need
     # the device.

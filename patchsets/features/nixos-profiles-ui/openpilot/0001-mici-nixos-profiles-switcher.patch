@@ -1,0 +1,193 @@
+diff --git a/openpilot/selfdrive/ui/mici/layouts/home.py b/openpilot/selfdrive/ui/mici/layouts/home.py
+index adad3eb..757d164 100644
+--- a/openpilot/selfdrive/ui/mici/layouts/home.py
++++ b/openpilot/selfdrive/ui/mici/layouts/home.py
+@@ -13,6 +13,7 @@ from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
+ from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, TextAlignment, TextAlignmentVertical
+ from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
+ from openpilot.common.version import RELEASE_BRANCHES
++from openpilot.selfdrive.ui.mici.layouts.settings.profiles import read_nixpilot_build
+ 
+ HEAD_BUTTON_FONT_SIZE = 40
+ HOME_PADDING = 8
+@@ -210,7 +211,13 @@ class MiciHomeLayout(Widget):
+     except (ValueError, IndexError, TypeError, AttributeError):
+       date_str = ""
+ 
+-    return version, branch, commit[:7], date_str
++    nix_build = read_nixpilot_build()
++    commit_line = commit[:7]
++    if nix_build:
++      prof = nix_build.get("profile", "base")
++      rev = nix_build.get("nixpilot_rev", "")
++      commit_line = f"nix:{prof} ({rev})" if rev else f"nix:{prof}"
++    return version, branch, commit_line, date_str
+ 
+   def _render(self, _):
+     # start once home is actually on screen, e.g. after swiping past boot alerts
+diff --git a/openpilot/selfdrive/ui/mici/layouts/settings/profiles.py b/openpilot/selfdrive/ui/mici/layouts/settings/profiles.py
+new file mode 100644
+index 0000000..eceb270
+--- /dev/null
++++ b/openpilot/selfdrive/ui/mici/layouts/settings/profiles.py
+@@ -0,0 +1,123 @@
++import os
++import subprocess
++import threading
++
++from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
++from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog
++from openpilot.selfdrive.ui.ui_state import ui_state
++from openpilot.system.ui.lib.application import gui_app
++from openpilot.system.ui.widgets.scroller import NavScroller
++
++PROFILE_DESCRIPTIONS = {
++  "base": "stock ACC + angle LKAS + mapd",
++  "sng": "Gen2 SNG auto-resume + AEB",
++  "long": "openpilot long + AHB (no AEB)",
++}
++
++
++def read_nixpilot_build() -> dict[str, str]:
++  info: dict[str, str] = {}
++  try:
++    with open("/BUILD") as f:
++      for line in f:
++        if "=" in line:
++          k, v = line.strip().split("=", 1)
++          info[k.strip()] = v.strip()
++  except OSError:
++    pass
++  return info
++
++
++def list_nixpilot_profiles() -> list[str]:
++  profiles = ["base"]
++  base = ""
++  try:
++    with open("/etc/nixpilot-base-system") as f:
++      base = f.read().strip()
++  except OSError:
++    pass
++  spec_dir = os.path.join(base, "specialisation") if base else ""
++  if spec_dir and os.path.isdir(spec_dir):
++    for name in sorted(os.listdir(spec_dir)):
++      if name not in profiles:
++        profiles.append(name)
++  return profiles
++
++
++def _iface_ip(iface: str) -> str:
++  try:
++    out = subprocess.check_output(["ip", "-4", "-o", "addr", "show", "dev", iface], text=True, timeout=1.0)
++    for tok in out.split():
++      if "/" in tok and tok[0].isdigit():
++        return tok.split("/", 1)[0]
++  except Exception:
++    pass
++  return "offline"
++
++
++class ProfilesLayoutMici(NavScroller):
++  def __init__(self):
++    super().__init__()
++    self._switching = False
++    self._build = read_nixpilot_build()
++    self._active_profile = self._build.get("profile", "base")
++    self._profile_btns: dict[str, BigButton] = {}
++
++    txt_icon = gui_app.texture("icons_mici/settings/software.png", 64, 75)
++    txt_check = gui_app.texture("icons_mici/setup/driver_monitoring/dm_check.png", 64, 64)
++    txt_warn = gui_app.texture("icons_mici/setup/warning.png", 64, 64)
++    self._txt_check = txt_check
++    self._txt_warn = txt_warn
++
++    widgets = []
++    for name in list_nixpilot_profiles():
++      is_active = name == self._active_profile
++      subtitle = "active" if is_active else PROFILE_DESCRIPTIONS.get(name, "NixOS specialisation")
++      btn = BigButton(name, subtitle, icon=txt_check if is_active else txt_icon,
++                      description=PROFILE_DESCRIPTIONS.get(name, f"Switch NixOS specialisation to {name}."))
++      if not is_active:
++        btn.set_enabled(lambda: ui_state.is_offroad() and not self._switching)
++      btn.set_click_callback(lambda n=name: self._on_select_profile(n))
++      self._profile_btns[name] = btn
++      widgets.append(btn)
++
++    self._info_card = GreyBigButton("nixpilot status", "")
++    widgets.append(self._info_card)
++    self._scroller.add_widgets(widgets)
++    self._refresh_status()
++
++  def _refresh_status(self):
++    self._build = read_nixpilot_build()
++    self._active_profile = self._build.get("profile", "base")
++    rev = self._build.get("nixpilot_rev", "unknown")
++    wlan = _iface_ip("wlan0")
++    ts = _iface_ip("tailscale0")
++    self._info_card.set_value(f"{self._active_profile} · {rev}\nwifi {wlan}\nts {ts}")
++
++  def show_event(self):
++    super().show_event()
++    self._refresh_status()
++
++  def _on_select_profile(self, name: str):
++    if name == self._active_profile:
++      return
++    if not ui_state.is_offroad():
++      gui_app.push_widget(BigDialog("park first", "Cannot switch NixOS profiles while driving."))
++      return
++
++    is_long = name == "long"
++    title = f"slide: {name} (no AEB)" if is_long else f"slide to switch: {name}"
++    icon = self._txt_warn if is_long else self._txt_check
++    dlg = BigConfirmationDialog(title, icon, lambda: self._switch_profile(name), red=is_long)
++    gui_app.push_widget(dlg)
++
++  def _switch_profile(self, name: str):
++    self._switching = True
++    btn = self._profile_btns.get(name)
++    if btn is not None:
++      btn.set_value("switching...")
++
++    def run():
++      subprocess.run(["sudo", "/run/current-system/sw/bin/nixpilot-profile", name, "--boot"], check=False)
++
++    threading.Thread(target=run, daemon=True).start()
+diff --git a/openpilot/selfdrive/ui/mici/layouts/settings/settings.py b/openpilot/selfdrive/ui/mici/layouts/settings/settings.py
+index 2e45db8..86029ed 100644
+--- a/openpilot/selfdrive/ui/mici/layouts/settings/settings.py
++++ b/openpilot/selfdrive/ui/mici/layouts/settings/settings.py
+@@ -7,6 +7,7 @@ from openpilot.selfdrive.ui.mici.layouts.settings.device.device_layout import De
+ from openpilot.selfdrive.ui.mici.layouts.settings.developer import DeveloperLayoutMici
+ from openpilot.selfdrive.ui.mici.layouts.settings.software import SoftwareLayoutMici
+ from openpilot.selfdrive.ui.mici.layouts.settings.firehose import FirehoseLayout
++from openpilot.selfdrive.ui.mici.layouts.settings.profiles import ProfilesLayoutMici, read_nixpilot_build
+ from openpilot.system.ui.lib.application import gui_app, FontWeight
+ 
+ 
+@@ -44,14 +45,22 @@ class SettingsLayout(NavScroller):
+     firehose_btn = SettingsBigButton("firehose", "", gui_app.texture("icons_mici/settings/firehose.png", 52, 62))
+     firehose_btn.set_click_callback(lambda: gui_app.push_widget(firehose_panel))
+ 
+-    self._scroller.add_widgets([
++    widgets = [
+       driving_btn,
+       network_btn,
+       self._device_button,
+       software_btn,
+       firehose_btn,
+       developer_btn,
+-    ])
++    ]
++    nix_build = read_nixpilot_build()
++    if nix_build:
++      profiles_panel = ProfilesLayoutMici()
++      profiles_btn = SettingsBigButton("profiles", nix_build.get("profile", "base"),
++                                       gui_app.texture("icons_mici/settings/software.png", 64, 75))
++      profiles_btn.set_click_callback(lambda: gui_app.push_widget(profiles_panel))
++      widgets.insert(0, profiles_btn)
++    self._scroller.add_widgets(widgets)
+ 
+     self._font_medium = gui_app.font(FontWeight.MEDIUM)
+ 

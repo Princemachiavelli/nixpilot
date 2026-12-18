@@ -220,7 +220,8 @@ in
     bootstrapNix = true;
     osMapd = true;
     osMapdRegion = "southern-california";
-    openpilot.patches = patchesIn ./features/mapd/openpilot;
+    openpilot.patches =
+      patchesIn ./features/mapd/openpilot ++ patchesIn ./features/nixos-profiles-ui/openpilot;
     opendbc.patches =
       elkoledAngleLkas
       ++ [
@@ -239,7 +240,8 @@ in
     bootstrapNix = true;
     osMapd = true;
     osMapdRegion = "southern-california";
-    openpilot.patches = patchesIn ./features/mapd/openpilot;
+    openpilot.patches =
+      patchesIn ./features/mapd/openpilot ++ patchesIn ./features/nixos-profiles-ui/openpilot;
     opendbc.patches =
       elkoledAngleLkas
       ++ [
@@ -258,7 +260,8 @@ in
     bootstrapNix = true;
     osMapd = true;
     osMapdRegion = "southern-california";
-    openpilot.patches = patchesIn ./features/mapd/openpilot;
+    openpilot.patches =
+      patchesIn ./features/mapd/openpilot ++ patchesIn ./features/nixos-profiles-ui/openpilot;
     opendbc.patches =
       elkoledAngleLkas
       ++ [
