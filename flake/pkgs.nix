@@ -91,7 +91,12 @@
             lib
             opPackages
             ;
-          inherit (inputs) nixpkgs agnos-builder agnos-kernel;
+          inherit (inputs)
+            nixpkgs
+            agnos-builder
+            agnos-builder-mainline
+            agnos-kernel
+            ;
           overlay = config.flake.overlays.default;
           openpilotSrc = b.openpilot-src;
           inherit (patchsets.${name})

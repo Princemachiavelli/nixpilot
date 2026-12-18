@@ -65,6 +65,25 @@ in
   # not in nixpkgs: openpilot's JSON library (comma-deps-json11, UPSTREAM.md)
   json11 = final.callPackage ../pkgs/json11.nix { };
 
+  # not in nixpkgs: Qualcomm Protection Domain mapper over QRTR (linux-msm/pd-mapper, for mainline kernels)
+  pd-mapper = final.callPackage ../pkgs/pd-mapper.nix { };
+
+  # agnos-builder#779: support /readonly/vendor/firmware_mnt/image/ and /readonly/vendor/firmware/ paths
+  # and serve wlanmdsp.mbn from /lib/firmware/ath10k/WCN3990/hw1.0/wlanmdsp.mbn (linux-firmware).
+  tqftpserv = prev.tqftpserv.overrideAttrs (o: {
+    postPatch = (o.postPatch or "") + ''
+      substituteInPlace translate.c \
+        --replace-fail '#define READONLY_PATH	"/readonly/firmware/image/"' \
+          $'#define READONLY_PATH\t"/readonly/firmware/image/"\n#define READONLY_VENDOR_PATH\t"/readonly/vendor/firmware/"\n#define READONLY_VENDOR_MNT_PATH\t"/readonly/vendor/firmware_mnt/image/"' \
+        --replace-fail \
+          'if (!strncmp(path, READONLY_PATH, strlen(READONLY_PATH)))' \
+          $'if (strstr(path, "wlanmdsp.mbn") && access("/lib/firmware/ath10k/WCN3990/hw1.0/wlanmdsp.mbn", F_OK) == 0)\n\t\treturn open("/lib/firmware/ath10k/WCN3990/hw1.0/wlanmdsp.mbn", O_RDONLY);\n\tif (!strncmp(path, READONLY_PATH, strlen(READONLY_PATH)))' \
+        --replace-fail \
+          'else if (!strncmp(path, READWRITE_PATH, strlen(READWRITE_PATH)))' \
+          $'else if (!strncmp(path, READONLY_VENDOR_MNT_PATH, strlen(READONLY_VENDOR_MNT_PATH)))\n\t\treturn translate_readonly(path + strlen(READONLY_VENDOR_MNT_PATH));\n\telse if (!strncmp(path, READONLY_VENDOR_PATH, strlen(READONLY_VENDOR_PATH)))\n\t\treturn translate_readonly(path + strlen(READONLY_VENDOR_PATH));\n\telse if (!strncmp(path, READWRITE_PATH, strlen(READWRITE_PATH)))'
+    '';
+  });
+
   # Standalone static tailscaled (with ts_include_cli) for stock AGNOS where /nix/store glibc does not exist.
   # Cross-compiled Go in nixpkgs defaults to -linkmode=external even with CGO_ENABLED=0; forcing -linkmode=internal
   # emits a pure static ELF with no PT_INTERP or libc dependency while reusing the upstream go-modules derivation.

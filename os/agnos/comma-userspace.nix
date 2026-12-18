@@ -10,12 +10,15 @@
   buildPackages,
   python,
   reference,
+  mainline ? false,
+  agnos-builder-mainline ? null,
 }:
+assert mainline -> agnos-builder-mainline != null;
 let
   targetBash = pkgsHostTarget.bash;
 in
 stdenv.mkDerivation {
-  name = "agnos-comma-userspace";
+  name = "agnos-comma-userspace${lib.optionalString mainline "-mainline"}";
   dontUnpack = true;
   # patchShebangs --host: bash scripts get the target (aarch64) bash, python scripts get the openpilot Python
   buildInputs = [
@@ -34,10 +37,37 @@ stdenv.mkDerivation {
         cp -a ${reference}/rootfs/usr/comma $out/comma
         cp -a ${reference}/rootfs/usr/lib/systemd/system $out/lib/systemd/system
         chmod -R u+w $out
+        ${lib.optionalString mainline ''
+          # Overlay mainline Linux 7.3 userspace scripts, systemd units, UFS BSG abctl, and asound.conf
+          # from commaai/agnos-builder#779 (excluding LFS pointers like agnos-apps.tar.xz).
+          for f in boot.sh brightnessd.py comma.sh lte/lte.sh magic.py power_drop_monitor.py \
+                   power_monitor.py sound/init_audio.sh uevent_helper.sh ultimate_provisioning.sh wifi.sh; do
+            install -Dm755 ${agnos-builder-mainline}/userspace/root/usr/comma/$f $out/comma/$f
+          done
+          for u in boot.service lte.service magic.service power_drop_monitor.service \
+                   serial-getty@ttyMSM0.service uevent-helper.service ultimate_provisioning.service wifi.service; do
+            install -Dm644 ${agnos-builder-mainline}/userspace/root/usr/lib/systemd/system/$u $out/lib/systemd/system/$u
+          done
+          install -Dm755 ${agnos-builder-mainline}/userspace/root/usr/sbin/abctl $out/bin/abctl
+          sed -i -e '1s|^#!/usr/bin/python3$|#!/usr/local/venv/bin/python3|' \
+                 -e 's|^RETRIES = 7 << 51$|RETRIES = 3 << 51|' \
+                 $out/bin/abctl
+          install -Dm644 ${agnos-builder-mainline}/userspace/root/etc/asound.conf $out/etc/asound.conf
+          sed -i -e 's|/usr/bin/qrtr-ns|/run/current-system/sw/bin/qrtr-ns|g' \
+                 -e 's|/usr/bin/tqftpserv|/run/current-system/sw/bin/tqftpserv|g' \
+                 -e 's|/usr/bin/pd-mapper|/run/current-system/sw/bin/pd-mapper|g' \
+                 -e 's|/usr/bin/rmtfs|/run/current-system/sw/bin/rmtfs|g' \
+                 $out/comma/wifi.sh
+          sed -i -e 's|/usr/sbin/halt|/run/current-system/sw/bin/halt|g' \
+                 $out/comma/power_drop_monitor.py
+        ''}
         # Ubuntu paths in the units: programs from the NixOS system profile
         sed -i -e 's|/usr/bin/|/run/current-system/sw/bin/|g' \
                -e 's|=-/bin/bash |=-/run/current-system/sw/bin/bash |g' \
                -e 's|=/bin/bash |=/run/current-system/sw/bin/bash |g' \
+               -e 's|=/bin/sh |=/run/current-system/sw/bin/sh |g' \
+               -e 's|=-/sbin/agetty |=-/run/current-system/sw/bin/agetty |g' \
+               -e 's|=-/bin/stty |=-/run/current-system/sw/bin/stty |g' \
                $out/lib/systemd/system/*
         # run_in_app_group.sh moves the app units to the v1 root cpuset: systemd settings do this here (isolation.nix)
         sed -i 's|=/usr/comma/run_in_app_group.sh |=|' $out/lib/systemd/system/*

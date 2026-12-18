@@ -20,6 +20,7 @@
   nixpkgs,
   overlay,
   agnos-builder,
+  agnos-builder-mainline,
   agnos-kernel,
   openpilotSrc,
   opPackages,
@@ -43,6 +44,10 @@ let
   vendor = pkgsDevice.callPackage ./agnos/vendor.nix { inherit reference; };
   python = pkgsDevice.python312.withPackages opPackages.run;
   commaUserspace = pkgsDevice.callPackage ./agnos/comma-userspace.nix { inherit reference python; };
+  commaUserspaceMainline = pkgsDevice.callPackage ./agnos/comma-userspace.nix {
+    inherit reference python agnos-builder-mainline;
+    mainline = true;
+  };
 
   # Kernel command lines (ABL adds the root partition of the active slot).
   cmdlines = {
@@ -127,11 +132,13 @@ let
             nixpilot = {
               inherit
                 vendor
-                commaUserspace
                 python
                 openpilot
                 nixpilotRev
                 ;
+              commaUserspace = lib.mkDefault (
+                if config.nixpilot.kernel == "agnos-mainline" then commaUserspaceMainline else commaUserspace
+              );
               kernel = lib.mkDefault osKernel;
               # Only apply the patchset's camera default when the kernel wasn't overridden by an extra module
               # (so e.g. os-matrix overriding nixpilot.kernel falls back to compat.<kernel>.default).

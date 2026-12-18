@@ -16,6 +16,16 @@ let
     alsa-plugins = pkgs.runCommand "empty-alsa-plugins" { } "mkdir -p $out/lib/alsa-lib";
     withPipewireLib = false;
   };
+  # Mainline SDM845 firmware subset (~4.8 MiB) from linux-firmware: WCN3990 Wi-Fi, Adreno 630 GPU, QCA BT.
+  # Modem, ADSP, Venus, and Zap shader firmware come from the device's /firmware/image partition.
+  mainlineFirmware = pkgs.runCommand "agnos-mainline-sdm845-firmware" { } ''
+    mkdir -p $out/lib/firmware/ath10k/WCN3990/hw1.0 $out/lib/firmware/qcom $out/lib/firmware/qca
+    cp -aL ${pkgs.linux-firmware}/lib/firmware/ath10k/WCN3990/hw1.0/{board-2.bin,firmware-5.bin,wlanmdsp.mbn} \
+      $out/lib/firmware/ath10k/WCN3990/hw1.0/
+    cp -aL ${pkgs.linux-firmware}/lib/firmware/qcom/a630_* $out/lib/firmware/qcom/
+    cp -aL ${pkgs.linux-firmware}/lib/firmware/qca/crbtfw21.tlv* ${pkgs.linux-firmware}/lib/firmware/qca/crnv21.bin* \
+      $out/lib/firmware/qca/
+  '';
 in
 {
   imports = [
@@ -145,14 +155,73 @@ in
     })
     (lib.mkIf (cfg.kernel == "agnos-mainline") {
       boot.kernelPackages = pkgs.agnosMainlineKernelPackagesFor cfg.camera;
-      services.udev.extraRules = lib.mkIf (cfg.camera == "camss-pix") ''
+      # Mainline Linux device permissions (commaai/agnos-builder#779 99-comma.rules)
+      services.udev.extraRules = ''
+        SUBSYSTEM=="drm", KERNEL=="card*|renderD*", GROUP="gpu", MODE="0660"
         SUBSYSTEM=="dma_heap", GROUP="gpu", MODE="0660"
+        SUBSYSTEM=="input", KERNEL=="event*", MODE="0666"
+        SUBSYSTEM=="spidev", MODE="0666"
+        SUBSYSTEM=="i2c-dev", GROUP="gpio", MODE="0660"
+        SUBSYSTEM=="gpio", KERNEL=="gpiochip*", GROUP="gpio", MODE="0660"
+        SUBSYSTEM=="tty", KERNEL=="ttyHS*", GROUP="gpio", MODE="0660"
+        SUBSYSTEM=="tty", KERNEL=="ttyMSM*|ttyUSB*", GROUP="dialout", MODE="0660"
         SUBSYSTEM=="video4linux", GROUP="video", MODE="0660"
         SUBSYSTEM=="media", GROUP="video", MODE="0660"
+        SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", MODE="0664"
+        SUBSYSTEM=="backlight", KERNEL=="panel0-backlight", ACTION=="add|change", RUN+="${pkgs.coreutils}/bin/chmod 0666 /sys$devpath/brightness /sys$devpath/bl_power"
       '';
+      users.groups = {
+        render = { };
+        i2c = { };
+      };
+      users.users.comma.extraGroups = [
+        "render"
+        "input"
+        "i2c"
+      ];
+      environment.etc."asound.conf".source = "${cfg.commaUserspace}/etc/asound.conf";
+      networking.networkmanager.wifi.powersave = false;
       nixpilot.extraEnv = lib.mkIf (cfg.camera == "camss-pix") {
         CAMSS_MODE = cfg.cameraMode;
       };
+      # Open-source mainline Qualcomm QRTR daemons (rmtfs, tqftpserv, pd-mapper, qrtr),
+      # UFS BSG-capable abctl, and mainline hardware diagnostics (no closed agnos-vendor blobs).
+      environment.systemPackages = [
+        (pkgs.runCommand "agnos-mainline-abctl" { } ''
+          install -Dm755 ${cfg.commaUserspace}/bin/abctl $out/bin/abctl
+        '')
+        pkgs.qrtr
+        pkgs.tqftpserv
+        pkgs.pd-mapper
+        pkgs.rmtfs
+        pkgs.qbootctl
+        pkgs.libgpiod
+        (pkgs.v4l-utils.override {
+          withGUI = false;
+          withBPF = false;
+        })
+        pkgs.i2c-tools
+        pkgs.iw
+        pkgs.ethtool
+        pkgs.kmod
+        pkgs.iproute2
+      ];
+      systemd.services.boot.path = [ pkgs.kmod ];
+      systemd.services.wifi.path = [
+        pkgs.kmod
+        pkgs.iproute2
+        pkgs.gnugrep
+        pkgs.gawk
+        pkgs.qrtr
+        pkgs.tqftpserv
+        pkgs.pd-mapper
+        pkgs.rmtfs
+      ];
+      systemd.services.lte.path = [
+        pkgs.libgpiod
+        pkgs.gawk
+        pkgs.gnused
+      ];
     })
     {
       nixpkgs.config.allowUnfreePredicate = p: lib.getName p == "agnos-vendor";
@@ -213,8 +282,17 @@ in
           fi
           mkdir -p /lib && ln -sfn ${cfg.vendor}/lib/firmware /lib/firmware
         ''}
-        ${lib.optionalString (cfg.kernel != "agnos") ''
+        ${lib.optionalString (cfg.kernel == "vamos") ''
           mkdir -p /lib && ln -sfn /firmware/image /lib/firmware
+        ''}
+        ${lib.optionalString (cfg.kernel == "agnos-mainline") ''
+          # Point firmware_class.path directly at /firmware/image so pd-mapper (modemuw.jsn / adspua.jsn),
+          # tqftpserv, and kernel remoteproc firmware loading find modem/ADSP/Venus/zap blobs directly,
+          # while /lib/firmware exposes the linux-firmware subset (ath10k WCN3990, a630, qca BT).
+          if [ -e /sys/module/firmware_class/parameters/path ]; then
+            echo -n "/firmware/image" > /sys/module/firmware_class/parameters/path
+          fi
+          mkdir -p /lib && ln -sfn ${mainlineFirmware}/lib/firmware /lib/firmware
         ''}
         # Qualcomm tftp_server serves modem (mpss) and ADSP RFS through /system/rfs/msm/*
         for sub in adsp mpss; do
@@ -250,13 +328,15 @@ in
       };
       systemd.paths.adb-param-watcher.wantedBy = [ "multi-user.target" ];
 
-      # Qualcomm userspace daemons (abctl, cnss_daemon, irsc_util, pdmappersvc, rmt_storage, tftp_server)
-      # plus tools used by /usr/comma/boot.sh (amixer for ADSP mixer init, mkfs.ext4 for /cache)
+      # Qualcomm userspace daemons (abctl, cnss_daemon, irsc_util, pdmappersvc, rmt_storage, tftp_server on 4.9/vamos;
+      # open-source QRTR stack + UFS BSG abctl on agnos-mainline above) plus tools used by /usr/comma/boot.sh.
       environment.systemPackages = [
-        (pkgs.runCommand "agnos-vendor-bins" { } "mkdir -p $out/bin && ln -s ${cfg.vendor}/bin/* $out/bin/")
         alsaUtils
         pkgs.e2fsprogs
-      ];
+      ]
+      ++ lib.optional (cfg.kernel != "agnos-mainline") (
+        pkgs.runCommand "agnos-vendor-bins" { } "mkdir -p $out/bin && ln -s ${cfg.vendor}/bin/* $out/bin/"
+      );
 
       # Grow the ext4 rootfs to fill the full 11.6 GiB system_<slot> partition on first boot
       systemd.services.nixpilot-grow-root = {
