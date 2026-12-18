@@ -100,8 +100,16 @@ When `visualAlert == VisualAlert.steerRequired` (e.g., `turn exceeds limit`), `0
     - `03 28 01 01` (`disableTx`) returned `7F 28 12` (`subFunctionNotSupported`); `03 28 03 01` (`disableRxAndTx`) is the only supported sub-function.
     - Full 256-page DID discovery (`0x0000`–`0xFF00`) found live EyeSight switch DID **`0x1530`** (`03 22 15 30` on `0x787` bus 2 → single-frame `04 62 15 30 XX` on `0x78F`), which stays 100% live after `03 28 03 01` and reports the exact button bitmask: `0x01` = Main/Cancel, `0x02` = Set/-, `0x04` = Res/+.
     - Wired into `subaru-gen2-long` (`carcontroller.py` 20 Hz poll, `carstate.py` `buttonEvents`, `interface.py` `pcmCruise=False`, `subaru_global_2017.dbc` `ES_UDS_Response`, `subaru.h` RX check + falling-edge `SET`/`RES` `enter_controls()` + rising-edge `CANCEL` `exit_controls()`, passing `opendbc-safety-tests`, `opendbc-car-tests`, and `opendbc-misra`).
-  - **Remaining caveat for `long`:**
-    - **Engine-running `disable_ecu` (`7F 28 22`):** Because EyeSight rejects `03 28 03 01` while `RPM > 0`, start the car in **IG-ON (2 presses without brake)** for ~10 s so `disable_ecu` returns `02 68 03`, then start the engine (EyeSight stays 100% silent afterward).
+  - **First road test of `mainline-pix-long` with `DID 0x1530` (`00000020`, `98352be`):**
+    - `disable_ecu` (`03 28 03 01` → `02 68 03`) at IG-ON + engine start worked cleanly (`canValid=True`, `steerFaultPerm=False`, `rxChkInv=False`, `faults=[]`, `cruiseAvail=True`).
+    - Steering-wheel `DID 0x1530` buttons engaged (`SET/-`, `RES/+`), incremented `vCruise` (`38.4 → 59.2 kph` in 1 mph steps), and cancelled (`MAIN/CANCEL`) reliably; openpilot steered cleanly.
+    - **Blocker discovered — 2023 3-camera Ascent bus-1 longitudinal authentication (`0x22B`/`0x22C`/`0x22D`):**
+      - Even when `longActive=True` commanded `accel = +0.68 m/s²` (`00000020--3` `t=188.6s`), the car coasted down and ECM `0x240` stayed in fault/rejected state (`byte3=0x04, byte4=0x2a, byte5=0x08`) instead of stock engaged (`byte3=0xa4, byte4=0x12, byte5=0x04`), with a brief transmission warning flash on startup.
+      - Comparing against stock accelerating ACC (`00000010--1` `t=82.5s`) reveals 3 additional 20 Hz EyeSight bus-1 frames absent on Gen1/older Gen2:
+        - **`0x22B`:** `00 00 00 <4-bit counter> <4-byte rolling cryptographic MAC>` (e.g. `0000000eff537166`, `0000000f3a7a8346`, `0000000074897a8a`, `00000001b0c0e041`, `00000002f49c4562`) — authenticates EyeSight's bus-1 longitudinal commands (SecOC / CMAC).
+        - **`0x22C`:** 20 Hz redundant mirror of `0x221` (`ES_Distance`, `byte1_hi=0x70`, `byte7=0x90` when engaged).
+        - **`0x22D`:** 20 Hz companion keep-alive (`checksum, counter, 00..00`).
+      - Without the `0x22B` cryptographic MAC key (or an interceptor/hardware key extractor), the 2023 Ascent ECM/TCM rejects spoofed `0x220`/`0x221`/`0x222` longitudinal commands. Stock ACC (`mainline-pix-sng`) remains the working driving path on this vehicle.
 - **Two longitudinal paths:**
   1. **Stock ACC + Gen2 SNG auto-resume (keeps AEB/RAB):** testing bus-2 `0x040` with `Off_Accel=0`, `Throttle_Cruise/Combo=40` (`subaru-gen2-sng`).
   2. **Full openpilot longitudinal (removes 20 mph floor + full SNG + vision/curve speed control):** address the 4 `DISABLE_EYESIGHT` blockers above (or use a dual-bus harness intercepting bus 1 at EyeSight so AEB stays enabled).
