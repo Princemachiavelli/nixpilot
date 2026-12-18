@@ -231,4 +231,23 @@ in
       ]
       ++ patchesIn ./vehicles/ascent-2023/opendbc/local;
   };
+
+  # Subaru Ascent 2023 + Gen2 SNG auto-resume (keeps stock EyeSight ACC & AEB/RAB).
+  ascent-2023-sng = mkPatchset {
+    kind = "vehicle";
+    fork = defaultFork;
+    bootstrapNix = true;
+    osMapd = true;
+    osMapdRegion = "southern-california";
+    openpilot.patches = patchesIn ./features/mapd/openpilot;
+    opendbc.patches =
+      elkoledAngleLkas
+      ++ [
+        (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
+          "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
+        )
+      ]
+      ++ patchesIn ./vehicles/ascent-2023/opendbc/local
+      ++ patchesIn ./features/subaru-gen2-sng/opendbc;
+  };
 }

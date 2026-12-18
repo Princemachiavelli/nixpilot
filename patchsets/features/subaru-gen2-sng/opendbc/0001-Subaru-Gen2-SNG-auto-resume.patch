@@ -1,0 +1,399 @@
+diff --git a/opendbc/car/subaru/carcontroller.py b/opendbc/car/subaru/carcontroller.py
+index b1c673f..e4d0bcc 100644
+--- a/opendbc/car/subaru/carcontroller.py
++++ b/opendbc/car/subaru/carcontroller.py
+@@ -1,6 +1,6 @@
+ import numpy as np
+ from opendbc.can import CANPacker
+-from opendbc.car import Bus, DT_CTRL, make_tester_present_msg
++from opendbc.car import Bus, DT_CTRL, make_tester_present_msg, structs
+ from opendbc.car.common.filter_simple import FirstOrderFilter
+ from opendbc.car.lateral import apply_driver_steer_torque_limits, apply_steer_angle_limits_vm, common_fault_avoidance
+ from opendbc.car.interfaces import CarControllerBase
+@@ -26,6 +26,9 @@ class CarController(CarControllerBase):
+     self.apply_torque_last = 0
+     self.apply_angle_last = 0
+     self.lat_active_last = False
++    self.sng_burst = 0
++    self.sng_cooldown = 0
++    self.sng_prev_close_dist = 0.0
+ 
+     self.cruise_button_prev = 0
+     self.steer_rate_counter = 0
+@@ -164,6 +167,27 @@ class CarController(CarControllerBase):
+             bus = CanBus.alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else CanBus.main
+             can_sends.append(subarucan.create_es_distance(self.packer, CS.es_distance_msg["COUNTER"] + 1, CS.es_distance_msg, bus, pcm_cancel_cmd))
+ 
++        # Gen2 SNG auto-resume: brief bus-2 Throttle pulse to EyeSight when lead departs from HOLD
++        if self.CP.flags & SubaruFlags.SNG:
++          if self.sng_cooldown > 0:
++            self.sng_cooldown -= 1
++          sng_armed = (CC.enabled and CS.out.standstill and not CS.out.gasPressed and not CS.out.brakePressed and
++                       CS.out.gearShifter == structs.CarState.GearShifter.drive and
++                       CS.es_dashstatus_msg.get("Cruise_State") == 3)
++          close_dist = float(CS.es_distance_msg.get("Close_Distance", 0.0))
++          if not sng_armed:
++            self.sng_burst = 0
++            self.sng_prev_close_dist = 0.0
++          else:
++            if (self.sng_burst == 0 and self.sng_cooldown == 0 and
++                0.5 < self.sng_prev_close_dist < close_dist - 0.04 and 2.5 < close_dist < 4.7):
++              self.sng_burst = 15
++              self.sng_cooldown = 300
++            self.sng_prev_close_dist = close_dist
++            if self.sng_burst > 0:
++              can_sends.append(subarucan.create_sng_throttle(self.packer, CS.throttle_msg, 15))
++              self.sng_burst -= 1
++
+       if self.CP.flags & SubaruFlags.DISABLE_EYESIGHT:
+         # Tester present (keeps eyesight disabled)
+         if self.frame % 100 == 0:
+diff --git a/opendbc/car/subaru/carstate.py b/opendbc/car/subaru/carstate.py
+index 057403c..0d5f85a 100644
+--- a/opendbc/car/subaru/carstate.py
++++ b/opendbc/car/subaru/carstate.py
+@@ -133,6 +133,7 @@ class CarState(CarStateBase):
+ 
+     if not (self.CP.flags & SubaruFlags.HYBRID):
+       self.es_distance_msg = copy.copy(cp_es_distance.vl["ES_Distance"])
++      self.throttle_msg = copy.copy(cp.vl["Throttle"])
+ 
+     self.es_dashstatus_msg = copy.copy(cp_cam.vl["ES_DashStatus"])
+     self.es_lkas_alert_msg = None
+diff --git a/opendbc/car/subaru/interface.py b/opendbc/car/subaru/interface.py
+index 80e8dda..ed7faed 100644
+--- a/opendbc/car/subaru/interface.py
++++ b/opendbc/car/subaru/interface.py
+@@ -108,6 +108,10 @@ class CarInterface(CarInterfaceBase):
+ 
+     if ret.openpilotLongitudinalControl:
+       ret.safetyConfigs[0].safetyParam |= SubaruSafetyFlags.LONG.value
++    elif candidate == CAR.SUBARU_ASCENT_2023 and (ret.flags & SubaruFlags.ASCENT_LKAS_ALERT):
++      ret.flags |= SubaruFlags.SNG.value
++      ret.safetyConfigs[0].safetyParam |= SubaruSafetyFlags.SNG.value
++      ret.autoResumeSng = True
+ 
+     return ret
+ 
+diff --git a/opendbc/car/subaru/subarucan.py b/opendbc/car/subaru/subarucan.py
+index ae9b906..ca5d042 100644
+--- a/opendbc/car/subaru/subarucan.py
++++ b/opendbc/car/subaru/subarucan.py
+@@ -303,6 +303,21 @@ def create_es_static_1(packer):
+   return packer.make_can_msg("ES_STATIC_1", CanBus.main, values)
+ 
+ 
++def create_sng_throttle(packer, throttle_msg, throttle_pedal=15):
++  values = {s: throttle_msg[s] for s in [
++    "Signal1",
++    "Engine_RPM",
++    "Neutral",
++    "Throttle_Cruise",
++    "Throttle_Combo",
++    "Signal3",
++    "Off_Accel",
++  ]}
++  values["COUNTER"] = (int(throttle_msg["COUNTER"]) + 1) % 0x10
++  values["Throttle_Pedal"] = throttle_pedal
++  return packer.make_can_msg("Throttle", CanBus.camera, values)
++
++
+ def create_es_static_2(packer):
+   values = {
+     "SET_3": 3,
+diff --git a/opendbc/car/subaru/values.py b/opendbc/car/subaru/values.py
+index c1a7936..b4a1c30 100644
+--- a/opendbc/car/subaru/values.py
++++ b/opendbc/car/subaru/values.py
+@@ -65,6 +65,7 @@ class SubaruSafetyFlags(IntFlag):
+   PREGLOBAL_REVERSED_DRIVER_TORQUE = 4
+   LKAS_ANGLE = 8
+   ASCENT_LKAS_ALERT = 16
++  SNG = 32
+ 
+ 
+ class SubaruFlags(IntFlag):
+@@ -73,6 +74,7 @@ class SubaruFlags(IntFlag):
+   DISABLE_EYESIGHT = 2
+   HAS_BSM = 128  # blind spot monitoring
+   ASCENT_LKAS_ALERT = 256  # camera sends 0x3C4 hands-on alert
++  SNG = 512  # Gen2 stop-and-go auto-resume via bus-2 Throttle pulse
+ 
+   # Static flags
+   GLOBAL_GEN2 = 4
+diff --git a/opendbc/safety/declarations.h b/opendbc/safety/declarations.h
+index 911e189..d282ea2 100644
+--- a/opendbc/safety/declarations.h
++++ b/opendbc/safety/declarations.h
+@@ -341,6 +341,11 @@ typedef struct {
+   bool volkswagen_resume_button_prev;
+   bool volkswagen_brake_pedal_switch;
+   bool volkswagen_brake_pressure_detected;
++  uint8_t subaru_sng_last_throttle[6];
++  bool subaru_sng_throttle_valid;
++  bool subaru_sng_lead_departing;
++  uint8_t subaru_sng_prev_close_dist;
++  uint32_t subaru_sng_tx_ts;
+ } SafetyState;
+ 
+ typedef struct {
+@@ -379,6 +384,7 @@ typedef struct {
+   bool subaru_gen2;
+   bool subaru_lkas_angle;
+   bool subaru_ascent_lkas_alert;
++  bool subaru_sng;
+   bool subaru_pg_reversed_driver_torque;
+ 
+   bool tesla_longitudinal;
+diff --git a/opendbc/safety/modes/subaru.h b/opendbc/safety/modes/subaru.h
+index 083f1ac..af83284 100644
+--- a/opendbc/safety/modes/subaru.h
++++ b/opendbc/safety/modes/subaru.h
+@@ -38,6 +38,11 @@
+ 
+ #define SUBARU_MAIN_BUS 0U
+ #define SUBARU_ALT_BUS  1U
++#define SUBARU_CAM_BUS  2U
++
++#define SUBARU_SNG_TX_LEASE_US 25000U
++#define SUBARU_SNG_MIN_PEDAL   5U
++#define SUBARU_SNG_MAX_PEDAL   15U
+ 
+ #define SUBARU_BASE_TX_MSGS(alt_bus, lkas_msg) \
+   {(lkas_msg),                   SUBARU_MAIN_BUS, 8, .check_relay = true},  \
+@@ -117,6 +122,29 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
+ 
+   if (msg_matches(msg, MSG_SUBARU_Throttle, SUBARU_MAIN_BUS)) {
+     safety.gas_pressed = msg->data[4] != 0U;
++    if (safety_setup.subaru_sng) {
++      safety.subaru_sng_last_throttle[0] = (uint8_t)(msg->data[1] & 0xF0U);
++      safety.subaru_sng_last_throttle[1] = msg->data[2];
++      safety.subaru_sng_last_throttle[2] = (uint8_t)(msg->data[3] & 0x9FU);
++      safety.subaru_sng_last_throttle[3] = msg->data[5];
++      safety.subaru_sng_last_throttle[4] = msg->data[6];
++      safety.subaru_sng_last_throttle[5] = msg->data[7];
++      safety.subaru_sng_throttle_valid = true;
++    }
++  }
++
++  if (safety_setup.subaru_sng && msg_matches(msg, MSG_SUBARU_ES_Distance, alt_main_bus)) {
++    uint8_t close_dist = msg->data[5];
++    if (safety.vehicle_moving || !safety.controls_allowed) {
++      safety.subaru_sng_lead_departing = false;
++      safety.subaru_sng_prev_close_dist = 0U;
++    } else {
++      if ((safety.subaru_sng_prev_close_dist > 25U) && (close_dist > safety.subaru_sng_prev_close_dist) &&
++          (close_dist > 125U) && (close_dist < 245U)) {
++        safety.subaru_sng_lead_departing = true;
++      }
++      safety.subaru_sng_prev_close_dist = close_dist;
++    }
+   }
+ }
+ 
+@@ -174,6 +202,26 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
+     violation |= (subaru_get_checksum(msg) != subaru_compute_checksum(msg));
+   }
+ 
++  // Gen2 SNG bus-2 Throttle pulse check: standstill + lead departing + byte-identical except checksum/counter/pedal
++  if (msg->addr == MSG_SUBARU_Throttle) {
++    bool sng_ok = safety.controls_allowed && !safety.vehicle_moving &&
++                  !safety.brake_pressed && !safety.gas_pressed &&
++                  safety.subaru_sng_throttle_valid && safety.subaru_sng_lead_departing;
++    bool csum_ok = (subaru_get_checksum(msg) == subaru_compute_checksum(msg));
++    bool pedal_ok = (msg->data[4] >= SUBARU_SNG_MIN_PEDAL) && (msg->data[4] <= SUBARU_SNG_MAX_PEDAL);
++    bool bytes_ok = ((msg->data[1] & 0xF0U) == safety.subaru_sng_last_throttle[0]) &&
++                    (msg->data[2] == safety.subaru_sng_last_throttle[1]) &&
++                    ((msg->data[3] & 0x9FU) == safety.subaru_sng_last_throttle[2]) &&
++                    (msg->data[5] == safety.subaru_sng_last_throttle[3]) &&
++                    (msg->data[6] == safety.subaru_sng_last_throttle[4]) &&
++                    (msg->data[7] == safety.subaru_sng_last_throttle[5]);
++    if (sng_ok && csum_ok && pedal_ok && bytes_ok) {
++      safety.subaru_sng_tx_ts = microsecond_timer_get();
++    } else {
++      violation = true;
++    }
++  }
++
+   // check es_distance cruise_throttle limits
+   if (msg->addr == MSG_SUBARU_ES_Distance) {
+     uint32_t cruise_throttle = GET_BYTES_LE(msg, 2, 2) & 0x1FFFU;
+@@ -213,15 +261,24 @@ static safety_config subaru_init(uint16_t param) {
+     {MSG_SUBARU_ES_LKAS_Alert, SUBARU_MAIN_BUS, 8, .check_relay = true},
+   };
+ 
++  static const CanMsg SUBARU_LKAS_ANGLE_GEN2_ALERT_SNG_TX_MSGS[] = {
++    SUBARU_BASE_TX_MSGS(SUBARU_ALT_BUS, MSG_SUBARU_ES_LKAS_ANGLE)
++    SUBARU_COMMON_TX_MSGS(SUBARU_ALT_BUS)
++    {MSG_SUBARU_ES_LKAS_Alert, SUBARU_MAIN_BUS, 8, .check_relay = true},
++    {MSG_SUBARU_Throttle, SUBARU_CAM_BUS, 8, .check_relay = true, .disable_static_blocking = true},
++  };
++
+   const uint16_t SUBARU_PARAM_GEN2 = 1;
+ 
+   safety_setup.subaru_gen2 = GET_FLAG(param, SUBARU_PARAM_GEN2);
+ #ifdef ALLOW_DEBUG
+   const uint16_t SUBARU_PARAM_LKAS_ANGLE = 8;
+   const uint16_t SUBARU_PARAM_ASCENT_LKAS_ALERT = 16;
++  const uint16_t SUBARU_PARAM_SNG = 32;
+   // TODO: gen1 (Forester 2022) angle LKAS, no route on this safety mode yet
+   safety_setup.subaru_lkas_angle = GET_FLAG(param, SUBARU_PARAM_LKAS_ANGLE) && safety_setup.subaru_gen2;
+   safety_setup.subaru_ascent_lkas_alert = GET_FLAG(param, SUBARU_PARAM_ASCENT_LKAS_ALERT) && safety_setup.subaru_lkas_angle;
++  safety_setup.subaru_sng = GET_FLAG(param, SUBARU_PARAM_SNG) && safety_setup.subaru_ascent_lkas_alert;
+ #endif
+ 
+   // TODO: re-enable once more work is done on the limits
+@@ -233,7 +290,14 @@ static safety_config subaru_init(uint16_t param) {
+       SUBARU_COMMON_RX_CHECKS(SUBARU_ALT_BUS, MSG_SUBARU_ES_Status)
+       {.msg = {{MSG_SUBARU_Steering_2, SUBARU_MAIN_BUS, 8, 50U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+     };
+-    if (safety_setup.subaru_ascent_lkas_alert) {
++    static const RxCheck subaru_lkas_angle_gen2_sng_rx_checks[] = {
++      SUBARU_COMMON_RX_CHECKS(SUBARU_ALT_BUS, MSG_SUBARU_ES_Status)
++      {.msg = {{MSG_SUBARU_Steering_2, SUBARU_MAIN_BUS, 8, 50U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},
++      {.msg = {{MSG_SUBARU_ES_Distance, SUBARU_ALT_BUS, 8, 20U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},
++    };
++    if (safety_setup.subaru_sng) {
++      ret = BUILD_SAFETY_CFG(subaru_lkas_angle_gen2_sng_rx_checks, SUBARU_LKAS_ANGLE_GEN2_ALERT_SNG_TX_MSGS);
++    } else if (safety_setup.subaru_ascent_lkas_alert) {
+       ret = BUILD_SAFETY_CFG(subaru_lkas_angle_gen2_rx_checks, SUBARU_LKAS_ANGLE_GEN2_ALERT_TX_MSGS);
+     } else {
+       ret = BUILD_SAFETY_CFG(subaru_lkas_angle_gen2_rx_checks, SUBARU_LKAS_ANGLE_GEN2_TX_MSGS);
+@@ -252,10 +316,22 @@ static safety_config subaru_init(uint16_t param) {
+   return ret;
+ }
+ 
++static bool subaru_fwd_hook(int bus_num, int addr) {
++  bool block_msg = false;
++  if (safety_setup.subaru_sng && (bus_num == (int)SUBARU_MAIN_BUS) && (addr == (int)MSG_SUBARU_Throttle)) {
++    uint32_t elapsed = (uint32_t)(microsecond_timer_get() - safety.subaru_sng_tx_ts);
++    if ((safety.subaru_sng_tx_ts != 0U) && (elapsed < SUBARU_SNG_TX_LEASE_US) && !safety.gas_pressed && !safety.brake_pressed) {
++      block_msg = true;
++    }
++  }
++  return block_msg;
++}
++
+ static const safety_hooks subaru_hooks = {
+   .init = subaru_init,
+   .rx = subaru_rx_hook,
+   .tx = subaru_tx_hook,
++  .fwd = subaru_fwd_hook,
+   .get_counter = subaru_get_counter,
+   .get_checksum = subaru_get_checksum,
+   .compute_checksum = subaru_compute_checksum,
+diff --git a/opendbc/safety/tests/test_subaru.py b/opendbc/safety/tests/test_subaru.py
+index 29a462b..fee127c 100755
+--- a/opendbc/safety/tests/test_subaru.py
++++ b/opendbc/safety/tests/test_subaru.py
+@@ -210,5 +210,110 @@ class TestSubaruGen2AngleAlertStockLongitudinalSafety(TestSubaruGen2AngleStockLo
+     self.assertFalse(self._tx(msg))
+ 
+ 
++class TestSubaruGen2AngleAlertSngSafety(TestSubaruGen2AngleAlertStockLongitudinalSafety):
++  SAFETY_PARAM = SubaruSafetyFlags.GEN2 | SubaruSafetyFlags.LKAS_ANGLE | SubaruSafetyFlags.ASCENT_LKAS_ALERT | SubaruSafetyFlags.SNG
++  TX_MSGS = (lkas_tx_msgs(SUBARU_ALT_BUS, SubaruMsg.ES_LKAS_ANGLE) +
++             [[SubaruMsg.ES_LKAS_Alert, SUBARU_MAIN_BUS], [SubaruMsg.Throttle, SUBARU_CAM_BUS]])
++  RELAY_MALFUNCTION_ADDRS = {SUBARU_MAIN_BUS: (SubaruMsg.ES_LKAS_ANGLE, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
++                                               SubaruMsg.ES_Infotainment, SubaruMsg.ES_LKAS_Alert),
++                             SUBARU_CAM_BUS: (SubaruMsg.Throttle,)}
++
++  def _es_distance_msg(self, close_dist_raw):
++    return self.packer.make_can_msg_safety("ES_Distance", SUBARU_ALT_BUS, {"Close_Distance": close_dist_raw * 0.019607})
++
++  def _sng_throttle_msg(self, pedal, counter=1, signal1=0, rpm=700, combo=0):
++    return self.packer.make_can_msg_safety("Throttle", SUBARU_CAM_BUS, {
++      "COUNTER": counter, "Signal1": signal1, "Engine_RPM": rpm, "Throttle_Pedal": pedal, "Throttle_Combo": combo,
++    })
++
++  def _bus0_throttle_msg(self, pedal=0, counter=0, signal1=0, rpm=700, combo=0):
++    return self.packer.make_can_msg_safety("Throttle", SUBARU_MAIN_BUS, {
++      "COUNTER": counter, "Signal1": signal1, "Engine_RPM": rpm, "Throttle_Pedal": pedal, "Throttle_Combo": combo,
++    })
++
++  def test_sng_throttle_tx_and_fwd_lease(self):
++    # Normally bus 0 -> 2 Throttle forwards transparently
++    self.assertEqual(SUBARU_CAM_BUS, self.safety.safety_fwd_hook(SUBARU_MAIN_BUS, SubaruMsg.Throttle))
++    self.assertEqual(SUBARU_CAM_BUS, self.safety.safety_fwd_hook(SUBARU_MAIN_BUS, SubaruMsg.Steering_Torque))
++    self.assertEqual(SUBARU_MAIN_BUS, self.safety.safety_fwd_hook(SUBARU_CAM_BUS, SubaruMsg.Throttle))
++
++    # Denied before controls_allowed / bus-0 throttle / lead departure
++    self.assertFalse(self._tx(self._sng_throttle_msg(15)))
++
++    self.safety.set_controls_allowed(True)
++    self._rx(self._speed_msg(0))
++    self._rx(self._user_brake_msg(0))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15)))  # no bus-0 throttle yet
++    self._rx(self._bus0_throttle_msg(pedal=0, counter=0, rpm=700))
++
++    # Not yet departing (too small / flat / out of range)
++    self._rx(self._es_distance_msg(20))
++    self._rx(self._es_distance_msg(150))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15)))
++
++    self._rx(self._es_distance_msg(100))
++    self._rx(self._es_distance_msg(100))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15)))
++    self._rx(self._es_distance_msg(250))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15)))
++    self._rx(self._es_distance_msg(100))
++    self._rx(self._es_distance_msg(120))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15)))
++    self._rx(self._es_distance_msg(100))
++    self._rx(self._es_distance_msg(160))
++
++    # Pedal out of [5, 15], bad checksum, or non-pedal byte modified -> denied
++    self.assertFalse(self._tx(self._sng_throttle_msg(4)))
++    self.assertFalse(self._tx(self._sng_throttle_msg(16)))
++    bad_csum = self._sng_throttle_msg(15)
++    bad_csum.data[0] ^= 0xFF
++    self.assertFalse(self._tx(bad_csum))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15, signal1=1)))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15, rpm=800)))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15, combo=5)))
++    for byte_idx in (3, 5, 7):
++      bad = self._sng_throttle_msg(15)
++      bad.data[byte_idx] ^= 0x01
++      bad.data[0] = (bad.data[0] + 1) & 0xFF
++      self.assertFalse(self._tx(bad))
++
++    # Valid SNG pulse allowed and activates <25ms bus 0->2 forwarding block
++    self.safety.set_timer(100_000)
++    self.assertTrue(self._tx(self._sng_throttle_msg(15)))
++    self.assertEqual(-1, self.safety.safety_fwd_hook(SUBARU_MAIN_BUS, SubaruMsg.Throttle))
++
++    # Pressing brake or gas immediately restores transparent forwarding and blocks TX
++    self._rx(self._user_brake_msg(1))
++    self.safety.set_controls_allowed(True)
++    self.assertEqual(SUBARU_CAM_BUS, self.safety.safety_fwd_hook(SUBARU_MAIN_BUS, SubaruMsg.Throttle))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15)))
++    self._rx(self._user_brake_msg(0))
++
++    self._rx(self._bus0_throttle_msg(pedal=20, counter=2, rpm=700))
++    self.safety.set_controls_allowed(True)
++    self.assertEqual(SUBARU_CAM_BUS, self.safety.safety_fwd_hook(SUBARU_MAIN_BUS, SubaruMsg.Throttle))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15)))
++    self._rx(self._bus0_throttle_msg(pedal=0, counter=3, rpm=700))
++
++    # Lease expiry after 25ms restores transparent forwarding
++    self.safety.set_timer(130_000)
++    self.assertEqual(SUBARU_CAM_BUS, self.safety.safety_fwd_hook(SUBARU_MAIN_BUS, SubaruMsg.Throttle))
++
++    # Vehicle moving blocks TX immediately and resets lead-departing latch
++    self._rx(self._speed_msg(5))
++    self.safety.set_controls_allowed(True)
++    self.assertFalse(self._tx(self._sng_throttle_msg(15)))
++    self._rx(self._es_distance_msg(170))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15)))
++    self._rx(self._speed_msg(0))
++    self.safety.set_controls_allowed(False)
++    self._rx(self._es_distance_msg(170))
++    self.assertFalse(self._tx(self._sng_throttle_msg(15)))
++
++  def test_sng_requires_ascent_alert(self):
++    self.safety.set_safety_hooks(self.SAFETY_MODEL, SubaruSafetyFlags.GEN2 | SubaruSafetyFlags.LKAS_ANGLE | SubaruSafetyFlags.SNG)
++    self.assertFalse(self._tx(self._sng_throttle_msg(15)))
++
++
+ if __name__ == "__main__":
+   unittest.main()
