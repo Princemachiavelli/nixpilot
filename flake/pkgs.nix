@@ -12,6 +12,7 @@
     overlays.default = import ../overlays {
       inherit (inputs)
         agnos-kernel
+        agnos-builder-mainline
         nixpkgs-systemd257
         nixpkgs-systemd258
         starpilot

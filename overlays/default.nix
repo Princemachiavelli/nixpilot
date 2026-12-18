@@ -3,6 +3,7 @@
 # and document the reason next to the change.
 {
   agnos-kernel,
+  agnos-builder-mainline,
   nixpkgs-systemd257,
   nixpkgs-systemd258,
   starpilot,
@@ -17,6 +18,7 @@ let
     (import ./kernels {
       inherit
         agnos-kernel
+        agnos-builder-mainline
         vamos
         vamos-spectra
         vamos-camss
