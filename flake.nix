@@ -83,6 +83,11 @@
       url = "github:commaai/agnos-builder/65b6cbf5";
       flake = false;
     };
+    # commaai/agnos-builder#779 (suburbazine): Linux 7.3 mainline port for comma four (mici) with CAMSS VFE170 PIX.
+    agnos-builder-mainline = {
+      url = "github:suburbazine/agnos-builder/2285bc916f79b1e670f25c7ac50a7a3d322d851f";
+      flake = false;
+    };
     # Older nixpkgs snapshots for systemd 257 and 258 (Linux 4.9 support; GOAL.md, "systemd vs Linux 4.9").
     nixpkgs-systemd257 = {
       url = "github:NixOS/nixpkgs/nixos-25.05";
