@@ -1,0 +1,91 @@
+# Subaru Ascent 2023 CAN & Drive Findings
+
+Empirical CAN bus observations from real drives on a 2023 Subaru Ascent (3-camera EyeSight, Global Gen2, angle LKAS, `subaru_d` harness) collected across routes `00000000`–`00000005` (~90 min engaged driving).
+
+## Vehicle Identity & Bus Topology
+
+- **Exact fingerprint:** `SUBARU_ASCENT_2023` (`flags=0x1c5`: `HAS_BSM | LKAS_ANGLE | GLOBAL_GEN2 | SEND_INFOTAINMENT | ASCENT_LKAS_ALERT`, `safetyParam=25`).
+- **Geometry:** `wheelbase = 2.89 m` (113.8"), `steerRatio = 13.5`, `slip_factor = -0.0005803744645408156`.
+- **ECU FW versions (read via OBD-II + comma):**
+  - `abs`: `b'\xa5 #\x03\x01'` (added in `local/0005`)
+  - `eps`: `b'%\xc0\xd0\x11'`
+  - `fwdCamera`: `b'\x05!\x08\x1eL\x0e!\x08\x018'` (alternate `22 F1 00`: `b' \x02\x0e'`)
+  - `engine`: `b'\xe5,\xa0p\x07'`
+  - `transmission`: `b'\x04\xfe\xf6\x00\x00'`
+- **Bus routing:**
+  - **Bus 0 (`main`):** chassis/powertrain (`0x040` Throttle, `0x048` Transmission, `0x119` Steering_Torque, `0x11A` Steering_2, `0x139` Brake_Pedal, `0x228` BSD_RCTA, `0x390` Dashlights, `0x3AC` BodyInfo, `0x6BB` AVH request).
+  - **Bus 1 (`alt`, untapped by `subaru_d`):** Gen2 EyeSight longitudinal + ABS/wheels (`0x040` Throttle, `0x139` Brake_Pedal, `0x13A` Wheel_Speeds, `0x13C` Brake_Status, `0x220` ES_Brake, `0x221` ES_Distance, `0x222` ES_Status, `0x22C` EyeSight distance/status mirror, `0x240` CruiseControl, `0x32B` AVH status, `0x6BB` AVH request).
+  - **Bus 2 (`camera`, intercepted ↔ bus 0):** all EyeSight camera → car chassis/dash/LKAS/HBA messages.
+
+## Complete 3-Camera EyeSight Bus-2 Inventory
+
+Observed on bus 2 (`src == 2`) during active driving (needed if implementing `DISABLE_EYESIGHT` for full openpilot longitudinal):
+
+| Address | Rate | Name / Role | Notes |
+| --- | --- | --- | --- |
+| `0x121` | 50 Hz | `ES_STATIC_2` | Keep-alive spoofed by `create_es_static_2` |
+| `0x122` | 50 Hz | `ES_LKAS` | Legacy torque LKAS frame |
+| `0x124` | 50 Hz | `ES_LKAS_ANGLE` | Active angle steering (`17-bit`, `0.01 deg/bit`, `SET_3`) |
+| `0x22A` | 20 Hz | `ES_HighBeamAssist` | Auto High Beam (see below) |
+| `0x321` | 10 Hz | `ES_DashStatus` | Dash cruise/HOLD status (`Cruise_State == 3` in HOLD) |
+| `0x322` | 10 Hz | `ES_LKAS_State` | Dash LKAS lane lines & alerts |
+| `0x323` | 10 Hz | `ES_Infotainment` | Center display alerts |
+| `0x324`–`0x327` | 10 Hz | 3-camera EyeSight extra frames | Present on 2023+ 3-camera EyeSight; audit before `DISABLE_EYESIGHT` |
+| `0x3C4` | 10 Hz | `ES_LKAS_Alert` | 3-camera hands-on / HUD LED / chime frame (see below) |
+| `0x3C5`–`0x3C6` | 10 Hz | 3-camera EyeSight extra frames | Present on 2023+ 3-camera EyeSight; audit before `DISABLE_EYESIGHT` |
+| `0x73F` | sporadic | Diagnostic / telemetry | Occasional non-periodic frames |
+
+## Auto High Beam (`0x22A` `ES_HighBeamAssist`)
+
+- **Bus & rate:** Bus 2 → Bus 0 at **20 Hz** (intercepted by the `subaru_d` harness).
+- **Observed payload (day/standby):** `60 2a 0c 00 80 ff 7f 00`
+  - Byte 0: Subaru additive checksum
+  - Byte 1 low nibble: rolling 4-bit counter (`0x0`–`0xF`)
+  - Byte 1 high nibble (`0x2`): bit 13 (`HBA_Available = 1`)
+  - Bytes 2–7: `0c 00 80 ff 7f 00` (static in daylight; capture one dark toggle of auto high beams to identify the exact high-beam-on bit in bytes 2–7).
+- **Longitudinal / `DISABLE_EYESIGHT` implication:** Because openpilot already owns `0x22A` on bus 2 (`create_es_highbeamassist` in `subarucan.py` currently sends `HBA_Available = False` as a keep-alive), Auto High Beam **can be re-implemented directly in openpilot** from the road camera (lead + oncoming headlight detection) even when EyeSight is disabled for full longitudinal control.
+
+## `0x3C4` (`ES_LKAS_Alert`) Payloads & Suppression (`local/0006`)
+
+All payloads observed on bus 2 during engaged driving (routes `00000002`, `00000004`, `00000005`), formatted as `(LKAS_Alert, LKAS_Alert_Msg, LKAS_HUD_Lights, ACC_Lead_LED)`:
+
+| Payload `(alert, msg, hud, acc)` | Meaning | Handling in `local/0006` |
+| --- | --- | --- |
+| `(0, 0, 0, 0)` / `(0, 0, 0, 1)` | Normal idle / green lead-tracked LED | Pass through |
+| `(0, 1, 4, 0)` | `Keep_Hands_On_Wheel` + `Yellow_2_Slow_Flash` | **Suppressed** while `latActive` |
+| `(0, 7, 4, 0)` | `Keep_Hands_On_Wheel_Red_Flash` + `Yellow_2_Slow_Flash` | **Suppressed** while `latActive` |
+| `(28, 7, 4, 0)` | `Audio_Ding_Ding` + hands-on nag | **Suppressed** while `latActive` |
+| `(27, 0, 2, 0)` | `Audio_LKAS_disabled` + `Yellow_2_Rapid_Flash` | **Suppressed** while `latActive` |
+| `(0, 0, 2, 0)` | `Yellow_2_Rapid_Flash` (after LKAS drop-out) | **Suppressed** while `latActive` |
+| `(30, 0, 48, 0)` | `Audio_Repeated_Beep` + `Red_4_Flash` (escalated hands-on) | **Suppressed** while `latActive` |
+| `(25, 0, 0, 0/1)` | `Audio_Lead_Car_Change` (stock ACC lead chime) | **Preserved** |
+| `(14, 0, 0, 0/1)` | `Lead_Vehicle_Start_Alert` (stock ACC lead moved chime) | **Preserved** |
+| `(0, 29, 0, 0/1)` | Unmapped dash message `29` | **Preserved** |
+
+When `visualAlert == VisualAlert.steerRequired` (e.g., `turn exceeds limit`), `0x3C4` passes through unmodified.
+
+## CVT Paddle Shift (`0x048` `Transmission.Gear`, `#4128`)
+
+- Normal Drive: byte 3 = `121`.
+- Manual paddle-shift step 1: byte 3 = `137` (`129 + 8 * 1`, observed 374 frames on route `00000005`).
+- Mapped cleanly to `GearShifter.drive` via cherry-picked `commaai/opendbc#4128` with zero `wrongGear` alerts.
+
+## Stop-and-Go (HOLD) & Longitudinal Control
+
+- **Stock EyeSight minimum set speed:** Hard **20 mph (30 km/h)** floor; EyeSight follows a lead car down to 0 mph and holds, but will not engage/set below 20 mph without taking over longitudinal control.
+- **HOLD state (`segs 18, 20, 34, 35` of route `00000005`):**
+  - `ES_DashStatus` (`0x321`, bus 2): `Cruise_State == 3` (`HOLD`)
+  - `ES_Distance` (`0x221`, bus 1): `Cruise_Throttle == 808`, `Cruise_Resume == 0`, `Close_Distance` raw byte 5 = `62–136` (`~1.2–2.7 m` behind stopped lead; rises cleanly to `226–255` when lead departs)
+  - `0x22C` (bus 1): byte 5 mirrors `Close_Distance` (`0x3e`–`0x88` → `0xe2`/`0xff`); byte 7 mirrors `Cruise_Resume` (`0x90` → `0x94`, bit 2)
+- **Observed resume triggers:**
+  - **Gas tap (`0x040` `Throttle_Pedal`):** `ped = 15` (smallest observed tap) cleanly flips `0x221` `Cruise_Throttle` `808 → 2208` and clears HOLD.
+  - **`RES/+` button:** flips `0x221` `Cruise_Resume = 1` (`0x22C` byte 7 `0x90 → 0x94`) and `Cruise_Throttle` `808 → 2208` with `ped = 0`.
+- **Two longitudinal paths:**
+  1. **Stock ACC + Gen2 SNG auto-resume (keeps AEB/RAB):** verify whether spoofing `0x040` (`ped=5..15`) and/or `0x139` (3 kph pulse) on **bus 2** wakes EyeSight (since `0x040` and `0x139` appear on both bus 0 → bus 2 and bus 1), or if EyeSight only reads bus 1.
+  2. **Full openpilot longitudinal (removes 20 mph floor + full SNG + vision/curve speed control):** requires reverting `commaai/opendbc#3689`, adding speed-dependent longitudinal safety limits, and either (a) `DISABLE_EYESIGHT` via UDS on bus 2 (loses stock AEB/RAB; must verify keep-alives for `0x324–0x327` and `0x3C4–0x3C6`; can re-implement Auto High Beam via `0x22A`), or (b) a dual-bus harness intercepting bus 1 at EyeSight so AEB can stay enabled.
+
+## Auto Vehicle Hold (`0x6BB` / `0x32B`)
+
+- **Button press observed (`seg 30`):** `0x6BB` changes from byte 2 `0x00` to `0x01` (`54 03 01 01 00 80 0e 00`, rolling counter in byte 1, Subaru checksum in byte 0), present on bus 0, bus 1, and bus 130 (forwarded 0 → 2).
+- **Status (`0x32B`):** present on bus 1.
+- Compatible with optional auto-AVH-on-startup logic if desired later.

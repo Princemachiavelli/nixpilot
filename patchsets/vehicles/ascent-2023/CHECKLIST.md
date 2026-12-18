@@ -1,6 +1,6 @@
 # Subaru Ascent 2023 checklist
 
-Vehicle-specific validation checklist for the `ascent-2023` patchset. Burn these down when comma 4 hardware is available.
+Vehicle-specific validation checklist for the `ascent-2023` patchset. Burn these down when comma 4 hardware is available. Empirical CAN/drive findings (3-camera bus-2 inventory, `0x22A` Auto High Beam, `0x3C4` payload table, Gen2 HOLD/SNG, and `0x6BB` AVH) are recorded in [CAN_FINDINGS.md](CAN_FINDINGS.md).
 
 ## Before hardware (OBD-II adapter)
 
