@@ -86,6 +86,12 @@ in
           cp -r ${srcs.${n}} $out/${components.${n}.path}
           chmod -R u+w $out/${components.${n}.path}
         '') (lib.attrNames submodules)}
+        ${lib.concatMapStrings (s: ''
+          rm -rf $out/${s.path}
+          mkdir -p "$(dirname "$out/${s.path}")"
+          cp -r ${s.src} $out/${s.path}
+          chmod -R u+w $out/${s.path}
+        '') (lib.attrValues ps.extraSubmodules)}
       '';
 
       # Method (0) source tree for deploy.sh: bundles static aarch64 tailscaled + boot hook on all
@@ -118,18 +124,28 @@ in
           openpilot = {
             tree = deploy-tree;
             rev = comps.openpilot.src.rev;
-            upstream = "https://github.com/${components.openpilot.repo}.git";
+            upstream = "https://github.com/${comps.openpilot.repo}.git";
             fork = if fork == null then null else "github.com/${fork}/openpilot";
           };
-          submodules = lib.mapAttrsToList (n: c: {
-            name = n;
-            inherit (components.${n}) path;
-            rev = c.src.rev;
-            inherit (c) modified;
-            tree = if c.modified then srcs.${n} else null;
-            upstream = "https://github.com/${components.${n}.repo}.git";
-            fork = if c.modified then "github.com/${fork}/${repoName n}" else null;
-          }) submodules;
+          submodules =
+            lib.mapAttrsToList (n: c: {
+              name = n;
+              inherit (components.${n}) path;
+              rev = c.src.rev;
+              inherit (c) modified;
+              tree = if c.modified then srcs.${n} else null;
+              upstream = "https://github.com/${c.repo}.git";
+              fork = if c.modified then "github.com/${fork}/${repoName n}" else null;
+            }) submodules
+            ++ lib.mapAttrsToList (n: s: {
+              name = n;
+              inherit (s) path;
+              rev = s.src.rev;
+              modified = false;
+              tree = null;
+              upstream = "https://github.com/${s.repo}.git";
+              fork = null;
+            }) ps.extraSubmodules;
         }
       );
 

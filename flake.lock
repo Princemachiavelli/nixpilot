@@ -221,6 +221,12 @@
         "panda": "panda",
         "rednose": "rednose",
         "starpilot": "starpilot",
+        "sunnypilot": "sunnypilot",
+        "sunnypilot-msgq": "sunnypilot-msgq",
+        "sunnypilot-nn-data": "sunnypilot-nn-data",
+        "sunnypilot-opendbc": "sunnypilot-opendbc",
+        "sunnypilot-panda": "sunnypilot-panda",
+        "sunnypilot-tinygrad": "sunnypilot-tinygrad",
         "teleoprtc": "teleoprtc",
         "tinygrad": "tinygrad",
         "treefmt-nix": "treefmt-nix",
@@ -246,6 +252,114 @@
         "shallow": true,
         "type": "git",
         "url": "https://github.com/StarPilotHQ/StarPilot"
+      }
+    },
+    "sunnypilot": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797543338,
+        "narHash": "sha256-WgtPW/OmVOUa6NTB7nrRFfQMym9NDDLD24j6ZsymuAM=",
+        "ref": "refs/heads/master",
+        "rev": "a5e55a425449d09d4f977f56d9a513b75b7e183c",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/sunnypilot/sunnypilot"
+      },
+      "original": {
+        "rev": "a5e55a425449d09d4f977f56d9a513b75b7e183c",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/sunnypilot/sunnypilot"
+      }
+    },
+    "sunnypilot-msgq": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795836676,
+        "narHash": "sha256-o00K1OWWn4MtrvTrBqzUlc60FOvPo8aCAcGIMIZbQ+U=",
+        "ref": "refs/heads/master",
+        "rev": "5ae2281f6f2af3b3540eacd37c3365db88638b8d",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/sunnypilot/msgq"
+      },
+      "original": {
+        "rev": "5ae2281f6f2af3b3540eacd37c3365db88638b8d",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/sunnypilot/msgq"
+      }
+    },
+    "sunnypilot-nn-data": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1752720747,
+        "narHash": "sha256-cZcsojaqB7H0qMh/3nb9D/1L/nY3OmhFTv05pbPz1s8=",
+        "ref": "refs/heads/master",
+        "rev": "03cac2d30e111e0689c0429cb8c1fe6cb5a905af",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/sunnypilot/neural-network-data"
+      },
+      "original": {
+        "rev": "03cac2d30e111e0689c0429cb8c1fe6cb5a905af",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/sunnypilot/neural-network-data"
+      }
+    },
+    "sunnypilot-opendbc": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797540771,
+        "narHash": "sha256-FiJOiyqbzj2OGEyzNch2tmX3n1vyrDc4q8jZLtEXKHg=",
+        "ref": "refs/heads/master",
+        "rev": "1ed5c2331c72d832ad39affeb09ad2eb684f75f6",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/sunnypilot/opendbc"
+      },
+      "original": {
+        "rev": "1ed5c2331c72d832ad39affeb09ad2eb684f75f6",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/sunnypilot/opendbc"
+      }
+    },
+    "sunnypilot-panda": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795919349,
+        "narHash": "sha256-9xoqC1jlnaeK0ORDrHTzc8niC0C2xVsyZ6DjAcvT8Fk=",
+        "ref": "refs/heads/master",
+        "rev": "bb6cef0d604324b515f60f48cf1aba281b3f4e9d",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/sunnyhaibin/panda"
+      },
+      "original": {
+        "rev": "bb6cef0d604324b515f60f48cf1aba281b3f4e9d",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/sunnyhaibin/panda"
+      }
+    },
+    "sunnypilot-tinygrad": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796847493,
+        "narHash": "sha256-VNzm0yxlv7w+DTAB6bT60El7ntDB598Bo/2T7FBsTOo=",
+        "ref": "refs/heads/master",
+        "rev": "8ece463716190a5ccc93d6a0f3894b97f726eae2",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/sunnypilot/tinygrad"
+      },
+      "original": {
+        "rev": "8ece463716190a5ccc93d6a0f3894b97f726eae2",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/sunnypilot/tinygrad"
       }
     },
     "teleoprtc": {

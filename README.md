@@ -1,6 +1,6 @@
 # nixpilot
 
-Nix flake that packages openpilot and its forks (`upstream`, `starpilot`, `mainline`, `mainline-camss`, plus optional vehicle patchsets) and builds a native NixOS replacement for AGNOS on comma devices.
+Nix flake that packages openpilot and its forks (`upstream`, `starpilot`, `sunnypilot`, `mainline`, `mainline-camss`, plus optional vehicle patchsets) and builds a native NixOS replacement for AGNOS on comma devices.
 
 ## Layout
 
@@ -26,6 +26,7 @@ Nix flake that packages openpilot and its forks (`upstream`, `starpilot`, `mainl
 |---|---|---|
 | `upstream` | reference | Unmodified `commaai/openpilot` + submodule pins. Reference for builds, tests, and the OS matrix. |
 | `starpilot` | fork | StarPilot `stable` monorepo rebuilt from source (committed `.so` files stripped; `mapd` and `bundles` built by Nix). |
+| `sunnypilot` | fork | sunnypilot `master` + forked submodules (`opendbc`, `panda`, `msgq`, `tinygrad`, `neural_network_data`) with `pyzmq`. |
 | `mainline` | platform | vamOS mainline kernel (Linux 7.3) with DMA-BUF VisionIPC and the Spectra camera path. |
 | `mainline-camss` | platform | vamOS mainline kernel (Linux 7.3) with DMA-BUF VisionIPC and the mainline CAMSS V4L2 camera path. |
 | `ascent-2023` | vehicle | Isolated under `patchsets/vehicles/ascent-2023/`: Subaru angle LKAS stack (`commaai/opendbc` #3945-#3949) + local fixes and checklist. |

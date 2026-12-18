@@ -11,6 +11,7 @@
 #   mapd           true to build StarPilot's Go map service from source (pkgs/starpilot/mapd.nix)
 #   bundles        true to build StarPilot's vendored runtime programs from source (pkgs/starpilot/bundles.nix)
 #   pythonPackages extra Python packages (p: [ ... ]) added by the fork on top of openpilot/python-env.nix
+#   extraSubmodules additional submodules ({ <name> = { path, src, repo }; }) beyond openpilot/components.nix
 #   agnosManifest  optional agnos.json override (null: use the fork tree's own agnos.json)
 #   bootstrapNix   true to bundle static aarch64 nix + boot mount hook in Method (0) source branch
 #   deviceKernel   "agnos" (downstream 4.9, ION) or "vamos" (mainline 7.3, DMA-BUF heap)
@@ -36,6 +37,7 @@ let
       mapd = ps.mapd or false;
       bundles = ps.bundles or false;
       pythonPackages = ps.pythonPackages or (_: [ ]);
+      extraSubmodules = ps.extraSubmodules or { };
       agnosManifest = ps.agnosManifest or null;
       bootstrapNix = ps.bootstrapNix or false;
       deviceKernel = ps.deviceKernel or "agnos";
@@ -47,6 +49,7 @@ let
       let
         c = {
           src = inputs.${name};
+          repo = components.${name}.repo;
           patches = [ ];
         }
         // (ps.${name} or { });
@@ -56,7 +59,9 @@ let
       // {
         modified =
           !(ps.vendored or false && name != "openpilot")
-          && (c.patches != [ ] || c.src.outPath != inputs.${name}.outPath);
+          && (
+            c.patches != [ ] || (c.repo == components.${name}.repo && c.src.outPath != inputs.${name}.outPath)
+          );
       }
     ) components;
 
@@ -147,6 +152,40 @@ in
         ];
     }
   );
+
+  # sunnypilot `master`: community fork with MADS, speed/turn control, and sunnylink.
+  sunnypilot = mkPatchset {
+    kind = "fork";
+    fork = defaultFork;
+    openpilot = {
+      src = inputs.sunnypilot;
+      repo = "sunnypilot/sunnypilot";
+    };
+    opendbc = {
+      src = inputs.sunnypilot-opendbc;
+      repo = "sunnypilot/opendbc";
+    };
+    panda = {
+      src = inputs.sunnypilot-panda;
+      repo = "sunnyhaibin/panda";
+    };
+    msgq = {
+      src = inputs.sunnypilot-msgq;
+      repo = "sunnypilot/msgq";
+    };
+    tinygrad = {
+      src = inputs.sunnypilot-tinygrad;
+      repo = "sunnypilot/tinygrad";
+    };
+    extraSubmodules = {
+      neural_network_data = {
+        path = "openpilot/sunnypilot/neural_network_data";
+        src = inputs.sunnypilot-nn-data;
+        repo = "sunnypilot/neural-network-data";
+      };
+    };
+    pythonPackages = p: [ p.pyzmq ];
+  };
 
   # --- Mainline kernel / camera platform patchsets (vamOS) ---
   # Camera on vamOS mainline (nixpilot.kernel = "vamos", nixpilot.camera = "spectra"), from dorapilot/openpilot

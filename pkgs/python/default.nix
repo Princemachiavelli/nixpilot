@@ -34,6 +34,17 @@ in
     doCheck = false;
   });
 
+  # Cross: CMake 4 does not search a Python interpreter without an emulator (CMP0190); same fix as libdatachannel-py.
+  pyzmq =
+    if !cross then
+      pyPrev.pyzmq
+    else
+      pyPrev.pyzmq.overridePythonAttrs (o: {
+        preBuild = (o.preBuild or "") + ''
+          export CMAKE_ARGS="''${CMAKE_ARGS:-} -DPython_CROSSCOMPILING_EMULATOR=env -DPython_EXECUTABLE=$(command -v python3) -DPython_INCLUDE_DIR=${pyFinal.python}/include/${pyFinal.python.libPrefix}"
+        '';
+      });
+
   # not in nixpkgs: joystickd (pure Python)
   inputs = pyFinal.buildPythonPackage rec {
     pname = "inputs";

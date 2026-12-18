@@ -138,8 +138,10 @@ stdenv.mkDerivation {
     # SConstruct gives the build commands only PATH and the Python variables.
     substituteInPlace SConstruct --replace-fail '  ENV={' '  ENV={**os.environ,'
     # libpanda (panda tests, also built on the device) has its own environment with the scons default compiler
+    libpanda_env='CC=__import__("os").environ["CC"],'
+    grep -q 'ENV=' panda/tests/libpanda/SConscript || libpanda_env+=' ENV=__import__("os").environ,'
     substituteInPlace panda/tests/libpanda/SConscript --replace-fail 'env = Environment(' \
-      'env = Environment(CC=__import__("os").environ["CC"], ENV=__import__("os").environ,'
+      "env = Environment($libpanda_env"
     # Python headers and extension suffix of the host Python (sysconfigdata), not of the Python that runs scons
     substituteInPlace SConstruct msgq_repo/SConscript \
       --replace-fail "sysconfig.get_paths()['include']" "sysconfig.get_config_var('INCLUDEPY')"

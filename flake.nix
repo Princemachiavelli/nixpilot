@@ -45,6 +45,31 @@
       url = "git+https://github.com/StarPilotHQ/StarPilot?ref=stable&rev=3a144892408f48222ade82d74c083ebe53137439&shallow=1";
       flake = false;
     };
+    # sunnypilot: master and its forked submodules (rednose and teleoprtc match the upstream pins above)
+    sunnypilot = {
+      url = "git+https://github.com/sunnypilot/sunnypilot?rev=a5e55a425449d09d4f977f56d9a513b75b7e183c&shallow=1";
+      flake = false;
+    };
+    sunnypilot-opendbc = {
+      url = "git+https://github.com/sunnypilot/opendbc?rev=1ed5c2331c72d832ad39affeb09ad2eb684f75f6&shallow=1";
+      flake = false;
+    };
+    sunnypilot-panda = {
+      url = "git+https://github.com/sunnyhaibin/panda?rev=bb6cef0d604324b515f60f48cf1aba281b3f4e9d&shallow=1";
+      flake = false;
+    };
+    sunnypilot-msgq = {
+      url = "git+https://github.com/sunnypilot/msgq?rev=5ae2281f6f2af3b3540eacd37c3365db88638b8d&shallow=1";
+      flake = false;
+    };
+    sunnypilot-tinygrad = {
+      url = "git+https://github.com/sunnypilot/tinygrad?rev=8ece463716190a5ccc93d6a0f3894b97f726eae2&shallow=1";
+      flake = false;
+    };
+    sunnypilot-nn-data = {
+      url = "git+https://github.com/sunnypilot/neural-network-data?rev=03cac2d30e111e0689c0429cb8c1fe6cb5a905af&shallow=1";
+      flake = false;
+    };
     # sync-pins: end
 
     # Kernel of AGNOS 20.8 (openpilot's agnos.json): agnos-builder 65b6cbf5 pins this commit. For the uapi headers.
