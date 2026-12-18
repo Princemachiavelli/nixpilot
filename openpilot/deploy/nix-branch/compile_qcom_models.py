@@ -6,11 +6,80 @@ fallback until QCOM models are pre-built and bundled into openpilot-device (TODO
 """
 
 import argparse
+import ast
+import importlib.util
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+
+def _eval_int_expr(node: ast.AST) -> int:
+    if isinstance(node, ast.Constant) and isinstance(node.value, int):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.FloorDiv):
+        return _eval_int_expr(node.left) // _eval_int_expr(node.right)
+    raise ValueError(f"unsupported expression in model geometry: {ast.dump(node)}")
+
+
+def load_model_geometry(
+    basedir: Path,
+) -> tuple[list[tuple[int, int]], tuple[int, int], tuple[int, int], object]:
+    """Load camera dimensions, model input sizes, and get_nv12_info without requiring Cython extensions."""
+    nv12_spec = importlib.util.spec_from_file_location(
+        "nv12_info", basedir / "openpilot/system/camerad/cameras/nv12_info.py"
+    )
+    assert nv12_spec and nv12_spec.loader
+    nv12_mod = importlib.util.module_from_spec(nv12_spec)
+    nv12_spec.loader.exec_module(nv12_mod)
+
+    cam_tree = ast.parse(
+        (basedir / "openpilot/common/transformations/camera.py").read_text()
+    )
+    cams: dict[str, tuple[int, int]] = {}
+    for stmt in cam_tree.body:
+        if (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+        ):
+            name = stmt.targets[0].id
+            if name in ("_ar_ox_fisheye", "_os_fisheye") and isinstance(
+                stmt.value, ast.Call
+            ):
+                cams[name] = (
+                    _eval_int_expr(stmt.value.args[0]),
+                    _eval_int_expr(stmt.value.args[1]),
+                )
+
+    mod_tree = ast.parse(
+        (basedir / "openpilot/common/transformations/model.py").read_text()
+    )
+    sizes: dict[str, tuple[int, int]] = {}
+    for stmt in mod_tree.body:
+        if (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+        ):
+            name = stmt.targets[0].id
+            if name in ("MEDMODEL_INPUT_SIZE", "DM_INPUT_SIZE") and isinstance(
+                stmt.value, ast.Tuple
+            ):
+                sizes[name] = (
+                    _eval_int_expr(stmt.value.elts[0]),
+                    _eval_int_expr(stmt.value.elts[1]),
+                )
+
+    camera_configs = [cams["_ar_ox_fisheye"], cams["_os_fisheye"]]
+    return (
+        camera_configs,
+        sizes["MEDMODEL_INPUT_SIZE"],
+        sizes["DM_INPUT_SIZE"],
+        nv12_mod.get_nv12_info,
+    )
+
 
 QCOM_ENV = {
     "DEV": "QCOM",
@@ -63,13 +132,9 @@ def main() -> int:
     if not (models_dir.is_dir() and compiler_dir.is_dir()):
         return 0
 
-    sys.path.insert(0, str(basedir))
-    from openpilot.common.transformations.camera import _ar_ox_fisheye, _os_fisheye
-    from openpilot.common.transformations.model import (
-        DM_INPUT_SIZE,
-        MEDMODEL_INPUT_SIZE,
+    camera_configs, (model_w, model_h), (dm_w, dm_h), get_nv12_info = (
+        load_model_geometry(basedir)
     )
-    from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 
     env = os.environ.copy()
     env.update(QCOM_ENV)
@@ -103,8 +168,6 @@ def main() -> int:
         ]
         run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
 
-    camera_configs = [(c.width, c.height) for c in (_ar_ox_fisheye, _os_fisheye)]
-    model_w, model_h = MEDMODEL_INPUT_SIZE
     for cam_w, cam_h in camera_configs:
         target = models_dir / f"driving_warp_{cam_w}x{cam_h}_tinygrad.pkl"
         if target.exists():
@@ -128,7 +191,6 @@ def main() -> int:
         ]
         run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
 
-    dm_w, dm_h = DM_INPUT_SIZE
     for cam_w, cam_h in camera_configs:
         target = models_dir / f"dm_warp_{cam_w}x{cam_h}_tinygrad.pkl"
         if target.exists():

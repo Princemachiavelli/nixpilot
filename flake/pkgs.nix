@@ -63,6 +63,7 @@
           components
           opPackages
           ;
+        pkgsArm64 = pkgsKvm;
       };
       patchsets = import ../patchsets {
         inherit

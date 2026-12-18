@@ -3,7 +3,7 @@
 #   legacyPackages.<system>.stacks    full structured per-patchset tree (sources, builds, OS, tests)
 #   legacyPackages.<system>.reports   static comparison & manifest verification reports
 #   legacyPackages.<system>.agnos-reference  unpacked stock AGNOS releases per patchset
-{ lib, ... }:
+{ lib, withSystem, ... }:
 {
   perSystem =
     {
@@ -26,6 +26,9 @@
             inherit (b) panda-fw openpilot-device nix-branch;
             openpilot-host-minimal = b.openpilot-host { };
             openpilot-host = b.openpilot-host { minimal = false; };
+          }
+          // lib.optionalAttrs (b ? openpilot-device-with-models) {
+            inherit (b) openpilot-device-with-models nix-branch-with-models;
           }
           // lib.optionalAttrs (b ? mapd) {
             inherit (b) mapd;
@@ -70,6 +73,13 @@
               manifest = m;
             };
           }
+          // lib.optionalAttrs (b ? qcom-models) {
+            inherit (b)
+              qcom-models
+              openpilot-device-with-models
+              nix-branch-with-models
+              ;
+          }
           // lib.optionalAttrs (b ? mapd) {
             inherit (b) mapd mapd-preflight;
           }
@@ -92,4 +102,12 @@
         agnos-reference = lib.mapAttrs (_: os: os.reference) osFor;
       };
     };
+
+  # Native aarch64-linux QCOM model compilation packages (requiredSystemFeatures = [ "qcom-gpu" ]).
+  # Built once on a comma device (locally or as a Nix remote builder) and shared by exact store hash
+  # across all patchsets with identical ONNX models, tinygrad pin, and warp metadata.
+  flake.packages.aarch64-linux = withSystem "x86_64-linux" (
+    { flatten, ... }:
+    flatten (b: lib.optionalAttrs (b ? qcom-models) { inherit (b) qcom-models; })
+  );
 }

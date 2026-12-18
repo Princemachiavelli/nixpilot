@@ -1,6 +1,7 @@
 {
   pkgs,
   pkgsDevice,
+  pkgsArm64,
   lib,
   python,
   components,
@@ -296,6 +297,48 @@ in
             }
           );
 
+      # Shared QCOM tinygrad model artifacts (aarch64-linux, requiredSystemFeatures = [ "qcom-gpu" ]).
+      # Keyed solely on the ONNX files, tinygrad_repo, and the four camera/NV12 metadata files so all
+      # patchsets sharing the same model & tinygrad pin evaluate to the exact same derivation hash.
+      lfsManifest = lib.importJSON ./lfs.json;
+      hasQcomModels =
+        !(ps.vendored or false)
+        && lfsManifest ? "openpilot/selfdrive/modeld/models/driving_supercombo.onnx"
+        && lfsManifest ? "openpilot/selfdrive/modeld/models/dmonitoring_model.onnx";
+
+      qcom-models =
+        if hasQcomModels then
+          import ./qcom-models.nix {
+            inherit pkgsArm64;
+            tinygradSrc = comps.tinygrad.src;
+            drivingOnnxOid = lfsManifest."openpilot/selfdrive/modeld/models/driving_supercombo.onnx".oid;
+            dmonitoringOnnxOid = lfsManifest."openpilot/selfdrive/modeld/models/dmonitoring_model.onnx".oid;
+            cameraPy = builtins.path {
+              path = "${comps.openpilot.src}/openpilot/common/transformations/camera.py";
+              name = "camera.py";
+            };
+            modelPy = builtins.path {
+              path = "${comps.openpilot.src}/openpilot/common/transformations/model.py";
+              name = "model.py";
+            };
+            nv12InfoPy = builtins.path {
+              path = "${comps.openpilot.src}/openpilot/system/camerad/cameras/nv12_info.py";
+              name = "nv12_info.py";
+            };
+          }
+        else
+          null;
+
+      openpilot-device-with-models =
+        if hasQcomModels then
+          pkgs.runCommand "openpilot-device-with-models-${psName}" { } ''
+            cp -a ${openpilot-device} $out
+            chmod -R u+w $out/openpilot/selfdrive/modeld/models
+            cp ${qcom-models}/*.pkl $out/openpilot/selfdrive/modeld/models/
+          ''
+        else
+          openpilot-device;
+
       nixBranchArgs = {
         name = psName;
         tree = openpilot-device;
@@ -343,6 +386,15 @@ in
           ''
             python3 -I ${../pkgs/starpilot/mapd_preflight.py} ${openpilot-tree} | tee $out
           '';
+    }
+    // lib.optionalAttrs hasQcomModels {
+      inherit
+        qcom-models
+        openpilot-device-with-models
+        ;
+      nix-branch-with-models = pkgs.callPackage ./deploy/nix-branch (
+        nixBranchArgs // { tree = openpilot-device-with-models; }
+      );
     }
     // {
 

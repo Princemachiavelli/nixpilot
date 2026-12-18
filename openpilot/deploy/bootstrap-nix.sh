@@ -62,7 +62,7 @@ if [ -x /data/nix/bin/nix ]; then
 fi
 
 needs_root_setup=0
-if [ ! -d /nix ] || [ ! -f /etc/nix/nix.conf ]; then
+if [ ! -d /nix ] || [ ! -f /etc/nix/nix.conf ] || ! grep -q "qcom-gpu" /etc/nix/nix.conf; then
   needs_root_setup=1
 elif [ -x /data/nix/bin/nix ]; then
   for cmd in "${applets[@]}"; do
@@ -83,6 +83,7 @@ experimental-features = nix-command flakes
 build-users-group =
 sandbox = false
 trusted-users = root comma
+system-features = nixos-test benchmark big-parallel kvm qcom-gpu
 EOF
   if [ -x /data/nix/bin/nix ]; then
     for cmd in "${applets[@]}"; do

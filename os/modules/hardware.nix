@@ -164,6 +164,16 @@ in
         (pkgs.runCommand "abctl" { } "mkdir -p $out/bin && ln -s ${cfg.vendor}/bin/abctl $out/bin/")
       ];
 
+      # Expose the Adreno GPU to Nix builds (openpilot/qcom-models.nix) via requiredSystemFeatures = [ "qcom-gpu" ]
+      nix.settings = {
+        system-features = lib.mkAfter [ "qcom-gpu" ];
+        extra-sandbox-paths = [
+          "/dev/kgsl-3d0?"
+          "/dev/dri/renderD128?"
+          "/run/opengl-driver/lib?"
+        ];
+      };
+
       system.disableInstallerTools = true;
     }
   ];
