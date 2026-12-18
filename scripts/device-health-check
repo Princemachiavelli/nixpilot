@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# Comprehensive offroad/onroad health check for a comma device (Native NixOS or stock AGNOS).
+#
+# Usage: [SSH_OPTS="-i ~/.ssh/personal"] scripts/device-health-check comma@<ip> [duration-seconds]
+#
+# Checks system version/profile/bootctl, failed systemd units, disk usage, LTE/eSIM modem state,
+# openpilot processes, live cereal telemetry (cameras, modelV2, driverStateV2, deviceState,
+# pandaStates, carState, selfdriveState), latest recorded segment, and recent dmesg errors.
+set -euo pipefail
+
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+  sed -n '2,9p' "$0"
+  exit 1
+fi
+
+target=$1
+duration=${2:-5}
+
+# shellcheck disable=SC2086
+ssh ${SSH_OPTS:-} -o ConnectTimeout=10 "$target" "DURATION=$duration bash -s" <<'REMOTE'
+set -euo pipefail
+
+echo "=== SYSTEM ==="
+echo "kernel:  $(uname -r)"
+[ -r /VERSION ] && echo "version: $(cat /VERSION)"
+[ -r /run/current-system/nixpilot-meta ] && tr '\n' ' ' < /run/current-system/nixpilot-meta && echo ""
+df -h / | awk 'NR==2 {printf "rootfs:  %s / %s (%s free, %s used)\n", $3, $2, $4, $5}'
+if [ -x /run/current-system/sw/bin/nixpilot-bootctl ]; then
+  echo "bootctl: $(sudo -n /run/current-system/sw/bin/nixpilot-bootctl status 2>/dev/null | tr '\n' ' ' || echo 'n/a')"
+fi
+
+echo "=== FAILED SYSTEMD UNITS ==="
+failed=$(systemctl --failed --no-legend --no-pager 2>/dev/null || true)
+if [ -z "$failed" ]; then
+  echo "none (0 failed)"
+else
+  echo "$failed"
+fi
+
+echo "=== LTE / MODEM / PRIME ==="
+if [ -r /dev/shm/modem ]; then
+  grep -E '"(state|connected|registration|operator|network_type|signal_strength|ip_address|iccid)"' /dev/shm/modem || true
+else
+  echo "modem state: /dev/shm/modem missing (modem.service=$(systemctl is-active modem.service 2>/dev/null || echo unknown))"
+fi
+ip -4 -brief addr show ppp0 2>/dev/null || echo "ppp0: down"
+printf "DongleId=%s PrimeType=%s\n" \
+  "$(cat /data/params/d/DongleId 2>/dev/null || echo unset)" \
+  "$(cat /data/params/d/PrimeType 2>/dev/null || echo unset)"
+
+echo "=== OPENPILOT PROCESSES ==="
+pgrep -af "camerad|modeld|dmonitoringmodeld|encoderd|pandad|soundd|micd|mapd|sensord|ubloxd|pigeond|selfdrived|controlsd|ui\.ui" \
+  | grep -v "pgrep" | sort || echo "(none running)"
+
+# Discover PYTHONPATH from a running openpilot process (works on both Native NixOS and stock AGNOS).
+OP_PYTHONPATH=""
+for pat in "openpilot\.selfdrive\.ui\.ui" "openpilot\.system\.manager" "openpilot\.selfdrive\.selfdrived"; do
+  pid=$(pgrep -f "$pat" | head -n 1 || true)
+  if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
+    OP_PYTHONPATH=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^PYTHONPATH=//p' | head -n 1 || true)
+    [ -n "$OP_PYTHONPATH" ] && break
+  fi
+done
+if [ -z "$OP_PYTHONPATH" ] && [ -d /data/openpilot ]; then
+  OP_PYTHONPATH="/data/openpilot:/data/openpilot/msgq_repo:/data/openpilot/opendbc_repo:/data/openpilot/rednose_repo:/data/openpilot/teleoprtc_repo:/data/openpilot/tinygrad_repo"
+fi
+export PYTHONPATH="${OP_PYTHONPATH}${PYTHONPATH:+:$PYTHONPATH}"
+
+PYBIN=/usr/local/venv/bin/python3
+[ -x "$PYBIN" ] || PYBIN=$(command -v python3)
+
+echo "=== LIVE CEREAL TELEMETRY (${DURATION}s) ==="
+"$PYBIN" - <<'PY'
+import os, subprocess, time
+from pathlib import Path
+
+try:
+  import openpilot.cereal.messaging as messaging
+  from openpilot.cereal.services import SERVICE_LIST
+except ImportError:
+  import cereal.messaging as messaging
+  from cereal.services import SERVICE_LIST
+
+duration = float(os.environ.get("DURATION", "5"))
+cam_pids = subprocess.run(["pgrep", "-x", "camerad"], capture_output=True, text=True).stdout.split()
+cam_pid = cam_pids[0] if cam_pids else None
+
+def proc_ticks(p):
+  if not p:
+    return None
+  try:
+    parts = Path(f"/proc/{p}/stat").read_text().split()
+    return int(parts[13]) + int(parts[14])
+  except Exception:
+    return None
+
+road_svc = "narrowRoadCameraState" if "narrowRoadCameraState" in SERVICE_LIST else "roadCameraState"
+wide_svc = "wideRoadCameraState"
+driver_svc = "cabinCameraState" if "cabinCameraState" in SERVICE_LIST else "driverCameraState"
+cams = [road_svc, wide_svc, driver_svc]
+
+clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
+sm = messaging.SubMaster([
+  *cams,
+  "modelV2",
+  "driverStateV2",
+  "driverMonitoringState",
+  "deviceState",
+  "pandaStates",
+  "carState",
+  "selfdriveState",
+])
+
+counts = {k: 0 for k in cams}
+drops = {k: 0 for k in cams}
+last_fid = {k: None for k in cams}
+m2_ms = []
+dm_ms = []
+dm_state_cnt = 0
+gpu_pct = []
+power_w = []
+cpu_temps = []
+
+t0 = time.monotonic()
+c0 = proc_ticks(cam_pid)
+while time.monotonic() - t0 < duration:
+  sm.update(100)
+  for k in cams:
+    if sm.updated[k]:
+      counts[k] += 1
+      fid = sm[k].frameId
+      if last_fid[k] is not None and fid > last_fid[k] + 1:
+        drops[k] += fid - last_fid[k] - 1
+      last_fid[k] = fid
+  if sm.updated["modelV2"]:
+    m2_ms.append(sm["modelV2"].modelExecutionTime * 1000.0)
+  if sm.updated["driverStateV2"]:
+    dm_ms.append(sm["driverStateV2"].modelExecutionTime * 1000.0)
+  if sm.updated["driverMonitoringState"]:
+    dm_state_cnt += 1
+  if sm.updated["deviceState"]:
+    ds = sm["deviceState"]
+    gpu_pct.append(ds.gpuUsagePercent)
+    if ds.powerDrawW > 0:
+      power_w.append(ds.powerDrawW)
+    if ds.cpuTempC:
+      cpu_temps.append(max(ds.cpuTempC))
+
+elapsed = max(time.monotonic() - t0, 1e-6)
+c1 = proc_ticks(cam_pid)
+cam_cpu = f"{100.0 * (c1 - c0) / (clk_tck * elapsed):.1f}%" if (c0 is not None and c1 is not None) else "n/a"
+
+def avg(xs):
+  return sum(xs) / len(xs) if xs else 0.0
+
+ds = sm["deviceState"]
+print(f"onroad={ds.started} elapsed={elapsed:.1f}s camerad_cpu={cam_cpu}")
+for k in cams:
+  print(f"  {k}: {counts[k]} ({counts[k]/elapsed:.1f} Hz) drops={drops[k]}")
+if m2_ms:
+  print(f"  modelV2: {len(m2_ms)} ({len(m2_ms)/elapsed:.1f} Hz) avg={avg(m2_ms):.2f} ms (min={min(m2_ms):.2f}, max={max(m2_ms):.2f})")
+else:
+  print("  modelV2: 0 frames")
+if dm_ms:
+  print(f"  driverStateV2: {len(dm_ms)} ({len(dm_ms)/elapsed:.1f} Hz) avg={avg(dm_ms):.2f} ms (min={min(dm_ms):.2f}, max={max(dm_ms):.2f})")
+else:
+  print("  driverStateV2: 0 frames")
+dms = sm["driverMonitoringState"]
+dms_fields = [f"{n}={getattr(dms, n)}" for n in ("faceDetected", "isActiveMode", "awarenessStatus") if hasattr(dms, n)]
+print(f"  driverMonitoringState: {dm_state_cnt} ({dm_state_cnt/elapsed:.1f} Hz)" + (" " + " ".join(dms_fields) if dms_fields else ""))
+print(f"  deviceState: gpu={avg(gpu_pct):.1f}% power={avg(power_w):.2f}W max_cpu={max(cpu_temps) if cpu_temps else 0:.1f}C net={ds.networkType}/{ds.networkStrength}")
+if sm["pandaStates"]:
+  ps = sm["pandaStates"][0]
+  print(f"  panda: hw={ps.pandaType} safety={ps.safetyModel} param={ps.safetyParam} v={ps.voltage/1000:.2f}V ign={ps.ignitionLine or ps.ignitionCan}")
+if sm.seen["carState"]:
+  cs = sm["carState"]
+  print(f"  carState: vEgo={cs.vEgo:.2f} gear={cs.gearShifter} brake={cs.brakePressed} cruiseAvail={cs.cruiseState.available}")
+if sm.seen["selfdriveState"]:
+  ss = sm["selfdriveState"]
+  print(f"  selfdriveState: state={ss.state} alertStatus={ss.alertStatus} text1={ss.alertText1!r} text2={ss.alertText2!r}")
+PY
+
+echo "=== LATEST ROUTE SEGMENT ==="
+latest=$(ls -1dt /data/media/0/realdata/*--* 2>/dev/null | head -n 1 || true)
+if [ -n "$latest" ]; then
+  echo "$latest"
+  ls -lh "$latest"
+else
+  echo "(none)"
+fi
+
+echo "=== RECENT DMESG ERRORS (last 300s) ==="
+dmesg | awk -v t="$(cut -d. -f1 /proc/uptime)" 'match($0, /\[ *([0-9]+)\./, m) && m[1] > t - 300' \
+  | grep -iE "error|fault|hang|fail|warn" | tail -n 15 || echo "(none)"
+REMOTE

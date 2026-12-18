@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Measure standardized camera pipeline metrics on a comma device over SSH and print a Markdown row for GOAL.md.
 #
-# Usage: scripts/device-camera-bench comma@<ip> [duration-seconds]
+# Usage: [SSH_OPTS="-i ~/.ssh/personal"] scripts/device-camera-bench comma@<ip> [duration-seconds]
 #
 # Flash the desired patchset first with `nix run .#flash-<ps> -- comma@<ip> --reboot`.
 # For camss-pix, override CAMSS_MODE (pix, gpu, cpu) via nixpilot.cameraMode or in the device environment.
@@ -16,7 +16,27 @@ target=$1
 duration=${2:-30}
 
 # shellcheck disable=SC2086
-ssh ${SSH_OPTS:-} -o ConnectTimeout=10 "$target" "DURATION=$duration /usr/local/venv/bin/python3 -" <<'PY'
+ssh ${SSH_OPTS:-} -o ConnectTimeout=10 "$target" "DURATION=$duration bash -s" <<'REMOTE'
+set -euo pipefail
+
+# Discover PYTHONPATH from a running openpilot process (works on both Native NixOS and stock AGNOS).
+OP_PYTHONPATH=""
+for pat in "openpilot\.selfdrive\.ui\.ui" "openpilot\.system\.manager" "openpilot\.selfdrive\.selfdrived"; do
+  pid=$(pgrep -f "$pat" | head -n 1 || true)
+  if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
+    OP_PYTHONPATH=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^PYTHONPATH=//p' | head -n 1 || true)
+    [ -n "$OP_PYTHONPATH" ] && break
+  fi
+done
+if [ -z "$OP_PYTHONPATH" ] && [ -d /data/openpilot ]; then
+  OP_PYTHONPATH="/data/openpilot:/data/openpilot/msgq_repo:/data/openpilot/opendbc_repo:/data/openpilot/rednose_repo:/data/openpilot/teleoprtc_repo:/data/openpilot/tinygrad_repo"
+fi
+export PYTHONPATH="${OP_PYTHONPATH}${PYTHONPATH:+:$PYTHONPATH}"
+
+PYBIN=/usr/local/venv/bin/python3
+[ -x "$PYBIN" ] || PYBIN=$(command -v python3)
+
+exec "$PYBIN" - <<'PY'
 import os, subprocess, time
 from pathlib import Path
 
@@ -32,8 +52,12 @@ try:
 except Exception:
   pid = None
 
-import cereal.messaging as messaging
-from cereal.services import SERVICE_LIST
+try:
+  import openpilot.cereal.messaging as messaging
+  from openpilot.cereal.services import SERVICE_LIST
+except ImportError:
+  import cereal.messaging as messaging
+  from cereal.services import SERVICE_LIST
 
 road_svc = "narrowRoadCameraState" if "narrowRoadCameraState" in SERVICE_LIST else "roadCameraState"
 wide_svc = "wideRoadCameraState"
@@ -44,6 +68,7 @@ sm = messaging.SubMaster([
   wide_svc,
   driver_svc,
   "modelV2",
+  "driverStateV2",
   "deviceState",
 ])
 
@@ -51,9 +76,9 @@ counts = {road_svc: 0, wide_svc: 0, driver_svc: 0}
 drops = {k: 0 for k in counts}
 last_fid = {k: None for k in counts}
 model_ms = []
+dm_ms = []
 gpu_pct = []
 power_w = []
-cpu_samples = []
 
 def proc_cpu_ticks(p):
   if not p:
@@ -79,6 +104,8 @@ while time.monotonic() - t0 < duration:
       last_fid[k] = fid
   if sm.updated["modelV2"]:
     model_ms.append(sm["modelV2"].modelExecutionTime * 1000.0)
+  if sm.updated["driverStateV2"]:
+    dm_ms.append(sm["driverStateV2"].modelExecutionTime * 1000.0)
   if sm.updated["deviceState"]:
     ds = sm["deviceState"]
     gpu_pct.append(ds.gpuUsagePercent)
@@ -92,12 +119,13 @@ camerad_cpu = f"{100.0 * (c1 - c0) / (clk_tck * elapsed):.1f}%" if (c0 is not No
 def avg(xs, fmt="{:.2f}"):
   return fmt.format(sum(xs) / len(xs)) if xs else "n/a"
 
-print("| Kernel | CAMSS_MODE | Road / Wide / Driver frames | Drops (R/W/D) | camerad CPU | GPU % | modelV2 ms | SoM W |")
-print("|---|---|---|---|---|---|---|---|")
+print("| Kernel | CAMSS_MODE | Road / Wide / Driver frames | Drops (R/W/D) | camerad CPU | GPU % | modelV2 ms | DM ms | SoM W |")
+print("|---|---|---|---|---|---|---|---|---|")
 print(
   f"| `{kernel}` | `{camss_mode}` | "
   f"{counts[road_svc]} / {counts[wide_svc]} / {counts[driver_svc]} | "
   f"{drops[road_svc]} / {drops[wide_svc]} / {drops[driver_svc]} | "
-  f"{camerad_cpu} | {avg(gpu_pct, '{:.1f}%')} | {avg(model_ms)} | {avg(power_w)} |"
+  f"{camerad_cpu} | {avg(gpu_pct, '{:.1f}%')} | {avg(model_ms)} | {avg(dm_ms)} | {avg(power_w)} |"
 )
 PY
+REMOTE
