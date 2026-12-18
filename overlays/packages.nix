@@ -167,6 +167,56 @@ in
   });
 
   # Standalone static tailscaled (with ts_include_cli) for stock AGNOS where /nix/store glibc does not exist.
+  # Headless fastfetch for comma device terminals: disables X11, Wayland, Vulkan, ImageMagick,
+  # ZFS, RPM, EFL, and Python completion scripts so it adds ~1.5 MiB with zero desktop/Python bloat.
+  fastfetch-headless = prev.fastfetch-unwrapped.overrideAttrs (_o: {
+    pname = "fastfetch-headless";
+    strictDeps = true;
+    outputs = [ "out" ];
+    buildInputs = [
+      final.yyjson
+      final.zlib
+    ];
+    cmakeFlags = [
+      (lib.cmakeOptionType "filepath" "CMAKE_INSTALL_SYSCONFDIR" "${placeholder "out"}/etc")
+      (lib.cmakeBool "ENABLE_SYSTEM_YYJSON" true)
+      (lib.cmakeBool "ENABLE_DIRECTX_HEADERS" false)
+      (lib.cmakeBool "ENABLE_EMBEDDED_PCIIDS" false)
+      (lib.cmakeBool "ENABLE_EMBEDDED_AMDGPUIDS" false)
+      (lib.cmakeBool "ENABLE_VULKAN" false)
+      (lib.cmakeBool "ENABLE_WAYLAND" false)
+      (lib.cmakeBool "ENABLE_XCB_RANDR" false)
+      (lib.cmakeBool "ENABLE_XRANDR" false)
+      (lib.cmakeBool "ENABLE_DRM" false)
+      (lib.cmakeBool "ENABLE_DRM_AMDGPU" false)
+      (lib.cmakeBool "ENABLE_GIO" false)
+      (lib.cmakeBool "ENABLE_DCONF" false)
+      (lib.cmakeBool "ENABLE_DBUS" false)
+      (lib.cmakeBool "ENABLE_XFCONF" false)
+      (lib.cmakeBool "ENABLE_SQLITE3" false)
+      (lib.cmakeBool "ENABLE_RPM" false)
+      (lib.cmakeBool "ENABLE_IMAGEMAGICK7" false)
+      (lib.cmakeBool "ENABLE_IMAGEMAGICK6" false)
+      (lib.cmakeBool "ENABLE_CHAFA" false)
+      (lib.cmakeBool "ENABLE_EGL" false)
+      (lib.cmakeBool "ENABLE_GLX" false)
+      (lib.cmakeBool "ENABLE_OSMESA" false)
+      (lib.cmakeBool "ENABLE_OPENCL" false)
+      (lib.cmakeBool "ENABLE_PULSE" false)
+      (lib.cmakeBool "ENABLE_DDCUTIL" false)
+      (lib.cmakeBool "ENABLE_ELF" false)
+      (lib.cmakeBool "ENABLE_LIBZFS" false)
+      (lib.cmakeBool "ENABLE_LINUX_VIDEODEV2" false)
+    ];
+    postPatch = "";
+    preConfigure = "";
+    doInstallCheck = false;
+    postInstall = ''
+      rm -rf $out/share/bash-completion $out/share/fish $out/share/zsh $out/share/man
+    '';
+    disallowedReferences = [ final.python3 ];
+  });
+
   # Cross-compiled Go in nixpkgs defaults to -linkmode=external even with CGO_ENABLED=0; forcing -linkmode=internal
   # emits a pure static ELF with no PT_INTERP or libc dependency while reusing the upstream go-modules derivation.
   tailscale-static = prev.tailscale.overrideAttrs (o: {

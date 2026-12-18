@@ -106,6 +106,193 @@ let
     };
   };
 
+  # Fastfetch ASCII comma logo + system info config (glibc, systemd, panda FW, active vs inactive Nix specs)
+  fastfetchLogo = pkgs.writeText "comma-logo.txt" ''
+       ▄███████▄
+     ▄███████████▄
+    ███████████████
+    ███████████████
+    ███████████████
+     ▀█████████████
+       ▀▀▀▀███████
+           ██████▀
+          ██████▀
+         █████▀
+        ████▀
+       ▀▀▀
+  '';
+
+  fastfetchSpecsCmd = pkgs.writeShellScript "nixpilot-fastfetch-specs" ''
+    cur=$(sed -n 's/^profile=//p' /run/current-system/nixpilot-meta 2>/dev/null || echo "${cfg.profile or "base"}")
+    slot=$(sed -n 's/.*androidboot\.slot_suffix=\(_[ab]\).*/\1/p' /proc/cmdline 2>/dev/null || echo "?")
+    boot_target=$(readlink -f /sbin/init 2>/dev/null | sed 's|/init$||' || true)
+    base=$(cat /etc/nixpilot-base-system 2>/dev/null || true)
+    specs=("base")
+    if [ -n "$base" ] && [ -d "$base/specialisation" ]; then
+      for d in "$base/specialisation"/*; do
+        [ -d "$d" ] && specs+=("$(basename "$d")")
+      done
+    fi
+    out=""
+    for s in "''${specs[@]}"; do
+      target="$base"
+      [ "$s" != "base" ] && target="$base/specialisation/$s"
+      tag=""
+      [ "$target" = "$boot_target" ] && tag=" [boot]"
+      if [ "$s" = "$cur" ]; then
+        item="\033[1;32m*''${s}''${tag}\033[0m"
+      else
+        item="\033[2m''${s}''${tag}\033[0m"
+      fi
+      out="''${out:+''${out}  }''${item}"
+    done
+    printf '%b (slot %s)\n' "$out" "$slot"
+  '';
+
+  fastfetchPandaCmd = pkgs.writeShellScript "nixpilot-fastfetch-panda" ''
+    ver=$(cat "${cfg.openpilot}/panda/board/obj/version" 2>/dev/null | tr -d '\n' || echo "unknown")
+    printf '%s\n' "$ver"
+  '';
+
+  fastfetchOpenpilotCmd = pkgs.writeShellScript "nixpilot-fastfetch-openpilot" ''
+    chan=$(${pkgs.jq}/bin/jq -r '.channel // "?"' "${cfg.openpilot}/build.json" 2>/dev/null || echo "${cfg.profile or "base"}")
+    rev=$(${pkgs.jq}/bin/jq -r '.openpilot.git_commit // "?" | .[0:8]' "${cfg.openpilot}/build.json" 2>/dev/null || echo "?")
+    cam=$(sed -n 's/^camera=//p' /run/current-system/nixpilot-meta 2>/dev/null || echo "${cfg.camera or "none"}")
+    printf '%s (%s, cam=%s)\n' "$chan" "$rev" "$cam"
+  '';
+
+  fastfetchNetCmd = pkgs.writeShellScript "nixpilot-fastfetch-net" ''
+    parts=()
+    wlan=$(${pkgs.iproute2}/bin/ip -4 -o addr show wlan0 2>/dev/null | ${pkgs.gawk}/bin/awk '{split($4,a,"/"); print a[1]}' | head -n1 || true)
+    [ -n "$wlan" ] && parts+=("wifi:$wlan")
+    ts=$(${pkgs.iproute2}/bin/ip -4 -o addr show tailscale0 2>/dev/null | ${pkgs.gawk}/bin/awk '{split($4,a,"/"); print a[1]}' | head -n1 || true)
+    [ -n "$ts" ] && parts+=("ts:$ts")
+    if [ -r /dev/shm/modem ]; then
+      mstate=$(${pkgs.jq}/bin/jq -r '.state // empty' /dev/shm/modem 2>/dev/null || true)
+      mop=$(${pkgs.jq}/bin/jq -r '.operator // empty' /dev/shm/modem 2>/dev/null || true)
+      msig=$(${pkgs.jq}/bin/jq -r '.signal_strength // 0' /dev/shm/modem 2>/dev/null || true)
+      [ "$mstate" = "CONNECTED" ] && parts+=("lte:''${mop:-ok}(sig=''${msig})")
+    fi
+    if [ "''${#parts[@]}" -eq 0 ]; then
+      echo "offline"
+    else
+      (IFS=", "; echo "''${parts[*]}")
+    fi
+  '';
+
+  fastfetchDeviceCmd = pkgs.writeShellScript "nixpilot-fastfetch-device" ''
+    ver=$(cat /VERSION 2>/dev/null | tr -d '\n' || echo "sim")
+    dev=$(sed -n 's/^device=//p' /run/current-system/nixpilot-meta 2>/dev/null || echo "${cfg.device or "sim"}")
+    printf 'comma four (%s) / %s\n' "$dev" "$ver"
+  '';
+
+  fastfetchConfig = pkgs.writeText "fastfetch-config.jsonc" (
+    builtins.toJSON {
+      logo = {
+        type = "file";
+        source = "${fastfetchLogo}";
+        color = {
+          "1" = "green";
+        };
+        padding = {
+          top = 1;
+          left = 2;
+          right = 3;
+        };
+      };
+      display = {
+        separator = "  ";
+        color = {
+          keys = "green";
+          title = "bold_green";
+        };
+      };
+      modules = [
+        "title"
+        "separator"
+        {
+          type = "os";
+          key = "OS";
+        }
+        {
+          type = "command";
+          key = "Device";
+          text = "${fastfetchDeviceCmd}";
+        }
+        {
+          type = "kernel";
+          key = "Kernel";
+        }
+        {
+          type = "command";
+          key = "Nix Specs";
+          text = "${fastfetchSpecsCmd}";
+        }
+        {
+          type = "command";
+          key = "Openpilot";
+          text = "${fastfetchOpenpilotCmd}";
+        }
+        {
+          type = "command";
+          key = "Panda FW";
+          text = "${fastfetchPandaCmd}";
+        }
+        {
+          type = "custom";
+          key = "systemd";
+          format = "${config.systemd.package.version}";
+        }
+        {
+          type = "custom";
+          key = "glibc";
+          format = "${pkgs.stdenv.cc.libc.version}";
+        }
+        {
+          type = "custom";
+          key = "Python";
+          format = "${cfg.python.version or cfg.python.python.version}";
+        }
+        {
+          type = "command";
+          key = "Network";
+          text = "${fastfetchNetCmd}";
+        }
+        {
+          type = "uptime";
+          key = "Uptime";
+        }
+        {
+          type = "cpu";
+          key = "CPU";
+          temp = true;
+        }
+        {
+          type = "memory";
+          key = "Memory";
+        }
+        {
+          type = "disk";
+          key = "Disk (/)";
+          folders = "/";
+        }
+        "break"
+        "colors"
+      ];
+    }
+  );
+
+  fastfetchWrapped = pkgs.writeShellScriptBin "fastfetch" ''
+    for arg in "$@"; do
+      case "$arg" in
+        -c|--config|--config=*|--gen-config*|--list-*|-h|--help|-v|--version)
+          exec ${pkgs.fastfetch-headless}/bin/fastfetch "$@"
+          ;;
+      esac
+    done
+    exec ${pkgs.fastfetch-headless}/bin/fastfetch -c /etc/fastfetch/config.jsonc "$@"
+  '';
+
   # Import Wi-Fi client profiles saved by Ubuntu netplan on stock AGNOS (/data/etc/netplan/*.yaml)
   # into /data/etc/NetworkManager/system-connections so Wi-Fi connects automatically on first NixOS boot.
   migrateNetplanWifi = pkgs.writeScript "migrate-netplan-wifi" ''
@@ -431,6 +618,17 @@ in
             "network.target"
           ];
         };
+        avahi-ssh-publish = {
+          after = [ "avahi-daemon.service" ];
+          path = [
+            pkgs.coreutils
+            pkgs.gnused
+            pkgs.gawk
+            pkgs.gnugrep
+            pkgs.jq
+            pkgs.avahi
+          ];
+        };
         NetworkManager = {
           after = [ "boot.service" ];
           # Reload in-place via D-Bus instead of stopping NetworkManager on live NixOS switches so Wi-Fi/SSH never drops
@@ -560,6 +758,8 @@ in
       };
     };
 
+    environment.etc."fastfetch/config.jsonc".source = fastfetchConfig;
+
     environment.systemPackages =
       (with pkgs; [
         tmux
@@ -573,7 +773,10 @@ in
         iputils
         jq
       ])
-      ++ [ cfg.python ];
+      ++ [
+        cfg.python
+        fastfetchWrapped
+      ];
     # openpilot built by Nix. AGNOS installs openpilot to /data/openpilot at setup; the Nix tree is here for
     # the size comparison and for a later deploy that uses it directly.
     environment.etc."openpilot".source = cfg.openpilot;
