@@ -97,6 +97,7 @@
           inherit (patchsets.${name})
             agnosManifest
             osCamera
+            osDevice
             osMapd
             osMapdRegion
             ;

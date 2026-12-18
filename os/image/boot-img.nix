@@ -1,47 +1,76 @@
-# Android boot image for the Qualcomm ABL, as agnos-builder build_kernel.sh makes it: the kernel with the
-# appended device trees, no ramdisk, the AGNOS kernel command line, signed with the Qualcomm test key
-# (vble-qti.key, public in agnos-builder) that ABL checks.
-# vamOS (vamos = true): its build_kernel.sh, Image.gz with the comma four and 3X device trees appended, its command
-# line without firmware_class.path (NixOS sets the firmware path), the same key.
+# Android boot image for the Qualcomm ABL, signed with the Qualcomm test key (vble-qti.key, public in agnos-builder)
+# that ABL checks. No ramdisk; ABL appends the root partition of the active slot.
+#
+# kernelFormat:
+#   "image-dtb"        use ${kernel}/Image-dtb directly (AGNOS 4.9, already has UNCOMPRESSED_IMG header + DTBs)
+#   "gzip"             gzipped ${kernel}/Image with the specified DTBs appended (vamOS build_kernel.sh)
+#   "uncompressed-img" Qualcomm UNCOMPRESSED_IMG header + raw ${kernel}/Image + DTBs (agnos-builder#779 build_kernel.sh)
 {
+  lib,
   runCommand,
   android-tools,
   openssl,
+  python3,
   kernel,
   agnos-builder,
-  vamos ? false,
+  name ? "agnos-boot.img",
+  kernelFormat ? "image-dtb",
+  dtbs ? [ ],
+  cmdline,
 }:
+assert lib.elem kernelFormat [
+  "image-dtb"
+  "gzip"
+  "uncompressed-img"
+];
 let
-  vamosCmdline = "console=ttyMSM0,115200n8 isolcpus=6,7 irqaffinity=0-1 earlycon=msm_geni_serial,0xA84000 androidboot.hardware=qcom androidboot.console=ttyMSM0 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 service_locator.enable=1 androidboot.selinux=permissive net.ifnames=0";
-  # build_kernel.sh. ABL adds the root partition of the active slot.
-  cmdline =
-    if vamos then
-      vamosCmdline
-    else
-      ''console=ttyMSM0,115200n8 isolcpus=6,7 irqaffinity=0-1 quiet loglevel=3 earlycon=msm_geni_serial,0xA84000 androidboot.hardware=qcom androidboot.console=ttyMSM0 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 service_locator.enable=1 androidboot.selinux=permissive firmware_class.path=/firmware/image net.ifnames=0 dyndbg=\"\"'';
+  dtbPaths = map (d: "${kernel}/dtbs/${d}") dtbs;
 in
-runCommand "${if vamos then "vamos" else "agnos"}-boot.img"
+runCommand name
   {
     nativeBuildInputs = [
       android-tools
       openssl
-    ];
-    passthru = { inherit cmdline kernel; };
+    ]
+    ++ lib.optional (kernelFormat == "uncompressed-img") python3;
+    passthru = {
+      inherit
+        cmdline
+        kernel
+        kernelFormat
+        dtbs
+        ;
+    };
   }
   ''
     ${
-      if vamos then
+      if kernelFormat == "image-dtb" then
         ''
-          gzip -9n < ${kernel}/Image > Image.gz-dtb
-          cat ${kernel}/dtbs/qcom/sdm845-comma-mici.dtb ${kernel}/dtbs/qcom/sdm845-comma-tizi.dtb >> Image.gz-dtb
+          ln -s ${kernel}/Image-dtb Image-dtb
+        ''
+      else if kernelFormat == "gzip" then
+        ''
+          gzip -9n < ${kernel}/Image > Image-dtb
+          ${lib.optionalString (dtbPaths != [ ]) ''
+            cat ${lib.escapeShellArgs dtbPaths} >> Image-dtb
+          ''}
         ''
       else
         ''
-          ln -s ${kernel}/Image-dtb Image.gz-dtb
+          python3 - ${kernel}/Image Image-dtb ${lib.escapeShellArgs dtbPaths} <<'PY'
+          import struct, sys
+          from pathlib import Path
+          img = Path(sys.argv[1]).read_bytes()
+          out = bytearray(b"UNCOMPRESSED_IMG" + struct.pack("<I", len(img)))
+          out += img
+          for dtb in sys.argv[3:]:
+            out += Path(dtb).read_bytes()
+          Path(sys.argv[2]).write_bytes(out)
+          PY
         ''
     }
     mkbootimg \
-      --kernel Image.gz-dtb \
+      --kernel Image-dtb \
       --ramdisk /dev/null \
       --cmdline "${cmdline}" \
       --pagesize 4096 \

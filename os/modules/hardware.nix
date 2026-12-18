@@ -1,5 +1,6 @@
-# The comma device for comma-system.nix: the AGNOS 4.9 or vamOS mainline kernel and boot flow (ABL boots boot.img
-# without initrd, the kernel mounts the system partition and starts /sbin/init), the Qualcomm blobs and hardware units.
+# The comma device for comma-system.nix: the AGNOS 4.9, vamOS mainline, or agnos-mainline kernel and boot flow
+# (ABL boots boot.img without initrd, the kernel mounts the system partition and starts /sbin/init), the Qualcomm
+# blobs (or mainline Mesa/QRTR stack) and hardware units.
 {
   config,
   lib,
@@ -8,6 +9,8 @@
 }:
 let
   cfg = config.nixpilot;
+  compat = import ./compat.nix;
+  isMainline = cfg.kernel != "agnos";
   # Minimal alsa-utils (only amixer is needed by boot.sh) without pulling PulseAudio/PipeWire/GStreamer
   alsaUtils = pkgs.alsa-utils.override {
     alsa-plugins = pkgs.runCommand "empty-alsa-plugins" { } "mkdir -p $out/lib/alsa-lib";
@@ -21,25 +24,44 @@ in
   ];
 
   # "vamos": the mainline kernel of vamOS (its 7.2 patches on nixpkgs 7.3, overlays/kernels/vamos.nix) with nixpkgs'
-  # systemd. Not the Qualcomm blobs: they need the downstream KGSL driver (mainline has msm DRM, Mesa freedreno).
+  # systemd. "agnos-mainline": the suburbazine Linux 7.3 mainline port (commaai/agnos-builder#779, overlays/kernels/
+  # agnos-mainline.nix), mici only. Mainline kernels use msm DRM + Mesa freedreno instead of the KGSL blobs.
   options.nixpilot.kernel = lib.mkOption {
-    type = lib.types.enum [
-      "agnos"
-      "vamos"
-    ];
+    type = lib.types.enum (lib.attrNames compat);
     default = "agnos";
-    description = "kernel of the image: AGNOS 4.9 or vamOS mainline";
+    description = "kernel of the image: AGNOS 4.9, vamOS mainline, or agnos-mainline (Linux 7.3)";
   };
-  # the camera path of the vamOS kernel (overlays/kernels/vamos.nix, vamosKernelFor): "spectra" (the downstream driver
-  # as an external module, camerad unchanged) or "camss" (mainline CAMSS and V4L2 sensor drivers, camerad needs a port)
+  # Camera driver of the device kernel (os/modules/compat.nix gates valid kernel/camera pairs):
+  # - "none": no camera driver (mainline bring-up and OS matrix)
+  # - "spectra": downstream Spectra ISP driver (built into AGNOS 4.9, external module on vamOS)
+  # - "camss": vamOS mainline CAMSS with qcom-camss-vfe.h register ioctls
+  # - "camss-pix": agnos-mainline CAMSS VFE170 PIX + cam-comma-sensor (commaai/agnos-builder#779)
   options.nixpilot.camera = lib.mkOption {
     type = lib.types.enum [
       "none"
       "spectra"
       "camss"
+      "camss-pix"
     ];
-    default = "none";
-    description = "camera driver of the vamOS kernel";
+    description = "camera driver of the device kernel";
+  };
+  options.nixpilot.device = lib.mkOption {
+    type = lib.types.enum [
+      "mici" # comma four
+      "tizi" # comma 3X
+    ];
+    default = "mici";
+    description = "comma device that the image is built for: mici (comma four) or tizi (comma 3X)";
+  };
+  options.nixpilot.cameraMode = lib.mkOption {
+    type = lib.types.enum [
+      "auto"
+      "pix"
+      "gpu"
+      "cpu"
+    ];
+    default = "auto";
+    description = "CAMSS_MODE runtime ISP backend for camss-pix camerad (auto, pix, gpu, or cpu fallback)";
   };
   options.nixpilot.vendor = lib.mkOption {
     type = lib.types.package;
@@ -82,6 +104,25 @@ in
   };
 
   config = lib.mkMerge [
+    {
+      nixpilot.camera = lib.mkOptionDefault compat.${cfg.kernel}.default;
+      assertions = [
+        {
+          assertion = lib.elem cfg.camera compat.${cfg.kernel}.cameras;
+          message = "nixpilot.camera = \"${cfg.camera}\" is not supported by nixpilot.kernel = \"${cfg.kernel}\" (allowed: ${lib.concatStringsSep ", " compat.${cfg.kernel}.cameras})";
+        }
+        {
+          assertion = lib.elem cfg.device compat.${cfg.kernel}.devices;
+          message = "nixpilot.device = \"${cfg.device}\" is not supported by nixpilot.kernel = \"${cfg.kernel}\" (supported devices: ${lib.concatStringsSep ", " compat.${cfg.kernel}.devices})";
+        }
+      ];
+    }
+    (lib.mkIf isMainline {
+      # mainline kernels do not need NixOS's zstd firmware recompression (and vamOS disables CONFIG_FW_LOADER_COMPRESS)
+      hardware.firmwareCompression = "none";
+      nixpilot.systemd = "nixpkgs";
+      nixpilot.cgroupCpus = true;
+    })
     (lib.mkIf (cfg.kernel == "vamos") {
       boot.kernelPackages = pkgs.vamosKernelPackagesFor cfg.camera;
       boot.extraModulePackages = lib.optional (
@@ -96,15 +137,22 @@ in
         SUBSYSTEM=="video4linux", KERNEL=="video*", ATTR{name}=="cam-req-mgr", SYMLINK+="v4l/by-path/platform-soc:qcom_cam-req-mgr-video-index0"
         SUBSYSTEM=="dma_heap", KERNEL=="system", GROUP="gpu", MODE="0660"
       '';
-      # the vamOS kernel loads no compressed firmware (no CONFIG_FW_LOADER_COMPRESS); NixOS compresses with zstd from 5.19
-      hardware.firmwareCompression = "none";
       hardware.firmware = lib.optional (cfg.camera == "spectra") (
         pkgs.runCommand "agnos-camera-firmware" { } ''
           install -Dm444 ${cfg.vendor}/lib/firmware/CAMERA_ICP.elf $out/lib/firmware/CAMERA_ICP.elf
         ''
       );
-      nixpilot.systemd = "nixpkgs";
-      nixpilot.cgroupCpus = true;
+    })
+    (lib.mkIf (cfg.kernel == "agnos-mainline") {
+      boot.kernelPackages = pkgs.agnosMainlineKernelPackagesFor cfg.camera;
+      services.udev.extraRules = lib.mkIf (cfg.camera == "camss-pix") ''
+        SUBSYSTEM=="dma_heap", GROUP="gpu", MODE="0660"
+        SUBSYSTEM=="video4linux", GROUP="video", MODE="0660"
+        SUBSYSTEM=="media", GROUP="video", MODE="0660"
+      '';
+      nixpilot.extraEnv = lib.mkIf (cfg.camera == "camss-pix") {
+        CAMSS_MODE = cfg.cameraMode;
+      };
     })
     {
       nixpkgs.config.allowUnfreePredicate = p: lib.getName p == "agnos-vendor";

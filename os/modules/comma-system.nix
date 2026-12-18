@@ -250,7 +250,7 @@ let
     export PYTHONDONTWRITEBYTECODE=1
     export PYTHONPATH="${lib.optionalString pkgs.stdenv.hostPlatform.isAarch64 "${qcomDcacheFlush.pkg}:"}$DIR:$DIR/msgq_repo:$DIR/opendbc_repo:$DIR/rednose_repo:$DIR/teleoprtc_repo:$DIR/tinygrad_repo"
     ${lib.concatStrings (
-      lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}\n") tinygradEnv
+      lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}\n") (tinygradEnv // cfg.extraEnv)
     )}
 
     ln -sfn "$DIR" /data/pythonpath
@@ -296,6 +296,11 @@ in
       type = lib.types.bool;
       default = true;
       description = "Disable openpilot's background git/AGNOS OTA updater so neither A/B slot overwrites the other";
+    };
+    extraEnv = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      description = "Extra environment variables exported by the openpilot launcher (e.g. CAMSS_MODE)";
     };
     # agnos-builder userspace/services.sh: enabled comma units -> target. hardware.nix adds the units that need
     # the device.

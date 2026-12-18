@@ -56,6 +56,7 @@
           # agnos-mainline kernel (commaai/agnos-builder#779, Linux 7.3 for comma four)
           agnos-mainline-kernel = pkgsDevice.agnosMainlineKernel;
           agnos-mainline-kernel-camss-pix = pkgsDevice.agnosMainlineKernelFor "camss-pix";
+          agnos-mainline-boot-img = osFor.upstream.agnos-mainline-boot-img;
 
           # Stock AGNOS comparison: comma's release (upstream pin) vs StarPilot's
           agnos-reference-diff = pkgs.callPackage ../os/agnos/reference-diff.nix {
