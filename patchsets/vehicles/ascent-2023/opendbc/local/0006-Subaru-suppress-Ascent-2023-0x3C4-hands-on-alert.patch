@@ -1,0 +1,355 @@
+From fed727f40a65c1908d936ac053f2b1c4b1f456bb Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Thu, 17 Dec 2026 15:59:27 -0800
+Subject: [PATCH] Subaru: suppress Ascent 2023 0x3C4 hands-on alert while
+ steering
+
+3-camera EyeSight on Ascent 2023 sends stock hands-on warnings and HUD
+LEDs on CAN ID 0x3C4 (ES_LKAS_Alert) on bus 2 in addition to 0x322.
+Detect 0x3C4 on bus 2, intercept and checksum-check it in panda safety
+under SubaruSafetyFlags.ASCENT_LKAS_ALERT, and clear hands-on popup/HUD/
+chime fields while openpilot is actively steering (leaving non-hands-on
+safety alerts untouched).
+---
+ opendbc/car/subaru/carcontroller.py           |  4 ++
+ opendbc/car/subaru/carstate.py                |  6 ++-
+ opendbc/car/subaru/interface.py               |  4 ++
+ opendbc/car/subaru/subarucan.py               | 23 ++++++++
+ opendbc/car/subaru/tests/test_subaru.py       | 53 ++++++++++++++++++-
+ opendbc/car/subaru/values.py                  |  2 +
+ .../dbc/generator/subaru/_subaru_global.dbc   | 14 +++++
+ opendbc/safety/declarations.h                 |  1 +
+ opendbc/safety/modes/subaru.h                 | 19 ++++++-
+ opendbc/safety/tests/test_subaru.py           | 23 ++++++++
+ 10 files changed, 145 insertions(+), 4 deletions(-)
+
+diff --git a/opendbc/car/subaru/carcontroller.py b/opendbc/car/subaru/carcontroller.py
+index e451616..95a7aee 100644
+--- a/opendbc/car/subaru/carcontroller.py
++++ b/opendbc/car/subaru/carcontroller.py
+@@ -116,6 +116,10 @@ class CarController(CarControllerBase):
+       cruise_brake = CarControllerParams.BRAKE_MIN
+ 
+     # *** alerts and pcm cancel ***
++    if self.CP.flags & SubaruFlags.ASCENT_LKAS_ALERT and CS.es_lkas_alert_msg is not None:
++      can_sends.append(subarucan.create_es_lkas_alert(
++        self.packer, CS.es_lkas_alert_msg, self.lat_active_last and CC.latActive, hud_control.visualAlert))
++
+     if self.CP.flags & SubaruFlags.PREGLOBAL:
+       if self.frame % 5 == 0:
+         # 1 = main, 2 = set shallow, 3 = set deep, 4 = resume shallow, 5 = resume deep
+diff --git a/opendbc/car/subaru/carstate.py b/opendbc/car/subaru/carstate.py
+index b0820b3..057403c 100644
+--- a/opendbc/car/subaru/carstate.py
++++ b/opendbc/car/subaru/carstate.py
+@@ -135,6 +135,9 @@ class CarState(CarStateBase):
+       self.es_distance_msg = copy.copy(cp_es_distance.vl["ES_Distance"])
+ 
+     self.es_dashstatus_msg = copy.copy(cp_cam.vl["ES_DashStatus"])
++    self.es_lkas_alert_msg = None
++    if self.CP.flags & SubaruFlags.ASCENT_LKAS_ALERT and len(cp_cam.vl_all["ES_LKAS_Alert"]["COUNTER"]) > 0:
++      self.es_lkas_alert_msg = copy.copy(cp_cam.vl["ES_LKAS_Alert"])
+     if self.CP.flags & SubaruFlags.SEND_INFOTAINMENT:
+       self.es_infotainment_msg = copy.copy(cp_cam.vl["ES_Infotainment"])
+ 
+@@ -142,8 +145,9 @@ class CarState(CarStateBase):
+ 
+   @staticmethod
+   def get_can_parsers(CP):
++    cam_msgs = [("ES_LKAS_Alert", 0)] if CP.flags & SubaruFlags.ASCENT_LKAS_ALERT else []
+     return {
+       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus.main),
+-      Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus.camera),
++      Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam_msgs, CanBus.camera),
+       Bus.alt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus.alt)
+     }
+diff --git a/opendbc/car/subaru/interface.py b/opendbc/car/subaru/interface.py
+index e2c9556..80e8dda 100644
+--- a/opendbc/car/subaru/interface.py
++++ b/opendbc/car/subaru/interface.py
+@@ -24,6 +24,8 @@ class CarInterface(CarInterfaceBase):
+     # Detect infotainment message sent from the camera
+     if not (ret.flags & SubaruFlags.PREGLOBAL) and 0x323 in fingerprint[2]:
+       ret.flags |= SubaruFlags.SEND_INFOTAINMENT.value
++    if candidate == CAR.SUBARU_ASCENT_2023 and fingerprint[2].get(0x3C4) == 8:
++      ret.flags |= SubaruFlags.ASCENT_LKAS_ALERT.value
+ 
+     if ret.flags & SubaruFlags.PREGLOBAL:
+       if 0x25c in fingerprint[0]:
+@@ -37,6 +39,8 @@ class CarInterface(CarInterfaceBase):
+         ret.safetyConfigs[0].safetyParam |= SubaruSafetyFlags.GEN2.value
+         if ret.flags & SubaruFlags.LKAS_ANGLE:
+           ret.safetyConfigs[0].safetyParam |= SubaruSafetyFlags.LKAS_ANGLE.value
++          if ret.flags & SubaruFlags.ASCENT_LKAS_ALERT:
++            ret.safetyConfigs[0].safetyParam |= SubaruSafetyFlags.ASCENT_LKAS_ALERT.value
+ 
+     ret.steerLimitTimer = 0.4
+     ret.steerActuatorDelay = 0.1
+diff --git a/opendbc/car/subaru/subarucan.py b/opendbc/car/subaru/subarucan.py
+index 8f824a5..905ee2d 100644
+--- a/opendbc/car/subaru/subarucan.py
++++ b/opendbc/car/subaru/subarucan.py
+@@ -26,6 +26,29 @@ def create_steering_status(packer):
+   return packer.make_can_msg("ES_LKAS_State", 0, {})
+ 
+ 
++def create_es_lkas_alert(packer, es_lkas_alert_msg, lateral_active, visual_alert):
++  values = {s: es_lkas_alert_msg[s] for s in [
++    "COUNTER",
++    "Signal1",
++    "LKAS_Alert",
++    "LKAS_Alert_Msg",
++    "LKAS_HUD_Lights",
++    "ACC_Lead_LED",
++    "Signal2",
++  ]}
++
++  # Suppress stock EyeSight hands-on nag on 0x3C4 while openpilot is actively steering
++  if lateral_active and visual_alert != VisualAlert.steerRequired:
++    if values["LKAS_Alert_Msg"] in (1, 7):
++      values["LKAS_Alert_Msg"] = 0
++      if values["LKAS_HUD_Lights"] in (1, 2, 4, 48):
++        values["LKAS_HUD_Lights"] = 0
++      if values["LKAS_Alert"] in (24, 25, 27, 28, 30):
++        values["LKAS_Alert"] = 0
++
++  return packer.make_can_msg("ES_LKAS_Alert", 0, values)
++
++
+ def create_es_distance(packer, frame, es_distance_msg, bus, pcm_cancel_cmd, long_enabled = False, brake_cmd = False, cruise_throttle = 0):
+   values = {s: es_distance_msg[s] for s in [
+     "CHECKSUM",
+diff --git a/opendbc/car/subaru/tests/test_subaru.py b/opendbc/car/subaru/tests/test_subaru.py
+index 72278e1..3be24b2 100644
+--- a/opendbc/car/subaru/tests/test_subaru.py
++++ b/opendbc/car/subaru/tests/test_subaru.py
+@@ -1,12 +1,14 @@
+ import unittest
+ 
+-from opendbc.can import CANPacker
++from opendbc.can import CANPacker, CANParser
+ from opendbc.car import Bus, structs
+ from opendbc.car.subaru.fingerprints import FW_VERSIONS
+ from opendbc.car.subaru.interface import CarInterface
+-from opendbc.car.subaru.values import CAR, DBC, SubaruFlags
++from opendbc.car.subaru.subarucan import create_es_lkas_alert
++from opendbc.car.subaru.values import CAR, DBC, SubaruFlags, SubaruSafetyFlags
+ 
+ GearShifter = structs.CarState.GearShifter
++VisualAlert = structs.CarControl.HUDControl.VisualAlert
+ 
+ 
+ class TestSubaruFingerprint(unittest.TestCase):
+@@ -44,3 +46,50 @@ class TestSubaruGear(unittest.TestCase):
+                       (GearShifter.neutral, self.NEUTRAL), (GearShifter.unknown, 0), (GearShifter.unknown, 200)):
+       with self.subTest(gear=gear, raw=raw):
+         assert self._gear_shifter(CAR.SUBARU_OUTBACK, raw) == gear
++
++
++class TestSubaruAscentLkasAlert(unittest.TestCase):
++  def _decode(self, msg):
++    addr, dat, bus = msg
++    assert addr == 0x3C4 and bus == 0
++    parser = CANParser(DBC[CAR.SUBARU_ASCENT_2023][Bus.pt], [("ES_LKAS_Alert", 0)], 0)
++    parser.update([(0, [(addr, dat, 0)])])
++    return parser.vl["ES_LKAS_Alert"]
++
++  def test_flag_detection(self):
++    fp_with = {0: {}, 1: {}, 2: {0x3C4: 8}}
++    cp_with = CarInterface.get_params(CAR.SUBARU_ASCENT_2023, fp_with, [], False, False, False)
++    assert cp_with.flags & SubaruFlags.ASCENT_LKAS_ALERT
++    assert cp_with.safetyConfigs[0].safetyParam & SubaruSafetyFlags.ASCENT_LKAS_ALERT
++
++    fp_without = {0: {}, 1: {}, 2: {}}
++    cp_without = CarInterface.get_params(CAR.SUBARU_ASCENT_2023, fp_without, [], False, False, False)
++    assert not (cp_without.flags & SubaruFlags.ASCENT_LKAS_ALERT)
++    assert not (cp_without.safetyConfigs[0].safetyParam & SubaruSafetyFlags.ASCENT_LKAS_ALERT)
++
++  def test_suppress_hands_on_and_preserve_real_alerts(self):
++    packer = CANPacker(DBC[CAR.SUBARU_ASCENT_2023][Bus.pt])
++    base = {
++      "COUNTER": 5, "Signal1": 0, "LKAS_Alert": 0, "LKAS_Alert_Msg": 1,
++      "LKAS_HUD_Lights": 4, "ACC_Lead_LED": 1, "Signal2": 0,
++    }
++
++    # Hands-on popup + yellow HUD suppressed while openpilot actively steers
++    out = self._decode(create_es_lkas_alert(packer, base, True, VisualAlert.none))
++    assert out["COUNTER"] == 5 and out["LKAS_Alert_Msg"] == 0 and out["LKAS_HUD_Lights"] == 0 and out["ACC_Lead_LED"] == 1
++
++    # Red flashing hands-on + chime suppressed while openpilot actively steers
++    flashing = dict(base, LKAS_Alert=28, LKAS_Alert_Msg=7, LKAS_HUD_Lights=48)
++    out = self._decode(create_es_lkas_alert(packer, flashing, True, VisualAlert.none))
++    assert out["LKAS_Alert"] == 0 and out["LKAS_Alert_Msg"] == 0 and out["LKAS_HUD_Lights"] == 0
++
++    # Passed through unchanged when disengaged or when openpilot itself asks for steering
++    out = self._decode(create_es_lkas_alert(packer, base, False, VisualAlert.none))
++    assert out["LKAS_Alert_Msg"] == 1 and out["LKAS_HUD_Lights"] == 4
++    out = self._decode(create_es_lkas_alert(packer, base, True, VisualAlert.steerRequired))
++    assert out["LKAS_Alert_Msg"] == 1 and out["LKAS_HUD_Lights"] == 4
++
++    # Non-hands-on safety alerts (e.g., Stay_Alert / Lead_Vehicle_Start_Alert / red FCW) pass through untouched
++    real_alert = dict(base, LKAS_Alert=13, LKAS_Alert_Msg=0, LKAS_HUD_Lights=16)
++    out = self._decode(create_es_lkas_alert(packer, real_alert, True, VisualAlert.none))
++    assert out["LKAS_Alert"] == 13 and out["LKAS_HUD_Lights"] == 16
+diff --git a/opendbc/car/subaru/values.py b/opendbc/car/subaru/values.py
+index 1ba2e98..c1a7936 100644
+--- a/opendbc/car/subaru/values.py
++++ b/opendbc/car/subaru/values.py
+@@ -64,6 +64,7 @@ class SubaruSafetyFlags(IntFlag):
+   LONG = 2
+   PREGLOBAL_REVERSED_DRIVER_TORQUE = 4
+   LKAS_ANGLE = 8
++  ASCENT_LKAS_ALERT = 16
+ 
+ 
+ class SubaruFlags(IntFlag):
+@@ -71,6 +72,7 @@ class SubaruFlags(IntFlag):
+   SEND_INFOTAINMENT = 1
+   DISABLE_EYESIGHT = 2
+   HAS_BSM = 128  # blind spot monitoring
++  ASCENT_LKAS_ALERT = 256  # camera sends 0x3C4 hands-on alert
+ 
+   # Static flags
+   GLOBAL_GEN2 = 4
+diff --git a/opendbc/dbc/generator/subaru/_subaru_global.dbc b/opendbc/dbc/generator/subaru/_subaru_global.dbc
+index 67f6321..1939995 100644
+--- a/opendbc/dbc/generator/subaru/_subaru_global.dbc
++++ b/opendbc/dbc/generator/subaru/_subaru_global.dbc
+@@ -279,6 +279,16 @@ BO_ 289 ES_STATIC_2: 8 XXX
+  SG_ SET_3 : 15|2@1+ (1,0) [0|3] "" XXX
+  SG_ Cruise_Fault : 18|1@0+ (1,0) [0|1] "" XXX
+ 
++BO_ 964 ES_LKAS_Alert: 8 XXX
++ SG_ CHECKSUM : 0|8@1+ (1,0) [0|255] "" XXX
++ SG_ COUNTER : 8|4@1+ (1,0) [0|15] "" XXX
++ SG_ Signal1 : 12|4@1+ (1,0) [0|15] "" XXX
++ SG_ LKAS_Alert : 16|8@1+ (1,0) [0|255] "" XXX
++ SG_ LKAS_Alert_Msg : 24|8@1+ (1,0) [0|255] "" XXX
++ SG_ LKAS_HUD_Lights : 32|8@1+ (1,0) [0|255] "" XXX
++ SG_ ACC_Lead_LED : 40|8@1+ (1,0) [0|255] "" XXX
++ SG_ Signal2 : 48|16@1+ (1,0) [0|65535] "" XXX
++
+ CM_ SG_ 64 Throttle_Combo "Throttle Cruise + Pedal";
+ CM_ SG_ 313 Brake_Lights "Driver or Cruise Brake on";
+ CM_ SG_ 544 Cruise_Brake_Lights "1 = switch on brake lights";
+@@ -303,3 +313,7 @@ CM_ SG_ 802 LKAS_Right_Line_Visible "0 = Off, 1 = White, 2 = Green, 3 = Orange";
+ CM_ SG_ 912 UNITS "0 = Metric, 1 = Imperial";
+ CM_ SG_ 912 ICY_ROAD "1 = DASHLIGHT ON, 2 = WARNING, 3 = OFF";
+ VAL_ 544 AEB_Status 12 "AEB related" 8 "AEB actuation" 4 "AEB related" 0 "No AEB actuation";
++VAL_ 964 LKAS_Alert 30 "Audio_Repeated_Beep" 28 "Audio_Ding_Ding" 27 "Audio_LKAS_disabled" 26 "Audio_ACC_Disengaged" 25 "Audio_Lead_Car_Change" 24 "Audio_Beep_Chirp" 14 "Lead_Vehicle_Start_Alert" 13 "Stay_Alert" 12 "LDW_Left" 11 "LDW_Right" 0 "None";
++VAL_ 964 LKAS_Alert_Msg 7 "Keep_Hands_On_Wheel_Red_Flash" 1 "Keep_Hands_On_Wheel" 0 "None";
++VAL_ 964 LKAS_HUD_Lights 64 "Red_4_Slow_Flash" 48 "Red_4_Flash" 32 "Red_4_Rapid_Flash" 16 "Red_4_Solid" 4 "Yellow_2_Slow_Flash" 2 "Yellow_2_Rapid_Flash" 1 "Yellow_2_Solid" 0 "Off";
++VAL_ 964 ACC_Lead_LED 1 "Green_Lead_Tracked" 0 "Off";
+diff --git a/opendbc/safety/declarations.h b/opendbc/safety/declarations.h
+index 9ea33b8..911e189 100644
+--- a/opendbc/safety/declarations.h
++++ b/opendbc/safety/declarations.h
+@@ -378,6 +378,7 @@ typedef struct {
+ 
+   bool subaru_gen2;
+   bool subaru_lkas_angle;
++  bool subaru_ascent_lkas_alert;
+   bool subaru_pg_reversed_driver_torque;
+ 
+   bool tesla_longitudinal;
+diff --git a/opendbc/safety/modes/subaru.h b/opendbc/safety/modes/subaru.h
+index 829f139..0fd3c9e 100644
+--- a/opendbc/safety/modes/subaru.h
++++ b/opendbc/safety/modes/subaru.h
+@@ -34,6 +34,7 @@
+ #define MSG_SUBARU_ES_DashStatus         0x321U
+ #define MSG_SUBARU_ES_LKAS_State         0x322U
+ #define MSG_SUBARU_ES_Infotainment       0x323U
++#define MSG_SUBARU_ES_LKAS_Alert         0x3C4U
+ 
+ #define SUBARU_MAIN_BUS 0U
+ #define SUBARU_ALT_BUS  1U
+@@ -169,6 +170,10 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
+     violation |= steer_torque_cmd_checks(desired_torque, steer_req, limits);
+   }
+ 
++  if (msg->addr == MSG_SUBARU_ES_LKAS_Alert) {
++    violation |= (subaru_get_checksum(msg) != subaru_compute_checksum(msg));
++  }
++
+   // check es_distance cruise_throttle limits
+   if (msg->addr == MSG_SUBARU_ES_Distance) {
+     uint32_t cruise_throttle = GET_BYTES_LE(msg, 2, 2) & 0x1FFFU;
+@@ -202,13 +207,21 @@ static safety_config subaru_init(uint16_t param) {
+     SUBARU_COMMON_TX_MSGS(SUBARU_ALT_BUS)
+   };
+ 
++  static const CanMsg SUBARU_LKAS_ANGLE_GEN2_ALERT_TX_MSGS[] = {
++    SUBARU_BASE_TX_MSGS(SUBARU_ALT_BUS, MSG_SUBARU_ES_LKAS_ANGLE)
++    SUBARU_COMMON_TX_MSGS(SUBARU_ALT_BUS)
++    {MSG_SUBARU_ES_LKAS_Alert, SUBARU_MAIN_BUS, 8, .check_relay = true},
++  };
++
+   const uint16_t SUBARU_PARAM_GEN2 = 1;
+ 
+   safety_setup.subaru_gen2 = GET_FLAG(param, SUBARU_PARAM_GEN2);
+ #ifdef ALLOW_DEBUG
+   const uint16_t SUBARU_PARAM_LKAS_ANGLE = 8;
++  const uint16_t SUBARU_PARAM_ASCENT_LKAS_ALERT = 16;
+   // TODO: gen1 (Forester 2022) angle LKAS, no route on this safety mode yet
+   safety_setup.subaru_lkas_angle = GET_FLAG(param, SUBARU_PARAM_LKAS_ANGLE) && safety_setup.subaru_gen2;
++  safety_setup.subaru_ascent_lkas_alert = GET_FLAG(param, SUBARU_PARAM_ASCENT_LKAS_ALERT) && safety_setup.subaru_lkas_angle;
+ #endif
+ 
+   // TODO: re-enable once more work is done on the limits
+@@ -220,7 +233,11 @@ static safety_config subaru_init(uint16_t param) {
+       SUBARU_COMMON_RX_CHECKS(SUBARU_ALT_BUS, MSG_SUBARU_ES_Status)
+       {.msg = {{MSG_SUBARU_Steering_2, SUBARU_MAIN_BUS, 8, 50U, .max_counter = 15U, .ignore_quality_flag = true}, { 0 }, { 0 }}},
+     };
+-    ret = BUILD_SAFETY_CFG(subaru_lkas_angle_gen2_rx_checks, SUBARU_LKAS_ANGLE_GEN2_TX_MSGS);
++    if (safety_setup.subaru_ascent_lkas_alert) {
++      ret = BUILD_SAFETY_CFG(subaru_lkas_angle_gen2_rx_checks, SUBARU_LKAS_ANGLE_GEN2_ALERT_TX_MSGS);
++    } else {
++      ret = BUILD_SAFETY_CFG(subaru_lkas_angle_gen2_rx_checks, SUBARU_LKAS_ANGLE_GEN2_TX_MSGS);
++    }
+   } else if (safety_setup.subaru_gen2) {
+     static const RxCheck subaru_gen2_rx_checks[] = {
+       SUBARU_COMMON_RX_CHECKS(SUBARU_ALT_BUS, MSG_SUBARU_CruiseControl)
+diff --git a/opendbc/safety/tests/test_subaru.py b/opendbc/safety/tests/test_subaru.py
+index 573e098..29a462b 100755
+--- a/opendbc/safety/tests/test_subaru.py
++++ b/opendbc/safety/tests/test_subaru.py
+@@ -24,6 +24,7 @@ class SubaruMsg(enum.IntEnum):
+   ES_DashStatus     = 0x321
+   ES_LKAS_State     = 0x322
+   ES_Infotainment   = 0x323
++  ES_LKAS_Alert     = 0x3c4
+ 
+ 
+ SUBARU_MAIN_BUS = 0
+@@ -187,5 +188,27 @@ class TestSubaruGen2AngleStockLongitudinalSafety(TestSubaruStockLongitudinalSafe
+   FWD_BLACKLISTED_ADDRS = fwd_blacklisted_addr(SubaruMsg.ES_LKAS_ANGLE)
+ 
+ 
++class TestSubaruGen2AngleAlertStockLongitudinalSafety(TestSubaruGen2AngleStockLongitudinalSafety):
++  SAFETY_PARAM = SubaruSafetyFlags.GEN2 | SubaruSafetyFlags.LKAS_ANGLE | SubaruSafetyFlags.ASCENT_LKAS_ALERT
++  TX_MSGS = lkas_tx_msgs(SUBARU_ALT_BUS, SubaruMsg.ES_LKAS_ANGLE) + [[SubaruMsg.ES_LKAS_Alert, SUBARU_MAIN_BUS]]
++  RELAY_MALFUNCTION_ADDRS = {SUBARU_MAIN_BUS: (SubaruMsg.ES_LKAS_ANGLE, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
++                                               SubaruMsg.ES_Infotainment, SubaruMsg.ES_LKAS_Alert)}
++  FWD_BLACKLISTED_ADDRS = {SUBARU_CAM_BUS: [SubaruMsg.ES_LKAS_ANGLE, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State,
++                                            SubaruMsg.ES_Infotainment, SubaruMsg.ES_LKAS_Alert]}
++
++  def test_ascent_lkas_alert_tx(self):
++    valid = self.packer.make_can_msg_safety("ES_LKAS_Alert", SUBARU_MAIN_BUS, {"COUNTER": 3, "LKAS_Alert_Msg": 0})
++    self.assertTrue(self._tx(valid))
++
++    bad_csum = self.packer.make_can_msg_safety("ES_LKAS_Alert", SUBARU_MAIN_BUS, {"COUNTER": 3, "LKAS_Alert_Msg": 0})
++    bad_csum.data[0] ^= 0xFF
++    self.assertFalse(self._tx(bad_csum))
++
++  def test_ascent_lkas_alert_requires_lkas_angle(self):
++    self.safety.set_safety_hooks(self.SAFETY_MODEL, SubaruSafetyFlags.GEN2 | SubaruSafetyFlags.ASCENT_LKAS_ALERT)
++    msg = self.packer.make_can_msg_safety("ES_LKAS_Alert", SUBARU_MAIN_BUS, {"COUNTER": 1})
++    self.assertFalse(self._tx(msg))
++
++
+ if __name__ == "__main__":
+   unittest.main()
+-- 
+2.56.0
+

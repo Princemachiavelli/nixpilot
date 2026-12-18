@@ -12,6 +12,7 @@
 #   bundles        true to build StarPilot's vendored runtime programs from source (pkgs/starpilot/bundles.nix)
 #   pythonPackages extra Python packages (p: [ ... ]) added by the fork on top of openpilot/python-env.nix
 #   agnosManifest  optional agnos.json override (null: use the fork tree's own agnos.json)
+#   bootstrapNix   true to bundle static aarch64 nix + boot mount hook in Method (0) source branch
 #   deviceKernel   "agnos" (downstream 4.9, ION) or "vamos" (mainline 7.3, DMA-BUF heap)
 #   osCamera       camera driver for vamOS mainline: "none" | "spectra" | "camss"
 #
@@ -36,6 +37,7 @@ let
       bundles = ps.bundles or false;
       pythonPackages = ps.pythonPackages or (_: [ ]);
       agnosManifest = ps.agnosManifest or null;
+      bootstrapNix = ps.bootstrapNix or false;
       deviceKernel = ps.deviceKernel or "agnos";
       osCamera = ps.osCamera or "none";
     }
@@ -174,14 +176,15 @@ in
   ascent-2023 = mkPatchset {
     kind = "vehicle";
     fork = defaultFork;
+    bootstrapNix = true;
     opendbc.patches =
       elkoledAngleLkas
-      ++ patchesIn ./vehicles/ascent-2023/opendbc/local
       ++ [
         # commaai/opendbc #4128: don't raise wrongGear in CVT manual (paddle-shift) mode
         (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
           "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
         )
-      ];
+      ]
+      ++ patchesIn ./vehicles/ascent-2023/opendbc/local;
   };
 }

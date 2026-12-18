@@ -4,6 +4,7 @@
   perSystem =
     {
       pkgs,
+      pkgsDevice,
       patchsets,
       manifestFor,
       osBranchFor,
@@ -166,6 +167,23 @@
                 text = ''exec bash ${../tests/gpu-vm/gpu-driver.sh} "$@"'';
               }
             }/bin/gpu-driver";
+          };
+
+          # Bootstrap persistent static aarch64 Nix (/data/nix -> /nix) on a stock AGNOS comma device over SSH
+          bootstrap-nix = {
+            type = "app";
+            meta.description = "Install static aarch64 Nix (/data/nix -> /nix) on a stock AGNOS comma device over SSH";
+            program = "${
+              pkgs.writeShellApplication {
+                name = "bootstrap-nix";
+                runtimeInputs = with pkgs; [
+                  openssh
+                  coreutils
+                  gawk
+                ];
+                text = ''exec bash ${../openpilot/deploy/bootstrap-nix-ssh.sh} ${pkgsDevice.pkgsStatic.nix}/bin/nix ${../openpilot/deploy/bootstrap-nix.sh} "$@"'';
+              }
+            }/bin/bootstrap-nix";
           };
         };
     };

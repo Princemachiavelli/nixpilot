@@ -97,6 +97,7 @@ Checks per patchset:
 | `nix run .#deploy-nix-<ps> [-- --dry-run]` | Method (1): push `<ps>-nix` branch and upload `/data/nix` closure to binary cache |
 | `nix run .#deploy-os-<ps> [-- --dry-run]` | Method (2): push `<ps>-os` branch and publish NixOS OTA release images |
 | `nix run .#flash-<ps> -- comma@<ip> [--reboot]` | Development flash of the NixOS image to the inactive A/B slot over SSH |
+| `nix run .#bootstrap-nix -- comma@<ip>` | Install persistent static aarch64 Nix (`/data/nix` → `/nix`) on stock AGNOS over SSH |
 
 ## Openpilot Host & Device Builds
 

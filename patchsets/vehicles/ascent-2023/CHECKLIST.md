@@ -34,7 +34,7 @@ Vehicle-specific validation checklist for the `ascent-2023` patchset. Burn these
 - [ ] **Low-speed filter.** Confirm that there is no oscillation below 10 m/s.
 - [x] **CVT gear.** Cherry-picked `commaai/opendbc#4128` (`a748b0a4`, maps CVT manual paddle-shift steps 1–8 to `D` in `subaru_global_2017.dbc` so tapping a paddle doesn't raise `wrongGear`). Confirm on hardware if using paddles.
 - [ ] **Brake disengage and resume.** bravochar added "disengage on brake" and "resume only when the driver is not steering". Compare them with upstream behavior and decide whether to add them.
-- [ ] **0x3C4 alert.** StarPilot detects 0x3C4 on the camera bus (`ASCENT_LKAS_ALERT`). Check whether the car sends it and what it does.
+- [x] **0x3C4 alert.** Confirmed present at 10.1 Hz on bus 2 → bus 0 (`ES_LKAS_Alert`) and causes stock hands-on nag while engaged. Added `local/0006` to intercept `0x3C4` in panda safety and suppress hands-on popup/HUD/chime while openpilot steers; verify exact captured `0x3C4` payloads from the engaged drive once back on Wi-Fi.
 
 ## Patchset maintenance
 

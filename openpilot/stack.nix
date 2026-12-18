@@ -88,13 +88,34 @@ in
         '') (lib.attrNames submodules)}
       '';
 
+      # Method (0) source tree for deploy.sh: optionally bundles static aarch64 nix + boot mount hook
+      # without polluting openpilot-src (host/device builds and tests).
+      deploy-tree =
+        if !ps.bootstrapNix then
+          openpilot-tree
+        else
+          pkgs.runCommand "openpilot-deploy-tree-${psName}" { } ''
+            cp -r ${openpilot-tree} $out
+            chmod -R u+w $out
+            mkdir -p $out/.nixpilot
+            install -m 755 ${pkgsDevice.pkgsStatic.nix}/bin/nix $out/.nixpilot/nix
+            install -m 755 ${./deploy/bootstrap-nix.sh} $out/.nixpilot/bootstrap-nix.sh
+            cat > $out/launch_openpilot.sh <<'EOF'
+            #!/usr/bin/env bash
+            DIR="$(cd "$(dirname "''${BASH_SOURCE[0]}")" && pwd)"
+            "$DIR/.nixpilot/bootstrap-nix.sh" --from "$DIR/.nixpilot/nix" || true
+            exec "$DIR/launch_chffrplus.sh"
+            EOF
+            chmod 755 $out/launch_openpilot.sh
+          '';
+
       # Data for openpilot/deploy/deploy.sh
       manifest = pkgs.writeText "deploy-${psName}.json" (
         builtins.toJSON {
           patchset = psName;
           branch = psName;
           openpilot = {
-            tree = openpilot-tree;
+            tree = deploy-tree;
             rev = comps.openpilot.src.rev;
             upstream = "https://github.com/${components.openpilot.repo}.git";
             fork = if fork == null then null else "github.com/${fork}/openpilot";
