@@ -25,18 +25,17 @@ Once EyeSight is silenced on 3-camera `LKAS_ANGLE`, we had to solve three things
 
 Polling `DID 0x1530` at 20 Hz with `pcmCruise = False` and button-triggered panda safety (`subaru.h`) worked cleanly on a road test: `SET/-` and `RES/+` engaged and adjusted set speed in 1 mph steps, `MAIN` cancelled, and openpilot steered smoothly down below 5 mph with zero faults.
 
-### 3. The actual longitudinal blocker: Bus-1 `0x22B` cryptographic MAC (AUTOSAR SecOC)
+### 3. Bus-1 longitudinal findings: `0x22B` SecOC brake frame + `0x22C` + `0x221` defaults
 Even with `longActive=True` commanding positive acceleration on `0x220`/`0x221`/`0x222` (plus `0x22A` AHB), the car refused to accelerate and ECM `0x240` stayed in a rejected state (`byte3=0x04, byte4=0x2a, byte5=0x08` vs stock engaged `byte3=0xa4, byte4=0x12, byte5=0x04`).
 
-Comparing against stock accelerating ACC logs shows **three extra 20 Hz EyeSight frames on bus 1** that aren't present on Gen1/older Gen2:
-- **`0x22B`** — authenticated longitudinal/braking frame:
-  - Bytes `0..2`: payload (`00 00 00` idle, `00 05 00`–`00 49 00` during braking)
-  - Byte `3`: rolling counter / truncated freshness value
-  - Bytes `4..7`: rolling cryptographic MAC (across 8,646 stock frames: 8,646/8,646 unique, ~0.50 per-bit entropy, Hamming weight ~15.5/32 — textbook AUTOSAR SecOC)
-- **`0x22C`** — 20 Hz redundant mirror of `0x221` (`ES_Distance`)
-- **`0x22D`** — 20 Hz companion keep-alive (`checksum, counter, 00..00`)
+Full 8-segment analysis of stock ACC logs vs disabled-EyeSight logs shows **two extra 20 Hz EyeSight frames on bus 1** absent on Gen1/older Gen2 (both stop when `03 28 03 01` silences EyeSight):
+- **`0x22B`** — **SecOC-authenticated brake frame (1:1 mirror of `0x220` `ES_Brake`, ZERO throttle/RPM):**
+  - Byte `1`: exact `0x220` `Brake_Pressure` (`0x00` during 2,693/2,695 accel frames; matches `0x220` 1:1 during braking)
+  - Byte `3`: bit 6 (`0x40`) = `Cruise_Brake_Active`, low nibble = 4-bit counter
+  - Byte `4` top 2 bits: 2-bit freshness counter (`00`/`40`/`80`/`C0`); remaining 30 bits: rolling cryptographic MAC (across 8,646 stock frames: 8,646/8,646 unique, ~0.50 per-bit entropy, Hamming weight ~15.5/32 — textbook AUTOSAR SecOC)
+- **`0x22C`** — 20 Hz redundant mirror of `0x221` (`ES_Distance`, identical `Cruise_Throttle` bytes `2..3`, **standard Subaru additive checksum — NO SecOC**), with `byte1_hi=0x70`, `byte3 |= 0x20`, `byte4 = 0x80`, `byte5 = 0xFF`, and `byte7 = 0x90` when engaged
 
-Without the `0x22B` SecOC MAC key, the ECM/TCM rejects spoofed `0x220`/`0x221`/`0x222` longitudinal commands. Your SSM4 `0x27` SecurityAccess extraction is super interesting here — if anyone can extend that to SSM5 / EyeSight 4 (or dump the EyeSight / ECM flash to see how the SecOC key & freshness counter are derived or provisioned), the rest of the openpilot longitudinal stack (early disable, keep-alives, `DID 0x1530` buttons, panda safety) is already built and verified on-road.
+We hadn't sent `0x22C` on our first road test (and `0x221` had `Signal1`/`Signal2`/`Signal4`/`Close_Distance` zeroed when `es_distance_msg` was empty), so we've just added `0x22C` + proper `0x221` defaults to test whether ECM/TCM throttle & engine braking work without `0x22B` (leaving only ABS/VDC friction braking gated by `0x22B` SecOC). Either way, for full friction braking without a bus-1 intercept harness, we'll need the `0x22B` SecOC key — your SSM4 `0x27` SecurityAccess extraction is super interesting here if anyone can extend it to SSM5 / EyeSight 4 (Veoneer SVS350). The rest of the openpilot longitudinal stack (early disable, keep-alives, `DID 0x1530` buttons, panda safety) is already built and verified on-road.
 
 ### Patches & tooling
 - Full `DISABLE_EYESIGHT` + `DID 0x1530` + keep-alives + AHB patch (passes `opendbc` safety tests, car tests, and MISRA): https://github.com/Princemachiavelli/nixpilot/blob/main/patchsets/features/subaru-gen2-long/opendbc/0001-Subaru-Gen2-longitudinal-and-AHB.patch

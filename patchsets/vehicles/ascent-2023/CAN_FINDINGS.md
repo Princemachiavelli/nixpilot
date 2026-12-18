@@ -103,13 +103,19 @@ When `visualAlert == VisualAlert.steerRequired` (e.g., `turn exceeds limit`), `0
   - **First road test of `mainline-pix-long` with `DID 0x1530` (`00000020`, `98352be`):**
     - `disable_ecu` (`03 28 03 01` → `02 68 03`) at IG-ON + engine start worked cleanly (`canValid=True`, `steerFaultPerm=False`, `rxChkInv=False`, `faults=[]`, `cruiseAvail=True`).
     - Steering-wheel `DID 0x1530` buttons engaged (`SET/-`, `RES/+`), incremented `vCruise` (`38.4 → 59.2 kph` in 1 mph steps), and cancelled (`MAIN/CANCEL`) reliably; openpilot steered cleanly.
-    - **Blocker discovered — 2023 3-camera Ascent bus-1 longitudinal authentication (`0x22B`/`0x22C`/`0x22D`):**
+    - **Bus-1 longitudinal frames & `0x22B` SecOC vs `0x22C`/`0x22D` (`00000020` vs `00000010`):**
       - Even when `longActive=True` commanded `accel = +0.68 m/s²` (`00000020--3` `t=188.6s`), the car coasted down and ECM `0x240` stayed in fault/rejected state (`byte3=0x04, byte4=0x2a, byte5=0x08`) instead of stock engaged (`byte3=0xa4, byte4=0x12, byte5=0x04`), with a brief transmission warning flash on startup.
-      - Comparing against stock accelerating ACC (`00000010--1` `t=82.5s`) reveals 3 additional 20 Hz EyeSight bus-1 frames absent on Gen1/older Gen2:
-        - **`0x22B`:** `00 00 00 <4-bit counter> <4-byte rolling cryptographic MAC>` (e.g. `0000000eff537166`, `0000000f3a7a8346`, `0000000074897a8a`, `00000001b0c0e041`, `00000002f49c4562`) — authenticates EyeSight's bus-1 longitudinal commands (SecOC / CMAC).
-        - **`0x22C`:** 20 Hz redundant mirror of `0x221` (`ES_Distance`, `byte1_hi=0x70`, `byte7=0x90` when engaged).
-        - **`0x22D`:** 20 Hz companion keep-alive (`checksum, counter, 00..00`).
-      - Without the `0x22B` cryptographic MAC key (or an interceptor/hardware key extractor), the 2023 Ascent ECM/TCM rejects spoofed `0x220`/`0x221`/`0x222` longitudinal commands. Stock ACC (`mainline-pix-sng`) remains the working driving path on this vehicle.
+      - Full 8-segment analysis of stock ACC route `00000010` vs disabled-EyeSight route `00000020` reveals:
+        - **Two extra 20 Hz EyeSight bus-1 frames** (both stop cleanly when `03 28 03 01` disables EyeSight; `0x22D` continues transmitting from another ECU):
+          - **`0x22B` (SecOC-authenticated brake frame — 1:1 mirror of `0x220` `ES_Brake`):**
+            - Byte `1` = exact `0x220` `Brake_Pressure` (`0x14=20`, `0x2f=47`, `0x35=53`, `0x3b=59`, `0x42=66`, `0x47=71`).
+            - Byte `3` bit 6 (`0x40`) = `Cruise_Brake_Active` (same bit as `0x220` byte 4 bit 6); low nibble = 4-bit counter.
+            - Byte `4` top 2 bits = 2-bit freshness counter (`00`/`40`/`80`/`C0`); remaining 30 bits = uniform cryptographic SecOC CMAC (8,646/8,646 unique frames, ~0.50 per-bit entropy, Hamming weight 15.54/32).
+            - Across 2,693/2,695 acceleration frames, `0x22B` bytes `0..2` are `00 00 00` — **`0x22B` carries ZERO throttle, RPM, or `Cruise_Activated`**.
+          - **`0x22C` (plain Subaru additive checksum — NO SecOC):** 20 Hz redundant mirror of `0x221` (`ES_Distance`, identical `Cruise_Throttle` bytes `2..3`, standard byte-0 Subaru checksum), with `byte1_hi = 0x70`, `byte3 |= 0x20`, `byte4 = 0x80 | (0x10 if brake)`, `byte5 = 0xFF`, and `byte7 = 0x90` when engaged (`0x50` / `0x00` when idle).
+        - **Missing `0x221` defaults in `00000020`:** Because `CS.es_distance_msg` was `{}` when EyeSight was disabled, `create_es_distance` sent `Signal1=0` (stock `5`), `Signal2=0` (stock `1`), `Signal4=0` (stock `1`), and `Close_Distance=0` (stock `255`), AND `0x22C` was never sent.
+      - **Hardware note:** Public teardowns (TechInsights) identify Subaru EyeSight Gen 4 as the **Veoneer SVS350** (AMD/Xilinx Zynq UltraScale+ `XAZU5EV` MPSoC + NXP `MC33FS8500B7ES` safety PMIC + NXP `TJA1057G` CAN transceivers).
+      - **Next test (`subaru-gen2-long`):** Populate the stock `0x221` defaults (`Signal1=5`, `Signal2=1`, `Signal4=1`, `Close_Distance=255`) and transmit `0x22C` at 20 Hz on bus 1 to test whether ECM/TCM throttle & engine braking work without `0x22B`, and whether ABS/VDC friction braking accepts `0x220` alone or strictly requires `0x22B`. Stock ACC + MADS (`mainline-pix-sng`) remains the daily driving path.
 - **Two longitudinal paths:**
   1. **Stock ACC + Gen2 SNG auto-resume (keeps AEB/RAB):** testing bus-2 `0x040` with `Off_Accel=0`, `Throttle_Cruise/Combo=40` (`subaru-gen2-sng`).
   2. **Full openpilot longitudinal (removes 20 mph floor + full SNG + vision/curve speed control):** address the 4 `DISABLE_EYESIGHT` blockers above (or use a dual-bus harness intercepting bus 1 at EyeSight so AEB stays enabled).
