@@ -379,6 +379,8 @@ in
 
       # Ensure boot.sh and wifi.sh always have their runtime tools on PATH
       systemd.services.boot = {
+        restartIfChanged = false;
+        stopIfChanged = false;
         path = [
           alsaUtils
           pkgs.e2fsprogs
