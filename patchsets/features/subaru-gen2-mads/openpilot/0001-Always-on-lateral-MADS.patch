@@ -87,7 +87,24 @@ diff --git a/openpilot/selfdrive/controls/controlsd.py b/openpilot/selfdrive/con
 index 0e5d410..8675183 100755
 --- a/openpilot/selfdrive/controls/controlsd.py
 +++ b/openpilot/selfdrive/controls/controlsd.py
-@@ -40,12 +40,14 @@ class Controls:
+@@ -27,6 +27,16 @@ LaneChangeDirection = log.LaneChangeDirection
+ 
+ ACTUATOR_FIELDS = tuple(car.CarControl.Actuators.schema.fields.keys())
+ 
++MADS_LOW_SPEED_BLINKER_MPH = 20.0
++MADS_OVERRIDE_TORQUE = 150.0
++MADS_OVERRIDE_ANGLE_DEG = 10.0
++MADS_OVERRIDE_BLINKER_ANGLE_DEG = 16.0
++MADS_OVERRIDE_FRAMES = 15
++MADS_MAX_ANGLE_PAUSE_DEG = 180.0
++MADS_RESUME_MAX_ANGLE_DEG = 60.0
++MADS_RESUME_MAX_RATE_DEG = 40.0
++MADS_RESUME_FRAMES = 50
++
+ 
+ class Controls:
+   def __init__(self) -> None:
+@@ -40,12 +50,15 @@ class Controls:
  
      self.sm = messaging.SubMaster(['lateralDelay', 'vehicleParameters', 'lateralTorqueParameters', 'modelV2', 'selfdriveState',
                                     'extrinsicsCalibration', 'deviceMotion', 'longitudinalPlan', 'lateralManeuverPlan', 'carState', 'carOutput',
@@ -100,32 +117,55 @@ index 0e5d410..8675183 100755
      self.desired_curvature = 0.0
 +    self.mads_lat_paused = False
 +    self.mads_resume_frames = 0
++    self.mads_override_frames = 0
  
      self.pose_calibrator = PoseCalibrator()
      self.calibrated_pose: Pose | None = None
-@@ -99,6 +101,29 @@ class Controls:
+@@ -99,6 +112,51 @@ class Controls:
      standstill = abs(CS.vEgo) <= max(self.CP.minSteerSpeed, 0.3) or CS.standstill
      CC.latActive = self.sm['selfdriveState'].active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
                     (not standstill or self.CP.steerAtStandstill)
 +    if self.CP.alternativeExperience & 4:
-+      low_speed_blinker = (CS.leftBlinker != CS.rightBlinker) and CS.vEgo < 20 * CV.MPH_TO_MS
++      blinker_on = CS.leftBlinker != CS.rightBlinker
++      low_speed_blinker = blinker_on and CS.vEgo < MADS_LOW_SPEED_BLINKER_MPH * CV.MPH_TO_MS
 +      panda_controls_allowed = any(ps.controlsAllowed for ps in self.sm['pandaStates'])
++      # Detect bona-fide driver-vs-openpilot angle fights (opposing torque + angle divergence
++      # for >= 0.15s) while allowing wider angle margin during blinker lane changes/merges.
++      opposing_override = False
++      if (CC.latActive and not self.mads_lat_paused and panda_controls_allowed and
++          self.CP.steerControlType == car.CarParams.SteerControlType.angle and
++          self.sm.seen['carOutput']):
++        angle_err = self.sm['carOutput'].actuatorsOutput.steeringAngleDeg - CS.steeringAngleDeg
++        err_thresh = MADS_OVERRIDE_BLINKER_ANGLE_DEG if blinker_on else MADS_OVERRIDE_ANGLE_DEG
++        if (CS.steeringTorque * angle_err < 0) and abs(CS.steeringTorque) > MADS_OVERRIDE_TORQUE and abs(angle_err) > err_thresh:
++          self.mads_override_frames += 1
++        else:
++          self.mads_override_frames = 0
++        opposing_override = self.mads_override_frames >= MADS_OVERRIDE_FRAMES
++      else:
++        self.mads_override_frames = 0
 +      # Latch MADS pause with 0.5s hysteresis so CC.latActive never chatters faster than
 +      # panda's 0.144s min_valid_request_rt_interval or re-engages mid-turn/mid-unwind.
-+      enter_pause = low_speed_blinker or (abs(CS.steeringAngleDeg) > 180.0) or (not CS.cruiseState.enabled and CS.vEgo < 1.5)
++      enter_pause = (
++        low_speed_blinker or
++        opposing_override or
++        (abs(CS.steeringAngleDeg) > MADS_MAX_ANGLE_PAUSE_DEG) or
++        (not CS.cruiseState.enabled and CS.vEgo < 1.5)
++      )
 +      if not CC.latActive or not panda_controls_allowed or enter_pause:
 +        self.mads_lat_paused = True
 +        self.mads_resume_frames = 0
++        self.mads_override_frames = 0
 +      elif self.mads_lat_paused:
 +        safe_to_resume = (
 +          not CS.steeringPressed and
-+          abs(CS.steeringAngleDeg) < 60.0 and
-+          abs(CS.steeringRateDeg) < 40.0 and
++          abs(CS.steeringAngleDeg) < MADS_RESUME_MAX_ANGLE_DEG and
++          abs(CS.steeringRateDeg) < MADS_RESUME_MAX_RATE_DEG and
 +          (CS.cruiseState.enabled or CS.vEgo >= 2.0)
 +        )
 +        if safe_to_resume:
 +          self.mads_resume_frames += 1
-+          if self.mads_resume_frames >= 50:
++          if self.mads_resume_frames >= MADS_RESUME_FRAMES:
 +            self.mads_lat_paused = False
 +        else:
 +          self.mads_resume_frames = 0

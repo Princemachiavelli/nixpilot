@@ -9,6 +9,7 @@ in
       pkgs,
       pkgsDevice,
       python,
+      vehicles,
       patchsets,
       stacks,
       osFor,
@@ -255,6 +256,79 @@ in
               -p "test_gpu_isp_math.py" -v | tee $out
           '';
 
+      # Eval-time invariant checks & lockstep substitution check for typed vehicle modules.
+      mkInvalidVehicleCheck =
+        name: override: expectedSubstr:
+        let
+          evaluated = vehicles.evalVehicleRaw [
+            ../patchsets/vehicles/ascent-2023
+            { vehicle = override; }
+          ];
+          failed = map (a: a.message) (lib.filter (a: !a.assertion) evaluated.config.assertions);
+          matched = lib.any (m: lib.hasInfix expectedSubstr m) failed;
+        in
+        pkgs.runCommand "vehicle-invalid-${name}" { } (
+          if failed == [ ] then
+            ''
+              echo "FAIL: expected vehicle assertion failure for ${name}, but all assertions passed" >&2
+              exit 1
+            ''
+          else if !matched then
+            ''
+              echo "FAIL: vehicle assertion messages did not contain ${lib.escapeShellArg expectedSubstr}:" >&2
+              printf '  %s\n' ${lib.escapeShellArgs failed} >&2
+              exit 1
+            ''
+          else
+            ''
+              printf '%s\n' ${lib.escapeShellArgs failed} > $out
+            ''
+        );
+
+      vehicleOverridePropagationCheck =
+        let
+          overridden = vehicles.evalVehicle [
+            ../patchsets/vehicles/ascent-2023
+            {
+              vehicle = {
+                geometry.steerRatio = lib.mkForce 15.2;
+                mads.overrideTorque = lib.mkForce 135.0;
+              };
+            }
+          ];
+          basePs = patchsets.ascent-2023-sng;
+          opendbcOverridden = pkgs.applyPatches {
+            name = "opendbc-vehicle-override-check";
+            inherit (basePs.opendbc) src patches;
+            postPatch = overridden.postPatch.opendbc;
+          };
+          openpilotOverridden = pkgs.applyPatches {
+            name = "openpilot-vehicle-override-check";
+            inherit (basePs.openpilot) src patches;
+            postPatch = overridden.postPatch.openpilot;
+          };
+        in
+        pkgs.runCommand "vehicle-override-propagation" { } ''
+          grep -qF 'CarSpecs(wheelbase=2.89, steerRatio=15.2)' ${opendbcOverridden}/opendbc/car/subaru/values.py
+          grep -qF '.steer_ratio = 15.2,' ${opendbcOverridden}/opendbc/safety/modes/subaru.h
+          grep -qF '.wheelbase = 2.89,' ${opendbcOverridden}/opendbc/safety/modes/subaru.h
+          grep -qF 'MADS_OVERRIDE_TORQUE = 135.0' ${openpilotOverridden}/openpilot/selfdrive/controls/controlsd.py
+          echo "OK: vehicle module constants propagated in lockstep to values.py, subaru.h, and controlsd.py" | tee $out
+        '';
+
+      vehicleModuleChecks = {
+        vehicle-invalid-steer-ratio = mkInvalidVehicleCheck "steer-ratio" {
+          geometry.steerRatio = lib.mkForce (-1.0);
+        } "steerRatio must be positive";
+        vehicle-invalid-mads-angles = mkInvalidVehicleCheck "mads-angles" {
+          mads.resumeMaxAngleDeg = lib.mkForce 200.0;
+        } "resumeMaxAngleDeg must be in (0, maxAnglePauseDeg)";
+        vehicle-invalid-mads-blinker = mkInvalidVehicleCheck "mads-blinker" {
+          mads.overrideBlinkerAngleDeg = lib.mkForce 5.0;
+        } "overrideBlinkerAngleDeg must be >= overrideAngleDeg";
+        vehicle-override-propagation = vehicleOverridePropagationCheck;
+      };
+
       # Host unit tests for NixOS cross-kernel boot counter & two-layer rollback (os/image/bootctl.py)
       bootRollbackTest = pkgs.runCommand "boot-rollback-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
         python3 ${../os/image/bootctl_test.py} ${../os/image/bootctl.py} | tee $out
@@ -321,6 +395,7 @@ in
           }
         )
         // invalidCompatChecks
+        // vehicleModuleChecks
         // bootImgChecks
         // cameraBackendChecks
         // {

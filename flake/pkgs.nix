@@ -22,7 +22,10 @@
         ;
     };
 
-    lib.patchsets = withSystem "x86_64-linux" ({ patchsets, ... }: patchsets);
+    lib = {
+      patchsets = withSystem "x86_64-linux" ({ patchsets, ... }: patchsets);
+      vehicles = withSystem "x86_64-linux" ({ vehicles, ... }: vehicles);
+    };
   };
 
   perSystem =
@@ -70,12 +73,14 @@
         pkgsArm64 = pkgsKvm;
         agnosVendor = osFor.upstream.vendor;
       };
+      vehicles = import ../patchsets/vehicles { inherit lib; };
       patchsets = import ../patchsets {
         inherit
           inputs
           lib
           pkgs
           components
+          vehicles
           ;
       };
 
@@ -265,6 +270,7 @@
           python
           components
           opPackages
+          vehicles
           patchsets
           stacks
           osFor

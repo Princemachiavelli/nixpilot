@@ -15,6 +15,7 @@ let
     pkgs.applyPatches {
       name = "${name}-src";
       inherit (comp) src patches;
+      postPatch = comp.postPatch or "";
     };
 
   shortRev = src: lib.substring 0 8 (src.rev or "dirty");
@@ -487,7 +488,9 @@ in
             (
               builtins.all (
                 c:
-                ps.${c}.src.outPath == basePatchset.${c}.src.outPath && ps.${c}.patches == basePatchset.${c}.patches
+                ps.${c}.src.outPath == basePatchset.${c}.src.outPath
+                && ps.${c}.patches == basePatchset.${c}.patches
+                && (ps.${c}.postPatch or "") == (basePatchset.${c}.postPatch or "")
               ) sharedCoreComps
               && ps.extraSubmodules == basePatchset.extraSubmodules
               && ps.vendored == basePatchset.vendored

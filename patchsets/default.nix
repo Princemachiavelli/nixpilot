@@ -34,6 +34,7 @@
   lib,
   pkgs,
   components,
+  vehicles ? import ./vehicles { inherit lib; },
 }:
 let
   defaultFork = "Princemachiavelli";
@@ -42,6 +43,7 @@ let
   mkPatchset =
     ps:
     let
+      vehicle = ps.vehicle or null;
       deviceKernel = ps.deviceKernel or "agnos";
       kernelCompat =
         assert lib.assertMsg (compat ? ${deviceKernel})
@@ -57,6 +59,7 @@ let
     {
       kind = ps.kind or "reference";
       fork = ps.fork or null;
+      inherit vehicle;
       vendored = ps.vendored or false;
       mapd = ps.mapd or false;
       bundles = ps.bundles or false;
@@ -69,10 +72,11 @@ let
         osCamera
         osDevice
         ;
-      osMapd = ps.osMapd or false;
-      osMapdRegion = ps.osMapdRegion or "southern-california";
-      osSubarulink = ps.osSubarulink or false;
-      osQcomBuilder = ps.osQcomBuilder or false;
+      osMapd = ps.osMapd or (if vehicle != null then vehicle.os.mapd else false);
+      osMapdRegion =
+        ps.osMapdRegion or (if vehicle != null then vehicle.os.mapdRegion else "southern-california");
+      osSubarulink = ps.osSubarulink or (if vehicle != null then vehicle.os.subarulink else false);
+      osQcomBuilder = ps.osQcomBuilder or (if vehicle != null then vehicle.os.qcomBuilder else false);
       baseDevicePatchset = ps.baseDevicePatchset or null;
       # Future gate for Option 1 (unified opendbc/safety/ across specialisations to eliminate inter-spec flashes).
       # Guarded until panda emits a PCR-like hash of (memory, safety_param_bitflags) verified against the
@@ -86,12 +90,20 @@ let
     // lib.mapAttrs (
       name: _:
       let
+        compIn = ps.${name} or { };
+        vPatches = if vehicle != null then vehicle.patches.${name} or [ ] else [ ];
+        vPostPatch = if vehicle != null then vehicle.postPatch.${name} or "" else "";
         c = {
-          src = inputs.${name};
-          repo = components.${name}.repo;
-          patches = [ ];
-        }
-        // (ps.${name} or { });
+          src = compIn.src or inputs.${name};
+          repo = compIn.repo or components.${name}.repo;
+          patches = (compIn.patches or [ ]) ++ vPatches ++ (compIn.extraPatches or [ ]);
+          postPatch = lib.concatStringsSep "\n" (
+            lib.filter (s: s != "") [
+              vPostPatch
+              (compIn.postPatch or "")
+            ]
+          );
+        };
       in
       # vendored: the submodules are directories of the openpilot tree, not forks of their own
       c
@@ -99,7 +111,9 @@ let
         modified =
           !(ps.vendored or false && name != "openpilot")
           && (
-            c.patches != [ ] || (c.repo == components.${name}.repo && c.src.outPath != inputs.${name}.outPath)
+            c.patches != [ ]
+            || c.postPatch != ""
+            || (c.repo == components.${name}.repo && c.src.outPath != inputs.${name}.outPath)
           );
       }
     ) components;
@@ -295,6 +309,14 @@ let
 
   # Keep vendored tinygrad patches unchanged so cached qcom-gpu openpilot-qcom-models-msm hash is preserved.
   mainlinePixTinygrad = patchesIn ./mainline-pix/tinygrad;
+
+  ascentOpenpilotPatches =
+    upstreamOpenpilotFixes
+    ++ patchesIn ./features/mapd/openpilot
+    ++ patchesIn ./features/nixos-profiles-ui/openpilot
+    ++ patchesIn ./features/subaru-gen2-mads/openpilot;
+
+  ascentOpendbcBasePatches = elkoledAngleLkas ++ upstreamOpendbcSubaruFixes;
 in
 {
   # --- Reference ---
@@ -400,161 +422,100 @@ in
     tinygrad.patches = mainlinePixTinygrad;
   };
 
-  # --- Optional vehicle-specific patchsets (isolated under patchsets/vehicles/) ---
-  # Subaru Ascent 2023: elkoled angle LKAS stack + local enable, FW versions, and rebase fixes + offline mapd (SoCal).
+  # --- Optional vehicle-specific patchsets (typed vehicle submodules under patchsets/vehicles/) ---
+  # Subaru Ascent 2023: elkoled angle LKAS stack + typed vehicle constants & FW/quirk patches + offline mapd.
   ascent-2023 = mkPatchset {
     kind = "vehicle";
     fork = defaultFork;
+    vehicle = vehicles.ascent-2023;
     bootstrapNix = true;
-    osMapd = true;
-    osMapdRegion = "southern-california";
-    osSubarulink = true;
-    osQcomBuilder = true;
-    openpilot.patches =
-      upstreamOpenpilotFixes
-      ++ patchesIn ./features/mapd/openpilot
-      ++ patchesIn ./features/nixos-profiles-ui/openpilot
-      ++ patchesIn ./features/subaru-gen2-mads/openpilot
-      ++ patchesIn ./vehicles/ascent-2023/openpilot;
+    openpilot.patches = ascentOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
-    opendbc.patches =
-      elkoledAngleLkas
-      ++ upstreamOpendbcSubaruFixes
-      ++ patchesIn ./vehicles/ascent-2023/opendbc/local;
+    opendbc.patches = ascentOpendbcBasePatches;
   };
 
-  # Subaru Ascent 2023 + Gen2 SNG auto-resume (keeps stock EyeSight ACC & AEB/RAB).
+  # Subaru Ascent 2023 + Gen2 SNG auto-resume + MADS (keeps stock EyeSight ACC & AEB/RAB).
   ascent-2023-sng = mkPatchset {
     kind = "vehicle";
     fork = defaultFork;
+    vehicle = vehicles.ascent-2023;
     baseDevicePatchset = "ascent-2023";
     bootstrapNix = true;
-    osMapd = true;
-    osMapdRegion = "southern-california";
-    osSubarulink = true;
-    osQcomBuilder = true;
-    openpilot.patches =
-      upstreamOpenpilotFixes
-      ++ patchesIn ./features/mapd/openpilot
-      ++ patchesIn ./features/nixos-profiles-ui/openpilot
-      ++ patchesIn ./features/subaru-gen2-mads/openpilot
-      ++ patchesIn ./vehicles/ascent-2023/openpilot;
+    openpilot.patches = ascentOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
-    opendbc.patches =
-      elkoledAngleLkas
-      ++ upstreamOpendbcSubaruFixes
-      ++ patchesIn ./vehicles/ascent-2023/opendbc/local
-      ++ patchesIn ./features/subaru-gen2-sng/opendbc
-      ++ patchesIn ./features/subaru-gen2-mads/opendbc;
+    opendbc = {
+      patches = ascentOpendbcBasePatches;
+      extraPatches =
+        patchesIn ./features/subaru-gen2-sng/opendbc ++ patchesIn ./features/subaru-gen2-mads/opendbc;
+    };
   };
 
   # Subaru Ascent 2023 + full openpilot longitudinal (DISABLE_EYESIGHT, speed-dependent limits, 0x22A Auto High Beam).
   ascent-2023-long = mkPatchset {
     kind = "vehicle";
     fork = defaultFork;
+    vehicle = vehicles.ascent-2023;
     baseDevicePatchset = "ascent-2023";
     bootstrapNix = true;
-    osMapd = true;
-    osMapdRegion = "southern-california";
-    osSubarulink = true;
-    osQcomBuilder = true;
-    openpilot.patches =
-      upstreamOpenpilotFixes
-      ++ patchesIn ./features/mapd/openpilot
-      ++ patchesIn ./features/nixos-profiles-ui/openpilot
-      ++ patchesIn ./features/subaru-gen2-mads/openpilot
-      ++ patchesIn ./vehicles/ascent-2023/openpilot;
+    openpilot.patches = ascentOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
-    opendbc.patches =
-      elkoledAngleLkas
-      ++ upstreamOpendbcSubaruFixes
-      ++ patchesIn ./vehicles/ascent-2023/opendbc/local
-      ++ patchesIn ./features/subaru-gen2-long/opendbc;
+    opendbc = {
+      patches = ascentOpendbcBasePatches;
+      extraPatches = patchesIn ./features/subaru-gen2-long/opendbc;
+    };
   };
 
   # Subaru Ascent 2023 on suburbazine Linux 7.3 mainline (agnos-mainline + camss-pix, mici only) + offline mapd.
   ascent-2023-mainline-pix = mkPatchset {
     kind = "vehicle";
     fork = defaultFork;
+    vehicle = vehicles.ascent-2023;
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";
-    osMapd = true;
-    osMapdRegion = "southern-california";
-    osSubarulink = true;
-    osQcomBuilder = true;
-    openpilot.patches =
-      mainlinePixOpenpilot
-      ++ upstreamOpenpilotFixes
-      ++ patchesIn ./features/mapd/openpilot
-      ++ patchesIn ./features/nixos-profiles-ui/openpilot
-      ++ patchesIn ./features/subaru-gen2-mads/openpilot
-      ++ patchesIn ./vehicles/ascent-2023/openpilot;
+    openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;
     tinygrad.patches = mainlinePixTinygrad;
-    opendbc.patches =
-      elkoledAngleLkas
-      ++ upstreamOpendbcSubaruFixes
-      ++ patchesIn ./vehicles/ascent-2023/opendbc/local;
+    opendbc.patches = ascentOpendbcBasePatches;
   };
 
-  # Subaru Ascent 2023 on Linux 7.3 mainline + Gen2 SNG auto-resume (keeps stock EyeSight ACC & AEB/RAB).
+  # Subaru Ascent 2023 on Linux 7.3 mainline + Gen2 SNG auto-resume + MADS (keeps stock EyeSight ACC & AEB/RAB).
   ascent-2023-mainline-pix-sng = mkPatchset {
     kind = "vehicle";
     fork = defaultFork;
+    vehicle = vehicles.ascent-2023;
     baseDevicePatchset = "ascent-2023-mainline-pix";
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";
-    osMapd = true;
-    osMapdRegion = "southern-california";
-    osSubarulink = true;
-    osQcomBuilder = true;
-    openpilot.patches =
-      mainlinePixOpenpilot
-      ++ upstreamOpenpilotFixes
-      ++ patchesIn ./features/mapd/openpilot
-      ++ patchesIn ./features/nixos-profiles-ui/openpilot
-      ++ patchesIn ./features/subaru-gen2-mads/openpilot
-      ++ patchesIn ./vehicles/ascent-2023/openpilot;
+    openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;
     tinygrad.patches = mainlinePixTinygrad;
-    opendbc.patches =
-      elkoledAngleLkas
-      ++ upstreamOpendbcSubaruFixes
-      ++ patchesIn ./vehicles/ascent-2023/opendbc/local
-      ++ patchesIn ./features/subaru-gen2-sng/opendbc
-      ++ patchesIn ./features/subaru-gen2-mads/opendbc;
+    opendbc = {
+      patches = ascentOpendbcBasePatches;
+      extraPatches =
+        patchesIn ./features/subaru-gen2-sng/opendbc ++ patchesIn ./features/subaru-gen2-mads/opendbc;
+    };
   };
 
   # Subaru Ascent 2023 on Linux 7.3 mainline + full openpilot longitudinal (DISABLE_EYESIGHT, 0x22A Auto High Beam).
   ascent-2023-mainline-pix-long = mkPatchset {
     kind = "vehicle";
     fork = defaultFork;
+    vehicle = vehicles.ascent-2023;
     baseDevicePatchset = "ascent-2023-mainline-pix";
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";
-    osMapd = true;
-    osMapdRegion = "southern-california";
-    osSubarulink = true;
-    osQcomBuilder = true;
-    openpilot.patches =
-      mainlinePixOpenpilot
-      ++ upstreamOpenpilotFixes
-      ++ patchesIn ./features/mapd/openpilot
-      ++ patchesIn ./features/nixos-profiles-ui/openpilot
-      ++ patchesIn ./features/subaru-gen2-mads/openpilot
-      ++ patchesIn ./vehicles/ascent-2023/openpilot;
+    openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;
     tinygrad.patches = mainlinePixTinygrad;
-    opendbc.patches =
-      elkoledAngleLkas
-      ++ upstreamOpendbcSubaruFixes
-      ++ patchesIn ./vehicles/ascent-2023/opendbc/local
-      ++ patchesIn ./features/subaru-gen2-long/opendbc;
+    opendbc = {
+      patches = ascentOpendbcBasePatches;
+      extraPatches = patchesIn ./features/subaru-gen2-long/opendbc;
+    };
   };
 }

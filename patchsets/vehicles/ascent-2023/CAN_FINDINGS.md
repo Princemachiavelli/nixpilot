@@ -5,7 +5,7 @@ Empirical CAN bus observations from real drives on a 2023 Subaru Ascent (3-camer
 ## Vehicle Identity & Bus Topology
 
 - **Exact fingerprint:** `SUBARU_ASCENT_2023` (`flags=0x1c5`: `HAS_BSM | LKAS_ANGLE | GLOBAL_GEN2 | SEND_INFOTAINMENT | ASCENT_LKAS_ALERT`, `safetyParam=25`).
-- **Geometry & learned vehicle params (`LiveParametersV2` across routes `00000005`–`0000002f`):** `wheelbase = 2.89 m` (113.8"), empirical **`steerRatio = 14.81 ± 0.10`** (`local/0007` updated from `13.5` → `14.8`), `stiffnessFactor = 1.12`, `angleOffsetAverageDeg = +3.32°` (`std = 0.004°`), `slip_factor = -0.0005803744645408156`.
+- **Geometry & learned vehicle params (`LiveParametersV2` + gyro yaw-rate calibration across routes `00000005`–`00000037`):** `wheelbase = 2.89 m` (113.8"), empirical **`steerRatio = 16.5`** (`16.25–16.70` measured across `15–75 mph` and `2–90°` in `00000037`, `local/0007` updated from `13.5` → `14.8` → `16.5`), `stiffnessFactor ≈ 1.00`, `slip_factor = -0.0005803744645408156`.
 - **Comma four compute & thermal baseline (`00000005`, `00000010`, `0000002f`):** peak CPU `70.6–71.6 °C`, `modeld` `31.0–32.5 ms` avg (`31.1–37.4 ms` p95 vs `50 ms` 20 Hz budget).
 - **ECU FW versions (read via OBD-II + comma):**
   - `abs`: `b'\xa5 #\x03\x01'` (added in `local/0005`)

@@ -4,7 +4,7 @@ Date: Thu, 17 Dec 2026 16:51:58 -0800
 Subject: [PATCH] Subaru: use Ascent 2023 geometry in angle safety and
  controller
 
-Replace Crosstrek/Forester safety geometry (wheelbase 2.67 m, steer_ratio 13.0) with Subaru Ascent 2023 empirical values (wheelbase 2.89 m, learned steer_ratio 14.8 from LiveParametersV2 across routes 00000005-0000002f, slip_factor -0.0005803744645408156) in values.py, SUBARU_STEERING_PARAMS, and get_safety_CP().
+Replace Crosstrek/Forester safety geometry (wheelbase 2.67 m, steer_ratio 13.0) with Subaru Ascent 2023 empirical values (wheelbase 2.89 m, measured steer_ratio 16.5 across 15-75 mph highway & ramp drives in route 00000037, slip_factor -0.0005803744645408156) in values.py, SUBARU_STEERING_PARAMS, and get_safety_CP().
 ---
  opendbc/car/subaru/carcontroller.py | 7 ++-----
  opendbc/car/subaru/values.py        | 2 +-
@@ -21,7 +21,7 @@ index 95a7aee..b1c673f 100644
  def get_safety_CP():
 -  # match safety: Crosstrek 2024+ steer ratio (13.0), the lowest of the angle LKAS cars
 -  # Forester 2022 has the same wheelbase and mass as the Crosstrek
-+  # match safety: Ascent 2023 geometry (wheelbase 2.89 m, empirical steer_ratio 14.8)
++  # match safety: Ascent 2023 geometry (wheelbase 2.89 m, empirical steer_ratio 16.5)
    from opendbc.car.subaru.interface import CarInterface
 -  CP = CarInterface.get_non_essential_params(CAR.SUBARU_FORESTER_2022)
 -  CP.steerRatio = 13.0
@@ -39,7 +39,7 @@ index c1a95b6..82a6f9f 100644
    SUBARU_ASCENT_2023 = SubaruGen2PlatformConfig(
      [SubaruCarDocs("Subaru Ascent 2023", "All", car_parts=CarParts.common([CarHarness.subaru_d]))],
 -    SUBARU_ASCENT.specs,
-+    CarSpecs(wheelbase=2.89, steerRatio=14.8),
++    CarSpecs(wheelbase=2.89, steerRatio=16.5),
      flags=SubaruFlags.LKAS_ANGLE,
    )
  
@@ -52,14 +52,14 @@ index 0fd3c9e..083f1ac 100644
      };
  
 -    // NOTE: based off the Crosstrek 2024-2026
-+    // NOTE: Ascent 2023 geometry (wheelbase 2.89 m, empirical steer_ratio 14.8)
++    // NOTE: Ascent 2023 geometry (wheelbase 2.89 m, empirical steer_ratio 16.5)
      // referenced also at get_safety_CP() in carcontroller.py
      const AngleSteeringParams SUBARU_STEERING_PARAMS = {
 -      .slip_factor = -0.0006281955319491566,  // calc_slip_factor(VM)
 -      .steer_ratio = 13.0,
 -      .wheelbase = 2.67,
 +      .slip_factor = -0.0005803744645408156,  // calc_slip_factor(VM)
-+      .steer_ratio = 14.8,
++      .steer_ratio = 16.5,
 +      .wheelbase = 2.89,
      };
  
