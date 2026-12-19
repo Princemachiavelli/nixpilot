@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# One-time migration helper: reconcile comma four's /nix/var/nix/db/db.sqlite
+# with its on-disk /nix/store after legacy raw-tar deploys:
+#   1. Stops nix-daemon briefly and purges ghost ValidPaths rows whose store
+#      paths no longer exist on disk (left behind by legacy rm -rf prunes).
+#   2. Registers all currently deployed on-disk closures (base system, active
+#      specialisation, and nixpilot-last-working) from the local Nix DB via
+#      `nix-store --dump-db | sudo nix-store --load-db`.
+#   3. Restarts nix-daemon, pins /nix/var/nix/profiles/system via `nix-env --set`,
+#      remounts /nix/store read-only (`bind,remount,ro`), and verifies 0 ghosts
+#      and full DB validity.
+#
+# Usage: scripts/sync-device-nix-db [extra-toplevel-or-spec-paths...]
+set -euo pipefail
+
+SSH_KEY=${NIXPILOT_SSH_KEY:-$HOME/.ssh/personal}
+HOSTS=(${NIXPILOT_HOSTS:-192.168.4.26 100.102.238.81})
+
+HOST=""
+for h in "${HOSTS[@]}"; do
+  if ssh -i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=3 "comma@$h" 'echo ok' >/dev/null 2>&1; then
+    HOST=$h
+    break
+  fi
+done
+if [ -z "$HOST" ]; then
+  echo "error: comma four unreachable on ${HOSTS[*]}" >&2
+  exit 1
+fi
+SSH="ssh -i $SSH_KEY -o ControlPath=none comma@$HOST"
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+# Collect live roots on the device + any caller-supplied paths.
+roots=()
+while IFS= read -r p; do
+  [ -n "$p" ] && roots+=("$p")
+done < <($SSH '
+  for p in "$(readlink -f /nix/var/nix/profiles/system 2>/dev/null || true)" \
+           "$(cat /etc/nixpilot-base-system 2>/dev/null || true)" \
+           "$(readlink -f /run/current-system 2>/dev/null || true)" \
+           "$(readlink -f /nix/var/nix/gcroots/nixpilot-last-working 2>/dev/null || true)"; do
+    [ -n "$p" ] && [ -e "$p" ] && echo "$p"
+  done
+' | sort -u)
+for extra in "$@"; do
+  roots+=("$(readlink -f "$extra")")
+done
+
+# Expand full local closures for any roots present in our local Nix store.
+: > "$tmpdir/all.txt"
+for r in "${roots[@]}"; do
+  if [ -e "$r" ]; then
+    echo "Including local closure for: $r"
+    nix-store -qR "$r" >> "$tmpdir/all.txt"
+  else
+    echo "warning: root not in local store (skipping): $r" >&2
+  fi
+done
+sort -u "$tmpdir/all.txt" -o "$tmpdir/all.txt"
+
+# Filter to paths actually present on comma four's disk.
+$SSH 'while IFS= read -r p; do [ -e "$p" ] && echo "$p"; done' \
+  < "$tmpdir/all.txt" > "$tmpdir/on-disk.txt"
+
+echo "Stopping nix-daemon briefly for atomic DB ghost purge + load-db..."
+$SSH 'sudo systemctl stop nix-daemon.socket nix-daemon.service'
+restart_daemon() {
+  $SSH 'sudo systemctl start nix-daemon.socket nix-daemon.service' >/dev/null 2>&1 || true
+}
+trap 'restart_daemon; rm -rf "$tmpdir"' EXIT
+
+# Step 1: purge ghost ValidPaths rows (deleted off disk by legacy rm -rf pruner)
+$SSH 'sudo nixpilot-python -c "
+import os, shutil, sqlite3
+db = \"/nix/var/nix/db/db.sqlite\"
+shutil.copy2(db, \"/tmp/db.sqlite.pre-sync.bak\")
+c = sqlite3.connect(db)
+c.execute(\"PRAGMA foreign_keys = OFF\")
+ghosts = [(row_id,) for row_id, path in c.execute(\"SELECT id, path FROM ValidPaths\") if not os.path.exists(path)]
+print(f\"Purging {len(ghosts)} ghost ValidPaths rows (backup at /tmp/db.sqlite.pre-sync.bak)...\")
+if ghosts:
+    c.execute(\"CREATE TEMP TABLE _ghosts (id INTEGER PRIMARY KEY)\")
+    c.executemany(\"INSERT INTO _ghosts (id) VALUES (?)\", ghosts)
+    c.execute(\"DELETE FROM Refs WHERE referrer IN (SELECT id FROM _ghosts) OR reference IN (SELECT id FROM _ghosts)\")
+    c.execute(\"DELETE FROM DerivationOutputs WHERE drv IN (SELECT id FROM _ghosts)\")
+    c.execute(\"DELETE FROM ValidPaths WHERE id IN (SELECT id FROM _ghosts)\")
+    c.commit()
+c.execute(\"PRAGMA foreign_keys = ON\")
+fk = c.execute(\"PRAGMA foreign_key_check\").fetchall()
+assert not fk, f\"foreign key check failed: {fk[:5]}\"
+rem = c.execute(\"SELECT count(*) FROM ValidPaths\").fetchone()[0]
+print(f\"Remaining ValidPaths after ghost purge: {rem}\")
+"'
+
+# Step 2: compute on-disk paths missing from the cleaned DB and load their metadata
+$SSH 'xargs -r sudo nix-store --check-validity --print-invalid' \
+  < "$tmpdir/on-disk.txt" > "$tmpdir/unregistered.txt"
+
+count=$(wc -l < "$tmpdir/unregistered.txt")
+echo "Unregistered on-disk paths to register in comma4 Nix DB: $count"
+if [ "$count" -gt 0 ]; then
+  mapfile -t paths < "$tmpdir/unregistered.txt"
+  nix-store --dump-db "${paths[@]}" | $SSH 'sudo nix-store --load-db'
+  echo "Registered $count paths."
+fi
+
+# Step 3: restart nix-daemon
+echo "Restarting nix-daemon..."
+$SSH 'sudo systemctl start nix-daemon.socket nix-daemon.service'
+trap 'rm -rf "$tmpdir"' EXIT
+
+# Step 4: pin standard /nix/var/nix/profiles/system and remount /nix/store read-only
+$SSH '
+base=$(cat /etc/nixpilot-base-system 2>/dev/null || true)
+if [ -n "$base" ] && [ -e "$base" ]; then
+  sudo NIX_REMOTE=daemon nix-env -p /nix/var/nix/profiles/system --set "$base"
+  sudo rm -f /nix/var/nix/gcroots/nixpilot-base
+fi
+sudo mount -o bind,remount,ro /nix/store
+'
+
+# Step 5: verify 0 ghost rows, valid roots, nix-store --verify, and ro mount
+$SSH '
+set -euo pipefail
+sudo nixpilot-python -c "
+import os, sqlite3
+c = sqlite3.connect(\"/nix/var/nix/db/db.sqlite\")
+rows = [r[0] for r in c.execute(\"SELECT path FROM ValidPaths\")]
+ghosts = [p for p in rows if not os.path.exists(p)]
+print(f\"DB check: ValidPaths={len(rows)}, ghosts={len(ghosts)}\")
+assert len(ghosts) == 0, f\"unexpected ghost rows: {ghosts[:5]}\"
+"
+for root in /nix/var/nix/profiles/system /run/current-system /nix/var/nix/gcroots/nixpilot-last-working; do
+  if [ -L "$root" ]; then
+    target=$(readlink -f "$root")
+    nix-store --check-validity "$target"
+    echo "VALID root: $root -> $target"
+  fi
+done
+sudo NIX_REMOTE=daemon nix-store --verify
+grep " /nix/store " /proc/mounts
+'
+echo "Done."

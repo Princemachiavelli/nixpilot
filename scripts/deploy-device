@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
-# Deploy a built NixOS OS toplevel to the comma four while preserving the
-# /nix/var/nix/gcroots/nixpilot-last-working specialisation closure across prunes.
+# Deploy a built NixOS OS toplevel to the comma four through nix-daemon using
+# standard NixOS profile/GC tooling (never remounting /nix/store RW globally or
+# writing/deleting store paths directly).
+#
+# Transfer tiers:
+#   1. R2 binary cache fast path (if TOPLEVEL is cached on http://oci-hub:5751)
+#   2. Standard `nix copy --to ssh-ng://comma@<host>?compress=true` (when `comma`
+#      is in comma four's trusted-users), or single-stream zstd-compressed
+#      `nix-store --export | nix-store --import` (override via NIXPILOT_COPY_MODE=ssh-ng|zstd-export)
+#   3. Standard `nix-env -p /nix/var/nix/profiles/system --set`, `switch-to-configuration`,
+#      `--delete-generations old`, and `nix-store --gc` (preserving booted-system,
+#      current-system, profiles/system, and nixpilot-last-working)
 #
 # Usage: scripts/deploy-device <toplevel-store-path> [profile=mainline-pix-sng]
 set -euo pipefail
@@ -9,6 +19,8 @@ TOPLEVEL=${1:?usage: scripts/deploy-device <toplevel-store-path> [profile]}
 PROFILE=${2:-mainline-pix-sng}
 SSH_KEY=${NIXPILOT_SSH_KEY:-$HOME/.ssh/personal}
 HOSTS=(${NIXPILOT_HOSTS:-192.168.4.26 100.102.238.81})
+CACHE_URL=${NIXPILOT_CACHE_URL:-http://oci-hub:5751}
+COPY_MODE=${NIXPILOT_COPY_MODE:-auto}
 
 if [ "$PROFILE" = "base" ]; then
   TARGET_SPEC=$(readlink -f "$TOPLEVEL")
@@ -32,86 +44,97 @@ SSH="ssh -i $SSH_KEY -o ControlPath=none comma@$HOST"
 echo "HOST=$HOST TOPLEVEL=$TOPLEVEL PROFILE=$PROFILE"
 
 # Safety check: never switch while vehicle is moving
-$SSH 'nixpilot-python -c "from openpilot.cereal import messaging; sm=messaging.SubMaster([\"carState\"]); sm.update(500); v=sm[\"carState\"].vEgo if sm.updated[\"carState\"] else 0.0; print(f\"vEgo={v:.2f}\"); assert v < 0.1, \"CAR MOVING\""'
+check_parked() {
+  $SSH 'nixpilot-python -c "from openpilot.cereal import messaging; sm=messaging.SubMaster([\"carState\"]); sm.update(500); v=sm[\"carState\"].vEgo if sm.updated[\"carState\"] else 0.0; print(f\"vEgo={v:.2f}\"); assert v < 0.1, \"CAR MOVING\""'
+}
+check_parked
 
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
 
-# Compute required closure of new TOPLEVEL
-nix-store -qR "$TOPLEVEL" | sed 's|^/nix/store/||' | sort -u > "$tmpdir/need.txt"
-$SSH 'ls -1 /nix/store' | sort -u > "$tmpdir/have.txt"
-comm -23 "$tmpdir/need.txt" "$tmpdir/have.txt" > "$tmpdir/delta.txt"
-echo "Delta paths: $(wc -l < "$tmpdir/delta.txt")"
-
-if [ -s "$tmpdir/delta.txt" ]; then
-  $SSH 'sudo mount -o remount,rw /nix/store || true'
-  tar -C /nix/store -cf - -T "$tmpdir/delta.txt" | zstd -T0 -3 | $SSH 'zstd -d | sudo tar -C /nix/store -xpf -'
-  $SSH 'sudo sync'
+if [ "$COPY_MODE" = "auto" ]; then
+  if $SSH "grep -Eq '^trusted-users = .*\bcomma\b' /etc/nix/nix.conf" 2>/dev/null; then
+    COPY_MODE="ssh-ng"
+  else
+    COPY_MODE="zstd-export"
+  fi
 fi
 
-# Save per-specialisation closure lists on /data/nixpilot/closures so future prunes
-# can preserve /nix/var/nix/gcroots/nixpilot-last-working even 10+ deploys later.
-mkdir -p "$tmpdir/closures"
-for spec in "$TOPLEVEL" "$TOPLEVEL"/specialisation/*; do
-  [ -e "$spec" ] || continue
-  real=$(readlink -f "$spec")
-  base=$(basename "$real")
-  nix-store -qR "$real" | sed 's|^/nix/store/||' | sort -u > "$tmpdir/closures/$base.txt"
-done
-$SSH 'sudo mkdir -p /data/nixpilot/closures && sudo chown -R comma:comma /data/nixpilot'
-tar -C "$tmpdir/closures" -cf - . | $SSH 'tar -C /data/nixpilot/closures -xf -'
+# Tier 1: if TOPLEVEL is already in the private R2 cache, let comma4's nix-daemon
+# pull compressed NARs directly over HTTP/2 (zero workstation upload).
+HASH=$(basename "$TOPLEVEL" | cut -d- -f1)
+SUBSTITUTED=0
+if [ "${NIXPILOT_SKIP_CACHE:-0}" -eq 0 ] && curl -sfI --max-time 2 "$CACHE_URL/$HASH.narinfo" >/dev/null 2>&1; then
+  echo "Cache hit on $CACHE_URL ($HASH.narinfo) — substituting directly via nix-daemon..."
+  if $SSH "sudo NIX_REMOTE=daemon nix-store -r '$TOPLEVEL' >/dev/null"; then
+    SUBSTITUTED=1
+  else
+    echo "warning: direct cache substitution failed; falling back to $COPY_MODE" >&2
+  fi
+fi
+
+# Tier 2: direct daemon-mediated transfer from workstation
+if [ "$SUBSTITUTED" -eq 0 ]; then
+  if [ "$COPY_MODE" = "ssh-ng" ]; then
+    echo "Copying closure via nix copy --to ssh-ng://comma@$HOST?compress=true..."
+    NIX_SSHOPTS="-i $SSH_KEY -o ControlPath=none" \
+      nix copy --no-check-sigs --to "ssh-ng://comma@$HOST?compress=true" "$TOPLEVEL"
+  else
+    # Topological closure (dependencies first, TOPLEVEL last), filtered against
+    # comma4's Nix DB so only missing/unregistered paths are transferred.
+    echo "Streaming delta via zstd nix-store --export | nix-store --import..."
+    nix-store -qR "$TOPLEVEL" > "$tmpdir/need.txt"
+    $SSH 'xargs -r nix-store --check-validity --print-invalid' < "$tmpdir/need.txt" > "$tmpdir/delta.txt"
+    echo "Delta paths: $(wc -l < "$tmpdir/delta.txt")"
+    if [ -s "$tmpdir/delta.txt" ]; then
+      mapfile -t delta < "$tmpdir/delta.txt"
+      nix-store --export "${delta[@]}" \
+        | zstd -T0 -3 \
+        | $SSH 'zstd -d | sudo NIX_REMOTE=daemon nix-store --import >/dev/null'
+    fi
+  fi
+fi
 
 # Re-check parked right before switching
-$SSH 'nixpilot-python -c "from openpilot.cereal import messaging; sm=messaging.SubMaster([\"carState\"]); sm.update(500); v=sm[\"carState\"].vEgo if sm.updated[\"carState\"] else 0.0; assert v < 0.1, \"CAR MOVING\""'
+check_parked
+
+# Update standard NixOS system profile GC root (covers TOPLEVEL and all its specialisations)
+$SSH "sudo NIX_REMOTE=daemon nix-env -p /nix/var/nix/profiles/system --set '$TOPLEVEL' && sudo rm -f /nix/var/nix/gcroots/nixpilot-base"
 
 # Check whether boot.img changed (requires 2-try nixpilot-bootctl arm + reboot instead of live switch)
 CUR_SPEC=$($SSH 'readlink -f /run/current-system')
 CUR_BOOT=$($SSH "sed -n 's/^boot_img=//p' '$CUR_SPEC/nixpilot-meta' 2>/dev/null | head -n 1" || true)
 NEW_BOOT=$(sed -n 's/^boot_img=//p' "$TARGET_SPEC/nixpilot-meta" 2>/dev/null | head -n 1 || true)
 
-# Update /etc/nixpilot-base-system (plain text)
+# Keep /etc/nixpilot-base-system synced for older specialisations' nixpilot-profile
 $SSH "echo '$TOPLEVEL' | sudo tee /etc/nixpilot-base-system >/dev/null"
 
 if [ -n "$CUR_BOOT" ] && [ -n "$NEW_BOOT" ] && [ "$CUR_BOOT" != "$NEW_BOOT" ]; then
-  echo "Kernel/boot.img changed ($CUR_BOOT -> $NEW_BOOT): arming 2-try rollback reboot (deferring prune until post-boot confirm)..."
+  echo "Kernel/boot.img changed ($CUR_BOOT -> $NEW_BOOT): arming 2-try rollback reboot (deferring GC until post-boot confirm)..."
   $SSH "sudo nixpilot-bootctl arm '$TARGET_SPEC' '$CUR_SPEC'"
   echo "Reboot armed. Once back online, verify with scripts/check-ig-on and run: sudo nixpilot-bootctl confirm"
   exit 0
 fi
 
-# Same kernel: live switch + safe prune
+# Same kernel: standard switch-to-configuration + generation prune + native nix-store --gc
 $SSH "sudo ln -sfn '$TARGET_SPEC/init' /sbin/init && sudo '$TARGET_SPEC/bin/switch-to-configuration' switch"
 
-# Build keep-set = new TOPLEVEL closure U pinned last-working GC root closure (if any)
-cp "$tmpdir/need.txt" "$tmpdir/keep.txt"
+# Guard: only run native nix-store --gc when last-working (if present) is registered
+# in comma4's Nix DB so an unregistered legacy tar-deployed root can never be swept.
 LW_TARGET=$($SSH 'if [ -L /nix/var/nix/gcroots/nixpilot-last-working ]; then readlink -f /nix/var/nix/gcroots/nixpilot-last-working; fi' || true)
+SKIP_GC=0
 if [ -n "$LW_TARGET" ]; then
-  LW_BASE=$(basename "$LW_TARGET")
   echo "Preserving last-working GC root: $LW_TARGET"
-  if $SSH "test -f '/data/nixpilot/closures/$LW_BASE.txt'"; then
-    $SSH "cat '/data/nixpilot/closures/$LW_BASE.txt'" >> "$tmpdir/keep.txt"
-  elif [ -e "$LW_TARGET" ]; then
-    nix-store -qR "$LW_TARGET" | sed 's|^/nix/store/||' >> "$tmpdir/keep.txt"
-  else
-    echo "warning: no saved closure list for $LW_TARGET; skipping prune to keep last-working safe" >&2
-    SKIP_PRUNE=1
+  if ! $SSH "nix-store --check-validity '$LW_TARGET' >/dev/null 2>&1"; then
+    echo "warning: last-working root $LW_TARGET is not yet registered in Nix DB; run scripts/sync-device-nix-db before GC (skipping GC)" >&2
+    SKIP_GC=1
   fi
 fi
-sort -u -o "$tmpdir/keep.txt" "$tmpdir/keep.txt"
 
-if [ "${SKIP_PRUNE:-0}" -eq 0 ]; then
-  $SSH 'ls -1 /nix/store' | sort -u > "$tmpdir/have_after.txt"
-  comm -13 "$tmpdir/keep.txt" "$tmpdir/have_after.txt" > "$tmpdir/obsolete.txt"
-  echo "Obsolete paths to prune: $(wc -l < "$tmpdir/obsolete.txt")"
-  if [ -s "$tmpdir/obsolete.txt" ]; then
-    $SSH 'sudo mount -o remount,rw /nix/store || true'
-    sed 's|^|/nix/store/|' "$tmpdir/obsolete.txt" | $SSH 'xargs -r sudo rm -rf'
-  fi
-  # Prune stale closure manifests not referenced by TOPLEVEL or last-working
-  keep_manifests=$(for spec in "$TOPLEVEL" "$TOPLEVEL"/specialisation/*; do [ -e "$spec" ] && basename "$(readlink -f "$spec").txt"; done; [ -n "$LW_TARGET" ] && echo "$(basename "$LW_TARGET").txt")
-  $SSH "cd /data/nixpilot/closures && for f in *.txt; do [ -f \"\$f\" ] || continue; echo \"$keep_manifests\" | grep -qx \"\$f\" || rm -f \"\$f\"; done"
+if [ "$SKIP_GC" -eq 0 ]; then
+  echo "Pruning old system generations and running native nix-store --gc..."
+  $SSH 'sudo NIX_REMOTE=daemon nix-env -p /nix/var/nix/profiles/system --delete-generations old && sudo NIX_REMOTE=daemon nix-store --gc'
 fi
-$SSH 'sudo sync; sudo mount -o remount,ro /nix/store || true'
 
 # Verify imports, last-working service, disk space, and live health
 $SSH 'nixpilot-python -c "from openpilot.selfdrive.controls.controlsd import Controls; from openpilot.selfdrive.car.car_events import Events; from opendbc.car.subaru.carcontroller import CarController; from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer; from openpilot.selfdrive.ui.mici.layouts.settings.profiles import ProfilesLayoutMici; from openpilot.selfdrive.car.card import Car; print(\"ALL IMPORTS OK\")"; nixpilot-last-working status; systemctl is-active nixpilot-last-working.service; df -h / /nix/store'

@@ -27,7 +27,9 @@ let
   profileScript = pkgs.writeShellScriptBin "nixpilot-profile" ''
     set -euo pipefail
     base=""
-    if [ -f /etc/nixpilot-base-system ]; then
+    if [ -L /nix/var/nix/profiles/system ] && [ -d /nix/var/nix/profiles/system ]; then
+      base=$(readlink -f /nix/var/nix/profiles/system)
+    elif [ -f /etc/nixpilot-base-system ]; then
       base=$(cat /etc/nixpilot-base-system)
     elif [ -L /sbin/init ]; then
       base=$(dirname "$(readlink -f /sbin/init)")

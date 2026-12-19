@@ -430,6 +430,7 @@ in
 
       # Expose the Adreno GPU to Nix builds (openpilot/qcom-models.nix) via requiredSystemFeatures = [ "qcom-gpu" ]
       nix.settings = {
+        trusted-users = lib.mkAfter [ "comma" ];
         system-features = lib.mkAfter [ "qcom-gpu" ];
         extra-sandbox-paths = [
           "/dev/kgsl-3d0?"
