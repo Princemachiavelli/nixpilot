@@ -74,9 +74,11 @@ for seg_idx, f in enumerate(files):
             cp = ev.carParams
             fp_info = f"fp={cp.carFingerprint} opLong={cp.openpilotLongitudinalControl} pcmCruise={cp.pcmCruise} flags=0x{cp.flags:x}"
         elif w == "selfdriveState":
-            v_cruise = ev.selfdriveState.vCruise
             if ev.selfdriveState.alertText1:
                 events[(ev.selfdriveState.alertText1, ev.selfdriveState.alertText2)] += 1
+        elif w == "controlsState":
+            if hasattr(ev.controlsState, "vCruise"):
+                v_cruise = ev.controlsState.vCruise
         elif w == "onroadEvents":
             for oe in ev.onroadEvents:
                 events[("event", str(oe.name))] += 1

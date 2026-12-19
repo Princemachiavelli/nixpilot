@@ -1,19 +1,22 @@
 diff --git a/opendbc/car/subaru/carcontroller.py b/opendbc/car/subaru/carcontroller.py
-index b1c673f..0a7bb07 100644
+index b1c673f..4c96651 100644
 --- a/opendbc/car/subaru/carcontroller.py
 +++ b/opendbc/car/subaru/carcontroller.py
-@@ -99,12 +99,22 @@ class CarController(CarControllerBase):
+@@ -99,12 +99,25 @@ class CarController(CarControllerBase):
      # *** longitudinal ***
  
      if CC.longActive:
 -      apply_throttle = int(round(np.interp(actuators.accel, CarControllerParams.THROTTLE_LOOKUP_BP, CarControllerParams.THROTTLE_LOOKUP_V)))
 -      apply_rpm = int(round(np.interp(actuators.accel, CarControllerParams.RPM_LOOKUP_BP, CarControllerParams.RPM_LOOKUP_V)))
 +      if self.CP.flags & SubaruFlags.ASCENT_LKAS_ALERT:
-+        # Ascent 2023 empirical tune (routes 00000010 & 0000002c): engage CVT engine braking (808) on cmdAccel < 0
-+        # and match stock EyeSight's 1200 RPM engaged floor to eliminate the low-accel coasting deadband.
-+        apply_throttle = int(round(np.interp(actuators.accel, [-1.0, 0.0, 2.0],
++        # Ascent 2023 empirical tune (routes 00000010, 0000002c, 0000002e):
++        # - CVT engine braking (808) on cmdAccel < 0
++        # - Piecewise throttle curve clearing the ~2150 rolling-resistance threshold
++        # - Exact stock EyeSight 1200 RPM engaged floor
++        apply_throttle = int(round(np.interp(actuators.accel, [-1.0, 0.0, 0.15, 0.5, 1.0, 2.0],
 +                                             [CarControllerParams.THROTTLE_ENGINE_BRAKE,
 +                                              CarControllerParams.THROTTLE_INACTIVE,
++                                              2150, 2550, 2950,
 +                                              CarControllerParams.THROTTLE_MAX])))
 +        apply_rpm = int(round(np.interp(actuators.accel, [0.0, 2.0], [1200, CarControllerParams.RPM_MAX])))
 +      else:
@@ -28,7 +31,7 @@ index b1c673f..0a7bb07 100644
        cruise_rpm = np.clip(apply_rpm, CarControllerParams.RPM_MIN, CarControllerParams.RPM_MAX)
        cruise_brake = np.clip(apply_brake, CarControllerParams.BRAKE_MIN, CarControllerParams.BRAKE_MAX)
      else:
-@@ -150,14 +160,19 @@ class CarController(CarControllerBase):
+@@ -150,14 +163,19 @@ class CarController(CarControllerBase):
  
        if self.CP.openpilotLongitudinalControl:
          if self.frame % 5 == 0:
@@ -51,7 +54,7 @@ index b1c673f..0a7bb07 100644
        else:
          if pcm_cancel_cmd:
            if not (self.CP.flags & SubaruFlags.HYBRID):
-@@ -169,15 +184,26 @@ class CarController(CarControllerBase):
+@@ -169,15 +187,26 @@ class CarController(CarControllerBase):
          if self.frame % 100 == 0:
            can_sends.append(make_tester_present_msg(GLOBAL_ES_ADDR, CanBus.camera, suppress_response=True))
  
@@ -230,10 +233,10 @@ index 057403c..c7c7d41 100644
        Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus.main),
        Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam_msgs, CanBus.camera),
 diff --git a/opendbc/car/subaru/interface.py b/opendbc/car/subaru/interface.py
-index 80e8dda..a1d063a 100644
+index 80e8dda..574eadc 100644
 --- a/opendbc/car/subaru/interface.py
 +++ b/opendbc/car/subaru/interface.py
-@@ -98,10 +98,12 @@ class CarInterface(CarInterfaceBase):
+@@ -98,10 +98,14 @@ class CarInterface(CarInterfaceBase):
      else:
        raise ValueError(f"unknown car: {candidate}")
  
@@ -246,6 +249,8 @@ index 80e8dda..a1d063a 100644
 +    if ret.openpilotLongitudinalControl:
 +      ret.autoResumeSng = True
 +      ret.pcmCruise = False
++      ret.longitudinalTuning.kiBP = [0., 5., 35.]
++      ret.longitudinalTuning.kiV = [0.8, 0.6, 0.4]
  
      if ret.flags & SubaruFlags.GLOBAL_GEN2 and ret.openpilotLongitudinalControl:
        ret.flags |= SubaruFlags.DISABLE_EYESIGHT.value
