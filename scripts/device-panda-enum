@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Run panda-enum-control on a comma 4 over SSH and optionally pull the JSON/Markdown reports.
+#
+# Usage:
+#   scripts/device-panda-enum comma@<ip> [--stop-openpilot] [--pull <dir>] <subcommand> [args...]
+#
+# Examples (do NOT run until parked with ignition ON):
+#   # While openpilot is running (passive cereal diff):
+#   scripts/device-panda-enum comma@<ip> diff-live --label hvac --window 10
+#
+#   # With openpilot temporarily stopped (automatically restarted on exit):
+#   scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results scan-buses
+#   scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results scan-ecus --buses obd,main,alt
+#   scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results scan-io --bus obd --addr 0x752
+set -euo pipefail
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo_root=$(cd "$script_dir/.." && pwd)
+local_tool="$repo_root/patchsets/vehicles/ascent-2023/scripts/panda-enum-control"
+
+if [ $# -lt 2 ]; then
+  sed -n '2,15p' "$0"
+  exit 1
+fi
+
+target=$1
+shift
+
+stop_openpilot=0
+pull_dir=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stop-openpilot)
+      stop_openpilot=1
+      shift
+      ;;
+    --pull)
+      if [ $# -lt 2 ]; then
+        echo "error: --pull requires a destination directory" >&2
+        exit 1
+      fi
+      pull_dir=$2
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+if [ $# -lt 1 ]; then
+  echo "error: missing panda-enum-control subcommand (e.g. scan-buses, scan-ecus, scan-io, diff-live)" >&2
+  exit 1
+fi
+
+if [ ! -f "$local_tool" ]; then
+  echo "error: missing tool script at $local_tool" >&2
+  exit 1
+fi
+
+remote_tool="/tmp/panda-enum-control"
+remote_out="/data/panda-enum"
+
+# Copy the latest tool script to the comma device.
+scp -q -o ConnectTimeout=10 "$local_tool" "$target:$remote_tool"
+
+# Build a shell-escaped argument string for the remote command.
+remote_args=""
+for arg in "$@"; do
+  remote_args+=" $(printf '%q' "$arg")"
+done
+
+cleanup_remote() {
+  if [ "$stop_openpilot" -eq 1 ]; then
+    echo "Restarting comma.service on $target ..." >&2
+    ssh -o ConnectTimeout=10 "$target" "sudo systemctl start comma" || true
+  fi
+}
+trap cleanup_remote EXIT
+
+if [ "$stop_openpilot" -eq 1 ]; then
+  echo "Stopping openpilot (comma.service / tmux) on $target ..." >&2
+  ssh -o ConnectTimeout=10 "$target" \
+    "sudo systemctl stop comma 2>/dev/null || true; tmux kill-session -t comma 2>/dev/null || true; sleep 1"
+fi
+
+# Run with openpilot's venv Python and PYTHONPATH (works on NixOS and AGNOS).
+ssh -t -o ConnectTimeout=10 "$target" \
+  "chmod +x $remote_tool && \
+   OP_DIR=\$(readlink -f /data/pythonpath 2>/dev/null || echo /data/openpilot) && \
+   PYTHONPATH=\"\$OP_DIR:\$OP_DIR/opendbc_repo:\$OP_DIR/msgq_repo\" \
+   PANDA_ENUM_OUT_DIR=$remote_out \
+   /usr/local/venv/bin/python3 $remote_tool$remote_args"
+
+if [ -n "$pull_dir" ]; then
+  mkdir -p "$pull_dir"
+  echo "Pulling reports from $target:$remote_out -> $pull_dir ..." >&2
+  scp -q -o ConnectTimeout=10 "$target:$remote_out/*" "$pull_dir/" || true
+fi
