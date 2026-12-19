@@ -111,6 +111,10 @@
       url = "github:commaai/vamOS/c6c24d77aaaded0ecc6e657af1bea143b4534134";
       flake = false;
     };
+    # Forked tribuchet (Mic92/tribuchet#452): configurable/mandatory features + Linux extra-sandbox-paths.
+    tribuchet = {
+      url = "github:Princemachiavelli/tribuchet/feat/custom-features-and-sandbox-paths";
+    };
   };
 
   outputs =

@@ -105,6 +105,7 @@
             agnos-builder
             agnos-builder-mainline
             agnos-kernel
+            tribuchet
             ;
           overlay = config.flake.overlays.default;
           openpilotSrc = b.openpilot-src;

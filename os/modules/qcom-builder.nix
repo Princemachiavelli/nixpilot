@@ -1,13 +1,9 @@
-# Dedicated offroad-only Nix [qcom-gpu] remote builder endpoint for oci-hub / CI.
+# Offroad-only native `tribuchet-worker` for Adreno GPU `[qcom-gpu]` builds.
 #
-# Mic92/tribuchet does not yet support custom system-features (`qcom-gpu`) or GPU
-# sandbox device bind-mounts (`/dev/dri/renderD128`, `/dev/kgsl-3d0`), whereas
-# Nix's built-in `ssh-ng://` remote builder natively honors hardware.nix's
-# `system-features = [ "qcom-gpu" ]` and `extra-sandbox-paths`.
-#
-# Configure oci-hub's `nix.buildMachines` with `mandatoryFeatures = [ "qcom-gpu" ]`
-# pointing at `ssh-ng://nixbuild@comma` so ONLY Adreno GPU model compilations
-# (`openpilot-qcom-models*`) ever dispatch here, and ONLY while parked (IsOnroad != 1).
+# Uses our tribuchet fork (Mic92/tribuchet#452) with `mandatory-features = [ "qcom-gpu" ]`
+# and `extra-sandbox-paths` so `oci-hub` routes ONLY Adreno GPU model compilations
+# (`openpilot-qcom-models*`) here — never general `aarch64-linux` builds — and ONLY
+# while the vehicle is parked (`IsOnroad != 1`).
 {
   config,
   lib,
@@ -16,37 +12,59 @@
 }:
 let
   cfg = config.nixpilot.qcomBuilder;
+  workerEnabled = cfg.enable && config.nixpilot.cgroupCpus && cfg.package != null;
 
-  offroadNixServe = pkgs.writeShellScript "nixpilot-qcom-builder-ssh" ''
-    set -euo pipefail
-    if [ -f /data/params/d/IsOnroad ] && [ "$(cat /data/params/d/IsOnroad 2>/dev/null || true)" = "1" ]; then
-      echo "nixpilot-qcom-builder: refusing remote build while vehicle is onroad" >&2
-      exit 75
-    fi
-    case "''${SSH_ORIGINAL_COMMAND:-}" in
-      "nix-daemon --stdio")
-        exec ${config.nix.package}/bin/nix-daemon --stdio
-        ;;
-      "nix-store --serve --write" | "nix-store --serve")
-        exec ${config.nix.package}/bin/nix-store --serve --write
-        ;;
-      *)
-        echo "nixpilot-qcom-builder: command not permitted" >&2
-        exit 126
-        ;;
-    esac
+  offroadGate = pkgs.writeShellScript "nixpilot-tribuchet-gate" ''
+    set -u
+    is_onroad() {
+      [ -f /data/params/d/IsOnroad ] && [ "$(cat /data/params/d/IsOnroad 2>/dev/null || true)" = "1" ]
+    }
+    while true; do
+      if is_onroad; then
+        if systemctl is-active --quiet tribuchet-worker.service || systemctl is-active --quiet tribuchet-agent@1.service; then
+          echo "nixpilot-tribuchet-gate: vehicle is onroad, stopping tribuchet-worker"
+          systemctl stop --no-block tribuchet-worker.service tribuchet-agent@1.service || true
+        fi
+      else
+        if [ -S /var/run/tailscale/tailscaled.sock ] && ! systemctl is-active --quiet tribuchet-worker.service; then
+          echo "nixpilot-tribuchet-gate: vehicle parked & tailscale up, starting tribuchet-worker"
+          systemctl start --no-block tribuchet-worker.service || true
+        fi
+      fi
+      sleep 5
+    done
   '';
 in
 {
   options.nixpilot.qcomBuilder = {
-    enable = lib.mkEnableOption "offroad-only Nix [qcom-gpu] remote builder endpoint for oci-hub";
+    enable = lib.mkEnableOption "offroad-only tribuchet [qcom-gpu] worker for oci-hub";
 
-    authorizedKeys = lib.mkOption {
+    package = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = null;
+      description = "Forked tribuchet package supporting mandatory-features and extra-sandbox-paths.";
+    };
+
+    hub = lib.mkOption {
+      type = lib.types.str;
+      default = "http://oci-hub:7437";
+      description = "tribuchet-hub gRPC URL over Tailscale.";
+    };
+
+    mandatoryFeatures = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "qcom-gpu" ];
+      description = "System features every build must require to be scheduled on this device.";
+    };
+
+    extraSandboxPaths = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [
-        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIN1xmqtLkbhw/Ht1qKEnksxvOMb0+nQK7i07cntT7o31 jhoffer@infinitejest"
+        "/dev/kgsl-3d0?"
+        "/dev/dri/renderD128?"
+        "/run/opengl-driver/lib?"
       ];
-      description = "SSH public keys allowed to dispatch [qcom-gpu] builds as user `nixbuild`.";
+      description = "Host GPU device and driver paths bound into tribuchet's Linux sandbox.";
     };
 
     extraSubstituters = lib.mkOption {
@@ -67,33 +85,75 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable {
-    users.groups.nixbuild = { };
-    users.users.nixbuild = {
-      isSystemUser = true;
-      group = "nixbuild";
-      shell = "${pkgs.bashInteractive}/bin/bash";
-      openssh.authorizedKeys.keys = map (
-        k: ''command="${offroadNixServe}",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty ${k}''
-      ) cfg.authorizedKeys;
-    };
+  config = lib.mkIf cfg.enable (
+    lib.mkMerge [
+      {
+        nix.settings = {
+          experimental-features = lib.mkAfter [
+            "nix-command"
+            "flakes"
+          ];
+          extra-substituters = lib.mkAfter cfg.extraSubstituters;
+          extra-trusted-public-keys = lib.mkAfter cfg.extraTrustedPublicKeys;
+        };
+      }
 
-    services.openssh.extraConfig = lib.mkAfter ''
-      Match User nixbuild
-        AuthorizedKeysFile /etc/ssh/authorized_keys.d/nixbuild
-        AllowAgentForwarding no
-        AllowTcpForwarding no
-        X11Forwarding no
-    '';
+      (lib.mkIf workerEnabled {
+        # Static user so `id -u tribuchet` and `trusted-users = [ "tribuchet" ]` resolve
+        # even while tribuchet-worker.service is stopped during driving.
+        users.groups.tribuchet = { };
+        users.users.tribuchet = {
+          isSystemUser = true;
+          group = "tribuchet";
+        };
 
-    nix.settings = {
-      experimental-features = lib.mkAfter [
-        "nix-command"
-        "flakes"
-      ];
-      trusted-users = lib.mkAfter [ "nixbuild" ];
-      extra-substituters = lib.mkAfter cfg.extraSubstituters;
-      extra-trusted-public-keys = lib.mkAfter cfg.extraTrustedPublicKeys;
-    };
-  };
+        services.tribuchet-worker = {
+          enable = true;
+          package = cfg.package;
+          agents = 1;
+          settings = {
+            hub = cfg.hub;
+            auth = "tailscale";
+            max-jobs = 1;
+            import-jobs = 2;
+            chunk-store-bytes = 512 * 1024 * 1024;
+            mandatory-features = cfg.mandatoryFeatures;
+            extra-sandbox-paths = cfg.extraSandboxPaths;
+          };
+        };
+
+        systemd.services = {
+          # Started/stopped dynamically by nixpilot-tribuchet-gate based on IsOnroad.
+          tribuchet-worker.wantedBy = lib.mkForce [ ];
+
+          # Overnight parked builds can use all 8 cores (gate stops agent on ignition).
+          "tribuchet-agent@".serviceConfig = {
+            Slice = "app.slice";
+            CPUAffinity = "0-7";
+            Nice = 5;
+            IOSchedulingClass = "best-effort";
+            IOSchedulingPriority = 4;
+          };
+
+          nixpilot-tribuchet-gate = {
+            description = "Start tribuchet-worker only while parked (IsOnroad != 1)";
+            wantedBy = [ "multi-user.target" ];
+            after = [
+              "tailscaled.service"
+              "comma.service"
+            ];
+            path = [
+              pkgs.coreutils
+              config.systemd.package
+            ];
+            serviceConfig = {
+              ExecStart = offroadGate;
+              Restart = "always";
+              RestartSec = "5s";
+            };
+          };
+        };
+      })
+    ]
+  );
 }

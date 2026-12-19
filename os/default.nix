@@ -22,6 +22,7 @@
   agnos-builder,
   agnos-builder-mainline,
   agnos-kernel,
+  tribuchet,
   openpilotSrc,
   opPackages,
   agnosManifest ? null,
@@ -145,6 +146,7 @@ let
     openpilot: extra:
     nixpkgs.lib.nixosSystem {
       modules = [
+        tribuchet.nixosModules.default
         ./modules/device.nix
         (
           { config, ... }:
@@ -183,7 +185,10 @@ let
                 region = lib.mkDefault osMapdRegion;
               };
               subarulink.enable = lib.mkDefault osSubarulink;
-              qcomBuilder.enable = lib.mkDefault osQcomBuilder;
+              qcomBuilder = {
+                enable = lib.mkDefault osQcomBuilder;
+                package = lib.mkDefault tribuchet.packages.aarch64-linux.default;
+              };
             };
           }
         )
