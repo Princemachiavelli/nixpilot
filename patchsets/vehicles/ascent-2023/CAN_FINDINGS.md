@@ -5,7 +5,8 @@ Empirical CAN bus observations from real drives on a 2023 Subaru Ascent (3-camer
 ## Vehicle Identity & Bus Topology
 
 - **Exact fingerprint:** `SUBARU_ASCENT_2023` (`flags=0x1c5`: `HAS_BSM | LKAS_ANGLE | GLOBAL_GEN2 | SEND_INFOTAINMENT | ASCENT_LKAS_ALERT`, `safetyParam=25`).
-- **Geometry:** `wheelbase = 2.89 m` (113.8"), `steerRatio = 13.5`, `slip_factor = -0.0005803744645408156`.
+- **Geometry & learned vehicle params (`LiveParametersV2` across routes `00000005`–`0000002f`):** `wheelbase = 2.89 m` (113.8"), empirical **`steerRatio = 14.81 ± 0.10`** (`local/0007` updated from `13.5` → `14.8`), `stiffnessFactor = 1.12`, `angleOffsetAverageDeg = +3.32°` (`std = 0.004°`), `slip_factor = -0.0005803744645408156`.
+- **Comma four compute & thermal baseline (`00000005`, `00000010`, `0000002f`):** peak CPU `70.6–71.6 °C`, `modeld` `31.0–32.5 ms` avg (`31.1–37.4 ms` p95 vs `50 ms` 20 Hz budget).
 - **ECU FW versions (read via OBD-II + comma):**
   - `abs`: `b'\xa5 #\x03\x01'` (added in `local/0005`)
   - `eps`: `b'%\xc0\xd0\x11'`
@@ -128,8 +129,19 @@ When `visualAlert == VisualAlert.steerRequired` (e.g., `turn exceeds limit`), `0
   1. **Daily driver (`mainline-pix-sng`, stock ACC + AEB + MADS):** Keeps stock EyeSight hydraulic braking & AEB plus Always-On Lateral down to 0 mph (`subaru-gen2-mads`). Bus-2 `0x040` SNG resume is conclusively unsupported on Gen2 (EyeSight reads `0x040` from bus 1); auto-resume from HOLD requires a 2nd relay/panda cutting bus 1 (`P/U1 CAN` pins `14`/`2`) on the 24-pin EyeSight connector.
   2. **Experimental openpilot longitudinal (`mainline-pix-long`):** All 4 `DISABLE_EYESIGHT` blockers are fixed and native openpilot acceleration (`0x221` + `0x22C` + `0x222`) + CVT engine braking (`Cruise_Throttle = 808`) work from 3 mph; hydraulic friction braking (`0x220` + `0x22B` SecOC) remains gated by `0x22B` authentication.
 
-## Auto Vehicle Hold (`0x6BB` / `0x32B`)
+## Auto Vehicle Hold (`0x6BB` / `0x32B`), Blind Spot (`0x228` / `0x328`), & Extra Frames (`0x23B`, `0x3C6`)
 
-- **Button press observed (`seg 30`):** `0x6BB` changes from byte 2 `0x00` to `0x01` (`54 03 01 01 00 80 0e 00`, rolling counter in byte 1, Subaru checksum in byte 0), present on bus 0, bus 1, and bus 130 (forwarded 0 → 2).
-- **Status (`0x32B`):** present on bus 1.
-- Compatible with optional auto-AVH-on-startup logic if desired later.
+- **Auto Vehicle Hold (`0x6BB` / `0x32B`):**
+  - Button press (`00000005 seg 30`, `t=5119.13`): `0x6BB` flips byte 2 `0x00` → `0x01` (`54 03 01 01 00 80 0e 00`, rolling counter in byte 1, Subaru checksum in byte 0) on bus 0, bus 1, and bus 130.
+  - Status (`0x32B`, bus 0/1): `1c 01 00 a0 01 00` (driving), `1c 81 00 e2 00 00` (stopped/holding), `1c 22 08 a0 00 00` (Park/EPB); byte 2 bit `0x04` (`0x1c` vs `0x18` in `0000002f`) reflects EyeSight active vs disabled.
+- **Blind Spot Radar (`0x228` `BSD_RCTA` & `0x328`, bus 0 — verified across `00000005`, `0000002d`, `0000002f`):**
+  - `0x228` does **not** time out when LH radar DTC `B2328` trips; instead **byte 2 bit 5 (DBC bit `21`, `0x48 → 0x68`)** latches permanently to `1` until key-off and silences `L_ADJACENT` (`0x02`) / `L_APPROACHING` (`0x08`) (`0` frames after dropout across all 3 routes) while `R_ADJACENT` (`0x01`) / `R_APPROACHING` (`0x04`) keep working (`199` frames in `00000005` after dropout).
+  - Byte 2 bit 0 (`0x01`, `0x48 → 0x49` / `0x68 → 0x69`) indicates Reverse / RCTA active.
+  - EyeSight logs companion DTC `B28BC` (`0x737`/`0x73F` diagnostic frames) at the exact dropout timestamp (`00000005 s7 t=3743.33`).
+- **`0x23B` (Bus 1 SecOC):** Byte 1 mirrors `Close_Distance` (`0xFF` clear, `0x40..0x7e..0xee` close lead range) with a 4-byte SecOC CMAC.
+- **3-Camera EyeSight extra frames (`00000005`, `00000010`, `0000002f`):**
+  - `0x324`, `0x326`, `0x327`: 100% zeros (`00 00 00 00 00 00`) across >10,000 driving frames; `0x3C5`: static `00 10 40 00 00 00`.
+  - `0x3C6`: byte 5 varies live (`02`, `03`, `05`, `07`, `0a`) plus `0x80` & byte 2 `0x10` during driving.
+- **CVT longitudinal plant (`0000002f`, `N = 14,978` engaged frames):**
+  - Best `Cruise_Throttle → aEgo` lag: `0.00–0.15 s` (`r = 0.818`, matching default `longitudinalActuatorDelay = 0.15 s`).
+  - Empirical steady-speed (`|aEgo| < 0.05`) rolling-resistance throttle: median `2070` at `5–15 mph`, `2236` at `25–36 mph`. Closed-loop `kiV = [0.8, 0.6, 0.4]` + Ascent piecewise throttle curve tracked `cmdAccel` within `±0.01 m/s²` (`+1.72` vs `+1.72`) and held `map = 35.0 mph` dead-on (`34.8–35.0 mph`).

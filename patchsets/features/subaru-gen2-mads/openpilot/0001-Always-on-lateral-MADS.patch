@@ -84,10 +84,10 @@ index cefc255..7e16120 100755
      controller_available = self.CI.CC is not None and openpilot_enabled_toggle and not self.CP.dashcamOnly
      self.CP.passive = not controller_available or self.CP.dashcamOnly
 diff --git a/openpilot/selfdrive/controls/controlsd.py b/openpilot/selfdrive/controls/controlsd.py
-index 0e5d410..22b5ef7 100755
+index 0e5d410..8675183 100755
 --- a/openpilot/selfdrive/controls/controlsd.py
 +++ b/openpilot/selfdrive/controls/controlsd.py
-@@ -40,7 +40,7 @@ class Controls:
+@@ -40,12 +40,14 @@ class Controls:
  
      self.sm = messaging.SubMaster(['lateralDelay', 'vehicleParameters', 'lateralTorqueParameters', 'modelV2', 'selfdriveState',
                                     'extrinsicsCalibration', 'deviceMotion', 'longitudinalPlan', 'lateralManeuverPlan', 'carState', 'carOutput',
@@ -96,18 +96,40 @@ index 0e5d410..22b5ef7 100755
      self.pm = messaging.PubMaster(['carControl', 'controlsState'])
  
      self.steer_limited_by_safety = False
-@@ -99,6 +99,14 @@ class Controls:
+     self.curvature = 0.0
+     self.desired_curvature = 0.0
++    self.mads_lat_paused = False
++    self.mads_resume_frames = 0
+ 
+     self.pose_calibrator = PoseCalibrator()
+     self.calibrated_pose: Pose | None = None
+@@ -99,6 +101,29 @@ class Controls:
      standstill = abs(CS.vEgo) <= max(self.CP.minSteerSpeed, 0.3) or CS.standstill
      CC.latActive = self.sm['selfdriveState'].active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
                     (not standstill or self.CP.steerAtStandstill)
 +    if self.CP.alternativeExperience & 4:
 +      low_speed_blinker = (CS.leftBlinker != CS.rightBlinker) and CS.vEgo < 20 * CV.MPH_TO_MS
-+      # Avoid EPS Steer_Error_1 during sharp turns / fast wheel unwind (cmd lags >30 deg behind unwinding wheel)
-+      sharp_turn = (abs(CS.steeringAngleDeg) > 180.0) or (
-+        not CS.cruiseState.enabled and (abs(CS.steeringAngleDeg) > 120.0 or abs(CS.steeringRateDeg) > 60.0 or CS.vEgo < 2.0)
-+      )
 +      panda_controls_allowed = any(ps.controlsAllowed for ps in self.sm['pandaStates'])
-+      CC.latActive = CC.latActive and not low_speed_blinker and not sharp_turn and panda_controls_allowed
++      # Latch MADS pause with 0.5s hysteresis so CC.latActive never chatters faster than
++      # panda's 0.144s min_valid_request_rt_interval or re-engages mid-turn/mid-unwind.
++      enter_pause = low_speed_blinker or (abs(CS.steeringAngleDeg) > 180.0) or (not CS.cruiseState.enabled and CS.vEgo < 1.5)
++      if not CC.latActive or not panda_controls_allowed or enter_pause:
++        self.mads_lat_paused = True
++        self.mads_resume_frames = 0
++      elif self.mads_lat_paused:
++        safe_to_resume = (
++          not CS.steeringPressed and
++          abs(CS.steeringAngleDeg) < 60.0 and
++          abs(CS.steeringRateDeg) < 40.0 and
++          (CS.cruiseState.enabled or CS.vEgo >= 2.0)
++        )
++        if safe_to_resume:
++          self.mads_resume_frames += 1
++          if self.mads_resume_frames >= 50:
++            self.mads_lat_paused = False
++        else:
++          self.mads_resume_frames = 0
++      CC.latActive = CC.latActive and panda_controls_allowed and not self.mads_lat_paused
      CC.longActive = CC.enabled and not any(e.overrideLongitudinal for e in self.sm['onroadEvents']) and self.CP.openpilotLongitudinalControl
  
      actuators = CC.actuators

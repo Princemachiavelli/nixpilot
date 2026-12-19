@@ -66,8 +66,18 @@ es_240_states = Counter()
 
 for seg_idx, f in enumerate(files):
     with open(f, "rb") as fp:
-        data = zstandard.ZstdDecompressor().stream_reader(fp).read()
-    for ev in log.Event.read_multiple_bytes(data):
+        try:
+            data = zstandard.ZstdDecompressor().stream_reader(fp).read()
+        except Exception:
+            continue
+    it = iter(log.Event.read_multiple_bytes(data))
+    while True:
+        try:
+            ev = next(it)
+        except StopIteration:
+            break
+        except Exception:
+            break
         w = ev.which()
         t = ev.logMonoTime * 1e-9
         if w == "carParams" and fp_info is None:
