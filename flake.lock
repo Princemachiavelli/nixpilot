@@ -518,11 +518,11 @@
         "treefmt-nix": "treefmt-nix_2"
       },
       "locked": {
-        "lastModified": 1797656825,
-        "narHash": "sha256-wv0VoHOXyxh7uNHc5Dv0cPkyIOU4yw9FNnVzu6JaVF0=",
+        "lastModified": 1797658220,
+        "narHash": "sha256-X/fILzcaaMoC9bC/bT5ncXVWUIJ4FwcAlnqYQaP9OKI=",
         "owner": "Princemachiavelli",
         "repo": "tribuchet",
-        "rev": "57293ee9af69550402ea47dc4c8be0407e948f78",
+        "rev": "78c44a93a597fc59ab2677986d58c742f85a066c",
         "type": "github"
       },
       "original": {
