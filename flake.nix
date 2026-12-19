@@ -115,6 +115,11 @@
     tribuchet = {
       url = "github:Princemachiavelli/tribuchet/feat/custom-features-and-sandbox-paths";
     };
+    # JetPack 7 BYOK mainline kernel support for Jetson Orin NX (anduril/jetpack-nixos#581).
+    jetpack-nixos = {
+      url = "github:Princemachiavelli/jetpack-nixos/6df1c72730069e8ee16417d287ce15efc5fdf15c";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -128,6 +133,7 @@
         ./flake/pkgs.nix
         ./flake/stacks.nix
         ./flake/os.nix
+        ./flake/orin.nix
         ./flake/vms.nix
         ./flake/apps.nix
         ./flake/checks.nix

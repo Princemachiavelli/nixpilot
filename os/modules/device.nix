@@ -11,6 +11,7 @@
     ./nav-bridge.nix
     ./qcom-builder.nix
     ./systemd-legacy.nix
+    ./wifi-ap.nix
   ];
   system.stateVersion = "26.11";
 }

@@ -10,6 +10,7 @@
     nav-bridge = ../os/modules/nav-bridge.nix;
     systemd-legacy = ../os/modules/systemd-legacy.nix;
     tailscale = ../os/modules/tailscale.nix;
+    wifi-ap = ../os/modules/wifi-ap.nix;
   };
 
   perSystem =

@@ -1,0 +1,57 @@
+From: OpenWrt mac80211 ath_regd_optional (adapted for Linux 7.3)
+Subject: [PATCH] ath: add CONFIG_ATH_USER_REGD to respect cfg80211 regulatory.db
+
+WCN3990 (ath10k_snoc) on comma four ships with Qualcomm world-roaming EEPROM
+regdomain 0x64 (country 99), which marks all 5 GHz channels NL80211_RRF_NO_IR
+(passive-scan only) and intersects that restriction with any user-selected
+regulatory domain.
+
+When CONFIG_ATH_USER_REGD is enabled, skip installing the driver's custom
+world-roaming regulatory rules and skip re-applying EEPROM channel flags in
+ath_reg_notifier_apply(), letting cfg80211's signed regulatory.db (selected
+via `iw reg set <CC>`) govern 5 GHz UNII-1/UNII-3 AP beaconing.
+
+---
+ drivers/net/wireless/ath/Kconfig | 8 ++++++++
+ drivers/net/wireless/ath/regd.c  | 6 ++++++
+ 2 files changed, 14 insertions(+)
+
+--- a/drivers/net/wireless/ath/Kconfig
++++ b/drivers/net/wireless/ath/Kconfig
+@@ -37,6 +37,14 @@ config ATH_TRACEPOINTS
+ 	  This option enables tracepoints for atheros wireless drivers.
+ 	  Currently, ath9k makes use of this facility.
+ 
++config ATH_USER_REGD
++	bool "Do not enforce EEPROM regulatory restrictions"
++	help
++	  This option disables EEPROM regulatory domain enforcement in the
++	  ath regulatory helper so cfg80211's user-configured regulatory.db
++	  (e.g. via `iw reg set US`) controls active channels and 5 GHz AP
++	  beaconing on world-roaming cards such as WCN3990.
++
+ config ATH_REG_DYNAMIC_USER_REG_HINTS
+ 	bool "Atheros dynamic user regulatory hints"
+ 	depends on CFG80211_CERTIFICATION_ONUS
+--- a/drivers/net/wireless/ath/regd.c
++++ b/drivers/net/wireless/ath/regd.c
+@@ -511,6 +511,9 @@ void ath_reg_notifier_apply(struct wiphy *wiphy,
+ {
+ 	struct ath_common *common = container_of(reg, struct ath_common,
+ 						 regulatory);
++	if (IS_ENABLED(CONFIG_ATH_USER_REGD))
++		return;
++
+ 	/* We always apply this */
+ 	ath_reg_apply_radar_flags(wiphy, reg);
+ 
+@@ -640,6 +643,9 @@ ath_regd_init_wiphy(struct ath_regulatory *reg,
+ 	const struct ieee80211_regdomain *regd;
+ 
+ 	wiphy->reg_notifier = reg_notifier;
++	if (IS_ENABLED(CONFIG_ATH_USER_REGD))
++		return 0;
++
+ 	wiphy->regulatory_flags |= REGULATORY_STRICT_REG |
+ 				   REGULATORY_CUSTOM_REG;
+ 

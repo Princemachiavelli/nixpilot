@@ -27,6 +27,7 @@ let
     cp -aL ${pkgs.linux-firmware}/lib/firmware/qca/crbtfw21.tlv* ${pkgs.linux-firmware}/lib/firmware/qca/crnv21.bin* \
       $out/lib/firmware/qca/
     cp -aL ${cfg.vendor}/lib/firmware/a630_zap.* $out/lib/firmware/
+    cp -aL ${pkgs.wireless-regdb}/lib/firmware/regulatory.db* $out/lib/firmware/
   '';
 in
 {

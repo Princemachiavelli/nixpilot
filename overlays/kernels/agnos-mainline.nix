@@ -11,13 +11,15 @@ in
   agnosMainlineKernelSrc = final.applyPatches {
     name = "linux-${final.linux_7_3.version}-agnos-mainline-src";
     inherit (final.linux_7_3) src;
-    patches = map (n: "${agnos-builder-mainline}/kernel/patches/${n}") (
-      lib.sort lib.lessThan (
-        lib.filter (lib.hasSuffix ".patch") (
-          lib.attrNames (builtins.readDir "${agnos-builder-mainline}/kernel/patches")
+    patches =
+      (map (n: "${agnos-builder-mainline}/kernel/patches/${n}") (
+        lib.sort lib.lessThan (
+          lib.filter (lib.hasSuffix ".patch") (
+            lib.attrNames (builtins.readDir "${agnos-builder-mainline}/kernel/patches")
+          )
         )
-      )
-    );
+      ))
+      ++ [ ./patches/ath-user-regd-linux73.patch ];
     # Board DTS and out-of-tree drivers from agnos-builder#779 (matches build_kernel.sh)
     postPatch = ''
       cp ${agnos-builder-mainline}/kernel/dts/sdm845-comma-mici.dts arch/arm64/boot/dts/qcom/
@@ -61,8 +63,9 @@ in
           make ARCH=arm64 defconfig
           KCONFIG_CONFIG=.config bash scripts/kconfig/merge_config.sh -m -y .config \
             ${agnos-builder-mainline}/kernel/configs/mici_defconfig.fragment
-          # NixOS (autofs for systemd automounts) and QEMU device VM drivers (virtio + PL011 console)
-          for o in AUTOFS_FS HW_RANDOM_VIRTIO VIRTIO_MMIO VIRTIO_BLK SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE; do
+          # NixOS (autofs for systemd automounts), QEMU device VM drivers (virtio + PL011 console),
+          # and OpenWrt ath_user_regd so iw reg set US unlocks 5 GHz VHT80 AP mode on WCN3990.
+          for o in AUTOFS_FS HW_RANDOM_VIRTIO VIRTIO_MMIO VIRTIO_BLK SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE ATH_USER_REGD; do
             bash scripts/config --enable $o
           done
         ''
@@ -74,7 +77,7 @@ in
         + ''
           make ARCH=arm64 olddefconfig
           for o in DRM_MSM=y DRM_PANEL_DWO_240X536=y BATTERY_QCOM_PMI8998_FG=y SCSI_UFS_QCOM=y \
-              ATH10K_SNOC=m VIDEO_QCOM_VENUS=m DMABUF_HEAPS_SYSTEM=y EXT4_FS=y \
+              ATH10K_SNOC=m ATH_USER_REGD=y VIDEO_QCOM_VENUS=m DMABUF_HEAPS_SYSTEM=y EXT4_FS=y \
               VIRTIO_MMIO=y VIRTIO_BLK=y SERIAL_AMBA_PL011_CONSOLE=y \
               HW_RANDOM_VIRTIO=y AUTOFS_FS=y DEVTMPFS=y CGROUPS=y \
               ${lib.concatStringsSep " " cameraRequired}; do

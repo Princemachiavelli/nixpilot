@@ -193,6 +193,7 @@
                 navigationEnabled = lib.mkForce true;
                 earlyE2e = lib.mkForce true;
                 navBridge.enable = lib.mkForce true;
+                wifiAp.enable = lib.mkForce true;
               };
             };
             mainline-pix-long.configuration = {
