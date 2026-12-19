@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Deploy a built NixOS OS toplevel to the comma four while preserving the
+# /nix/var/nix/gcroots/nixpilot-last-working specialisation closure across prunes.
+#
+# Usage: scripts/deploy-device <toplevel-store-path> [profile=mainline-pix-sng]
+set -euo pipefail
+
+TOPLEVEL=${1:?usage: scripts/deploy-device <toplevel-store-path> [profile]}
+PROFILE=${2:-mainline-pix-sng}
+SSH_KEY=${NIXPILOT_SSH_KEY:-$HOME/.ssh/personal}
+HOSTS=(${NIXPILOT_HOSTS:-192.168.4.26 100.102.238.81})
+
+if [ "$PROFILE" = "base" ]; then
+  TARGET_SPEC=$(readlink -f "$TOPLEVEL")
+else
+  TARGET_SPEC=$(readlink -f "$TOPLEVEL/specialisation/$PROFILE")
+fi
+test -x "$TARGET_SPEC/bin/switch-to-configuration"
+
+HOST=""
+for h in "${HOSTS[@]}"; do
+  if ssh -i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=3 "comma@$h" 'echo ok' >/dev/null 2>&1; then
+    HOST=$h
+    break
+  fi
+done
+if [ -z "$HOST" ]; then
+  echo "error: comma four unreachable on ${HOSTS[*]}" >&2
+  exit 1
+fi
+SSH="ssh -i $SSH_KEY -o ControlPath=none comma@$HOST"
+echo "HOST=$HOST TOPLEVEL=$TOPLEVEL PROFILE=$PROFILE"
+
+# Safety check: never switch while vehicle is moving
+$SSH 'nixpilot-python -c "from openpilot.cereal import messaging; sm=messaging.SubMaster([\"carState\"]); sm.update(500); v=sm[\"carState\"].vEgo if sm.updated[\"carState\"] else 0.0; print(f\"vEgo={v:.2f}\"); assert v < 0.1, \"CAR MOVING\""'
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+# Compute required closure of new TOPLEVEL
+nix-store -qR "$TOPLEVEL" | sed 's|^/nix/store/||' | sort -u > "$tmpdir/need.txt"
+$SSH 'ls -1 /nix/store' | sort -u > "$tmpdir/have.txt"
+comm -23 "$tmpdir/need.txt" "$tmpdir/have.txt" > "$tmpdir/delta.txt"
+echo "Delta paths: $(wc -l < "$tmpdir/delta.txt")"
+
+if [ -s "$tmpdir/delta.txt" ]; then
+  $SSH 'sudo mount -o remount,rw /nix/store || true'
+  tar -C /nix/store -cf - -T "$tmpdir/delta.txt" | zstd -T0 -3 | $SSH 'zstd -d | sudo tar -C /nix/store -xpf -'
+  $SSH 'sudo sync'
+fi
+
+# Save per-specialisation closure lists on /data/nixpilot/closures so future prunes
+# can preserve /nix/var/nix/gcroots/nixpilot-last-working even 10+ deploys later.
+mkdir -p "$tmpdir/closures"
+for spec in "$TOPLEVEL" "$TOPLEVEL"/specialisation/*; do
+  [ -e "$spec" ] || continue
+  real=$(readlink -f "$spec")
+  base=$(basename "$real")
+  nix-store -qR "$real" | sed 's|^/nix/store/||' | sort -u > "$tmpdir/closures/$base.txt"
+done
+$SSH 'sudo mkdir -p /data/nixpilot/closures && sudo chown -R comma:comma /data/nixpilot'
+tar -C "$tmpdir/closures" -cf - . | $SSH 'tar -C /data/nixpilot/closures -xf -'
+
+# Re-check parked right before switching
+$SSH 'nixpilot-python -c "from openpilot.cereal import messaging; sm=messaging.SubMaster([\"carState\"]); sm.update(500); v=sm[\"carState\"].vEgo if sm.updated[\"carState\"] else 0.0; assert v < 0.1, \"CAR MOVING\""'
+
+# Activate new profile (preserving /etc/nixpilot-base-system as plain text)
+$SSH "echo '$TOPLEVEL' | sudo tee /etc/nixpilot-base-system >/dev/null && sudo ln -sfn '$TARGET_SPEC/init' /sbin/init && sudo '$TARGET_SPEC/bin/switch-to-configuration' switch"
+
+# Build keep-set = new TOPLEVEL closure U pinned last-working GC root closure (if any)
+cp "$tmpdir/need.txt" "$tmpdir/keep.txt"
+LW_TARGET=$($SSH 'if [ -L /nix/var/nix/gcroots/nixpilot-last-working ]; then readlink -f /nix/var/nix/gcroots/nixpilot-last-working; fi' || true)
+if [ -n "$LW_TARGET" ]; then
+  LW_BASE=$(basename "$LW_TARGET")
+  echo "Preserving last-working GC root: $LW_TARGET"
+  if $SSH "test -f '/data/nixpilot/closures/$LW_BASE.txt'"; then
+    $SSH "cat '/data/nixpilot/closures/$LW_BASE.txt'" >> "$tmpdir/keep.txt"
+  elif [ -e "$LW_TARGET" ]; then
+    nix-store -qR "$LW_TARGET" | sed 's|^/nix/store/||' >> "$tmpdir/keep.txt"
+  else
+    echo "warning: no saved closure list for $LW_TARGET; skipping prune to keep last-working safe" >&2
+    SKIP_PRUNE=1
+  fi
+fi
+sort -u -o "$tmpdir/keep.txt" "$tmpdir/keep.txt"
+
+if [ "${SKIP_PRUNE:-0}" -eq 0 ]; then
+  $SSH 'ls -1 /nix/store' | sort -u > "$tmpdir/have_after.txt"
+  comm -13 "$tmpdir/keep.txt" "$tmpdir/have_after.txt" > "$tmpdir/obsolete.txt"
+  echo "Obsolete paths to prune: $(wc -l < "$tmpdir/obsolete.txt")"
+  if [ -s "$tmpdir/obsolete.txt" ]; then
+    $SSH 'sudo mount -o remount,rw /nix/store || true'
+    sed 's|^|/nix/store/|' "$tmpdir/obsolete.txt" | $SSH 'xargs -r sudo rm -rf'
+  fi
+  # Prune stale closure manifests not referenced by TOPLEVEL or last-working
+  keep_manifests=$(for spec in "$TOPLEVEL" "$TOPLEVEL"/specialisation/*; do [ -e "$spec" ] && basename "$(readlink -f "$spec").txt"; done; [ -n "$LW_TARGET" ] && echo "$(basename "$LW_TARGET").txt")
+  $SSH "cd /data/nixpilot/closures && for f in *.txt; do [ -f \"\$f\" ] || continue; echo \"$keep_manifests\" | grep -qx \"\$f\" || rm -f \"\$f\"; done"
+fi
+$SSH 'sudo sync; sudo mount -o remount,ro /nix/store || true'
+
+# Verify imports, last-working service, disk space, and live health
+$SSH 'nixpilot-python -c "from openpilot.selfdrive.controls.controlsd import Controls; from openpilot.selfdrive.car.car_events import Events; from opendbc.car.subaru.carcontroller import CarController; from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer; from openpilot.selfdrive.ui.mici.layouts.settings.profiles import ProfilesLayoutMici; from openpilot.selfdrive.car.card import Car; print(\"ALL IMPORTS OK\")"; nixpilot-last-working status; systemctl is-active nixpilot-last-working.service; df -h / /nix/store'
+"$(dirname "$0")/check-ig-on"

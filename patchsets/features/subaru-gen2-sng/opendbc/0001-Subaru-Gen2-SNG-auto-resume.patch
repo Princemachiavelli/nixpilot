@@ -216,7 +216,7 @@ index 083f1ac..af83284 100644
 +                    ((msg->data[7] & 0xF0U) == 0U) &&
 +                    ((msg->data[7] & 0x0FU) == (safety.subaru_sng_last_throttle[5] & 0x0FU));
 +    if (sng_ok && csum_ok && pedal_ok && bytes_ok) {
-+      safety.subaru_sng_tx_ts = microsecond_timer_get();
++      safety.subaru_sng_tx_ts = safety_ts;
 +    } else {
 +      violation = true;
 +    }
@@ -273,7 +273,7 @@ index 083f1ac..af83284 100644
 +static bool subaru_fwd_hook(int bus_num, int addr) {
 +  bool block_msg = false;
 +  if (safety_setup.subaru_sng && (bus_num == (int)SUBARU_MAIN_BUS) && (addr == (int)MSG_SUBARU_Throttle)) {
-+    uint32_t elapsed = (uint32_t)(microsecond_timer_get() - safety.subaru_sng_tx_ts);
++    uint32_t elapsed = safety_get_ts_elapsed(safety_ts, safety.subaru_sng_tx_ts);
 +    if ((safety.subaru_sng_tx_ts != 0U) && (elapsed < SUBARU_SNG_TX_LEASE_US) && !safety.gas_pressed && !safety.brake_pressed) {
 +      block_msg = true;
 +    }
@@ -289,6 +289,17 @@ index 083f1ac..af83284 100644
    .get_counter = subaru_get_counter,
    .get_checksum = subaru_get_checksum,
    .compute_checksum = subaru_compute_checksum,
+diff --git a/opendbc/safety/safety.h b/opendbc/safety/safety.h
+--- a/opendbc/safety/safety.h
++++ b/opendbc/safety/safety.h
+@@ -418,6 +418,7 @@ bool safety_tx_hook(CANPacket_t *msg) {
+ }
+ 
+ int safety_fwd_hook(int bus_num, int addr) {
++  safety_ts = microsecond_timer_get();
+   current_copy = &safety_b;
+   int destination_bus_b = fwd_hook_copy(bus_num, addr);
+   current_copy = &safety_a;
 diff --git a/opendbc/safety/tests/test_subaru.py b/opendbc/safety/tests/test_subaru.py
 index 29a462b..fee127c 100755
 --- a/opendbc/safety/tests/test_subaru.py

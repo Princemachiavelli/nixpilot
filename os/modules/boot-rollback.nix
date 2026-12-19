@@ -16,6 +16,14 @@ let
     exec ${cfg.python}/bin/python3 ${../image/bootctl.py} "$@"
   '';
 
+  lastWorkingPkg = pkgs.writeShellScriptBin "nixpilot-last-working" ''
+    export NIXPILOT_SYSTEMCTL="${config.systemd.package}/bin/systemctl"
+    if [ -x /run/current-system/sw/bin/nixpilot-python ]; then
+      exec /run/current-system/sw/bin/nixpilot-python ${../image/last_working.py} "$@"
+    fi
+    exec ${cfg.python}/bin/python3 ${../image/last_working.py} "$@"
+  '';
+
   profileScript = pkgs.writeShellScriptBin "nixpilot-profile" ''
     set -euo pipefail
     base=""
@@ -46,6 +54,8 @@ let
         cat /BUILD 2>/dev/null || true
         echo "=== boot counter / GPT ==="
         ${bootctlPkg}/bin/nixpilot-bootctl status || true
+        echo "=== last-working GC root ==="
+        ${lastWorkingPkg}/bin/nixpilot-last-working status || true
         echo "=== available profiles (root: $base) ==="
         bk=$(meta_val "$base/nixpilot-meta" kernel)
         bc=$(meta_val "$base/nixpilot-meta" camera)
@@ -79,9 +89,22 @@ let
       rollback)
         exec ${bootctlPkg}/bin/nixpilot-bootctl rollback "$@"
         ;;
+      mark-working)
+        exec ${lastWorkingPkg}/bin/nixpilot-last-working mark "$@"
+        ;;
     esac
 
-    if [ "$cmd" = "base" ]; then
+    if [ "$cmd" = "last-working" ]; then
+      if [ ! -L /nix/var/nix/gcroots/nixpilot-last-working ]; then
+        echo "error: no last-working GC root recorded yet (complete a clean drive or run 'nixpilot-profile mark-working')" >&2
+        exit 1
+      fi
+      target=$(readlink -f /nix/var/nix/gcroots/nixpilot-last-working)
+      if [ ! -x "$target/bin/switch-to-configuration" ]; then
+        echo "error: last-working target '$target' is missing from /nix/store" >&2
+        exit 1
+      fi
+    elif [ "$cmd" = "base" ]; then
       target="$base"
     elif [ -d "$base/specialisation/$cmd" ]; then
       target="$base/specialisation/$cmd"
@@ -96,17 +119,23 @@ let
     boot_flag=0
     once_flag=0
     no_reboot_flag=0
+    no_params_flag=0
     for arg in "$@"; do
       case "$arg" in
         --boot) boot_flag=1 ;;
         --once) once_flag=1 ;;
         --no-reboot) no_reboot_flag=1 ;;
+        --no-params) no_params_flag=1 ;;
         *)
-          echo "error: unknown flag '$arg' (allowed: --boot, --once, --no-reboot)" >&2
+          echo "error: unknown flag '$arg' (allowed: --boot, --once, --no-reboot, --no-params)" >&2
           exit 1
           ;;
       esac
     done
+
+    if [ "$cmd" = "last-working" ] && [ "$no_params_flag" -eq 0 ]; then
+      ${lastWorkingPkg}/bin/nixpilot-last-working restore-params || true
+    fi
 
     # Cross-kernel specialisation: flash boot_<slot>, arm NixOS boot counter + ABL retries, and reboot
     if [ -n "$cur_kernel" ] && [ -n "$target_kernel" ] && [ "$cur_kernel" != "$target_kernel" ]; then
@@ -153,6 +182,7 @@ in
       camera=${cfg.camera}
       device=${cfg.device}
       profile=${cfg.profile}
+      rev=${cfg.nixpilotRev}
       boot_img=${cfg.bootImg}
       EOF
     '';
@@ -177,8 +207,25 @@ in
       };
     };
 
+    # Automatically promote /run/current-system to /nix/var/nix/gcroots/nixpilot-last-working
+    # after a completed drive with zero safety/car/panda/comma errors.
+    systemd.services.nixpilot-last-working = {
+      description = "NixOS last-working specialisation drive watcher";
+      after = [ "boot.service" ];
+      wantedBy = [ "multi-user.target" ];
+      serviceConfig = {
+        Type = "simple";
+        User = "root";
+        Nice = 15;
+        ExecStart = "${lastWorkingPkg}/bin/nixpilot-last-working watch";
+        Restart = "always";
+        RestartSec = "5s";
+      };
+    };
+
     environment.systemPackages = [
       bootctlPkg
+      lastWorkingPkg
       profileScript
     ];
   };

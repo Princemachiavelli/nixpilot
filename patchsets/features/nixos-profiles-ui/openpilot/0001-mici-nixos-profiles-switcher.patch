@@ -30,7 +30,8 @@ new file mode 100644
 index 0000000..eceb270
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/mici/layouts/settings/profiles.py
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,250 @@
++import json
 +import os
 +import subprocess
 +import threading
@@ -40,6 +41,9 @@ index 0000000..eceb270
 +from openpilot.selfdrive.ui.ui_state import ui_state
 +from openpilot.system.ui.lib.application import gui_app
 +from openpilot.system.ui.widgets.scroller import NavScroller
++
++LAST_WORKING_GCROOT = "/nix/var/nix/gcroots/nixpilot-last-working"
++LAST_WORKING_META = "/data/nixpilot/last-working.json"
 +
 +PROFILE_DESCRIPTIONS = {
 +  "base": "stock ACC + angle LKAS + mapd",
@@ -95,6 +99,32 @@ index 0000000..eceb270
 +  return _read_kv_file(os.path.join(target, "nixpilot-meta"))
 +
 +
++def read_last_working() -> dict[str, object]:
++  if not os.path.islink(LAST_WORKING_GCROOT):
++    return {}
++  target = os.path.realpath(LAST_WORKING_GCROOT)
++  if not os.path.exists(os.path.join(target, "bin", "switch-to-configuration")):
++    return {}
++  meta = _read_kv_file(os.path.join(target, "nixpilot-meta"))
++  rec: dict[str, object] = {}
++  try:
++    with open(LAST_WORKING_META) as f:
++      loaded = json.load(f)
++      if isinstance(loaded, dict) and loaded.get("target") == target:
++        rec = loaded
++  except (OSError, ValueError):
++    pass
++  cur = os.path.realpath("/run/current-system") if os.path.exists("/run/current-system") else ""
++  return {
++    "target": target,
++    "profile": str(rec.get("profile") or meta.get("profile") or "unknown"),
++    "rev": str(rec.get("rev") or meta.get("rev") or "unknown"),
++    "kernel": str(rec.get("kernel") or meta.get("kernel") or ""),
++    "distance_mi": float(rec.get("distance_mi") or 0.0),
++    "active": bool(cur and cur == target),
++  }
++
++
 +def read_trial_state() -> str:
 +  try:
 +    with open("/run/nixpilot-trial-state") as f:
@@ -121,6 +151,7 @@ index 0000000..eceb270
 +    self._build = read_nixpilot_build()
 +    self._active_profile = self._build.get("profile", "base")
 +    self._active_kernel = self._build.get("kernel", "")
++    self._last_working: dict[str, object] = {}
 +    self._profile_btns: dict[str, BigButton] = {}
 +
 +    txt_icon = gui_app.texture("icons_mici/settings/software.png", 64, 75)
@@ -130,6 +161,17 @@ index 0000000..eceb270
 +    self._txt_warn = txt_warn
 +
 +    widgets = []
++    self._revert_btn = BigButton(
++      "revert: last working",
++      "none recorded yet",
++      icon=txt_warn,
++      description="Revert to the pinned NixOS specialisation from the last clean completed drive.",
++    )
++    self._revert_btn.set_enabled(lambda: bool(self._last_working) and not bool(self._last_working.get("active")) and
++                                 ui_state.is_offroad() and not self._switching)
++    self._revert_btn.set_click_callback(self._on_revert_last_working)
++    widgets.append(self._revert_btn)
++
 +    for name in list_nixpilot_profiles():
 +      is_active = name == self._active_profile
 +      meta = read_profile_meta(name)
@@ -153,12 +195,24 @@ index 0000000..eceb270
 +    self._build = read_nixpilot_build()
 +    self._active_profile = self._build.get("profile", "base")
 +    self._active_kernel = self._build.get("kernel", "")
++    self._last_working = read_last_working()
++    if not self._last_working:
++      self._revert_btn.set_value("none recorded yet")
++    elif self._last_working.get("active"):
++      self._revert_btn.set_value(f"active · {self._last_working['profile']} ({self._last_working['rev']})")
++    else:
++      dist = float(self._last_working.get("distance_mi") or 0.0)
++      dist_txt = f" · {dist:.1f}mi" if dist > 0 else ""
++      self._revert_btn.set_value(f"{self._last_working['profile']} · {self._last_working['rev']}{dist_txt}")
++
 +    rev = self._build.get("nixpilot_rev", "unknown")
 +    krel = os.uname().release.split("-", 1)[0]
 +    trial = read_trial_state()
 +    wlan = _iface_ip("wlan0")
 +    ts = _iface_ip("tailscale0")
 +    header = f"{self._active_profile} · {krel} · {rev}"
++    if self._last_working:
++      header += f"\nlast ok: {self._last_working['profile']} ({self._last_working['rev']})"
 +    if trial and trial != "confirmed":
 +      header += f"\n{trial}"
 +    self._info_card.set_value(f"{header}\nwifi {wlan}\nts {ts}")
@@ -170,6 +224,31 @@ index 0000000..eceb270
 +  def _needs_reboot(self, name: str) -> bool:
 +    meta = read_profile_meta(name)
 +    return bool(self._active_kernel and meta.get("kernel") and meta["kernel"] != self._active_kernel)
++
++  def _on_revert_last_working(self):
++    lw = read_last_working()
++    self._last_working = lw
++    if not lw or lw.get("active"):
++      return
++    if not ui_state.is_offroad():
++      gui_app.push_widget(BigDialog("park first", "Cannot revert NixOS profile while driving."))
++      return
++    prof = str(lw.get("profile", "last-working"))
++    rev = str(lw.get("rev", ""))
++    lw_kernel = str(lw.get("kernel", ""))
++    needs_reboot = bool(self._active_kernel and lw_kernel and lw_kernel != self._active_kernel)
++    title = f"reboot: revert {prof}" if needs_reboot else f"slide: revert {prof} ({rev})"
++    dlg = BigConfirmationDialog(title, self._txt_warn, lambda: self._switch_last_working(needs_reboot), red=False)
++    gui_app.push_widget(dlg)
++
++  def _switch_last_working(self, needs_reboot: bool = False):
++    self._switching = True
++    self._revert_btn.set_value("rebooting..." if needs_reboot else "reverting...")
++
++    def run():
++      subprocess.run(["sudo", "/run/current-system/sw/bin/nixpilot-profile", "last-working", "--boot"], check=False)
++
++    threading.Thread(target=run, daemon=True).start()
 +
 +  def _on_select_profile(self, name: str):
 +    if name == self._active_profile:
