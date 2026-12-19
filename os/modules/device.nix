@@ -8,6 +8,7 @@
     ./comma-system.nix
     ./hardware.nix
     ./mapd.nix
+    ./nav-bridge.nix
     ./qcom-builder.nix
     ./systemd-legacy.nix
   ];

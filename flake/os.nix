@@ -7,6 +7,7 @@
     hardware = ../os/modules/hardware.nix;
     isolation = ../os/modules/isolation.nix;
     mapd = ../os/modules/mapd.nix;
+    nav-bridge = ../os/modules/nav-bridge.nix;
     systemd-legacy = ../os/modules/systemd-legacy.nix;
     tailscale = ../os/modules/tailscale.nix;
   };

@@ -140,6 +140,7 @@
         in
         lib.optional (b.name == "ascent-2023") {
           nixpilot.experimentalLongitudinal = false;
+          nixpilot.earlyE2e = false;
           specialisation = {
             sng.configuration = {
               nixpilot = {
@@ -147,6 +148,7 @@
                 profile = lib.mkForce "sng";
                 isSpecialisation = lib.mkForce true;
                 experimentalLongitudinal = lib.mkForce false;
+                earlyE2e = lib.mkForce false;
               };
             };
             long.configuration = {
@@ -155,6 +157,7 @@
                 profile = lib.mkForce "long";
                 isSpecialisation = lib.mkForce true;
                 experimentalLongitudinal = lib.mkForce true;
+                earlyE2e = lib.mkForce false;
               };
             };
             mainline-pix.configuration = {
@@ -165,6 +168,7 @@
                 profile = lib.mkForce "mainline-pix";
                 isSpecialisation = lib.mkForce true;
                 experimentalLongitudinal = lib.mkForce false;
+                earlyE2e = lib.mkForce false;
               };
             };
             mainline-pix-sng.configuration = {
@@ -175,6 +179,20 @@
                 profile = lib.mkForce "mainline-pix-sng";
                 isSpecialisation = lib.mkForce true;
                 experimentalLongitudinal = lib.mkForce false;
+                earlyE2e = lib.mkForce false;
+              };
+            };
+            mainline-pix-sng-e2e.configuration = {
+              nixpilot = {
+                kernel = lib.mkForce "agnos-mainline";
+                camera = lib.mkForce "camss-pix";
+                openpilot = lib.mkForce (opOf stacks.ascent-2023-mainline-pix-sng);
+                profile = lib.mkForce "mainline-pix-sng-e2e";
+                isSpecialisation = lib.mkForce true;
+                experimentalLongitudinal = lib.mkForce false;
+                navigationEnabled = lib.mkForce true;
+                earlyE2e = lib.mkForce true;
+                navBridge.enable = lib.mkForce true;
               };
             };
             mainline-pix-long.configuration = {
@@ -185,6 +203,7 @@
                 profile = lib.mkForce "mainline-pix-long";
                 isSpecialisation = lib.mkForce true;
                 experimentalLongitudinal = lib.mkForce true;
+                earlyE2e = lib.mkForce false;
               };
             };
           };

@@ -1,0 +1,375 @@
+diff --git a/openpilot/common/params_keys.h b/openpilot/common/params_keys.h
+index 8dd9531..f1c36d7 100644
+--- a/openpilot/common/params_keys.h
++++ b/openpilot/common/params_keys.h
+@@ -40,6 +40,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
+     {"DoUninstall", {CLEAR_ON_MANAGER_START, BOOL}},
+     {"DriverTooDistracted", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, BOOL}},
+     {"DriverLockoutCount", {CLEAR_ON_MANAGER_START | CLEAR_ON_IGNITION_ON, INT, "0"}},
++    {"EarlyE2ENavEnabled", {PERSISTENT, BOOL, "0"}},
+     {"AlphaLongitudinalEnabled", {PERSISTENT | DEVELOPMENT_ONLY, BOOL}},
+     {"FirmwareQueryDone", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
+     {"ForcePowerDown", {PERSISTENT, BOOL}},
+diff --git a/openpilot/selfdrive/controls/controlsd.py b/openpilot/selfdrive/controls/controlsd.py
+index 3be44b7..7523fe6 100755
+--- a/openpilot/selfdrive/controls/controlsd.py
++++ b/openpilot/selfdrive/controls/controlsd.py
+@@ -34,6 +34,10 @@ MADS_OVERRIDE_ANGLE_DEG = 10.0
+ MADS_OVERRIDE_BLINKER_ANGLE_DEG = 16.0
+ MADS_OVERRIDE_FRAMES = 15
+ MADS_MAX_ANGLE_PAUSE_DEG = 180.0
++MADS_E2E_MAX_ANGLE_PAUSE_DEG = 420.0
++MADS_E2E_STOP_SPEED_MS = 0.35
++MADS_E2E_RESUME_SPEED_MS = 0.4
++MADS_E2E_FAST_RESUME_FRAMES = 10
+ MADS_RESUME_MAX_ANGLE_DEG = 60.0
+ MADS_RESUME_MAX_RATE_DEG = 40.0
+ MADS_RESUME_FRAMES = 50
+@@ -59,6 +63,8 @@ class Controls:
+     self.mads_lat_paused = False
+     self.mads_resume_frames = 0
+     self.mads_override_frames = 0
++    self.mads_override_latched = False
++    self.early_e2e_nav = self.params.get_bool("EarlyE2ENavEnabled")
+ 
+     self.pose_calibrator = PoseCalibrator()
+     self.calibrated_pose: Pose | None = None
+@@ -114,7 +120,7 @@ class Controls:
+                    (not standstill or self.CP.steerAtStandstill)
+     if self.CP.alternativeExperience & 4:
+       blinker_on = CS.leftBlinker != CS.rightBlinker
+-      low_speed_blinker = blinker_on and CS.vEgo < MADS_LOW_SPEED_BLINKER_MPH * CV.MPH_TO_MS
++      low_speed_blinker = (not self.early_e2e_nav) and blinker_on and CS.vEgo < MADS_LOW_SPEED_BLINKER_MPH * CV.MPH_TO_MS
+       panda_controls_allowed = any(ps.controlsAllowed for ps in self.sm['pandaStates'])
+       # Detect bona-fide driver-vs-openpilot angle fights (opposing torque + angle divergence
+       # for >= 0.15s) while allowing wider angle margin during blinker lane changes/merges.
+@@ -131,29 +137,42 @@ class Controls:
+         opposing_override = self.mads_override_frames >= MADS_OVERRIDE_FRAMES
+       else:
+         self.mads_override_frames = 0
+-      # Latch MADS pause with 0.5s hysteresis so CC.latActive never chatters faster than
++      # Latch MADS pause with hysteresis so CC.latActive never chatters faster than
+       # panda's 0.144s min_valid_request_rt_interval or re-engages mid-turn/mid-unwind.
+-      enter_pause = (
+-        low_speed_blinker or
+-        opposing_override or
+-        (abs(CS.steeringAngleDeg) > MADS_MAX_ANGLE_PAUSE_DEG) or
+-        (not CS.cruiseState.enabled and CS.vEgo < 1.5)
++      max_angle_pause = MADS_E2E_MAX_ANGLE_PAUSE_DEG if self.early_e2e_nav else MADS_MAX_ANGLE_PAUSE_DEG
++      excess_angle = abs(CS.steeringAngleDeg) > max_angle_pause
++      low_speed_pause = (
++        (not CS.cruiseState.enabled and (CS.standstill or CS.vEgo < MADS_E2E_STOP_SPEED_MS))
++        if self.early_e2e_nav
++        else (not CS.cruiseState.enabled and CS.vEgo < 1.5)
+       )
++      enter_pause = low_speed_blinker or opposing_override or excess_angle or low_speed_pause
+       if not CC.latActive or not panda_controls_allowed or enter_pause:
+         self.mads_lat_paused = True
+         self.mads_resume_frames = 0
+         self.mads_override_frames = 0
++        if opposing_override or excess_angle:
++          self.mads_override_latched = True
+       elif self.mads_lat_paused:
+-        safe_to_resume = (
+-          not CS.steeringPressed and
+-          abs(CS.steeringAngleDeg) < MADS_RESUME_MAX_ANGLE_DEG and
+-          abs(CS.steeringRateDeg) < MADS_RESUME_MAX_RATE_DEG and
+-          (CS.cruiseState.enabled or CS.vEgo >= 2.0)
+-        )
++        if self.early_e2e_nav and not self.mads_override_latched:
++          safe_to_resume = (
++            not CS.steeringPressed and
++            (CS.cruiseState.enabled or (not CS.standstill and CS.vEgo >= MADS_E2E_RESUME_SPEED_MS))
++          )
++          resume_frames_req = MADS_E2E_FAST_RESUME_FRAMES
++        else:
++          safe_to_resume = (
++            not CS.steeringPressed and
++            abs(CS.steeringAngleDeg) < MADS_RESUME_MAX_ANGLE_DEG and
++            abs(CS.steeringRateDeg) < MADS_RESUME_MAX_RATE_DEG and
++            (CS.cruiseState.enabled or CS.vEgo >= 2.0)
++          )
++          resume_frames_req = MADS_RESUME_FRAMES
+         if safe_to_resume:
+           self.mads_resume_frames += 1
+-          if self.mads_resume_frames >= MADS_RESUME_FRAMES:
++          if self.mads_resume_frames >= resume_frames_req:
+             self.mads_lat_paused = False
++            self.mads_override_latched = False
+         else:
+           self.mads_resume_frames = 0
+       CC.latActive = CC.latActive and panda_controls_allowed and not self.mads_lat_paused
+diff --git a/openpilot/selfdrive/controls/lib/desire_helper.py b/openpilot/selfdrive/controls/lib/desire_helper.py
+index 71c5d38..ebecfd3 100644
+--- a/openpilot/selfdrive/controls/lib/desire_helper.py
++++ b/openpilot/selfdrive/controls/lib/desire_helper.py
+@@ -8,9 +8,13 @@ LaneChangeDirection = log.LaneChangeDirection
+ LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
+ LANE_CHANGE_TIME_MAX = 10.
+ LANE_CHANGE_START_TIME = 0.5
++TURN_DESIRE_MIN_SPEED = 0.3
++TURN_DESIRE_REPULSE_TIME = 2.5
++TURN_PROB_ACTIVE = 0.05
+ 
+ class DesireHelper:
+-  def __init__(self):
++  def __init__(self, early_e2e_nav: bool = False):
++    self.early_e2e_nav = early_e2e_nav
+     self.lane_change_state = LaneChangeState.off
+     self.lane_change_direction = LaneChangeDirection.none
+     self.lane_change_timer = 0.0
+@@ -18,12 +22,15 @@ class DesireHelper:
+     self.prev_steering_pressed = False
+     self.steering_pressed = False
+     self.desire = log.Desire.none
++    self.turn_desire = log.Desire.none
++    self.turn_repulse_timer = 0.0
++    self.turn_in_progress = False
+ 
+   @staticmethod
+   def get_lane_change_direction(CS):
+     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
+ 
+-  def update(self, carstate, lateral_active, lane_change_prob):
++  def update(self, carstate, lateral_active, lane_change_prob, turn_prob=0.0):
+     v_ego = carstate.vEgo
+     one_blinker = carstate.leftBlinker != carstate.rightBlinker
+     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
+@@ -78,7 +85,35 @@ class DesireHelper:
+ 
+     self.desire = log.Desire.none
+     if self.lane_change_state == LaneChangeState.laneChangeStarting:
++      self.turn_desire = log.Desire.none
++      self.turn_repulse_timer = 0.0
++      self.turn_in_progress = False
+       if self.lane_change_direction == LaneChangeDirection.left:
+         self.desire = log.Desire.laneChangeLeft
+       elif self.lane_change_direction == LaneChangeDirection.right:
+         self.desire = log.Desire.laneChangeRight
++    elif self.early_e2e_nav and lateral_active and one_blinker and below_lane_change_speed and not carstate.steeringPressed:
++      target = log.Desire.turnLeft if carstate.leftBlinker else log.Desire.turnRight
++      if self.turn_desire != target:
++        self.turn_desire = target
++        self.turn_repulse_timer = 0.0
++        self.turn_in_progress = False
++        self.desire = target
++      else:
++        if turn_prob >= TURN_PROB_ACTIVE:
++          self.turn_in_progress = True
++          self.turn_repulse_timer = 0.0
++          self.desire = target
++        else:
++          self.turn_repulse_timer += DT_MDL
++          # If blinker was armed while stopped/approaching and the 2s causal window forgot the pulse,
++          # drop desire to none for 1 frame so modeld sees a clean rising-edge re-pulse on roll-in.
++          if not self.turn_in_progress and v_ego >= TURN_DESIRE_MIN_SPEED and self.turn_repulse_timer >= TURN_DESIRE_REPULSE_TIME:
++            self.turn_repulse_timer = 0.0
++            self.desire = log.Desire.none
++          else:
++            self.desire = target
++    else:
++      self.turn_desire = log.Desire.none
++      self.turn_repulse_timer = 0.0
++      self.turn_in_progress = False
+diff --git a/openpilot/selfdrive/controls/tests/test_desire_helper.py b/openpilot/selfdrive/controls/tests/test_desire_helper.py
+new file mode 100644
+index 0000000..f33200d
+--- /dev/null
++++ b/openpilot/selfdrive/controls/tests/test_desire_helper.py
+@@ -0,0 +1,66 @@
++from types import SimpleNamespace
++
++from openpilot.cereal import log
++from openpilot.common.constants import CV
++from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
++
++
++def _cs(v_mph=10.0, left=False, right=False, pressed=False, torque=0.0):
++  return SimpleNamespace(
++    vEgo=v_mph * CV.MPH_TO_MS,
++    leftBlinker=left,
++    rightBlinker=right,
++    steeringPressed=pressed,
++    steeringTorque=torque,
++    leftBlindspot=False,
++    rightBlindspot=False,
++  )
++
++
++class TestDesireHelper:
++  def test_default_mode_ignores_low_speed_blinker(self):
++    dh = DesireHelper(early_e2e_nav=False)
++    dh.update(_cs(v_mph=10.0, left=True), True, 0.0)
++    assert dh.desire == log.Desire.none
++
++  def test_early_e2e_blinker_emits_turn_desire(self):
++    dh = DesireHelper(early_e2e_nav=True)
++    dh.update(_cs(v_mph=10.0, left=True), True, 0.0, turn_prob=0.0)
++    assert dh.desire == log.Desire.turnLeft
++
++    dh.update(_cs(v_mph=10.0, right=True), True, 0.0, turn_prob=0.0)
++    assert dh.desire == log.Desire.turnRight
++
++    dh.update(_cs(v_mph=10.0, right=False), True, 0.0, turn_prob=0.0)
++    assert dh.desire == log.Desire.none
++
++  def test_early_e2e_repulses_after_wait_and_stops_once_in_progress(self):
++    dh = DesireHelper(early_e2e_nav=True)
++    cs_stop = _cs(v_mph=0.0, right=True)
++    for _ in range(60):  # 3s stopped at stop sign
++      dh.update(cs_stop, True, 0.0, turn_prob=0.0)
++      assert dh.desire == log.Desire.turnRight
++
++    # Rolling forward triggers a single-frame drop to none so modeld sees a fresh rising edge
++    cs_roll = _cs(v_mph=5.0, right=True)
++    dh.update(cs_roll, True, 0.0, turn_prob=0.0)
++    assert dh.desire == log.Desire.none
++    dh.update(cs_roll, True, 0.0, turn_prob=0.0)
++    assert dh.desire == log.Desire.turnRight
++
++    # Once model reports turn in progress, do not drop/repulse again
++    dh.update(cs_roll, True, 0.0, turn_prob=0.25)
++    for _ in range(80):
++      dh.update(cs_roll, True, 0.0, turn_prob=0.0)
++      assert dh.desire == log.Desire.turnRight
++
++  def test_early_e2e_cancels_on_steering_pressed_or_high_speed(self):
++    dh = DesireHelper(early_e2e_nav=True)
++    dh.update(_cs(v_mph=12.0, left=True), True, 0.0)
++    assert dh.desire == log.Desire.turnLeft
++
++    dh.update(_cs(v_mph=12.0, left=True, pressed=True), True, 0.0)
++    assert dh.desire == log.Desire.none
++
++    dh.update(_cs(v_mph=30.0, left=True), True, 0.0)
++    assert dh.desire == log.Desire.none
+diff --git a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/modeld.py
+index fa7698e..f2dcc79 100755
+--- a/openpilot/selfdrive/modeld/modeld.py
++++ b/openpilot/selfdrive/modeld/modeld.py
+@@ -362,7 +362,7 @@ def main(demo=False):
+   long_delay = CP.longitudinalActuatorDelay + LONG_SMOOTH_SECONDS
+   prev_action = log.ModelDataV2.Action()
+ 
+-  DH = DesireHelper()
++  DH = DesireHelper(early_e2e_nav=params.get_bool("EarlyE2ENavEnabled"))
+ 
+   while True:
+     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
+@@ -480,7 +480,8 @@ def main(demo=False):
+       l_lane_change_prob = desire_state[log.Desire.laneChangeLeft]
+       r_lane_change_prob = desire_state[log.Desire.laneChangeRight]
+       lane_change_prob = l_lane_change_prob + r_lane_change_prob
+-      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob)
++      turn_prob = desire_state[log.Desire.turnLeft] + desire_state[log.Desire.turnRight]
++      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, turn_prob)
+       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
+       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
+ 
+diff --git a/openpilot/selfdrive/ui/mici/layouts/settings/driving.py b/openpilot/selfdrive/ui/mici/layouts/settings/driving.py
+index 3d2186c..f9cd91f 100644
+--- a/openpilot/selfdrive/ui/mici/layouts/settings/driving.py
++++ b/openpilot/selfdrive/ui/mici/layouts/settings/driving.py
+@@ -31,6 +31,12 @@ class DrivingLayoutMici(NavScroller):
+       ui_state.CP.brand == "subaru" and not ui_state.has_longitudinal_control and
+       bool(ui_state.CP.safetyConfigs) and bool(ui_state.CP.safetyConfigs[0].safetyParam & 32)
+     ))
++    self._early_e2e_nav_toggle = BigParamControl("early e2e turns", "EarlyE2ENavEnabled", toggle_callback=restart_needed_callback,
++                                                 description="Keep MADS steering live through low-speed turns and send turn desires on blinkers below 20 mph.")
++    self._early_e2e_nav_toggle.set_visible(lambda: ui_state.CP is None or (
++      ui_state.CP.brand == "subaru" and not ui_state.has_longitudinal_control and
++      bool(ui_state.CP.safetyConfigs) and bool(ui_state.CP.safetyConfigs[0].safetyParam & 32)
++    ))
+     enable_openpilot = BigParamControl("enable openpilot", "OpenpilotEnabledToggle", toggle_callback=restart_needed_callback,
+                                        description="Enable to use openpilot driver assistance.\n" +
+                                                    "Disable to use your car's stock driver assistance.")
+@@ -39,6 +45,7 @@ class DrivingLayoutMici(NavScroller):
+       self._personality_toggle,
+       self._initial_cruise_speed,
+       self._always_on_lateral_toggle,
++      self._early_e2e_nav_toggle,
+       always_on_dm_toggle,
+       ldw_toggle,
+       enable_openpilot,
+@@ -47,12 +54,14 @@ class DrivingLayoutMici(NavScroller):
+     # Toggle lists
+     self._refresh_toggles = (
+       ("AlwaysOnLateral", self._always_on_lateral_toggle),
++      ("EarlyE2ENavEnabled", self._early_e2e_nav_toggle),
+       ("IsLdwEnabled", ldw_toggle),
+       ("AlwaysOnDM", always_on_dm_toggle),
+       ("OpenpilotEnabledToggle", enable_openpilot),
+     )
+ 
+     self._always_on_lateral_toggle.set_enabled(lambda: not ui_state.engaged)
++    self._early_e2e_nav_toggle.set_enabled(lambda: not ui_state.engaged)
+     enable_openpilot.set_enabled(lambda: not ui_state.engaged)
+     always_on_dm_toggle.set_enabled(not ui_state.params.get_bool("AlwaysOnDMLock"))
+ 
+diff --git a/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py b/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py
+index 12abf2c..1eb0cc9 100644
+--- a/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py
++++ b/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py
+@@ -2,6 +2,7 @@ import math
+ import numpy as np
+ import raylib_nb as rl
+ from dataclasses import dataclass
++from openpilot.cereal import log
+ from openpilot.common.constants import CV
+ from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA, glow_highlight_texture
+ from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_ALPHA, SHADOW_OFFSET, SHADOW_SIGMA
+@@ -102,6 +103,8 @@ class HudRenderer(Widget):
+     self._mapd_next_limit_dist: float = 0.0
+     self._mapd_curve_speed: float = 0.0
+     self._mapd_road_name: str = ''
++    self._early_e2e_nav: bool = False
++    self._e2e_param_frame: int = -1
+ 
+     self._can_draw_top_icons = True
+     self._show_wheel_critical = False
+@@ -210,6 +213,7 @@ class HudRenderer(Widget):
+ 
+     self._draw_mapd_hud(rect)
+     self._draw_mads_badge(rect)
++    self._draw_e2e_badge(rect)
+     self._draw_model_source(rect)
+ 
+   def render_steering_wheel(self, rect: rl.Rectangle) -> None:
+@@ -374,3 +378,37 @@ class HudRenderer(Widget):
+     py = rect.y + rect.height - ph - 12
+     rl.draw_rectangle_rounded(rl.Rectangle(px, py, pw, ph), 0.45, 8, bg)
+     rl.draw_text_ex(self._font_semi_bold, label, rl.Vector2(px + 8, py + 5), 16, 0, fg)
++
++  def _draw_e2e_badge(self, rect: rl.Rectangle) -> None:
++    sm = ui_state.sm
++    if self._e2e_param_frame < 0 or sm.frame - self._e2e_param_frame >= 60:
++      self._early_e2e_nav = ui_state.params.get_bool("EarlyE2ENavEnabled")
++      self._e2e_param_frame = sm.frame
++    if not self._early_e2e_nav:
++      return
++    label = "E2E"
++    bg = rl.Color(30, 85, 130, 200)
++    fg = rl.Color(235, 245, 255, 235)
++    lat_active = ui_state.received_since_started("carControl") and bool(sm["carControl"].latActive)
++    if lat_active and ui_state.received_since_started("modelV2"):
++      ds = sm["modelV2"].meta.desireState
++      turn_l = len(ds) > int(log.Desire.turnLeft) and ds[int(log.Desire.turnLeft)] >= 0.1
++      turn_r = len(ds) > int(log.Desire.turnRight) and ds[int(log.Desire.turnRight)] >= 0.1
++      if turn_l:
++        label = "TURN L"
++        bg = rl.Color(25, 165, 70, 225)
++      elif turn_r:
++        label = "TURN R"
++        bg = rl.Color(25, 165, 70, 225)
++      elif ui_state.received_since_started("carState"):
++        cs = sm["carState"]
++        if (cs.leftBlinker != cs.rightBlinker) and cs.vEgo < 20.0 * CV.MPH_TO_MS:
++          label = "ARM L" if cs.leftBlinker else "ARM R"
++          bg = rl.Color(225, 150, 20, 225)
++          fg = rl.Color(20, 20, 20, 255)
++    sz = measure_text_cached(self._font_semi_bold, label, 16)
++    pw, ph = sz.x + 16, 26
++    px = rect.x + 14
++    py = rect.y + rect.height - (ph * 2) - 18
++    rl.draw_rectangle_rounded(rl.Rectangle(px, py, pw, ph), 0.45, 8, bg)
++    rl.draw_text_ex(self._font_semi_bold, label, rl.Vector2(px + 8, py + 5), 16, 0, fg)

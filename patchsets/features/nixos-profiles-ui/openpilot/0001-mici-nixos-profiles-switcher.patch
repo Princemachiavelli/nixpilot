@@ -30,7 +30,7 @@ new file mode 100644
 index 0000000..eceb270
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/mici/layouts/settings/profiles.py
-@@ -0,0 +1,250 @@
+@@ -0,0 +1,251 @@
 +import json
 +import os
 +import subprocess
@@ -51,6 +51,7 @@ index 0000000..eceb270
 +  "long": "openpilot long + AHB (no AEB)",
 +  "mainline-pix": "7.3.7 · CAMSS PIX + LKAS",
 +  "mainline-pix-sng": "7.3.7 · Gen2 SNG + AEB",
++  "mainline-pix-sng-e2e": "7.3.7 · SNG + Early E2E Nav",
 +  "mainline-pix-long": "7.3.7 · openpilot long (no AEB)",
 +}
 +

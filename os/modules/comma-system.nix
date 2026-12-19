@@ -449,6 +449,25 @@ let
         printf '%s' "$want" > /data/params/d/AlphaLongitudinalEnabled || true
       fi
     ''}
+    ${lib.optionalString (cfg.navigationEnabled != null) ''
+      if [ -d /data/params/d ]; then
+        printf '%s' '${
+          if cfg.navigationEnabled then "1" else "0"
+        }' > /data/params/d/NavigationEnabled || true
+      fi
+    ''}
+    ${lib.optionalString (cfg.earlyE2e != null) ''
+      if [ -d /data/params/d ]; then
+        printf '%s' '${if cfg.earlyE2e then "1" else "0"}' > /data/params/d/EarlyE2ENavEnabled || true
+      fi
+    ''}
+
+    if [ -r /data/nixpilot/mapbox-token ]; then
+      mb_token=$(sed -n '1s/^MAPBOX_TOKEN=//; 1p' /data/nixpilot/mapbox-token | tr -d '[:space:]')
+      if [ -n "$mb_token" ]; then
+        export MAPBOX_TOKEN="$mb_token"
+      fi
+    fi
 
     DIR=${cfg.openpilot}
     if [ -f "$DIR/launch_env.sh" ]; then
@@ -515,6 +534,16 @@ in
       type = lib.types.nullOr lib.types.bool;
       default = null;
       description = "When non-null, synchronize /data/params/d/AlphaLongitudinalEnabled on launch (used by NixOS specialisations)";
+    };
+    navigationEnabled = lib.mkOption {
+      type = lib.types.nullOr lib.types.bool;
+      default = null;
+      description = "When non-null, synchronize /data/params/d/NavigationEnabled on launch (used by NixOS specialisations)";
+    };
+    earlyE2e = lib.mkOption {
+      type = lib.types.nullOr lib.types.bool;
+      default = null;
+      description = "When non-null, synchronize /data/params/d/EarlyE2ENavEnabled on launch (used by NixOS specialisations)";
     };
     extraEnv = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
