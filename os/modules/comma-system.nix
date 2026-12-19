@@ -528,6 +528,7 @@ in
       default = { };
       description = "comma units to enable: unit name -> target";
     };
+    subarulink.enable = lib.mkEnableOption "MySubaru STARLINK CLI client (subarulink)";
   };
 
   config = {
@@ -790,7 +791,8 @@ in
         cfg.python
         nixpilotPython
         fastfetchWrapped
-      ];
+      ]
+      ++ lib.optional cfg.subarulink.enable pkgs.subarulink;
     # openpilot built by Nix. AGNOS installs openpilot to /data/openpilot at setup; the Nix tree is here for
     # the size comparison and for a later deploy that uses it directly.
     environment.etc."openpilot".source = cfg.openpilot;

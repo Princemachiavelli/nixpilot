@@ -71,6 +71,7 @@ let
         ;
       osMapd = ps.osMapd or false;
       osMapdRegion = ps.osMapdRegion or "southern-california";
+      osSubarulink = ps.osSubarulink or false;
       baseDevicePatchset = ps.baseDevicePatchset or null;
       # Future gate for Option 1 (unified opendbc/safety/ across specialisations to eliminate inter-spec flashes).
       # Guarded until panda emits a PCR-like hash of (memory, safety_param_bitflags) verified against the
@@ -268,6 +269,7 @@ in
     bootstrapNix = true;
     osMapd = true;
     osMapdRegion = "southern-california";
+    osSubarulink = true;
     openpilot.patches =
       patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
@@ -292,6 +294,7 @@ in
     bootstrapNix = true;
     osMapd = true;
     osMapdRegion = "southern-california";
+    osSubarulink = true;
     openpilot.patches =
       patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
@@ -317,6 +320,7 @@ in
     bootstrapNix = true;
     osMapd = true;
     osMapdRegion = "southern-california";
+    osSubarulink = true;
     openpilot.patches =
       patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
@@ -342,6 +346,7 @@ in
     osDevice = "mici";
     osMapd = true;
     osMapdRegion = "southern-california";
+    osSubarulink = true;
     openpilot.patches =
       patchesIn ./mainline-pix/openpilot
       ++ patchesIn ./features/mapd/openpilot
@@ -370,6 +375,7 @@ in
     osDevice = "mici";
     osMapd = true;
     osMapdRegion = "southern-california";
+    osSubarulink = true;
     openpilot.patches =
       patchesIn ./mainline-pix/openpilot
       ++ patchesIn ./features/mapd/openpilot
@@ -400,6 +406,7 @@ in
     osDevice = "mici";
     osMapd = true;
     osMapdRegion = "southern-california";
+    osSubarulink = true;
     openpilot.patches =
       patchesIn ./mainline-pix/openpilot
       ++ patchesIn ./features/mapd/openpilot

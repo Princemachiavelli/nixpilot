@@ -1,0 +1,46 @@
+{
+  lib,
+  fetchFromGitHub,
+  python312Packages,
+  writableTmpDirAsHomeHook,
+}:
+
+python312Packages.buildPythonApplication (finalAttrs: {
+  pname = "subarulink";
+  version = "0.7.21-unstable-2026-12-17";
+  pyproject = true;
+
+  src = fetchFromGitHub {
+    owner = "G-Two";
+    repo = "subarulink";
+    rev = "3bc2d6769e72e9984a42f5fa356558505cf3b457";
+    hash = "sha256-ahChLYC4CkG0LfA+DkLM7fdKbzlB229250HKNWX8nPw=";
+  };
+
+  build-system = with python312Packages; [ setuptools ];
+
+  dependencies = with python312Packages; [
+    aiohttp
+    stdiomask
+  ];
+
+  nativeCheckInputs =
+    with python312Packages;
+    [
+      cryptography
+      pytest-asyncio
+      pytest-cov-stub
+      pytestCheckHook
+    ]
+    ++ [
+      writableTmpDirAsHomeHook
+    ];
+
+  meta = {
+    description = "CLI and Python package for interacting with MySubaru STARLINK-enabled vehicles";
+    homepage = "https://github.com/G-Two/subarulink";
+    license = lib.licenses.asl20;
+    platforms = lib.platforms.linux ++ lib.platforms.darwin;
+    mainProgram = "subarulink";
+  };
+})

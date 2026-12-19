@@ -29,6 +29,7 @@ let
     (f: _: {
       nixpilot-mapd = f.callPackage ../pkgs/mapd { src = starpilot; };
       nixpilotOsmData = region: f.callPackage ../pkgs/mapd/osm-data.nix { inherit region; };
+      subarulink = f.callPackage ../pkgs/subarulink.nix { };
     })
   ];
 in

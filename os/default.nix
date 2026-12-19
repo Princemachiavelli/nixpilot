@@ -30,6 +30,7 @@
   osDevice ? "mici",
   osMapd ? false,
   osMapdRegion ? "southern-california",
+  osSubarulink ? false,
   nixpilotRev ? "unknown",
 }:
 let
@@ -180,6 +181,7 @@ let
                 enable = lib.mkDefault osMapd;
                 region = lib.mkDefault osMapdRegion;
               };
+              subarulink.enable = lib.mkDefault osSubarulink;
             };
           }
         )
