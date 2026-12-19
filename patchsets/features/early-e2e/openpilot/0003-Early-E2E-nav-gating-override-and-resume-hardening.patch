@@ -1,0 +1,898 @@
+diff --git a/openpilot/selfdrive/controls/controlsd.py b/openpilot/selfdrive/controls/controlsd.py
+index 7523fe6..643fd7c 100755
+--- a/openpilot/selfdrive/controls/controlsd.py
++++ b/openpilot/selfdrive/controls/controlsd.py
+@@ -38,6 +38,8 @@ MADS_E2E_MAX_ANGLE_PAUSE_DEG = 420.0
+ MADS_E2E_STOP_SPEED_MS = 0.35
+ MADS_E2E_RESUME_SPEED_MS = 0.4
+ MADS_E2E_FAST_RESUME_FRAMES = 10
++MADS_E2E_RESUME_MAX_ERR_DEG = 15.0
++MADS_E2E_STALE_TURN_PROB = 0.25
+ MADS_RESUME_MAX_ANGLE_DEG = 60.0
+ MADS_RESUME_MAX_RATE_DEG = 40.0
+ MADS_RESUME_FRAMES = 50
+@@ -161,8 +163,19 @@ class Controls:
+           )
+           resume_frames_req = MADS_E2E_FAST_RESUME_FRAMES
+         else:
++          stale_turn_desire = False
++          if self.early_e2e_nav and self.mads_override_latched and self.sm.seen['modelV2']:
++            ds = model_v2.meta.desireState
++            turn_prob = max(
++              ds[int(log.Desire.turnLeft)] if len(ds) > int(log.Desire.turnLeft) else 0.0,
++              ds[int(log.Desire.turnRight)] if len(ds) > int(log.Desire.turnRight) else 0.0,
++            )
++            if turn_prob >= MADS_E2E_STALE_TURN_PROB:
++              model_angle = math.degrees(self.VM.get_steer_from_curvature(-model_v2.action.desiredCurvature, CS.vEgo, lp.roll)) + lp.angleOffsetDeg
++              stale_turn_desire = abs(model_angle - CS.steeringAngleDeg) > MADS_E2E_RESUME_MAX_ERR_DEG
+           safe_to_resume = (
+             not CS.steeringPressed and
++            not stale_turn_desire and
+             abs(CS.steeringAngleDeg) < MADS_RESUME_MAX_ANGLE_DEG and
+             abs(CS.steeringRateDeg) < MADS_RESUME_MAX_RATE_DEG and
+             (CS.cruiseState.enabled or CS.vEgo >= 2.0)
+diff --git a/openpilot/selfdrive/controls/lib/desire_helper.py b/openpilot/selfdrive/controls/lib/desire_helper.py
+index 2f9255b..36ee2ce 100644
+--- a/openpilot/selfdrive/controls/lib/desire_helper.py
++++ b/openpilot/selfdrive/controls/lib/desire_helper.py
+@@ -13,17 +13,19 @@ LANE_CHANGE_START_TIME = 0.5
+ TURN_DESIRE_MIN_SPEED = 0.3
+ TURN_DESIRE_REPULSE_TIME = 2.5
+ TURN_PROB_ACTIVE = 0.05
++TURN_EXECUTED_STEER_DEG = 45.0
++STOP_PAUSE_MAX_SPEED = 0.8
+ 
+ NAV_TURN_MAX_SPEED = 25 * CV.MPH_TO_MS
+ NAV_KEEP_MAX_SPEED = 75 * CV.MPH_TO_MS
+-NAV_TURN_DIST_MIN = 35.0
+-NAV_TURN_DIST_MAX = 80.0
+-NAV_TURN_DIST_TIME = 4.0
++NAV_TURN_DIST_MIN = 28.0
++NAV_TURN_DIST_MAX = 55.0
++NAV_TURN_DIST_TIME = 2.8
+ NAV_KEEP_DIST_MIN = 60.0
+ NAV_KEEP_DIST_MAX = 220.0
+ NAV_KEEP_DIST_TIME = 5.0
+ NAV_PAST_MANEUVER_MIN = -5.0
+-NAV_STEP_JUMP_DIST = 25.0
++NAV_STEP_JUMP_DIST = 15.0
+ 
+ NAV_TURN_TYPES = frozenset({"turn", "end of road", "continue"})
+ NAV_TURN_MODS = frozenset({"left", "sharp left", "right", "sharp right"})
+@@ -31,11 +33,22 @@ NAV_KEEP_TYPES = frozenset({"off ramp", "fork", "on ramp", "merge"})
+ NAV_KEEP_MODS = frozenset({"slight left", "slight right"})
+ 
+ 
++def has_active_nav_route(nav_instruction) -> bool:
++  if nav_instruction is None:
++    return False
++  mtype = (str(getattr(nav_instruction, "maneuverType", "") or "")).strip()
++  if not mtype:
++    return False
++  dist = float(getattr(nav_instruction, "maneuverDistance", float("nan")))
++  return math.isfinite(dist)
++
++
+ def classify_nav_maneuver(maneuver_type: str, maneuver_modifier: str, maneuver_distance: float,
+                           v_ego: float) -> tuple[int, bool]:
+   """Map Mapbox navInstruction fields + ego speed into (log.Desire, is_90deg_turn).
+ 
+-  Returns (Desire.none, False) when out of range, straight/uturn, or invalid.
++  Returns (Desire.none, False) when out of range, straight/uturn, too fast for a 90-deg turn,
++  or invalid.
+   """
+   if not math.isfinite(maneuver_distance) or maneuver_distance < NAV_PAST_MANEUVER_MIN:
+     return log.Desire.none, False
+@@ -52,12 +65,8 @@ def classify_nav_maneuver(maneuver_type: str, maneuver_modifier: str, maneuver_d
+ 
+   if mtype in NAV_TURN_TYPES and mmod in NAV_TURN_MODS:
+     turn_window = max(NAV_TURN_DIST_MIN, min(NAV_TURN_DIST_MAX, v_ego * NAV_TURN_DIST_TIME))
+-    if maneuver_distance <= turn_window:
+-      if v_ego <= NAV_TURN_MAX_SPEED:
+-        return (log.Desire.turnLeft if is_left else log.Desire.turnRight), True
+-      if v_ego <= NAV_KEEP_MAX_SPEED:
+-        # Downgrade high-speed turn approach to gentle keepLeft/keepRight until driver slows down
+-        return (log.Desire.keepLeft if is_left else log.Desire.keepRight), False
++    if maneuver_distance <= turn_window and v_ego <= NAV_TURN_MAX_SPEED:
++      return (log.Desire.turnLeft if is_left else log.Desire.turnRight), True
+     return log.Desire.none, False
+ 
+   if mtype in NAV_KEEP_TYPES or mmod in NAV_KEEP_MODS:
+@@ -68,6 +77,45 @@ def classify_nav_maneuver(maneuver_type: str, maneuver_modifier: str, maneuver_d
+   return log.Desire.none, False
+ 
+ 
++def _is_opposing_steer(carstate, target_desire: int) -> bool:
++  if not carstate.steeringPressed:
++    return False
++  torque = float(getattr(carstate, "steeringTorque", 0.0))
++  if target_desire in (log.Desire.turnLeft, log.Desire.keepLeft):
++    return torque <= 0.0
++  if target_desire in (log.Desire.turnRight, log.Desire.keepRight):
++    return torque >= 0.0
++  return False
++
++
++def _is_opposite_blinker(carstate, target_desire: int) -> bool:
++  if target_desire in (log.Desire.turnLeft, log.Desire.keepLeft):
++    return bool(carstate.rightBlinker and not carstate.leftBlinker)
++  if target_desire in (log.Desire.turnRight, log.Desire.keepRight):
++    return bool(carstate.leftBlinker and not carstate.rightBlinker)
++  return False
++
++
++def _is_matching_blinker(carstate, target_desire: int) -> bool:
++  if target_desire in (log.Desire.turnLeft, log.Desire.keepLeft):
++    return bool(carstate.leftBlinker and not carstate.rightBlinker)
++  if target_desire in (log.Desire.turnRight, log.Desire.keepRight):
++    return bool(carstate.rightBlinker and not carstate.leftBlinker)
++  return False
++
++
++def _desire_prob(desire_state, target_desire: int, fallback_prob: float) -> float:
++  if desire_state is not None:
++    idx = int(target_desire)
++    if 0 <= idx < len(desire_state):
++      return float(desire_state[idx])
++  return float(fallback_prob)
++
++
++def _is_stopped(carstate) -> bool:
++  return bool(getattr(carstate, "standstill", False)) or carstate.vEgo < STOP_PAUSE_MAX_SPEED
++
++
+ class DesireHelper:
+   def __init__(self, early_e2e_nav: bool = False, confirm_nav_turns: bool = False):
+     self.early_e2e_nav = early_e2e_nav
+@@ -82,21 +130,29 @@ class DesireHelper:
+     self.turn_desire = log.Desire.none
+     self.turn_repulse_timer = 0.0
+     self.turn_in_progress = False
++    self.turn_executed = False
++    self.blinker_turn_dir = LaneChangeDirection.none
++    self.blinker_turn_suppressed = False
+     self.nav_desire = log.Desire.none
+     self.nav_step_key: tuple[str, str, str] | None = None
+     self.prev_nav_distance: float | None = None
+     self.nav_suppressed = False
+     self.nav_repulse_timer = 0.0
+     self.nav_turn_in_progress = False
++    self.nav_turn_executed = False
++    self.nav_turn_done = False
+ 
+   @staticmethod
+   def get_lane_change_direction(CS):
+     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
+ 
+-  def _reset_blinker_turn(self):
++  def _reset_blinker_turn(self, clear_suppression: bool = False):
+     self.turn_desire = log.Desire.none
+     self.turn_repulse_timer = 0.0
+     self.turn_in_progress = False
++    self.turn_executed = False
++    if clear_suppression:
++      self.blinker_turn_suppressed = False
+ 
+   def _reset_nav_state(self):
+     self.nav_desire = log.Desire.none
+@@ -105,11 +161,13 @@ class DesireHelper:
+     self.nav_suppressed = False
+     self.nav_repulse_timer = 0.0
+     self.nav_turn_in_progress = False
++    self.nav_turn_executed = False
++    self.nav_turn_done = False
+ 
+-  def _update_nav_desire(self, carstate, lateral_active, turn_prob, keep_prob, nav_instruction) -> int:
+-    if nav_instruction is None:
++  def _sync_nav_step(self, nav_instruction) -> tuple[str, str, float] | None:
++    if not has_active_nav_route(nav_instruction):
+       self._reset_nav_state()
+-      return log.Desire.none
++      return None
+ 
+     mtype = str(getattr(nav_instruction, "maneuverType", "") or "")
+     mmod = str(getattr(nav_instruction, "maneuverModifier", "") or "")
+@@ -119,7 +177,7 @@ class DesireHelper:
+ 
+     new_step = (
+       self.nav_step_key != step_key or
+-      (self.prev_nav_distance is not None and math.isfinite(dist) and dist > self.prev_nav_distance + NAV_STEP_JUMP_DIST)
++      (self.prev_nav_distance is not None and dist > self.prev_nav_distance + NAV_STEP_JUMP_DIST)
+     )
+     if new_step:
+       self.nav_step_key = step_key
+@@ -127,74 +185,177 @@ class DesireHelper:
+       self.nav_desire = log.Desire.none
+       self.nav_repulse_timer = 0.0
+       self.nav_turn_in_progress = False
+-    self.prev_nav_distance = dist if math.isfinite(dist) else None
+-
+-    if self.nav_suppressed:
+-      self.nav_desire = log.Desire.none
++      self.nav_turn_executed = False
++      self.nav_turn_done = False
++    self.prev_nav_distance = dist
++    return mtype, mmod, dist
++
++  def _update_nav_desire(self, carstate, lateral_active, turn_prob, keep_prob, nav_instruction, desire_state=None) -> int:
++    step = self._sync_nav_step(nav_instruction)
++    if step is None:
+       return log.Desire.none
++    mtype, mmod, dist = step
+ 
+-    # Driver takeover (steering press or MADS opposing_override pausing latActive mid-maneuver)
+-    # suppresses this maneuver step until navd advances or reroutes.
+-    if carstate.steeringPressed or (not lateral_active and self.nav_desire != log.Desire.none):
+-      self.nav_suppressed = True
++    if self.nav_suppressed or self.nav_turn_done:
+       self.nav_desire = log.Desire.none
+       return log.Desire.none
+ 
++    # Mid-maneuver driver takeover (opposing torque or moving MADS pause) suppresses this step.
++    # Clean stops at red lights/stop signs (v < STOP_PAUSE_MAX_SPEED) pause without suppressing,
++    # and upstream steering before the maneuver window never suppresses it.
++    if self.nav_desire != log.Desire.none:
++      if not lateral_active:
++        self.nav_desire = log.Desire.none
++        self.nav_repulse_timer = 0.0
++        if _is_stopped(carstate):
++          if not self.nav_turn_executed:
++            self.nav_turn_in_progress = False
++        else:
++          self.nav_suppressed = True
++        return log.Desire.none
++      if _is_opposing_steer(carstate, self.nav_desire):
++        self.nav_suppressed = True
++        self.nav_desire = log.Desire.none
++        self.nav_repulse_timer = 0.0
++        return log.Desire.none
++
+     if not lateral_active:
+       self.nav_desire = log.Desire.none
+       return log.Desire.none
+ 
+     target, is_turn = classify_nav_maneuver(mtype, mmod, dist, carstate.vEgo)
+     if target == log.Desire.none:
++      if self.nav_turn_executed:
++        self.nav_turn_done = True
+       self.nav_desire = log.Desire.none
+       self.nav_repulse_timer = 0.0
+       return log.Desire.none
+ 
+     # Opposite driver blinker suppresses nav maneuver for this step
+-    wants_left = target in (log.Desire.turnLeft, log.Desire.keepLeft)
+-    wants_right = target in (log.Desire.turnRight, log.Desire.keepRight)
+-    if (wants_left and carstate.rightBlinker and not carstate.leftBlinker) or \
+-       (wants_right and carstate.leftBlinker and not carstate.rightBlinker):
++    if _is_opposite_blinker(carstate, target):
+       self.nav_suppressed = True
+       self.nav_desire = log.Desire.none
++      self.nav_repulse_timer = 0.0
+       return log.Desire.none
+ 
+-    # Optional blinker-confirm gate for 90-deg turns (matching blinker < 20 mph is handled
+-    # by Priority 2 above; between 20-25 mph allow matching blinker to confirm as well).
+-    if is_turn and self.confirm_nav_turns:
+-      matching_blinker = (wants_left and carstate.leftBlinker and not carstate.rightBlinker) or \
+-                         (wants_right and carstate.rightBlinker and not carstate.leftBlinker)
+-      if not matching_blinker:
+-        self.nav_desire = log.Desire.none
+-        self.nav_repulse_timer = 0.0
+-        return log.Desire.none
++    # Do not activate a new nav desire while driver is actively steering away from it
++    if self.nav_desire == log.Desire.none and _is_opposing_steer(carstate, target):
++      return log.Desire.none
+ 
+-    active_prob = turn_prob if is_turn else keep_prob
++    # Optional blinker-confirm gate for 90-deg turns (highway forks/exits stay automatic).
++    # Once confirmed and the model has latched onto the turn (nav_turn_in_progress), a stalk
++    # auto-cancel on a curved approach will not drop or double-pulse the turn; opposite blinker
++    # or opposing steering still aborts immediately.
++    if is_turn and self.confirm_nav_turns and not self.nav_turn_in_progress and not _is_matching_blinker(carstate, target):
++      if self.nav_turn_executed:
++        self.nav_turn_done = True
++      self.nav_desire = log.Desire.none
++      self.nav_repulse_timer = 0.0
++      return log.Desire.none
++
++    active_prob = _desire_prob(desire_state, target, turn_prob if is_turn else keep_prob)
+     if self.nav_desire != target:
+       self.nav_desire = target
+       self.nav_repulse_timer = 0.0
+       if not is_turn:
+         self.nav_turn_in_progress = False
++        self.nav_turn_executed = False
+       return target
+ 
+     if active_prob >= TURN_PROB_ACTIVE:
+       if is_turn:
+         self.nav_turn_in_progress = True
++        steer_deg = abs(float(getattr(carstate, "steeringAngleDeg", 0.0)))
++        if steer_deg >= TURN_EXECUTED_STEER_DEG or dist < 0.0:
++          self.nav_turn_executed = True
+       self.nav_repulse_timer = 0.0
+       return target
+ 
++    if is_turn and self.nav_turn_executed:
++      self.nav_turn_done = True
++      self.nav_desire = log.Desire.none
++      self.nav_repulse_timer = 0.0
++      return log.Desire.none
++
+     self.nav_repulse_timer += DT_MDL
+-    can_repulse = (not is_turn) or (not self.nav_turn_in_progress)
+-    if can_repulse and carstate.vEgo >= TURN_DESIRE_MIN_SPEED and self.nav_repulse_timer >= TURN_DESIRE_REPULSE_TIME:
++    can_repulse = (not is_turn) or (not self.nav_turn_executed)
++    if can_repulse and carstate.vEgo >= TURN_DESIRE_MIN_SPEED and self.nav_repulse_timer >= TURN_DESIRE_REPULSE_TIME - 1e-6:
+       self.nav_repulse_timer = 0.0
+       return log.Desire.none
+     return target
+ 
+-  def update(self, carstate, lateral_active, lane_change_prob, turn_prob=0.0, keep_prob=0.0, nav_instruction=None):
++  def _update_blinker_turn(self, carstate, lateral_active, turn_prob, desire_state=None) -> int:
++    one_blinker = carstate.leftBlinker != carstate.rightBlinker
++    below_lane_change_speed = carstate.vEgo < LANE_CHANGE_SPEED_MIN
++
++    if not one_blinker or not below_lane_change_speed or self.blinker_turn_suppressed:
++      self._reset_blinker_turn()
++      return log.Desire.none
++
++    target = log.Desire.turnLeft if carstate.leftBlinker else log.Desire.turnRight
++
++    if self.turn_desire != log.Desire.none:
++      if not lateral_active:
++        self.turn_desire = log.Desire.none
++        self.turn_repulse_timer = 0.0
++        if _is_stopped(carstate):
++          if not self.turn_executed:
++            self.turn_in_progress = False
++        else:
++          self.blinker_turn_suppressed = True
++        return log.Desire.none
++      if _is_opposing_steer(carstate, target):
++        self.blinker_turn_suppressed = True
++        self._reset_blinker_turn()
++        return log.Desire.none
++
++    if not lateral_active or _is_opposing_steer(carstate, target):
++      self.turn_desire = log.Desire.none
++      self.turn_repulse_timer = 0.0
++      return log.Desire.none
++
++    active_prob = _desire_prob(desire_state, target, turn_prob)
++    if self.turn_desire != target:
++      self.turn_desire = target
++      self.turn_repulse_timer = 0.0
++      self.turn_in_progress = False
++      self.turn_executed = False
++      return target
++
++    if active_prob >= TURN_PROB_ACTIVE:
++      self.turn_in_progress = True
++      steer_deg = abs(float(getattr(carstate, "steeringAngleDeg", 0.0)))
++      if steer_deg >= TURN_EXECUTED_STEER_DEG:
++        self.turn_executed = True
++      self.turn_repulse_timer = 0.0
++      return target
++
++    if self.turn_executed:
++      # Turn completed; do not trigger a second turn on the same blinker activation
++      self.blinker_turn_suppressed = True
++      self._reset_blinker_turn()
++      return log.Desire.none
++
++    self.turn_repulse_timer += DT_MDL
++    # If blinker was armed while stopped/approaching and the causal window forgot the pulse,
++    # drop desire to none for 1 frame so modeld sees a clean rising-edge re-pulse on roll-in.
++    if carstate.vEgo >= TURN_DESIRE_MIN_SPEED and self.turn_repulse_timer >= TURN_DESIRE_REPULSE_TIME - 1e-6:
++      self.turn_repulse_timer = 0.0
++      return log.Desire.none
++    return target
++
++  def update(self, carstate, lateral_active, lane_change_prob, turn_prob=0.0, keep_prob=0.0,
++             nav_instruction=None, desire_state=None):
+     v_ego = carstate.vEgo
+     one_blinker = carstate.leftBlinker != carstate.rightBlinker
+     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
+ 
++    # Track blinker edge so override/lane-change suppression clears only when blinker resets or flips
++    cur_blinker_dir = self.get_lane_change_direction(carstate) if one_blinker else LaneChangeDirection.none
++    if cur_blinker_dir != self.blinker_turn_dir:
++      self.blinker_turn_dir = cur_blinker_dir
++      self._reset_blinker_turn(clear_suppression=True)
++
+     # only count steering presses that start after engaging
+     self.steering_pressed = lateral_active and carstate.steeringPressed and (self.steering_pressed or not self.prev_steering_pressed)
+     self.prev_steering_pressed = carstate.steeringPressed
+@@ -245,40 +406,29 @@ class DesireHelper:
+ 
+     self.desire = log.Desire.none
+     if self.lane_change_state == LaneChangeState.laneChangeStarting:
++      # Never let a high-speed lane change morph into a 90-deg turn if traffic slows < 20 mph
+       self._reset_blinker_turn()
++      self.blinker_turn_suppressed = True
++      self.nav_desire = log.Desire.none
++      step = self._sync_nav_step(nav_instruction)
++      if step is not None:
++        mtype, mmod, dist = step
++        target, _ = classify_nav_maneuver(mtype, mmod, dist, v_ego)
++        if target != log.Desire.none and _is_opposite_blinker(carstate, target):
++          self.nav_suppressed = True
+       if self.lane_change_direction == LaneChangeDirection.left:
+         self.desire = log.Desire.laneChangeLeft
+       elif self.lane_change_direction == LaneChangeDirection.right:
+         self.desire = log.Desire.laneChangeRight
+-    elif self.early_e2e_nav and lateral_active and one_blinker and below_lane_change_speed and not carstate.steeringPressed:
+-      # Keep nav step tracker fresh so opposite blinker suppresses nav cleanly
+-      if nav_instruction is not None:
+-        self._update_nav_desire(carstate, lateral_active, turn_prob, keep_prob, nav_instruction)
++    elif self.early_e2e_nav:
++      if has_active_nav_route(nav_instruction):
++        # Active navigation route owns where turns/forks happen; early blinkers and low-speed
++        # lane changes outside the maneuver window stay Desire.none.
++        self._reset_blinker_turn()
++        self.desire = self._update_nav_desire(carstate, lateral_active, turn_prob, keep_prob, nav_instruction, desire_state)
+       else:
+         self._reset_nav_state()
+-      target = log.Desire.turnLeft if carstate.leftBlinker else log.Desire.turnRight
+-      if self.turn_desire != target:
+-        self.turn_desire = target
+-        self.turn_repulse_timer = 0.0
+-        self.turn_in_progress = False
+-        self.desire = target
+-      else:
+-        if turn_prob >= TURN_PROB_ACTIVE:
+-          self.turn_in_progress = True
+-          self.turn_repulse_timer = 0.0
+-          self.desire = target
+-        else:
+-          self.turn_repulse_timer += DT_MDL
+-          # If blinker was armed while stopped/approaching and the 2s causal window forgot the pulse,
+-          # drop desire to none for 1 frame so modeld sees a clean rising-edge re-pulse on roll-in.
+-          if not self.turn_in_progress and v_ego >= TURN_DESIRE_MIN_SPEED and self.turn_repulse_timer >= TURN_DESIRE_REPULSE_TIME:
+-            self.turn_repulse_timer = 0.0
+-            self.desire = log.Desire.none
+-          else:
+-            self.desire = target
+-    elif self.early_e2e_nav:
+-      self._reset_blinker_turn()
+-      self.desire = self._update_nav_desire(carstate, lateral_active, turn_prob, keep_prob, nav_instruction)
++        self.desire = self._update_blinker_turn(carstate, lateral_active, turn_prob, desire_state)
+     else:
+-      self._reset_blinker_turn()
++      self._reset_blinker_turn(clear_suppression=True)
+       self._reset_nav_state()
+diff --git a/openpilot/selfdrive/controls/tests/test_desire_helper.py b/openpilot/selfdrive/controls/tests/test_desire_helper.py
+index 428abb9..1d39743 100644
+--- a/openpilot/selfdrive/controls/tests/test_desire_helper.py
++++ b/openpilot/selfdrive/controls/tests/test_desire_helper.py
+@@ -2,16 +2,22 @@ from types import SimpleNamespace
+ 
+ from openpilot.cereal import log
+ from openpilot.common.constants import CV
+-from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, classify_nav_maneuver
++from openpilot.selfdrive.controls.lib.desire_helper import (
++  DesireHelper,
++  classify_nav_maneuver,
++  has_active_nav_route,
++)
+ 
+ 
+-def _cs(v_mph=10.0, left=False, right=False, pressed=False, torque=0.0):
++def _cs(v_mph=10.0, left=False, right=False, pressed=False, torque=0.0, steer_deg=0.0, standstill=False):
+   return SimpleNamespace(
+     vEgo=v_mph * CV.MPH_TO_MS,
+     leftBlinker=left,
+     rightBlinker=right,
+     steeringPressed=pressed,
+     steeringTorque=torque,
++    steeringAngleDeg=steer_deg,
++    standstill=standstill,
+     leftBlindspot=False,
+     rightBlindspot=False,
+   )
+@@ -26,13 +32,20 @@ def _nav(mtype="turn", mmod="right", dist=40.0, text="Main St"):
+   )
+ 
+ 
++def _ds(**probs):
++  vec = [0.0] * 8
++  for k, v in probs.items():
++    vec[int(getattr(log.Desire, k))] = v
++  return vec
++
++
+ class TestDesireHelper:
+   def test_default_mode_ignores_low_speed_blinker_and_nav(self):
+     dh = DesireHelper(early_e2e_nav=False)
+-    dh.update(_cs(v_mph=10.0, left=True), True, 0.0, nav_instruction=_nav("turn", "right", 30.0))
++    dh.update(_cs(v_mph=10.0, left=True), True, 0.0, nav_instruction=_nav("turn", "right", 20.0))
+     assert dh.desire == log.Desire.none
+ 
+-  def test_early_e2e_blinker_emits_turn_desire(self):
++  def test_early_e2e_no_nav_blinker_emits_turn_desire(self):
+     dh = DesireHelper(early_e2e_nav=True)
+     dh.update(_cs(v_mph=10.0, left=True), True, 0.0, turn_prob=0.0)
+     assert dh.desire == log.Desire.turnLeft
+@@ -43,9 +56,9 @@ class TestDesireHelper:
+     dh.update(_cs(v_mph=10.0, right=False), True, 0.0, turn_prob=0.0)
+     assert dh.desire == log.Desire.none
+ 
+-  def test_early_e2e_repulses_after_wait_and_stops_once_in_progress(self):
++  def test_early_e2e_no_nav_repulses_on_wait_and_completes_after_executed_turn(self):
+     dh = DesireHelper(early_e2e_nav=True)
+-    cs_stop = _cs(v_mph=0.0, right=True)
++    cs_stop = _cs(v_mph=0.0, right=True, standstill=True)
+     for _ in range(60):  # 3s stopped at stop sign
+       dh.update(cs_stop, True, 0.0, turn_prob=0.0)
+       assert dh.desire == log.Desire.turnRight
+@@ -57,80 +70,263 @@ class TestDesireHelper:
+     dh.update(cs_roll, True, 0.0, turn_prob=0.0)
+     assert dh.desire == log.Desire.turnRight
+ 
+-    # Once model reports turn in progress, do not drop/repulse again
+-    dh.update(cs_roll, True, 0.0, turn_prob=0.25)
+-    for _ in range(80):
+-      dh.update(cs_roll, True, 0.0, turn_prob=0.0)
+-      assert dh.desire == log.Desire.turnRight
++    # Once model reports turn active AND steering confirms actual turn (>45 deg), do not repulse;
++    # once model finishes (turn_prob -> 0), suppress until blinker cycles.
++    dh.update(_cs(v_mph=8.0, right=True, steer_deg=-80.0), True, 0.0, turn_prob=0.8)
++    assert dh.desire == log.Desire.turnRight
++    dh.update(_cs(v_mph=10.0, right=True, steer_deg=-10.0), True, 0.0, turn_prob=0.0)
++    assert dh.desire == log.Desire.none
++    # Stays suppressed while blinker remains on
++    dh.update(_cs(v_mph=10.0, right=True, steer_deg=0.0), True, 0.0, turn_prob=0.0)
++    assert dh.desire == log.Desire.none
+ 
+-  def test_early_e2e_cancels_on_steering_pressed_or_high_speed(self):
++  def test_early_e2e_no_nav_override_suppresses_until_blinker_cycles(self):
+     dh = DesireHelper(early_e2e_nav=True)
+     dh.update(_cs(v_mph=12.0, left=True), True, 0.0)
+     assert dh.desire == log.Desire.turnLeft
+ 
+-    dh.update(_cs(v_mph=12.0, left=True, pressed=True), True, 0.0)
++    # Assisting left touch (positive torque) does NOT drop or suppress
++    dh.update(_cs(v_mph=12.0, left=True, pressed=True, torque=120.0), True, 0.0)
++    assert dh.desire == log.Desire.turnLeft
++
++    # Opposing right torque (or dead-center press) suppresses until blinker cycles
++    dh.update(_cs(v_mph=12.0, left=True, pressed=True, torque=-150.0), True, 0.0)
++    assert dh.desire == log.Desire.none
++    dh.update(_cs(v_mph=12.0, left=True, pressed=False), True, 0.0)
+     assert dh.desire == log.Desire.none
+ 
+-    dh.update(_cs(v_mph=30.0, left=True), True, 0.0)
++    # Turning blinker off and back on re-enables
++    dh.update(_cs(v_mph=12.0, left=False), True, 0.0)
++    dh.update(_cs(v_mph=12.0, left=True), True, 0.0)
++    assert dh.desire == log.Desire.turnLeft
++
++  def test_high_speed_lane_change_slowing_below_20mph_never_morphs_into_turn(self):
++    dh = DesireHelper(early_e2e_nav=True)
++    # Enter preLaneChange -> laneChangeStarting at 28 mph
++    dh.update(_cs(v_mph=28.0, left=True), True, 0.0)
++    dh.update(_cs(v_mph=28.0, left=True, pressed=True, torque=120.0), True, 0.0)
++    assert dh.desire == log.Desire.laneChangeLeft
++
++    # MADS pauses / lane change exits and speed drops to 14 mph while blinker stays on
++    dh.update(_cs(v_mph=14.0, left=True), False, 0.0)
++    dh.update(_cs(v_mph=14.0, left=True), True, 0.0)
+     assert dh.desire == log.Desire.none
+ 
+   def test_classify_nav_maneuver_rules(self):
+-    # Urban right turn in window (< 25 mph)
+-    assert classify_nav_maneuver("turn", "right", 30.0, 12.0 * CV.MPH_TO_MS) == (log.Desire.turnRight, True)
+-    # Out of window
+-    assert classify_nav_maneuver("turn", "right", 120.0, 12.0 * CV.MPH_TO_MS) == (log.Desire.none, False)
+-    # High-speed approach to turn downgrades safely to keepRight
+-    assert classify_nav_maneuver("turn", "right", 50.0, 40.0 * CV.MPH_TO_MS) == (log.Desire.keepRight, False)
++    # Urban right turn in tightened window (<= 28m, <= 25 mph)
++    assert classify_nav_maneuver("turn", "right", 25.0, 12.0 * CV.MPH_TO_MS) == (log.Desire.turnRight, True)
++    # Outside tightened window at low speed (e.g. 34m before wide crosswalk)
++    assert classify_nav_maneuver("turn", "right", 34.0, 12.0 * CV.MPH_TO_MS) == (log.Desire.none, False)
++    # Faster urban approach scales up to 55m while <= 25 mph
++    assert classify_nav_maneuver("turn", "left", 30.0, 24.0 * CV.MPH_TO_MS) == (log.Desire.turnLeft, True)
++    # High-speed (> 25 mph) approach to 90-deg turn no longer emits keepRight
++    assert classify_nav_maneuver("turn", "right", 40.0, 35.0 * CV.MPH_TO_MS) == (log.Desire.none, False)
+     # Highway off-ramp / fork
+     assert classify_nav_maneuver("off ramp", "slight right", 140.0, 65.0 * CV.MPH_TO_MS) == (log.Desire.keepRight, False)
+     assert classify_nav_maneuver("fork", "left", 90.0, 45.0 * CV.MPH_TO_MS) == (log.Desire.keepLeft, False)
+     # U-turn and straight ignored
+     assert classify_nav_maneuver("turn", "uturn", 20.0, 10.0 * CV.MPH_TO_MS) == (log.Desire.none, False)
+     assert classify_nav_maneuver("continue", "straight", 20.0, 10.0 * CV.MPH_TO_MS) == (log.Desire.none, False)
++    # Active route helper
++    assert has_active_nav_route(_nav("turn", "left", 200.0))
++    assert not has_active_nav_route(None)
++    assert not has_active_nav_route(_nav("", "", 0.0))
+ 
+-  def test_nav_auto_turn_and_override_suppression_until_next_step(self):
++  def test_early_blinker_and_low_speed_lane_change_before_nav_turn(self):
+     dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=False)
+-    # Far away -> none
+-    dh.update(_cs(v_mph=15.0), True, 0.0, nav_instruction=_nav("turn", "left", 150.0, "Oak Ave"))
++    # Exit 5B scenario: left blinker at 14 mph while 250m from South St -> MUST NOT turnLeft
++    dh.update(_cs(v_mph=14.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 250.0, "South Street"))
++    assert dh.desire == log.Desire.none
++
++    # Driver steers manually to change lanes into left-turn lane at 120m (even pauses MADS)
++    dh.update(_cs(v_mph=12.0, left=True, pressed=True, torque=-150.0), True, 0.0,
++              nav_instruction=_nav("turn", "left", 120.0, "South Street"))
++    dh.update(_cs(v_mph=12.0, left=True, pressed=True, torque=-150.0), False, 0.0,
++              nav_instruction=_nav("turn", "left", 100.0, "South Street"))
++    assert dh.desire == log.Desire.none
++
++    # Still outside 28m window at 35m with blinker on -> still none (no pre-crosswalk pull)
++    dh.update(_cs(v_mph=15.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 35.0, "South Street"))
++    assert dh.desire == log.Desire.none
++
++    # Enters 28m window -> turnLeft fires cleanly!
++    dh.update(_cs(v_mph=13.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 26.0, "South Street"))
++    assert dh.desire == log.Desire.turnLeft
++
++  def test_freeway_traffic_jam_low_speed_blinker_never_turns(self):
++    dh = DesireHelper(early_e2e_nav=True)
++    # Creeping at 12 mph on highway with exit 5000m away, signaling to change lanes
++    dh.update(_cs(v_mph=12.0, right=True), True, 0.0, nav_instruction=_nav("off ramp", "right", 5000.0, "Exit 8A"))
++    assert dh.desire == log.Desire.none
++    dh.update(_cs(v_mph=12.0, left=True), True, 0.0, nav_instruction=_nav("off ramp", "right", 4990.0, "Exit 8A"))
+     assert dh.desire == log.Desire.none
+ 
+-    # Enters window -> turnLeft automatically
++  def test_upstream_steering_never_suppresses_upcoming_exit_or_turn(self):
++    dh = DesireHelper(early_e2e_nav=True)
++    # Touch wheel / change lanes 1500m before off-ramp
++    dh.update(_cs(v_mph=60.0, pressed=True, torque=-140.0), True, 0.0,
++              nav_instruction=_nav("off ramp", "right", 1500.0, "Exit 5B"))
++    assert dh.desire == log.Desire.none
++
++    # Reach off-ramp keep window -> MUST still fire keepRight!
++    dh.update(_cs(v_mph=55.0), True, 0.0, nav_instruction=_nav("off ramp", "right", 120.0, "Exit 5B"))
++    assert dh.desire == log.Desire.keepRight
++
++  def test_red_light_stop_inside_window_does_not_suppress_nav_turn(self):
++    dh = DesireHelper(early_e2e_nav=True)
++    # Braking up to red light inside 28m window
++    dh.update(_cs(v_mph=5.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 22.0, "Oak Ave"))
++    assert dh.desire == log.Desire.turnLeft
++
++    # Comes to full stop -> MADS pauses latActive=False while standstill
++    for _ in range(40):
++      dh.update(_cs(v_mph=0.0, left=True, standstill=True), False, 0.0,
++                nav_instruction=_nav("turn", "left", 18.0, "Oak Ave"))
++      assert dh.desire == log.Desire.none
++
++    # Light turns green, MADS resumes -> fresh rising-edge turnLeft fires!
++    dh.update(_cs(v_mph=4.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 17.0, "Oak Ave"))
++    assert dh.desire == log.Desire.turnLeft
++
++  def test_nav_auto_turn_override_suppression_and_assisting_hand(self):
++    dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=False)
+     dh.update(_cs(v_mph=15.0), True, 0.0, nav_instruction=_nav("turn", "left", 25.0, "Oak Ave"))
+     assert dh.desire == log.Desire.turnLeft
+ 
+-    # Driver overrides steering (skips turn) -> suppressed for rest of step even after releasing wheel
+-    dh.update(_cs(v_mph=15.0, pressed=True), True, 0.0, nav_instruction=_nav("turn", "left", 18.0, "Oak Ave"))
++    # Assisting left hand on wheel does NOT drop or suppress desire
++    dh.update(_cs(v_mph=14.0, pressed=True, torque=120.0), True, 0.0, nav_instruction=_nav("turn", "left", 20.0, "Oak Ave"))
++    assert dh.desire == log.Desire.turnLeft
++
++    # Opposing steering (skips turn) suppresses rest of step even after releasing wheel
++    dh.update(_cs(v_mph=15.0, pressed=True, torque=-140.0), True, 0.0, nav_instruction=_nav("turn", "left", 18.0, "Oak Ave"))
+     assert dh.desire == log.Desire.none
+     dh.update(_cs(v_mph=15.0, pressed=False), True, 0.0, nav_instruction=_nav("turn", "left", 12.0, "Oak Ave"))
+     assert dh.desire == log.Desire.none
+ 
+-    # New maneuver step (reroute or next intersection) re-enables nav desire
+-    dh.update(_cs(v_mph=15.0), True, 0.0, nav_instruction=_nav("turn", "right", 30.0, "Pine St"))
++    # New maneuver step re-enables nav desire
++    dh.update(_cs(v_mph=15.0), True, 0.0, nav_instruction=_nav("turn", "right", 24.0, "Pine St"))
+     assert dh.desire == log.Desire.turnRight
+ 
+-  def test_nav_confirm_turns_gates_90deg_but_allows_highway_forks(self):
++  def test_nav_confirm_turns_with_early_blinker_and_auto_forks(self):
+     dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
+     # Highway off-ramp stays automatic even with confirm_nav_turns=True
+     dh.update(_cs(v_mph=60.0), True, 0.0, nav_instruction=_nav("off ramp", "right", 130.0, "Exit 12"))
+     assert dh.desire == log.Desire.keepRight
+ 
+-    # 90-deg city turn waits for matching blinker
+-    dh.update(_cs(v_mph=14.0), True, 0.0, nav_instruction=_nav("turn", "right", 30.0, "Elm St"))
++    # Early blinker at 80m waits for window
++    dh.update(_cs(v_mph=14.0, right=True), True, 0.0, nav_instruction=_nav("turn", "right", 80.0, "Elm St"))
+     assert dh.desire == log.Desire.none
+ 
+-    # Matching blinker fires turnRight
++    # Enters window with blinker already on -> fires immediately
+     dh.update(_cs(v_mph=14.0, right=True), True, 0.0, nav_instruction=_nav("turn", "right", 25.0, "Elm St"))
+     assert dh.desire == log.Desire.turnRight
+ 
+-  def test_opposite_blinker_overrides_nav_and_suppresses_step(self):
++    # Next turn without blinker waits until driver signals
++    dh.update(_cs(v_mph=14.0), True, 0.0, nav_instruction=_nav("turn", "left", 25.0, "Birch Rd"))
++    assert dh.desire == log.Desire.none
++    dh.update(_cs(v_mph=14.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 22.0, "Birch Rd"))
++    assert dh.desire == log.Desire.turnLeft
++
++  def test_opposite_blinker_suppresses_nav_step(self):
+     dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=False)
+-    dh.update(_cs(v_mph=12.0), True, 0.0, nav_instruction=_nav("turn", "right", 30.0, "Cedar Rd"))
++    dh.update(_cs(v_mph=12.0), True, 0.0, nav_instruction=_nav("turn", "right", 25.0, "Cedar Rd"))
+     assert dh.desire == log.Desire.turnRight
+ 
+-    # Driver signals left instead -> driver wins and nav right-turn step is suppressed
+-    dh.update(_cs(v_mph=12.0, left=True), True, 0.0, nav_instruction=_nav("turn", "right", 25.0, "Cedar Rd"))
++    # Driver signals left instead -> suppresses nav right-turn safely to none
++    dh.update(_cs(v_mph=12.0, left=True), True, 0.0, nav_instruction=_nav("turn", "right", 22.0, "Cedar Rd"))
++    assert dh.desire == log.Desire.none
++
++    # Turning blinker off keeps suppressed nav step from grabbing the wheel right
++    dh.update(_cs(v_mph=12.0, left=False), True, 0.0, nav_instruction=_nav("turn", "right", 18.0, "Cedar Rd"))
++    assert dh.desire == log.Desire.none
++
++  def test_directional_desire_state_handles_quick_s_turn(self):
++    dh = DesireHelper(early_e2e_nav=True)
++    # Finish left turn (left prob still lingering at 0.8), immediately enter right turn
++    dh.update(_cs(v_mph=10.0, steer_deg=90.0), True, 0.0, nav_instruction=_nav("turn", "left", 5.0, "28th St"),
++              desire_state=_ds(turnLeft=0.9))
+     assert dh.desire == log.Desire.turnLeft
+ 
+-    # Turning blinker off keeps suppressed nav step from suddenly grabbing the wheel right
+-    dh.update(_cs(v_mph=12.0, left=False), True, 0.0, nav_instruction=_nav("turn", "right", 20.0, "Cedar Rd"))
++    # Step advances to right turn while turnLeft is still 0.85 and turnRight is 0.0
++    dh.update(_cs(v_mph=8.0), True, 0.0, nav_instruction=_nav("turn", "right", 15.0, "Santa Fe"),
++              desire_state=_ds(turnLeft=0.85, turnRight=0.0))
++    assert dh.desire == log.Desire.turnRight
++
++    # If turnRight stays 0.0 for 2.5s (ignoring lingering turnLeft=0.85), it repulses cleanly
++    for _ in range(49):
++      dh.update(_cs(v_mph=8.0), True, 0.0, nav_instruction=_nav("turn", "right", 12.0, "Santa Fe"),
++                desire_state=_ds(turnLeft=0.85, turnRight=0.0))
++      assert dh.desire == log.Desire.turnRight
++    dh.update(_cs(v_mph=8.0), True, 0.0, nav_instruction=_nav("turn", "right", 11.0, "Santa Fe"),
++              desire_state=_ds(turnLeft=0.85, turnRight=0.0))
+     assert dh.desire == log.Desire.none
++
++  def test_creeping_straight_in_queue_still_repulses_until_actual_turn(self):
++    dh = DesireHelper(early_e2e_nav=True)
++    # Enter window creeping straight behind cars (steer=2 deg); model briefly acknowledges then decays
++    dh.update(_cs(v_mph=3.0, steer_deg=2.0), True, 0.0, nav_instruction=_nav("turn", "left", 24.0, "Wardlow"))
++    assert dh.desire == log.Desire.turnLeft
++    dh.update(_cs(v_mph=3.0, steer_deg=2.0), True, 0.0, nav_instruction=_nav("turn", "left", 22.0, "Wardlow"),
++              desire_state=_ds(turnLeft=0.4))
++    assert dh.desire == log.Desire.turnLeft
++
++    # Queue creeps slowly for 2.5s after model decays -> repulses cleanly since wheel never turned >=45 deg
++    for _ in range(49):
++      dh.update(_cs(v_mph=2.0, steer_deg=2.0), True, 0.0, nav_instruction=_nav("turn", "left", 18.0, "Wardlow"),
++                desire_state=_ds(turnLeft=0.0))
++      assert dh.desire == log.Desire.turnLeft
++    dh.update(_cs(v_mph=2.0, steer_deg=2.0), True, 0.0, nav_instruction=_nav("turn", "left", 17.0, "Wardlow"),
++              desire_state=_ds(turnLeft=0.0))
++    assert dh.desire == log.Desire.none
++    dh.update(_cs(v_mph=5.0, steer_deg=5.0), True, 0.0, nav_instruction=_nav("turn", "left", 15.0, "Wardlow"),
++              desire_state=_ds(turnLeft=0.0))
++    assert dh.desire == log.Desire.turnLeft
++
++  def test_same_direction_lane_change_inside_fork_preserves_keep_desire(self):
++    dh = DesireHelper(early_e2e_nav=True)
++    # Inside fork/left window at 45 mph -> keepLeft active
++    dh.update(_cs(v_mph=45.0), True, 0.0, nav_instruction=_nav("fork", "left", 90.0, "I 710 North"))
++    assert dh.desire == log.Desire.keepLeft
++
++    # Driver initiates left lane change at 45 mph -> laneChangeLeft takes priority
++    dh.update(_cs(v_mph=45.0, left=True), True, 0.0, nav_instruction=_nav("fork", "left", 80.0, "I 710 North"))
++    dh.update(_cs(v_mph=45.0, left=True, pressed=True, torque=120.0), True, 0.0,
++              nav_instruction=_nav("fork", "left", 75.0, "I 710 North"))
++    assert dh.desire == log.Desire.laneChangeLeft
++
++    # Lane change finishes -> keepLeft resumes seamlessly without suppression
++    for _ in range(12):
++      dh.update(_cs(v_mph=45.0, left=False), True, 0.0, nav_instruction=_nav("fork", "left", 60.0, "I 710 North"))
++    assert dh.desire == log.Desire.keepLeft
++
++  def test_blinker_auto_cancel_and_reengage_on_curved_ramp(self):
++    dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
++    # Outside window: blinker ON -> ramp curve auto-cancels OFF -> driver flips back ON
++    dh.update(_cs(v_mph=14.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 90.0, "South St"))
++    assert dh.desire == log.Desire.none
++    dh.update(_cs(v_mph=14.0, left=False), True, 0.0, nav_instruction=_nav("turn", "left", 60.0, "South St"))
++    assert dh.desire == log.Desire.none
++    dh.update(_cs(v_mph=14.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 40.0, "South St"))
++    assert dh.desire == log.Desire.none
++
++    # Enters window -> fires cleanly; model locks on (nav_turn_in_progress = True)
++    dh.update(_cs(v_mph=13.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 26.0, "South St"))
++    assert dh.desire == log.Desire.turnLeft
++    dh.update(_cs(v_mph=12.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 22.0, "South St"),
++              desire_state=_ds(turnLeft=0.95))
++    assert dh.desire == log.Desire.turnLeft
++
++    # Stalk auto-cancels mid-approach, then driver flips it back on -> stays steady turnLeft (no drop/re-pulse!)
++    dh.update(_cs(v_mph=12.0, left=False), True, 0.0, nav_instruction=_nav("turn", "left", 18.0, "South St"),
++              desire_state=_ds(turnLeft=0.98))
++    assert dh.desire == log.Desire.turnLeft
++    dh.update(_cs(v_mph=12.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 14.0, "South St"),
++              desire_state=_ds(turnLeft=0.99))
++    assert dh.desire == log.Desire.turnLeft
++
++    # Opposite blinker still aborts immediately
++    dh.update(_cs(v_mph=12.0, right=True), True, 0.0, nav_instruction=_nav("turn", "left", 12.0, "South St"),
++              desire_state=_ds(turnLeft=0.99))
++    assert dh.desire == log.Desire.none
++
++
+diff --git a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/modeld.py
+index 429cb06..6966ff6 100755
+--- a/openpilot/selfdrive/modeld/modeld.py
++++ b/openpilot/selfdrive/modeld/modeld.py
+@@ -484,7 +484,7 @@ def main(demo=False):
+       turn_prob = desire_state[log.Desire.turnLeft] + desire_state[log.Desire.turnRight]
+       keep_prob = desire_state[log.Desire.keepLeft] + desire_state[log.Desire.keepRight]
+       nav_instruction = sm['navInstruction'] if (sm.valid['navInstruction'] and sm.alive['navInstruction']) else None
+-      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, turn_prob, keep_prob, nav_instruction)
++      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, turn_prob, keep_prob, nav_instruction, desire_state)
+       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
+       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
+ 
+diff --git a/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py b/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py
+index c085db7..2518965 100644
+--- a/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py
++++ b/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py
+@@ -4,7 +4,12 @@ import raylib_nb as rl
+ from dataclasses import dataclass
+ from openpilot.cereal import log
+ from openpilot.common.constants import CV
+-from openpilot.selfdrive.controls.lib.desire_helper import classify_nav_maneuver
++from openpilot.selfdrive.controls.lib.desire_helper import (
++  NAV_TURN_MODS,
++  NAV_TURN_TYPES,
++  classify_nav_maneuver,
++  has_active_nav_route,
++)
+ from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA, glow_highlight_texture
+ from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_ALPHA, SHADOW_OFFSET, SHADOW_SIGMA
+ from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
+@@ -413,21 +418,33 @@ class HudRenderer(Widget):
+         bg = rl.Color(20, 150, 120, 225)
+       elif ui_state.received_since_started("carState"):
+         cs = sm["carState"]
+-        if (cs.leftBlinker != cs.rightBlinker) and cs.vEgo < 20.0 * CV.MPH_TO_MS:
+-          label = "ARM L" if cs.leftBlinker else "ARM R"
+-          bg = rl.Color(225, 150, 20, 225)
+-          fg = rl.Color(20, 20, 20, 255)
+-        elif sm.valid["navInstruction"] and sm.alive["navInstruction"]:
+-          ni = sm["navInstruction"]
++        nav_valid = sm.valid["navInstruction"] and sm.alive["navInstruction"]
++        ni = sm["navInstruction"] if nav_valid else None
++        if has_active_nav_route(ni):
+           nav_desire, is_turn = classify_nav_maneuver(ni.maneuverType, ni.maneuverModifier, ni.maneuverDistance, cs.vEgo)
++          dist_m = max(0.0, float(ni.maneuverDistance))
++          dist_str = f"{round(dist_m)}m" if ui_state.is_metric else f"{round(dist_m * CV.METER_TO_FOOT / 10) * 10}ft"
+           if nav_desire != log.Desire.none:
+             side = "L" if nav_desire in (log.Desire.turnLeft, log.Desire.keepLeft) else "R"
+-            dist_m = max(0.0, float(ni.maneuverDistance))
+-            dist_str = f"{round(dist_m)}m" if ui_state.is_metric else f"{round(dist_m * CV.METER_TO_FOOT / 10) * 10}ft"
+-            prefix = "SIG" if (is_turn and self._confirm_nav_turns) else ("NAV" if is_turn else "KEEP")
++            matching = (side == "L" and cs.leftBlinker and not cs.rightBlinker) or \
++                       (side == "R" and cs.rightBlinker and not cs.leftBlinker)
++            prefix = "SIG" if (is_turn and self._confirm_nav_turns and not matching) else ("NAV" if is_turn else "KEEP")
+             label = f"{prefix} {side} {dist_str}"
+             bg = rl.Color(225, 150, 20, 225) if is_turn else rl.Color(20, 130, 150, 220)
+             fg = rl.Color(20, 20, 20, 255) if is_turn else rl.Color(240, 250, 255, 240)
++          elif (cs.leftBlinker != cs.rightBlinker) and cs.vEgo < 20.0 * CV.MPH_TO_MS and 0.0 < dist_m < 400.0:
++            mtype = (ni.maneuverType or "").strip().lower()
++            mmod = (ni.maneuverModifier or "").strip().lower()
++            if mtype in NAV_TURN_TYPES and mmod in NAV_TURN_MODS:
++              wants_left = "left" in mmod
++              if (wants_left and cs.leftBlinker) or ((not wants_left) and cs.rightBlinker):
++                label = f"WAIT {'L' if wants_left else 'R'} {dist_str}"
++                bg = rl.Color(45, 110, 165, 220)
++                fg = rl.Color(240, 248, 255, 245)
++        elif (cs.leftBlinker != cs.rightBlinker) and cs.vEgo < 20.0 * CV.MPH_TO_MS:
++          label = "ARM L" if cs.leftBlinker else "ARM R"
++          bg = rl.Color(225, 150, 20, 225)
++          fg = rl.Color(20, 20, 20, 255)
+     sz = measure_text_cached(self._font_semi_bold, label, 16)
+     pw, ph = sz.x + 16, 26
+     px = rect.x + 14
