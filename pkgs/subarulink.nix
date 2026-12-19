@@ -19,6 +19,12 @@ python312Packages.buildPythonApplication (finalAttrs: {
 
   build-system = with python312Packages; [ setuptools ];
 
+  # PEP 758 (Python 3.14) unparenthesized except tuple -> Python 3.12 compatibility
+  postPatch = ''
+    substituteInPlace subarulink/app/cli.py \
+      --replace-fail "except KeyboardInterrupt, EOFError:" "except (KeyboardInterrupt, EOFError):"
+  '';
+
   dependencies = with python312Packages; [
     aiohttp
     stdiomask
