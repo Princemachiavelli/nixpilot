@@ -27,6 +27,7 @@ _spec.loader.exec_module(_mod)
 
 ParamStore = _mod.ParamStore
 TelemetryReader = _mod.TelemetryReader
+compute_e2e_badge = _mod.compute_e2e_badge
 make_handler = _mod.make_handler
 parse_coords_from_url = _mod.parse_coords_from_url
 parse_destination_payload = _mod.parse_destination_payload
@@ -135,6 +136,80 @@ class TestNavBridgeHttp(unittest.TestCase):
         code, body = self._req("POST", "/nav", b'{"latitude": 999, "longitude": 0}')
         self.assertEqual(code, 400)
         self.assertFalse(json.loads(body)["ok"])
+
+    def test_hud_manifest_and_sse_events(self) -> None:
+        code, body = self._req("GET", "/hud")
+        self.assertEqual(code, 200)
+        self.assertIn(b"nixpilot E2E HUD", body)
+        self.assertIn(b"EventSource('/events')", body)
+
+        code, body = self._req("GET", "/manifest.webmanifest")
+        self.assertEqual(code, 200)
+        manifest = json.loads(body)
+        self.assertEqual(manifest["start_url"], "/hud")
+        self.assertEqual(manifest["display"], "standalone")
+
+        code, body = self._req("GET", "/events?once=1")
+        self.assertEqual(code, 200)
+        self.assertTrue(body.startswith(b"data: "))
+        frame = json.loads(body[len(b"data: ") :].strip())
+        self.assertIn("e2e_badge", frame)
+        self.assertEqual(frame["e2e_badge"]["label"], "MADS OFF")
+
+        code, body = self._req("GET", "/status?full=1")
+        self.assertEqual(code, 200)
+        full = json.loads(body)
+        self.assertIn("e2e_badge", full)
+        self.assertIn("lane_prep", full)
+
+    def test_compute_e2e_badge_states(self) -> None:
+        car_on = {
+            "lat_active": True,
+            "v_ms": 6.0,
+            "left_blinker": False,
+            "right_blinker": False,
+        }
+        self.assertEqual(
+            compute_e2e_badge(car_on, None, {"turnL": 0.9})["label"], "TURN L"
+        )
+        self.assertEqual(
+            compute_e2e_badge(
+                {**car_on, "v_ms": 26.0},
+                {
+                    "maneuver_type": "off ramp",
+                    "maneuver_modifier": "right",
+                    "maneuver_distance_m": 600.0,
+                },
+                {},
+                lane_prep=("R", 600.0),
+            )["label"],
+            "MOVE R 0.4mi",
+        )
+        self.assertEqual(
+            compute_e2e_badge(
+                {**car_on, "left_blinker": True},
+                {
+                    "maneuver_type": "turn",
+                    "maneuver_modifier": "left",
+                    "maneuver_distance_m": 120.0,
+                },
+                {},
+            )["label"],
+            "WAIT L 390ft",
+        )
+        self.assertEqual(
+            compute_e2e_badge(
+                car_on,
+                {
+                    "maneuver_type": "turn",
+                    "maneuver_modifier": "left",
+                    "maneuver_distance_m": 24.0,
+                },
+                {},
+                confirm_turns=True,
+            )["label"],
+            "SIG L 80ft",
+        )
 
 
 if __name__ == "__main__":
