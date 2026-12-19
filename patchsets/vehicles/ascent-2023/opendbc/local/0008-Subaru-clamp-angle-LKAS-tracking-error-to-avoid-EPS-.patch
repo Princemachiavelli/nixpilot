@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Sat, 19 Dec 2026 14:38:00 -0800
+Subject: [PATCH] Subaru: clamp angle LKAS tracking error to avoid EPS Steer_Error_1
+
+Empirical route 00000039 seg 41 (Ascent 2023, 10 mph parking-lot turn) showed
+0x124 ES_LKAS_ANGLE ramping +30..+45 deg ahead of the physical steering wheel
+for ~0.8s while the EPS rack was speed-saturated, tripping permanent
+Steer_Error_1 (and subsequent EyeSight Cruise Fault).
+
+Bound the 0x124 target angle to within +/-20 deg of CS.out.steeringAngleDeg
+before apply_steer_angle_limits_vm() and reset the angle filter to actual
+steering angle while inactive. This keeps full EPS motor torque on 90-deg turns
+while preventing tracking-error runaway and staying strictly within panda's
+rate/angle safety bounds.
+---
+ opendbc/car/subaru/carcontroller.py | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/opendbc/car/subaru/carcontroller.py b/opendbc/car/subaru/carcontroller.py
+index b1c673f..e9b0a12 100644
+--- a/opendbc/car/subaru/carcontroller.py
++++ b/opendbc/car/subaru/carcontroller.py
+@@ -12,6 +12,10 @@ from opendbc.car.vehicle_model import VehicleModel
+ # involves the total steering angle change rather than rate, but these limits work well for now
+ MAX_STEER_RATE = 25  # deg/s
+ MAX_STEER_RATE_FRAMES = 7  # tx control frames needed before torque can be cut
++# Bound 0x124 angle target relative to actual steering angle so the EPS rack tracking-error
++# watchdog cannot latch permanent Steer_Error_1 during tight low-speed turns (00000039 seg 41:
++# +30..+45 deg lead for ~0.8s tripped Steer_Error_1).
++MAX_ANGLE_TRACK_ERR_DEG = 20.0
+ 
+ 
+ def get_safety_CP():
+@@ -42,7 +46,7 @@ class CarController(CarControllerBase):
+       self.angle_filter.update_alpha(float(np.interp(CS.out.vEgo, [5.0, 10.0, 20.0], [0.3, 0.1, 0.0])))
+       self.angle_filter.update(CC.actuators.steeringAngleDeg)
+     else:
+-      self.angle_filter.x = CC.actuators.steeringAngleDeg
++      self.angle_filter.x = CS.out.steeringAngleDeg
+ 
+     if (self.frame % self.p.STEER_STEP) != 0:
+       return []
+@@ -52,7 +56,17 @@ class CarController(CarControllerBase):
+     lat_active = CC.latActive and (self.lat_active_last or not CS.out.steeringPressed)
+     self.lat_active_last = lat_active
+ 
+-    apply_angle = apply_steer_angle_limits_vm(self.angle_filter.x, self.apply_angle_last, CS.out.vEgo,
++    if lat_active:
++      angle_target = float(np.clip(
++        self.angle_filter.x,
++        CS.out.steeringAngleDeg - MAX_ANGLE_TRACK_ERR_DEG,
++        CS.out.steeringAngleDeg + MAX_ANGLE_TRACK_ERR_DEG,
++      ))
++    else:
++      self.angle_filter.x = CS.out.steeringAngleDeg
++      angle_target = CS.out.steeringAngleDeg
++
++    apply_angle = apply_steer_angle_limits_vm(angle_target, self.apply_angle_last, CS.out.vEgo,
+                                               CS.out.steeringAngleDeg, lat_active, self.p, self.VM)
+ 
+     self.apply_angle_last = apply_angle
+-- 
+2.56.0
