@@ -271,7 +271,8 @@ in
     openpilot.patches =
       patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
-      ++ patchesIn ./features/subaru-gen2-mads/openpilot;
+      ++ patchesIn ./features/subaru-gen2-mads/openpilot
+      ++ patchesIn ./vehicles/ascent-2023/openpilot;
     opendbc.patches =
       elkoledAngleLkas
       ++ [
@@ -294,7 +295,8 @@ in
     openpilot.patches =
       patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
-      ++ patchesIn ./features/subaru-gen2-mads/openpilot;
+      ++ patchesIn ./features/subaru-gen2-mads/openpilot
+      ++ patchesIn ./vehicles/ascent-2023/openpilot;
     opendbc.patches =
       elkoledAngleLkas
       ++ [
@@ -318,7 +320,8 @@ in
     openpilot.patches =
       patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
-      ++ patchesIn ./features/subaru-gen2-mads/openpilot;
+      ++ patchesIn ./features/subaru-gen2-mads/openpilot
+      ++ patchesIn ./vehicles/ascent-2023/openpilot;
     opendbc.patches =
       elkoledAngleLkas
       ++ [
@@ -343,7 +346,8 @@ in
       patchesIn ./mainline-pix/openpilot
       ++ patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
-      ++ patchesIn ./features/subaru-gen2-mads/openpilot;
+      ++ patchesIn ./features/subaru-gen2-mads/openpilot
+      ++ patchesIn ./vehicles/ascent-2023/openpilot;
     msgq.patches = patchesIn ./mainline-pix/msgq;
     tinygrad.patches = patchesIn ./mainline-pix/tinygrad;
     opendbc.patches =
@@ -370,7 +374,8 @@ in
       patchesIn ./mainline-pix/openpilot
       ++ patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
-      ++ patchesIn ./features/subaru-gen2-mads/openpilot;
+      ++ patchesIn ./features/subaru-gen2-mads/openpilot
+      ++ patchesIn ./vehicles/ascent-2023/openpilot;
     msgq.patches = patchesIn ./mainline-pix/msgq;
     tinygrad.patches = patchesIn ./mainline-pix/tinygrad;
     opendbc.patches =
@@ -399,7 +404,8 @@ in
       patchesIn ./mainline-pix/openpilot
       ++ patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
-      ++ patchesIn ./features/subaru-gen2-mads/openpilot;
+      ++ patchesIn ./features/subaru-gen2-mads/openpilot
+      ++ patchesIn ./vehicles/ascent-2023/openpilot;
     msgq.patches = patchesIn ./mainline-pix/msgq;
     tinygrad.patches = patchesIn ./mainline-pix/tinygrad;
     opendbc.patches =

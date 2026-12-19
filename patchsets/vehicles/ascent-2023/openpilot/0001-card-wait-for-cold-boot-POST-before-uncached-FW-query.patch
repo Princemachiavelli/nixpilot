@@ -1,0 +1,19 @@
+diff --git a/openpilot/selfdrive/car/card.py b/openpilot/selfdrive/car/card.py
+--- a/openpilot/selfdrive/car/card.py
++++ b/openpilot/selfdrive/car/card.py
+@@ -98,6 +98,15 @@ class Car:
+         with car.CarParams.from_bytes(cached_params_raw) as _cached_params:
+           cached_params = _cached_params
+ 
++      if cached_params is None and not REPLAY:
++        # Let cold-boot ECUs (Subaru EyeSight/EPS) finish their ~6s power-on
++        # self-test before elm327 OBD-mux toggles and UDS FW queries hit the bus.
++        cloudlog.warning("Waiting 6.5s for ECU cold-boot POST before uncached FW query")
++        deadline = time.monotonic() + 6.5
++        while time.monotonic() < deadline:
++          messaging.drain_sock_raw(self.can_sock)
++          time.sleep(0.05)
++
+       self.CI = get_car(*self.can_callbacks, obd_callback(self.params), alpha_long_allowed, is_release, cached_params)
+       self.RI = interfaces[self.CI.CP.carFingerprint].RadarInterface(self.CI.CP)
+       self.CP = self.CI.CP
