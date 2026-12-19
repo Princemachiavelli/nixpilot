@@ -1,0 +1,176 @@
+# Daily midnight (Pacific) input bump + full Ascent 2023 Linux 7.3 / specialisations build & R2 cache push.
+#
+# Dispatches builds through `oci-hub` over Tailscale (`ssh-ng://nixbuild@oci-hub`):
+#   - Normal x86_64-linux / aarch64-linux derivations run on OCI preemptible tribuchet workers.
+#   - `[qcom-gpu]` derivations (`openpilot-qcom-models*`) dispatch from oci-hub to comma4 while parked overnight.
+#   - Every finished derivation is signed & pushed to Cloudflare R2 (`cache.mentalmolo.ch`) by oci-hub's
+#     `niks3-auto-upload` post-build-hook (and optionally pinned via `niks3 push` if `NIKS3_AUTH_TOKEN` is set).
+#
+# Required repository secrets:
+#   - TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET : Tailscale OAuth client (`tag:ci-client`, from nixos_flake/infra/tailscale)
+#   - OCI_HUB_SSH_KEY                      : SSH private key for `nixbuild@oci-hub`
+# Optional repository secrets:
+#   - NIKS3_AUTH_TOKEN                     : niks3 write token for explicit closure pinning
+name: daily
+
+on:
+  schedule:
+    # 08:00 UTC = 00:00 PST (midnight Pacific standard) / 01:00 PDT
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+    inputs:
+      bump_inputs:
+        description: "Bump flake inputs (nix flake update + sync-pins + agnos-builder-mainline)"
+        type: boolean
+        default: true
+      force_build:
+        description: "Run checks & OS build even if no inputs changed"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  daily-bump-and-build:
+    name: bump & build ascent-2023 (mainline-pix + specialisations)
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Join Tailscale (tag:ci-client)
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci-client
+
+      - name: Configure SSH for oci-hub
+        env:
+          OCI_HUB_SSH_KEY: ${{ secrets.OCI_HUB_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$OCI_HUB_SSH_KEY" > ~/.ssh/oci_hub
+          chmod 600 ~/.ssh/oci_hub
+          cat > ~/.ssh/config <<'EOF'
+          Host oci-hub
+            User nixbuild
+            IdentityFile ~/.ssh/oci_hub
+            IdentitiesOnly yes
+            StrictHostKeyChecking accept-new
+            ServerAliveInterval 60
+            IPQoS throughput
+          EOF
+          chmod 600 ~/.ssh/config
+          ssh oci-hub 'echo "oci-hub reachable"'
+
+      - name: Setup Determinate Nix with R2 cache
+        uses: DeterminateSystems/determinate-nix-action@16f94ba7aae399b9f9077c254b6719ec6de7e3e3 # v3.24.2
+        with:
+          diagnostic-endpoint: ""
+          extra-conf: |
+            extra-substituters = http://oci-hub:5751 https://cache.mentalmolo.ch
+            extra-trusted-public-keys = cache.mentalmolo.ch-1:xAtzb8lXueKiuSvI06tV83SYrSW9PMcAyLWn+KtAJU8=
+            connect-timeout = 10
+
+      - name: Bump flake inputs (nixpkgs, openpilot/submodules, agnos-builder-mainline)
+        id: bump
+        if: github.event_name == 'schedule' || inputs.bump_inputs
+        run: |
+          set -euo pipefail
+          # 1. Track latest commaai/agnos-builder#779 (suburbazine Linux 7.3 mainline) commit
+          AGNOS_HEAD=$(curl -sf "https://api.github.com/repos/commaai/agnos-builder/pulls/779" | jq -r '.head.sha // empty')
+          if [ -n "$AGNOS_HEAD" ] && [ "${#AGNOS_HEAD}" -eq 40 ]; then
+            sed -i -E "s|github:suburbazine/agnos-builder/[0-9a-f]{40}|github:suburbazine/agnos-builder/$AGNOS_HEAD|" flake.nix
+          fi
+
+          # 2. Sync openpilot + submodule pins (opendbc, panda, msgq, tinygrad, etc.)
+          ./scripts/sync-pins
+
+          # 3. Update flake.lock (nixpkgs, flake-parts, treefmt-nix, agnos-builder-mainline)
+          nix flake update
+
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff --stat
+          fi
+
+      - name: Run Ascent 2023 opendbc checks & build full OS closure on oci-hub
+        id: build
+        if: steps.bump.outputs.changed == 'true' || inputs.force_build
+        run: |
+          set -euo pipefail
+          TARGETS=(
+            .#checks.x86_64-linux.opendbc-safety-tests-ascent-2023-mainline-pix-sng
+            .#checks.x86_64-linux.opendbc-car-tests-ascent-2023-mainline-pix-sng
+            .#checks.x86_64-linux.opendbc-misra-ascent-2023-mainline-pix-sng
+            .#checks.x86_64-linux.opendbc-safety-tests-ascent-2023-mainline-pix-long
+            .#checks.x86_64-linux.opendbc-car-tests-ascent-2023-mainline-pix-long
+            .#checks.x86_64-linux.opendbc-misra-ascent-2023-mainline-pix-long
+            .#os-toplevel-with-models-ascent-2023
+          )
+          OUTS=$(nix build --eval-store auto --store ssh-ng://nixbuild@oci-hub --no-link --print-out-paths -L "${TARGETS[@]}")
+          echo "$OUTS"
+          TOPLEVEL=$(printf '%s\n' "$OUTS" | tail -n 1)
+          echo "toplevel=$TOPLEVEL" >> "$GITHUB_OUTPUT"
+
+      - name: Push / pin closure in niks3 R2 cache (optional explicit pin)
+        if: steps.build.outputs.toplevel != '' && secrets.NIKS3_AUTH_TOKEN != ''
+        env:
+          NIKS3_AUTH_TOKEN: ${{ secrets.NIKS3_AUTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          nix run github:Mic92/niks3 -- push \
+            --server-url http://oci-hub:5751 \
+            "${{ steps.build.outputs.toplevel }}"
+
+      - name: Open or update daily bump PR
+        if: steps.bump.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOPLEVEL: ${{ steps.build.outputs.toplevel }}
+        run: |
+          set -euo pipefail
+          BRANCH="ci/daily-bump"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add flake.nix flake.lock
+          git commit -m "chore(ci): daily flake input & openpilot pin bump"
+          git push --force origin "$BRANCH"
+
+          SUMMARY=$(git diff --stat origin/main..HEAD)
+          BODY=$(cat <<EOF
+          Automated midnight bump of \`flake.nix\` / \`flake.lock\` inputs (\`nixpkgs\`, \`openpilot\` + submodules via \`scripts/sync-pins\`, and \`agnos-builder-mainline\`).
+
+          ### Verified on \`oci-hub\` & pushed to R2 (\`cache.mentalmolo.ch\`)
+          - All 6 Ascent 2023 \`opendbc\` car / safety / MISRA checks (\`sng\` + \`long\`) passed
+          - Built full multi-profile OS toplevel: \`$TOPLEVEL\`
+
+          \`\`\`
+          $SUMMARY
+          \`\`\`
+          EOF
+          )
+
+          if gh pr view "$BRANCH" >/dev/null 2>&1; then
+            gh pr edit "$BRANCH" --title "chore(ci): daily flake input bump" --body "$BODY"
+          else
+            gh pr create --base main --head "$BRANCH" --title "chore(ci): daily flake input bump" --body "$BODY"
+          fi
