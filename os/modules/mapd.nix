@@ -57,7 +57,11 @@ in
       in
       {
         description = "Offline OSM speed-limit and curve-speed daemon (mapd)";
-        after = [ "boot.service" ];
+        after = [
+          "boot.service"
+          "comma.service"
+        ];
+        partOf = [ "comma.service" ];
         wantedBy = [ "multi-user.target" ];
         environment = {
           USE_MSGQ_PREFIX = "true";

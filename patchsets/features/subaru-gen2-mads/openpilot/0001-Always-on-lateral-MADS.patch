@@ -96,16 +96,18 @@ index 0e5d410..8781662 100755
      self.pm = messaging.PubMaster(['carControl', 'controlsState'])
  
      self.steer_limited_by_safety = False
-@@ -99,6 +99,12 @@ class Controls:
+@@ -99,6 +99,14 @@ class Controls:
      standstill = abs(CS.vEgo) <= max(self.CP.minSteerSpeed, 0.3) or CS.standstill
      CC.latActive = self.sm['selfdriveState'].active and not CS.steerFaultTemporary and not CS.steerFaultPermanent and \
                     (not standstill or self.CP.steerAtStandstill)
 +    if self.CP.alternativeExperience & 4:
 +      low_speed_blinker = (CS.leftBlinker != CS.rightBlinker) and CS.vEgo < 20 * CV.MPH_TO_MS
-+      # Avoid EPS Steer_Error_1 near full-lock parking angles (>300 deg vs 450 deg clamp) or <1 m/s manual parking crawl
-+      parking_maneuver = (abs(CS.steeringAngleDeg) > 300.0) or (not CS.cruiseState.enabled and CS.vEgo < 1.0)
++      # Avoid EPS Steer_Error_1 during sharp turns / fast wheel unwind (cmd lags >30 deg behind unwinding wheel)
++      sharp_turn = (abs(CS.steeringAngleDeg) > 180.0) or (
++        not CS.cruiseState.enabled and (abs(CS.steeringAngleDeg) > 120.0 or abs(CS.steeringRateDeg) > 60.0 or CS.vEgo < 2.0)
++      )
 +      panda_controls_allowed = any(ps.controlsAllowed for ps in self.sm['pandaStates'])
-+      CC.latActive = CC.latActive and not low_speed_blinker and not parking_maneuver and panda_controls_allowed
++      CC.latActive = CC.latActive and not low_speed_blinker and not sharp_turn and panda_controls_allowed
      CC.longActive = CC.enabled and not any(e.overrideLongitudinal for e in self.sm['onroadEvents']) and self.CP.openpilotLongitudinalControl
  
      actuators = CC.actuators
