@@ -11,7 +11,7 @@ index 36b111a..8dd9531 100644
      {"AssistNowToken", {PERSISTENT, STRING}},
      {"AthenadPid", {PERSISTENT, INT}},
 diff --git a/openpilot/selfdrive/car/car_events.py b/openpilot/selfdrive/car/car_events.py
-index 991e1ab..d39e5f3 100644
+index 991e1ab..49d1ad1 100644
 --- a/openpilot/selfdrive/car/car_events.py
 +++ b/openpilot/selfdrive/car/car_events.py
 @@ -26,7 +26,7 @@ class CarEvents:
@@ -84,7 +84,7 @@ index cefc255..7e16120 100755
      controller_available = self.CI.CC is not None and openpilot_enabled_toggle and not self.CP.dashcamOnly
      self.CP.passive = not controller_available or self.CP.dashcamOnly
 diff --git a/openpilot/selfdrive/controls/controlsd.py b/openpilot/selfdrive/controls/controlsd.py
-index 0e5d410..8781662 100755
+index 0e5d410..22b5ef7 100755
 --- a/openpilot/selfdrive/controls/controlsd.py
 +++ b/openpilot/selfdrive/controls/controlsd.py
 @@ -40,7 +40,7 @@ class Controls:
@@ -207,3 +207,40 @@ index aece778..3d2186c 100644
      enable_openpilot.set_enabled(lambda: not ui_state.engaged)
      always_on_dm_toggle.set_enabled(not ui_state.params.get_bool("AlwaysOnDMLock"))
  
+diff --git a/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py b/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py
+index d687e03..12abf2c 100644
+--- a/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py
++++ b/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py
+@@ -209,6 +209,7 @@ class HudRenderer(Widget):
+       self._draw_set_speed(rect)
+ 
+     self._draw_mapd_hud(rect)
++    self._draw_mads_badge(rect)
+     self._draw_model_source(rect)
+ 
+   def render_steering_wheel(self, rect: rl.Rectangle) -> None:
+@@ -352,3 +353,24 @@ class HudRenderer(Widget):
+       py = rect.y + rect.height - ph - 12
+       rl.draw_rectangle_rounded(rl.Rectangle(px, py, pw, ph), 0.45, 8, rl.Color(0, 0, 0, 150))
+       rl.draw_text_ex(self._font_semi_bold, label, rl.Vector2(px + 9, py + 4), 20, 0, rl.Color(255, 255, 255, 225))
++
++  def _draw_mads_badge(self, rect: rl.Rectangle) -> None:
++    if ui_state.CP is None or not (ui_state.CP.alternativeExperience & 4):
++      return
++    sm = ui_state.sm
++    if not ui_state.received_since_started("carControl"):
++      return
++    cc = sm["carControl"]
++    if not cc.enabled:
++      return
++    lat_active = bool(cc.latActive)
++    acc_active = bool(sm["carState"].cruiseState.enabled) if ui_state.received_since_started("carState") else False
++    label = "MADS+ACC" if (lat_active and acc_active) else ("MADS" if lat_active else "MADS PAUSE")
++    bg = rl.Color(25, 165, 70, 210) if lat_active else rl.Color(45, 45, 45, 195)
++    fg = rl.Color(255, 255, 255, 240) if lat_active else rl.Color(210, 210, 210, 220)
++    sz = measure_text_cached(self._font_semi_bold, label, 16)
++    pw, ph = sz.x + 16, 26
++    px = rect.x + 14
++    py = rect.y + rect.height - ph - 12
++    rl.draw_rectangle_rounded(rl.Rectangle(px, py, pw, ph), 0.45, 8, bg)
++    rl.draw_text_ex(self._font_semi_bold, label, rl.Vector2(px + 8, py + 5), 16, 0, fg)
