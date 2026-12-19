@@ -72,6 +72,7 @@ let
       osMapd = ps.osMapd or false;
       osMapdRegion = ps.osMapdRegion or "southern-california";
       osSubarulink = ps.osSubarulink or false;
+      osQcomBuilder = ps.osQcomBuilder or false;
       baseDevicePatchset = ps.baseDevicePatchset or null;
       # Future gate for Option 1 (unified opendbc/safety/ across specialisations to eliminate inter-spec flashes).
       # Guarded until panda emits a PCR-like hash of (memory, safety_param_bitflags) verified against the
@@ -156,6 +157,144 @@ let
       "sha256-/kSqgYQ29kqsXv67S+MdwZF4TO0u8aXhO4nuBLzGnRg="
     )
   ];
+
+  # Surgical upstream openpilot bugfixes & low-risk hardening PRs (all single-commit, clean apply).
+  upstreamOpenpilotFixes = [
+    # commaai/openpilot #39681: avoid locationdTemporaryError at startup
+    (githubCommit "commaai/openpilot" "628538f1f31e6b3c12daab58d7510bea82d22c92"
+      "sha256-GOgkYpXz3ldj97r766iUurvOTzKSRXZScwaJXp6yl3k="
+    )
+    # commaai/openpilot #39690: set ControlsReady in passive mode so panda exits ELM327
+    (githubCommit "commaai/openpilot" "bc8ac34654c3f998c43ca879850b78ca8e37ef00"
+      "sha256-yO/fslXSXYtaOg1E+8xdAYNuOl8YbRMI/I4ien7so4w="
+    )
+    # commaai/openpilot #39693: prevent NaN from latching a_cruise in longitudinal_planner
+    (githubCommit "commaai/openpilot" "f3d5abbe5885278f5f423b5921e773feca5810fa"
+      "sha256-zC51U4GZjRq9QMeLc4Sgf8OJ8S+BUs1bK2JL2vBIPUc="
+    )
+    # commaai/openpilot #39694: recreate acados solver on reset to recover from QP failures
+    (githubCommit "commaai/openpilot" "40bb2582d9f58ca1cc42c82754bdd30999db7555"
+      "sha256-afnGc0pWhupk+w7PDoHwS+YDW8T0Lhvb8891NUGjZ0g="
+    )
+    # commaai/openpilot #39695: check covariance finiteness and refresh P after NaN reset in paramsd
+    (githubCommit "commaai/openpilot" "61c24fe5ecee79b869f2a5ae75cea70aedf59d7e"
+      "sha256-xuhbo7QRUqxxj+zZy+tJVdODvrlqoXprFodgr4n+IR4="
+    )
+    # commaai/openpilot #39639: replay newer IMU readings once per camera frame in locationd
+    (githubCommit "commaai/openpilot" "772a2319243d7ea7ba668e6001a09443545ed8a0"
+      "sha256-ZlkheTNheGsZ2N+/BpIEasjIjfbBe+04GrKrs4UhDms="
+    )
+    # commaai/openpilot #39659: don't miss short steeringPressed/latActive events in torqued/lagd
+    (githubCommit "commaai/openpilot" "19099e0f9c13ef36b27e0bd676c32f7fde022fdc"
+      "sha256-D7E7ligM87eEbbe3ia4IjWrHEe7VroPDYvsO6RxbtOU="
+    )
+    # commaai/openpilot #39680: reuse ZSTD_CStream across segment rotations in loggerd
+    (githubCommit "commaai/openpilot" "7b10c8ea2d8f841061ab4f709501cff3da79817c"
+      "sha256-TNbefwMDkMCB52Q1dsA+KbBZPh19hy2DK64045kFuvA="
+    )
+    # commaai/openpilot #39697: clear transient button fields on stale carState in selfdrived
+    (githubCommit "commaai/openpilot" "8ee32e9b58d538a1cebdc2125ef1fc0b57c8e1f9"
+      "sha256-BozjYuAwh3Q+oaIV0R8YFOsuaF91iBevEAqwn4rk8ow="
+    )
+    # commaai/openpilot #39698: disable preEnabled on SOFT_DISABLE events
+    (githubCommit "commaai/openpilot" "25a1ac8f26f41b852129d6d2e14933c4a46cd3ee"
+      "sha256-TWYsEDXn7Mn5ruSUVB8sjMYFRUzhN2AUCNunwvuB0og="
+    )
+  ];
+
+  # Upstream opendbc Subaru fixes applied on top of elkoled's angle-LKAS stack.
+  upstreamOpendbcSubaruFixes = [
+    # commaai/opendbc #4128: don't raise wrongGear in CVT manual (paddle-shift) mode
+    (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
+      "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
+    )
+    # commaai/opendbc #3957: fuzzy match incomplete EyeSight fwdCamera FW on cold startup (values.py only)
+    (pkgs.fetchpatch {
+      name = "commaai-opendbc-0fe79044.patch";
+      url = "https://github.com/commaai/opendbc/commit/0fe790443a616089c4ebe9271ee08a264c8ce916.patch";
+      includes = [ "opendbc/car/subaru/values.py" ];
+      hash = "sha256-iCNjot3kQPj60hKLiNEbTMRc1N0/9mS1mLwQAxWc9UY=";
+    })
+  ];
+
+  # Surgical upstream panda fixes (harness orientation tie & permanent fault silent lock).
+  upstreamPandaFixes = [
+    # commaai/panda #2540: keep previous orientation on equal SBU voltages
+    (githubCommit "commaai/panda" "425e9658b42246035899e07888389468bd84e93d"
+      "sha256-afl5eLnhJ5BBaVKlClzTdHVXh3u+f1qJFT2mF41O4PU="
+    )
+    # commaai/panda #2537: keep permanent faults in silent mode
+    (githubCommit "commaai/panda" "7224856d80d3a831006eed093a7b2071552d8398"
+      "sha256-Rb6evOOhlhWKzulIGi+6MpzFYRAg5EP+w2VE435y2r8="
+    )
+  ];
+
+  # Suburbazine Linux 7.3 mainline stack (commaai/openpilot#39649, commaai/msgq#726, tinygrad/tinygrad#19877).
+  # Fetched directly via pkgs.fetchpatch by exact commit SHA + SRI hash so upstream changes are explicit.
+  mainlinePixOpenpilot = [
+    # [MICI] system: port platform bring-up to Linux 7.3
+    (githubCommit "commaai/openpilot" "c9c4c8278cfe971dda0618f40650ae9a6d761b35"
+      "sha256-RFHwfQDNbT72lUgqq/HdItwYkU5bmE7JVNvCipUxp5k="
+    )
+    # [MICI] camerad: add mainline CAMSS NEON backend
+    (githubCommit "commaai/openpilot" "2c8fb99489c3407a6d6b54cbfe0dcd29d2c52ca3"
+      "sha256-ha0djAet7JPMYFhryeAh60rWWrNCrxQYth05GbvqB2k="
+    )
+    # [MICI] loggerd: support mainline Venus V4L2
+    (githubCommit "commaai/openpilot" "59b2f0d6c842140ffe58005a1433bd3c08c7ab41"
+      "sha256-D0GaGlTvAprbZZEH0X9jjFg1TFsejn5S2VlYmq3Ec/g="
+    )
+    # [MICI] modeld: add mainline MSM DMABUF ingest
+    (githubCommit "commaai/openpilot" "d54be48030542f79bf715825c8ab88057b030b33"
+      "sha256-GbcT/T+OcKukmEq0hlmXoSV8FMZ3WkCzo9VnpxpiFss="
+    )
+    # [MICI] hardware: add Panda 12V power telemetry
+    (githubCommit "commaai/openpilot" "fd4e529161a06ff9c79229cb5ac3c0f1adeca09f"
+      "sha256-qZ7hHImNRWU+IoFVdvPu1AWMW8k3vWG9GvWQeAhDSf0="
+    )
+    # [MICI] hardware: read Adreno GPU usage via DRM
+    (githubCommit "commaai/openpilot" "5745390b3e0ba750b817dbd4c1d2f30cfced46db"
+      "sha256-MHC04JFnIOvyXoY82kOQMQcckX9wCx+KXAoQ3v7zcfw="
+    )
+    # [MICI] lint: fix ty and codespell diagnostics
+    (githubCommit "commaai/openpilot" "6340f44c2a6ebe68e4c30b3c77065b02137dd0ef"
+      "sha256-CY/sVKVE9qOqoeh8NDhfxqhON/37TW8lWwkp71DsNiA="
+    )
+    # [MICI] modeld: satisfy ruff B009 in dmabuf_qcom
+    (githubCommit "commaai/openpilot" "03f574a88f52ef115239712d8021489fb4b0685d"
+      "sha256-HAmVSz64vnpD7D1cL78vygAw/Vy5Xuvuut8iOXWehV8="
+    )
+    # [MICI] camerad: set SCHED_FIFO 54 so CAMSS workers are not preempted by UI/plannerd
+    (githubCommit "commaai/openpilot" "b4871f4b02417c2ebf3207cbf5e9695e76e350c7"
+      "sha256-nf0RXrIk1QGrPrtItN0HnJ6hLiyLF7khGGDcod19WIo="
+    )
+    # [MICI] camerad/hardware: add hybrid Titan 170 PIX + zero-copy Adreno 630 GPU ISP and mainline DVFS
+    (githubCommit "commaai/openpilot" "10544b38f3bc2249e03465385ad15a1f91b830ef"
+      "sha256-C2XWQXaMpeRae/Vifav/UplXlUFcvL3+RQsN4qOIgEc="
+    )
+    # [MICI] encoderd: discover Venus encoder by VIDIOC_QUERYCAP instead of hardcoded video-index1
+    (githubCommit "commaai/openpilot" "8a514e73600b344a03352aa3cca7a7c99502b7b8"
+      "sha256-HwdlzOqU9jvx9Jy2NSOS4s5oVIfNyiEmwuN5zJ82H+A="
+    )
+    # [MICI] camerad: lower GpuIsp EGL context priority
+    (githubCommit "commaai/openpilot" "3a6d72e0910f49fafd2ec750240494f518efd49f"
+      "sha256-+hjXtGpRGnibwTAW3OPB01Io+CcOeBjiT7DiFkSf460="
+    )
+  ];
+
+  mainlinePixMsgq = [
+    # commaai/msgq #726: visionipc: add mainline dma-buf backend
+    (githubCommit "commaai/msgq" "559d41d63ba4c9db6e6448f7027e754bf41c3ea0"
+      "sha256-caY4O+HBkNwCMCjZ8H320/wo4kCFpukV8tpdGc68UFg="
+    )
+    # commaai/msgq #726: visionipc: gate dmabuf on AGNOS and fix cpplint
+    (githubCommit "commaai/msgq" "7ea1f5433879a5c8c3202f66554ed32697863af7"
+      "sha256-18QmWGX9S/UpJcUTI9aZ5uckafi4Qb+Qjimb/oY9b0U="
+    )
+  ];
+
+  # Keep vendored tinygrad patches unchanged so cached qcom-gpu openpilot-qcom-models-msm hash is preserved.
+  mainlinePixTinygrad = patchesIn ./mainline-pix/tinygrad;
 in
 {
   # --- Reference ---
@@ -256,9 +395,9 @@ in
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";
-    openpilot.patches = patchesIn ./mainline-pix/openpilot;
-    msgq.patches = patchesIn ./mainline-pix/msgq;
-    tinygrad.patches = patchesIn ./mainline-pix/tinygrad;
+    openpilot.patches = mainlinePixOpenpilot;
+    msgq.patches = mainlinePixMsgq;
+    tinygrad.patches = mainlinePixTinygrad;
   };
 
   # --- Optional vehicle-specific patchsets (isolated under patchsets/vehicles/) ---
@@ -270,19 +409,17 @@ in
     osMapd = true;
     osMapdRegion = "southern-california";
     osSubarulink = true;
+    osQcomBuilder = true;
     openpilot.patches =
-      patchesIn ./features/mapd/openpilot
+      upstreamOpenpilotFixes
+      ++ patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
       ++ patchesIn ./features/subaru-gen2-mads/openpilot
       ++ patchesIn ./vehicles/ascent-2023/openpilot;
+    panda.patches = upstreamPandaFixes;
     opendbc.patches =
       elkoledAngleLkas
-      ++ [
-        # commaai/opendbc #4128: don't raise wrongGear in CVT manual (paddle-shift) mode
-        (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
-          "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
-        )
-      ]
+      ++ upstreamOpendbcSubaruFixes
       ++ patchesIn ./vehicles/ascent-2023/opendbc/local;
   };
 
@@ -295,18 +432,17 @@ in
     osMapd = true;
     osMapdRegion = "southern-california";
     osSubarulink = true;
+    osQcomBuilder = true;
     openpilot.patches =
-      patchesIn ./features/mapd/openpilot
+      upstreamOpenpilotFixes
+      ++ patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
       ++ patchesIn ./features/subaru-gen2-mads/openpilot
       ++ patchesIn ./vehicles/ascent-2023/openpilot;
+    panda.patches = upstreamPandaFixes;
     opendbc.patches =
       elkoledAngleLkas
-      ++ [
-        (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
-          "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
-        )
-      ]
+      ++ upstreamOpendbcSubaruFixes
       ++ patchesIn ./vehicles/ascent-2023/opendbc/local
       ++ patchesIn ./features/subaru-gen2-sng/opendbc
       ++ patchesIn ./features/subaru-gen2-mads/opendbc;
@@ -321,18 +457,17 @@ in
     osMapd = true;
     osMapdRegion = "southern-california";
     osSubarulink = true;
+    osQcomBuilder = true;
     openpilot.patches =
-      patchesIn ./features/mapd/openpilot
+      upstreamOpenpilotFixes
+      ++ patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
       ++ patchesIn ./features/subaru-gen2-mads/openpilot
       ++ patchesIn ./vehicles/ascent-2023/openpilot;
+    panda.patches = upstreamPandaFixes;
     opendbc.patches =
       elkoledAngleLkas
-      ++ [
-        (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
-          "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
-        )
-      ]
+      ++ upstreamOpendbcSubaruFixes
       ++ patchesIn ./vehicles/ascent-2023/opendbc/local
       ++ patchesIn ./features/subaru-gen2-long/opendbc;
   };
@@ -347,21 +482,20 @@ in
     osMapd = true;
     osMapdRegion = "southern-california";
     osSubarulink = true;
+    osQcomBuilder = true;
     openpilot.patches =
-      patchesIn ./mainline-pix/openpilot
+      mainlinePixOpenpilot
+      ++ upstreamOpenpilotFixes
       ++ patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
       ++ patchesIn ./features/subaru-gen2-mads/openpilot
       ++ patchesIn ./vehicles/ascent-2023/openpilot;
-    msgq.patches = patchesIn ./mainline-pix/msgq;
-    tinygrad.patches = patchesIn ./mainline-pix/tinygrad;
+    panda.patches = upstreamPandaFixes;
+    msgq.patches = mainlinePixMsgq;
+    tinygrad.patches = mainlinePixTinygrad;
     opendbc.patches =
       elkoledAngleLkas
-      ++ [
-        (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
-          "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
-        )
-      ]
+      ++ upstreamOpendbcSubaruFixes
       ++ patchesIn ./vehicles/ascent-2023/opendbc/local;
   };
 
@@ -376,21 +510,20 @@ in
     osMapd = true;
     osMapdRegion = "southern-california";
     osSubarulink = true;
+    osQcomBuilder = true;
     openpilot.patches =
-      patchesIn ./mainline-pix/openpilot
+      mainlinePixOpenpilot
+      ++ upstreamOpenpilotFixes
       ++ patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
       ++ patchesIn ./features/subaru-gen2-mads/openpilot
       ++ patchesIn ./vehicles/ascent-2023/openpilot;
-    msgq.patches = patchesIn ./mainline-pix/msgq;
-    tinygrad.patches = patchesIn ./mainline-pix/tinygrad;
+    panda.patches = upstreamPandaFixes;
+    msgq.patches = mainlinePixMsgq;
+    tinygrad.patches = mainlinePixTinygrad;
     opendbc.patches =
       elkoledAngleLkas
-      ++ [
-        (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
-          "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
-        )
-      ]
+      ++ upstreamOpendbcSubaruFixes
       ++ patchesIn ./vehicles/ascent-2023/opendbc/local
       ++ patchesIn ./features/subaru-gen2-sng/opendbc
       ++ patchesIn ./features/subaru-gen2-mads/opendbc;
@@ -407,21 +540,20 @@ in
     osMapd = true;
     osMapdRegion = "southern-california";
     osSubarulink = true;
+    osQcomBuilder = true;
     openpilot.patches =
-      patchesIn ./mainline-pix/openpilot
+      mainlinePixOpenpilot
+      ++ upstreamOpenpilotFixes
       ++ patchesIn ./features/mapd/openpilot
       ++ patchesIn ./features/nixos-profiles-ui/openpilot
       ++ patchesIn ./features/subaru-gen2-mads/openpilot
       ++ patchesIn ./vehicles/ascent-2023/openpilot;
-    msgq.patches = patchesIn ./mainline-pix/msgq;
-    tinygrad.patches = patchesIn ./mainline-pix/tinygrad;
+    panda.patches = upstreamPandaFixes;
+    msgq.patches = mainlinePixMsgq;
+    tinygrad.patches = mainlinePixTinygrad;
     opendbc.patches =
       elkoledAngleLkas
-      ++ [
-        (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
-          "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
-        )
-      ]
+      ++ upstreamOpendbcSubaruFixes
       ++ patchesIn ./vehicles/ascent-2023/opendbc/local
       ++ patchesIn ./features/subaru-gen2-long/opendbc;
   };

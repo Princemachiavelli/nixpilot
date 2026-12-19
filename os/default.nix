@@ -31,6 +31,7 @@
   osMapd ? false,
   osMapdRegion ? "southern-california",
   osSubarulink ? false,
+  osQcomBuilder ? false,
   nixpilotRev ? "unknown",
 }:
 let
@@ -182,6 +183,7 @@ let
                 region = lib.mkDefault osMapdRegion;
               };
               subarulink.enable = lib.mkDefault osSubarulink;
+              qcomBuilder.enable = lib.mkDefault osQcomBuilder;
             };
           }
         )

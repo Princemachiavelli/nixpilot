@@ -44,6 +44,7 @@ let
     current=$(readlink -f /run/current-system)
     cur_kernel=$(meta_val "$current/nixpilot-meta" kernel)
     [ -n "$cur_kernel" ] || cur_kernel=$(meta_val /BUILD kernel)
+    cur_boot_img=$(meta_val "$current/nixpilot-meta" boot_img)
 
     cmd=''${1:-status}
     shift || true
@@ -115,6 +116,7 @@ let
 
     target=$(readlink -f "$target")
     target_kernel=$(meta_val "$target/nixpilot-meta" kernel)
+    target_boot_img=$(meta_val "$target/nixpilot-meta" boot_img)
 
     boot_flag=0
     once_flag=0
@@ -137,12 +139,13 @@ let
       ${lastWorkingPkg}/bin/nixpilot-last-working restore-params || true
     fi
 
-    # Cross-kernel specialisation: flash boot_<slot>, arm NixOS boot counter + ABL retries, and reboot
-    if [ -n "$cur_kernel" ] && [ -n "$target_kernel" ] && [ "$cur_kernel" != "$target_kernel" ]; then
+    # Cross-kernel or updated boot.img switch: flash boot_<slot>, arm NixOS 2-try boot counter + ABL retries, and reboot
+    if { [ -n "$cur_kernel" ] && [ -n "$target_kernel" ] && [ "$cur_kernel" != "$target_kernel" ]; } || \
+       { [ -n "$cur_boot_img" ] && [ -n "$target_boot_img" ] && [ "$cur_boot_img" != "$target_boot_img" ]; }; then
       arm_args=()
       [ "$once_flag" -eq 1 ] && arm_args+=(--once)
       [ "$no_reboot_flag" -eq 1 ] && arm_args+=(--no-reboot)
-      echo "cross-kernel switch ($cur_kernel -> $target_kernel) to profile '$cmd'..."
+      echo "kernel/boot.img switch ($cur_kernel -> $target_kernel) to profile '$cmd'..."
       exec ${bootctlPkg}/bin/nixpilot-bootctl arm "$target" "$current" "''${arm_args[@]}"
     fi
 

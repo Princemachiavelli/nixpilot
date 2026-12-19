@@ -85,7 +85,7 @@
     };
     # commaai/agnos-builder#779 (suburbazine): Linux 7.3 mainline port for comma four (mici) with CAMSS VFE170 PIX.
     agnos-builder-mainline = {
-      url = "github:suburbazine/agnos-builder/2285bc916f79b1e670f25c7ac50a7a3d322d851f";
+      url = "github:suburbazine/agnos-builder/6e907cde0729d2f575fd48f2ae1bac47a6cb1ed0";
       flake = false;
     };
     # Older nixpkgs snapshots for systemd 257 and 258 (Linux 4.9 support; GOAL.md, "systemd vs Linux 4.9").

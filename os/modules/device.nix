@@ -8,6 +8,7 @@
     ./comma-system.nix
     ./hardware.nix
     ./mapd.nix
+    ./qcom-builder.nix
     ./systemd-legacy.nix
   ];
   system.stateVersion = "26.11";

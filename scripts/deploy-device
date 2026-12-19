@@ -64,8 +64,23 @@ tar -C "$tmpdir/closures" -cf - . | $SSH 'tar -C /data/nixpilot/closures -xf -'
 # Re-check parked right before switching
 $SSH 'nixpilot-python -c "from openpilot.cereal import messaging; sm=messaging.SubMaster([\"carState\"]); sm.update(500); v=sm[\"carState\"].vEgo if sm.updated[\"carState\"] else 0.0; assert v < 0.1, \"CAR MOVING\""'
 
-# Activate new profile (preserving /etc/nixpilot-base-system as plain text)
-$SSH "echo '$TOPLEVEL' | sudo tee /etc/nixpilot-base-system >/dev/null && sudo ln -sfn '$TARGET_SPEC/init' /sbin/init && sudo '$TARGET_SPEC/bin/switch-to-configuration' switch"
+# Check whether boot.img changed (requires 2-try nixpilot-bootctl arm + reboot instead of live switch)
+CUR_SPEC=$($SSH 'readlink -f /run/current-system')
+CUR_BOOT=$($SSH "sed -n 's/^boot_img=//p' '$CUR_SPEC/nixpilot-meta' 2>/dev/null | head -n 1" || true)
+NEW_BOOT=$(sed -n 's/^boot_img=//p' "$TARGET_SPEC/nixpilot-meta" 2>/dev/null | head -n 1 || true)
+
+# Update /etc/nixpilot-base-system (plain text)
+$SSH "echo '$TOPLEVEL' | sudo tee /etc/nixpilot-base-system >/dev/null"
+
+if [ -n "$CUR_BOOT" ] && [ -n "$NEW_BOOT" ] && [ "$CUR_BOOT" != "$NEW_BOOT" ]; then
+  echo "Kernel/boot.img changed ($CUR_BOOT -> $NEW_BOOT): arming 2-try rollback reboot (deferring prune until post-boot confirm)..."
+  $SSH "sudo nixpilot-bootctl arm '$TARGET_SPEC' '$CUR_SPEC'"
+  echo "Reboot armed. Once back online, verify with scripts/check-ig-on and run: sudo nixpilot-bootctl confirm"
+  exit 0
+fi
+
+# Same kernel: live switch + safe prune
+$SSH "sudo ln -sfn '$TARGET_SPEC/init' /sbin/init && sudo '$TARGET_SPEC/bin/switch-to-configuration' switch"
 
 # Build keep-set = new TOPLEVEL closure U pinned last-working GC root closure (if any)
 cp "$tmpdir/need.txt" "$tmpdir/keep.txt"

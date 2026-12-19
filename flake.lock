@@ -20,17 +20,17 @@
     "agnos-builder-mainline": {
       "flake": false,
       "locked": {
-        "lastModified": 1797508992,
-        "narHash": "sha256-lwNkFUErweL3rGQcnqsPL0tNZhQ3gAR1c1pgMh8wU7c=",
+        "lastModified": 1797647633,
+        "narHash": "sha256-v0MAnW1RZOIsGppIYAZAGFM8Wk2JPAZYTozUARorsnI=",
         "owner": "suburbazine",
         "repo": "agnos-builder",
-        "rev": "2285bc916f79b1e670f25c7ac50a7a3d322d851f",
+        "rev": "6e907cde0729d2f575fd48f2ae1bac47a6cb1ed0",
         "type": "github"
       },
       "original": {
         "owner": "suburbazine",
         "repo": "agnos-builder",
-        "rev": "2285bc916f79b1e670f25c7ac50a7a3d322d851f",
+        "rev": "6e907cde0729d2f575fd48f2ae1bac47a6cb1ed0",
         "type": "github"
       }
     },

@@ -115,6 +115,7 @@
             osMapd
             osMapdRegion
             osSubarulink
+            osQcomBuilder
             ;
           osKernel = patchsets.${name}.deviceKernel;
           inherit nixpilotRev;
