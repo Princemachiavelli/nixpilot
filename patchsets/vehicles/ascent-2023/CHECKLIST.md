@@ -8,7 +8,14 @@ Vehicle-specific validation checklist for the `ascent-2023` patchset. Burn these
   - abs `b'\xa5 #\x03\x01'`, eps `b'%\xc0\xd0\x11'`, fwdCamera `b'\x05!\x08\x1eL\x0e!\x08\x018'`, engine `b'\xe5,\xa0p\x07'`, transmission `b'\x04\xfe\xf6\x00\x00'`
   - Camera alternate version (22 F1 00): `b' \x02\x0e'`
   - Without the camera version there is no exact match. Confirm on the comma that the camera answers.
-- [ ] **Head unit version.** `F61WMM203-670` is the infotainment version. It is not a fingerprint. Only record it.
+- [x] **Head unit version.** Verified via UDS on `0x7D0/0x7D8` (`Cockpit Control`): `sw='1WMM203670'` (`F61WMM203-670`). Infotainment version only, not used for fingerprinting.
+- [x] **Physical steering lock angle.** Measured symmetric lock-to-lock via `scripts/probe-subaru-obd`: **`~±485°–490°`** (`~2.7` turns; ABS `0x7B0` DID `0x1029` = `481°–483°`, EPS `0x746` DID `0x1041` = `493.4°` on both left and right stops). Validates the `450°` limit in `ascent-2023`.
+- [x] **Additional ECUs & OBD-II gateway behavior.** Full UDS scan (`scripts/probe-subaru-obd`) identified:
+  - `0x763/0x76B` (`Central gateway`) blocks all passive broadcast CAN frames (`0x11A`, `0x124`, `0x222`, `0x228`, `ATMA`) at the OBD-II port — inline Subaru D harness at EyeSight is required for passive bus capture.
+  - `0x785/0x78D` (`Monocular Camera`, `XCS30` / `GSP3-XCS30-M0000`) confirmed as the 3rd EyeSight camera ECU.
+  - `0x742/0x74A` (`RADAR ASSY B&S LH`, Master) and `0x743/0x74B` (`RADAR ASSY B&S RH`, Slave), `sw='040100'`.
+  - `0x7B3/0x7BB` (`SteeringAngleSensor`).
+- [x] **LH blindspot radar fault & `bsmUnavailable` handling.** Isolated intermittent BSM disablement to LH radar `0x742` tripping `B2328-00` misalignment (`0x103B` offset `+77` vs RH `0x103C` `+8`; EyeSight companion `B28BC-00`; see `BSD_RADAR_DEBUG.md`). Implemented `CarState.bsmUnavailable` + `EventName.bsmUnavailable` warning (and StarPilot ALC inhibit) in `Princemachiavelli/{opendbc,openpilot,StarPilot}` (`bsm-unavailable`); see `BSM_UNAVAILABLE_NEXT_STEPS.md`.
 
 ## First drive: dashcam mode, no steering
 
@@ -23,7 +30,7 @@ Vehicle-specific validation checklist for the `ascent-2023` patchset. Burn these
 ## First engagement
 
 - [x] **Safety geometry.** Updated from Crosstrek/Forester (steer ratio 13.0, wheelbase 2.67) to Ascent 2023 (steer ratio 13.5, wheelbase 2.89, `slip_factor = -0.0005803744645408156`) in both `SUBARU_STEERING_PARAMS` (`subaru.h`) and `get_safety_CP()` (`carcontroller.py`) via `local/0007`. Validated on route `00000005` (44 min, 0–60.6 mph, `max_des=158.3 deg`, 0 EPS faults).
-- [ ] **Max angle 450 deg.** This is from fleet data on other cars. bravochar used 650 deg and StarPilot 545 deg on the Ascent. Confirm that the EPS does not fault near the limit (verified up to 158.3 deg desired / 490 deg manual with 0 faults).
+- [ ] **Max angle 450 deg.** OBD-II lock-to-lock measurements confirmed physical stops at **`~±485°–490°`** symmetric, so `450°` sits safely inside physical lock while bravochar (`650°`) and StarPilot (`545°`) exceed the mechanical stops. Confirm that the EPS does not fault near `450°` (verified up to 158.3 deg desired / 490 deg manual with 0 faults).
 - [x] **Engage while the driver steers.** Validated on route `00000005` with zero EPS faults.
 - [x] **Low-speed filter.** Validated on route `00000005` with zero EPS faults or oscillation.
 - [x] **CVT gear.** Cherry-picked `commaai/opendbc#4128` (`a748b0a4`, maps CVT manual paddle-shift steps 1–8 to `D` in `subaru_global_2017.dbc`). Confirmed on route `00000005` (`Transmission.Gear == 137`, manual step 1, 374 frames, zero `wrongGear`).
@@ -33,7 +40,7 @@ Vehicle-specific validation checklist for the `ascent-2023` patchset. Burn these
 ## Patchset maintenance
 
 - [ ] **Upstream progress.** Watch commaai/opendbc #3945-#3949. When they merge, remove the fetched commits, the vendored safety commit, and `local/0003`/`0004` where upstream has the same change.
-- [ ] **StarPilot comparison.** StarPilot's opendbc already has its own Ascent 2023 angle code (an Ascent start-up sequence in `carcontroller.py`, `LKAS_ANGLE` in `carstate.py`, Ascent FW versions). Compare it with this patchset (elkoled stack + local fixes: vehicle speed in safety, owner's ABS FW) before porting anything.
+- [x] **StarPilot comparison.** Audited StarPilot vs `ascent-2023` (elkoled) in `SUBARU_ASCENT_2023_AUDIT.md`. Found StarPilot `stable` was missing 4 of 5 owner Ascent 2023 FW versions (`abs`, `fwdCamera`, `engine`, `transmission`) and uses a `545°` angle cap (above physical `~±485°–490°` stops). Added all 4 missing FW versions + `bsmUnavailable` handling in `Princemachiavelli/StarPilot` `bsm-unavailable` (`3d78edd`).
 - [ ] **Safety replay.** After the first drives, run `safety_replay` on the Ascent routes to replay real CAN data through the panda safety code.
 
 ## Read the car's FW versions without comma hardware
