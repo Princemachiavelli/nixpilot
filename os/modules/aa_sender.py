@@ -25,7 +25,9 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import json
 import logging
+import math
 import os
 import queue
 import select
@@ -37,6 +39,7 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 from pathlib import Path
 
 logging.basicConfig(
@@ -87,8 +90,16 @@ MSG_NAV_FOCUS_REQ = 0x000D
 MSG_NAV_FOCUS_RESP = 0x000E
 MSG_SHUTDOWN_REQ = 0x000F
 MSG_SHUTDOWN_RESP = 0x0010
+MSG_AUDIO_FOCUS_REQ = 0x0012
+MSG_AUDIO_FOCUS_RESP = 0x0013
 
-# Media / Video channel message types
+# AudioFocusRequestType / AudioFocusState
+AUDIO_FOCUS_GAIN = 1
+AUDIO_FOCUS_GAIN_TRANSIENT = 2
+AUDIO_FOCUS_GAIN_TRANSIENT_MAY_DUCK = 3
+AUDIO_FOCUS_RELEASE = 4
+
+# Media / Video / Audio / Mic channel message types
 MSG_AV_MEDIA_WITH_TS = 0x0000
 MSG_AV_MEDIA = 0x0001
 MSG_AV_SETUP_REQ = 0x8000
@@ -96,13 +107,51 @@ MSG_AV_START_IND = 0x8001
 MSG_AV_STOP_IND = 0x8002
 MSG_AV_SETUP_RESP = 0x8003
 MSG_AV_ACK = 0x8004
+MSG_AV_INPUT_OPEN_REQ = 0x8005
+MSG_AV_INPUT_OPEN_RESP = 0x8006
 MSG_VIDEO_FOCUS_REQ = 0x8007
 MSG_VIDEO_FOCUS_IND = 0x8008
 
-# Input channel message types
+# Input channel message types & common Android KeyEvent keycodes
 MSG_INPUT_REPORT = 0x8001
 MSG_INPUT_BINDING_REQ = 0x8002
 MSG_INPUT_BINDING_RESP = 0x8003
+
+KEYCODE_SEARCH = 84
+KEYCODE_MEDIA_NEXT = 87
+KEYCODE_MEDIA_PREVIOUS = 88
+KEYCODE_MEDIA_PLAY = 126
+KEYCODE_MEDIA_PAUSE = 127
+
+# Sensor channel message types & sensor type IDs
+MSG_SENSOR_START_REQ = 0x8001
+MSG_SENSOR_START_RESP = 0x8002
+MSG_SENSOR_EVENT_IND = 0x8003
+
+SENSOR_LOCATION = 1
+SENSOR_SPEED = 3
+SENSOR_PARKING_BRAKE = 7
+SENSOR_GEAR = 8
+SENSOR_NIGHT_MODE = 10
+SENSOR_DRIVING_STATUS = 13
+
+SENSOR_NAMES = {
+    1: "location",
+    3: "speed",
+    7: "parking_brake",
+    8: "gear",
+    10: "night_mode",
+    13: "driving_status",
+    20: "accel",
+    21: "gyro",
+}
+
+# Media Playback Status (Ch 9) & Navigation Status (Ch 10 — instrument cluster)
+MSG_MEDIA_PLAYBACK_STATUS = 0x8001
+MSG_MEDIA_PLAYBACK_METADATA = 0x8003
+MSG_NAV_STATUS = 0x8004
+MSG_NAV_TURN_EVENT = 0x8005
+MSG_NAV_DISTANCE_EVENT = 0x8006
 
 # VideoResolutionEnum -> (width, height)
 VIDEO_RES_MAP = {
@@ -110,6 +159,72 @@ VIDEO_RES_MAP = {
     2: (1280, 720),
     3: (1920, 1080),
 }
+
+_NVENC_AVAILABLE_CACHE: bool | None = None
+
+
+def probe_nvenc_available() -> bool:
+    """Return True if ffmpeg h264_nvenc can open an encode session on this host."""
+    global _NVENC_AVAILABLE_CACHE
+    if _NVENC_AVAILABLE_CACHE is not None:
+        return _NVENC_AVAILABLE_CACHE
+    mode = os.environ.get("AA_VIDEO_ENCODER", "auto").lower()
+    if mode == "x264":
+        _NVENC_AVAILABLE_CACHE = False
+        return False
+    env = dict(os.environ)
+    ld_extra = "/run/opengl-driver/lib"
+    if os.path.isdir(ld_extra) and ld_extra not in env.get("LD_LIBRARY_PATH", ""):
+        env["LD_LIBRARY_PATH"] = (
+            f"{ld_extra}:{env['LD_LIBRARY_PATH']}"
+            if env.get("LD_LIBRARY_PATH")
+            else ld_extra
+        )
+    try:
+        r = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=128x128:r=30:d=0.05",
+                "-c:v",
+                "h264_nvenc",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "null",
+                "-",
+            ],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            check=False,
+        )
+        _NVENC_AVAILABLE_CACHE = r.returncode == 0
+    except Exception:
+        _NVENC_AVAILABLE_CACHE = False
+    log.info(
+        "Video encoder probe: h264_nvenc available=%s (AA_VIDEO_ENCODER=%s)",
+        _NVENC_AVAILABLE_CACHE,
+        mode,
+    )
+    return _NVENC_AVAILABLE_CACHE
+
+
+def pb_packed_varints(data: bytes) -> list[int]:
+    """Decode packed repeated varints from a protobuf length-delimited field."""
+    out: list[int] = []
+    pos = 0
+    n = len(data)
+    while pos < n:
+        val, pos = _pb_read_varint(data, pos)
+        out.append(val)
+    return out
 
 
 # --- Minimal Protobuf wire helpers (zero external deps) ---
@@ -606,6 +721,19 @@ class AASession:
         self.video_proc: subprocess.Popen | None = None
         self.video_thread: threading.Thread | None = None
         self.ack_event = threading.Event()
+        self.audio_proc: subprocess.Popen | None = None
+        self.audio_thread: threading.Thread | None = None
+        self.audio_focus_event = threading.Event()
+        self.audio_ack_event = threading.Event()
+        self.speech_ack_event = threading.Event()
+        self.mic_open_event = threading.Event()
+        self.mic_lock = threading.Lock()
+        self.mic_buf = bytearray()
+        self.mic_recording = False
+        self.udc_rebind_cb = None
+        self.got_version_req = False
+        self.last_key_event: dict | None = None
+        self.last_touch_event: dict | None = None
         self.reset_state()
         threading.Thread(target=self._tx_loop, daemon=True).start()
 
@@ -639,6 +767,7 @@ class AASession:
     def reset_state(self) -> None:
         self.session_gen += 1
         self.stop_video()
+        self.stop_media_audio()
         self._drain_tx_queue()
         with self.ssl_lock:
             self.ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -653,16 +782,44 @@ class AASession:
             self.tls_ready = False
         self.video_ch: int | None = None
         self.input_ch: int | None = None
+        self.media_audio_ch: int | None = None
+        self.media_audio_ready = False
+        self.media_audio_rate = 48000
+        self.media_audio_bits = 16
+        self.media_audio_channels = 2
+        self.media_audio_max_unacked = 4
+        self.media_audio_unacked = 0
+        self.speech_audio_ch: int | None = None
+        self.speech_audio_ready = False
+        self.speech_audio_rate = 16000
+        self.speech_audio_bits = 16
+        self.speech_audio_channels = 1
+        self.speech_audio_max_unacked = 4
+        self.speech_audio_unacked = 0
+        self.mic_ch: int | None = None
+        self.mic_ready = False
+        self.sensor_ch: int | None = None
+        self.supported_sensors: list[int] = []
+        self.sensors: dict[str, object] = {}
+        self.media_status_ch: int | None = None
+        self.media_status_ready = False
+        self.nav_status_ch: int | None = None
+        self.nav_status_ready = False
+        self.supported_keycodes: list[int] = []
+        self.audio_focus_state = 3  # LOSS
+        self.audio_focus_event.clear()
         self.video_width = 800
         self.video_height = 480
         self.video_width_margin = 0
         self.video_height_margin = 0
         self.video_codec_type = 3  # MediaCodecType::VIDEO_H264_BP
         self.video_config_index = 0
+        self.video_encoder_name = "x264"
         self.max_unacked = 4
         self.unacked = 0
         self.rx_reassembly: dict[int, bytearray] = {}
         self.rx_flags: dict[int, int] = {}
+        self.current_tab = "hud"
 
     def _encrypt_chunk(self, plain: bytes) -> bytes:
         with self.ssl_lock:
@@ -776,6 +933,22 @@ class AASession:
             self._handle_video(msg_type, body)
         elif ch == self.input_ch:
             self._handle_input(msg_type, body)
+        elif ch == self.media_audio_ch:
+            self._handle_audio_sink(ch, msg_type, body, is_speech=False)
+        elif ch == self.speech_audio_ch:
+            self._handle_audio_sink(ch, msg_type, body, is_speech=True)
+        elif ch == self.mic_ch:
+            self._handle_mic(msg_type, body)
+        elif ch == self.sensor_ch:
+            self._handle_sensor(msg_type, body)
+        elif ch == self.media_status_ch:
+            if msg_type == MSG_CHANNEL_OPEN_RESP:
+                self.media_status_ready = True
+                log.info("MediaPlaybackStatus channel %d open", ch)
+        elif ch == self.nav_status_ch:
+            if msg_type == MSG_CHANNEL_OPEN_RESP:
+                self.nav_status_ready = True
+                log.info("NavigationStatus channel %d open", ch)
         else:
             log.debug(
                 "Unhandled message ch=%d flags=0x%02x type=0x%04x len=%d",
@@ -787,6 +960,7 @@ class AASession:
 
     def _handle_control(self, flags: int, msg_type: int, body: bytes) -> None:
         if msg_type == MSG_VERSION_REQ:
+            self.got_version_req = True
             self.reset_state()
             major, minor = (
                 struct.unpack_from(">HH", body, 0) if len(body) >= 4 else (1, 6)
@@ -846,32 +1020,78 @@ class AASession:
             self.send_message(
                 0, MSG_NAV_FOCUS_RESP, pb_field_varint(1, 2), encrypt=True
             )
+        elif msg_type == MSG_AUDIO_FOCUS_RESP:
+            state = 3
+            for fnum, wtype, val in pb_iter_fields(body):
+                if fnum == 1 and wtype == 0:
+                    state = val
+            self.audio_focus_state = state
+            self.audio_focus_event.set()
+            log.info("AudioFocusNotification state=%d", state)
         elif msg_type == MSG_SHUTDOWN_REQ:
             log.info("AAP ShutdownRequest received")
             self.stop_video()
+            self.stop_media_audio()
             self.send_message(0, MSG_SHUTDOWN_RESP, b"", encrypt=True)
+
+    def _open_channel(self, ch_id: int) -> None:
+        self.send_message(
+            ch_id,
+            MSG_CHANNEL_OPEN_REQ,
+            pb_field_varint(1, 0) + pb_field_varint(2, ch_id),
+            encrypt=True,
+            control=True,
+        )
 
     def _parse_service_discovery(self, body: bytes) -> None:
         # ServiceDiscoveryResponse: repeated ChannelDescriptor channels = 1
-        # ChannelDescriptor: channel_id = 1, av_channel = 3, input_channel = 4
+        # ChannelDescriptor: channel_id=1, sensor=2, av_sink=3, input=4, av_source=5,
+        #                    nav_status=8, media_playback_status=9
         for fnum, wtype, val in pb_iter_fields(body):
             if fnum != 1 or wtype != 2:
                 continue
             ch_id = None
             video_codec_type = 3
             video_configs: list[tuple[int, int, int, int, int]] = []
+            audio_type: int | None = None
+            audio_cfg: tuple[int, int, int] | None = None
             is_input = False
             touch_dims: tuple[int, int] | None = None
+            keycodes: list[int] = []
+            is_mic = False
+            sensor_types: list[int] = []
+            is_nav_status = False
+            is_media_status = False
 
             for sf, sw, sv in pb_iter_fields(val):
                 if sf == 1 and sw == 0:
                     ch_id = sv
+                elif sf == 2 and sw == 2:
+                    # SensorChannel: repeated Sensor sensors = 1 -> Sensor { type = 1 }
+                    for ssf, ssw, ssv in pb_iter_fields(sv):
+                        if ssf == 1 and ssw == 2:
+                            for tf, twt, tv in pb_iter_fields(ssv):
+                                if tf == 1 and twt == 0:
+                                    sensor_types.append(tv)
                 elif sf == 3 and sw == 2:
-                    # AVChannel: available_type = 1 (3 = VIDEO_H264_BP),
-                    # video_configs = 4 -> VideoConfig: resolution = 1, width_margin = 3, height_margin = 4
+                    # AVChannel: available_type = 1 (1=AUDIO_PCM, 3=VIDEO_H264_BP),
+                    # audio_type = 2 (1=SPEECH, 3=MEDIA), audio_configs = 3, video_configs = 4
+                    av_codec = None
                     for mf, mw, mv in pb_iter_fields(sv):
                         if mf == 1 and mw == 0:
-                            video_codec_type = mv
+                            av_codec = mv
+                        elif mf == 2 and mw == 0:
+                            audio_type = mv
+                        elif mf == 3 and mw == 2:
+                            rate, bits, chans = 48000, 16, 2
+                            for af, aw, av in pb_iter_fields(mv):
+                                if af == 1 and aw == 0:
+                                    rate = av
+                                elif af == 2 and aw == 0:
+                                    bits = av
+                                elif af == 3 and aw == 0:
+                                    chans = av
+                            audio_cfg = (rate, bits, chans)
                         elif mf == 4 and mw == 2:
                             res_enum, w_margin, h_margin = 1, 0, 0
                             for vf, vw, vv in pb_iter_fields(mv):
@@ -885,11 +1105,18 @@ class AASession:
                             video_configs.append(
                                 (len(video_configs), vw_px, vh_px, w_margin, h_margin)
                             )
+                    if av_codec is not None and video_configs:
+                        video_codec_type = av_codec
                 elif sf == 4 and sw == 2:
                     is_input = True
-                    # InputChannel: touch_screen_config = 2 -> TouchConfig { width = 1, height = 2 }
+                    # InputChannel: supported_keycodes = 1 (packed or repeated),
+                    # touch_screen_config = 2 -> TouchConfig { width = 1, height = 2 }
                     for inf, inw, inv in pb_iter_fields(sv):
-                        if inf == 2 and inw == 2:
+                        if inf == 1 and inw == 2:
+                            keycodes.extend(pb_packed_varints(inv))
+                        elif inf == 1 and inw == 0:
+                            keycodes.append(inv)
+                        elif inf == 2 and inw == 2:
                             tw, th = 800, 480
                             for tf, twt, tv in pb_iter_fields(inv):
                                 if tf == 1 and twt == 0:
@@ -897,12 +1124,24 @@ class AASession:
                                 elif tf == 2 and twt == 0:
                                     th = tv
                             touch_dims = (tw, th)
+                elif sf == 5 and sw == 2:
+                    is_mic = True
+                elif sf == 8 and sw == 2:
+                    is_nav_status = True
+                elif sf == 9 and sw == 2:
+                    is_media_status = True
 
-            if ch_id is not None and video_configs and self.video_ch is None:
-                # Prefer 1280x720 (crisp, fills tall OEM screens like Subaru Starlink with low CPU),
-                # falling back to 800x480 or the last advertised config.
+            if ch_id is None:
+                continue
+
+            if video_configs and self.video_ch is None:
+                pref_env = os.environ.get("AA_PREFER_RES", "1080p").lower()
+                pref_order = {
+                    "720p": ((1280, 720), (1920, 1080), (800, 480)),
+                    "480p": ((800, 480), (1280, 720), (1920, 1080)),
+                }.get(pref_env, ((1920, 1080), (1280, 720), (800, 480)))
                 chosen = video_configs[-1]
-                for preferred in ((1280, 720), (800, 480)):
+                for preferred in pref_order:
                     match = next(
                         (c for c in video_configs if (c[1], c[2]) == preferred), None
                     )
@@ -935,30 +1174,73 @@ class AASession:
                     self.video_codec_type,
                     self.video_config_index,
                 )
-                self.send_message(
-                    ch_id,
-                    MSG_CHANNEL_OPEN_REQ,
-                    pb_field_varint(1, 0) + pb_field_varint(2, ch_id),
-                    encrypt=True,
-                    control=True,
-                )
+                self._open_channel(ch_id)
 
-            if ch_id is not None and is_input and self.input_ch is None:
+            if is_input and self.input_ch is None:
                 self.input_ch = ch_id
+                self.supported_keycodes = keycodes
                 if touch_dims:
                     self.touch.set_extent(*touch_dims)
                 log.info(
-                    "Discovered Input Source channel=%d (touch=%s); opening",
+                    "Discovered Input Source channel=%d (touch=%s, keycodes=%s); opening",
                     ch_id,
                     touch_dims,
+                    keycodes,
                 )
-                self.send_message(
+                self._open_channel(ch_id)
+
+            if audio_cfg is not None and not video_configs:
+                if audio_type == 3 and self.media_audio_ch is None:
+                    self.media_audio_ch = ch_id
+                    (
+                        self.media_audio_rate,
+                        self.media_audio_bits,
+                        self.media_audio_channels,
+                    ) = audio_cfg
+                    log.info(
+                        "Discovered Media Audio Sink channel=%d (%dHz %dbit %dch); opening",
+                        ch_id,
+                        *audio_cfg,
+                    )
+                    self._open_channel(ch_id)
+                elif audio_type == 1 and self.speech_audio_ch is None:
+                    self.speech_audio_ch = ch_id
+                    (
+                        self.speech_audio_rate,
+                        self.speech_audio_bits,
+                        self.speech_audio_channels,
+                    ) = audio_cfg
+                    log.info(
+                        "Discovered Speech Audio Sink channel=%d (%dHz %dbit %dch); opening",
+                        ch_id,
+                        *audio_cfg,
+                    )
+                    self._open_channel(ch_id)
+
+            if is_mic and self.mic_ch is None:
+                self.mic_ch = ch_id
+                log.info("Discovered Microphone Source channel=%d; opening", ch_id)
+                self._open_channel(ch_id)
+
+            if sensor_types and self.sensor_ch is None:
+                self.sensor_ch = ch_id
+                self.supported_sensors = sensor_types
+                log.info(
+                    "Discovered Sensor channel=%d (types=%s); opening",
                     ch_id,
-                    MSG_CHANNEL_OPEN_REQ,
-                    pb_field_varint(1, 0) + pb_field_varint(2, ch_id),
-                    encrypt=True,
-                    control=True,
+                    sensor_types,
                 )
+                self._open_channel(ch_id)
+
+            if is_media_status and self.media_status_ch is None:
+                self.media_status_ch = ch_id
+                log.info("Discovered MediaPlaybackStatus channel=%d; opening", ch_id)
+                self._open_channel(ch_id)
+
+            if is_nav_status and self.nav_status_ch is None:
+                self.nav_status_ch = ch_id
+                log.info("Discovered NavigationStatus channel=%d; opening", ch_id)
+                self._open_channel(ch_id)
 
     def _handle_video(self, msg_type: int, body: bytes) -> None:
         assert self.video_ch is not None
@@ -1016,17 +1298,92 @@ class AASession:
                 len(body),
             )
 
+    def _run_swaymsg(self, *args: str) -> None:
+        """Fire-and-forget swaymsg helper against the headless Sway compositor."""
+        try:
+            socks = sorted(
+                f
+                for f in os.listdir(self.wayland_runtime_dir)
+                if f.startswith("sway-ipc.") and f.endswith(".sock")
+            )
+            if not socks:
+                return
+            env = dict(os.environ)
+            env["SWAYSOCK"] = os.path.join(self.wayland_runtime_dir, socks[0])
+            env["XDG_RUNTIME_DIR"] = self.wayland_runtime_dir
+            subprocess.Popen(
+                ["swaymsg", *args],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception as e:
+            log.debug("swaymsg %s failed: %s", args, e)
+
+    def _handle_hardware_key(self, keycode: int, down: bool, longpress: bool) -> None:
+        self.last_key_event = {
+            "keycode": keycode,
+            "down": down,
+            "longpress": longpress,
+            "ts": time.time(),
+        }
+        log.info(
+            "KeyEvent keycode=%d (0x%x) down=%s longpress=%s",
+            keycode,
+            keycode,
+            down,
+            longpress,
+        )
+        if not down:
+            return
+        if keycode in (KEYCODE_MEDIA_NEXT, KEYCODE_MEDIA_PREVIOUS):
+            self.current_tab = "web" if self.current_tab == "hud" else "hud"
+            ws = "2" if self.current_tab == "web" else "1"
+            log.info("Steering wheel button -> switching tab to %s", self.current_tab)
+            self._run_swaymsg(f"workspace number {ws}")
+        elif keycode == KEYCODE_SEARCH:
+            try:
+                Path("/run/nixpilot-aa/voice-trigger").write_text(f"{time.time():.3f}\n")
+            except OSError:
+                pass
+            subprocess.Popen(
+                ["pkill", "-SIGRTMIN", "wvkbd-mobintl"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
     def _handle_input(self, msg_type: int, body: bytes) -> None:
         assert self.input_ch is not None
         if msg_type == MSG_CHANNEL_OPEN_RESP:
-            log.info("Input channel %d open -> sending BindingRequest", self.input_ch)
-            self.send_message(self.input_ch, MSG_INPUT_BINDING_REQ, b"", encrypt=True)
+            bind_body = b"".join(
+                pb_field_varint(1, kc) for kc in self.supported_keycodes
+            )
+            log.info(
+                "Input channel %d open -> sending BindingRequest (keycodes=%s)",
+                self.input_ch,
+                self.supported_keycodes,
+            )
+            self.send_message(
+                self.input_ch, MSG_INPUT_BINDING_REQ, bind_body, encrypt=True
+            )
         elif msg_type == MSG_INPUT_BINDING_RESP:
             log.info("Input channel %d bound", self.input_ch)
         elif msg_type == MSG_INPUT_REPORT:
-            # InputEventIndication: touch_event = 3 -> TouchEvent { touch_location = 1, touch_action = 3 }
+            # InputEventIndication: key_event = 2, touch_event = 3
             for fnum, wtype, val in pb_iter_fields(body):
-                if fnum == 3 and wtype == 2:
+                if fnum == 2 and wtype == 2:
+                    for kf, kw, kv in pb_iter_fields(val):
+                        if kf == 1 and kw == 2:
+                            kc, down, longpress = 0, False, False
+                            for ef, ew, ev in pb_iter_fields(kv):
+                                if ef == 1 and ew == 0:
+                                    kc = ev
+                                elif ef == 2 and ew == 0:
+                                    down = bool(ev)
+                                elif ef == 4 and ew == 0:
+                                    longpress = bool(ev)
+                            self._handle_hardware_key(kc, down, longpress)
+                elif fnum == 3 and wtype == 2:
                     x, y, action = 0, 0, 2
                     for tf, tw, tv in pb_iter_fields(val):
                         if tf == 1 and tw == 2:
@@ -1037,11 +1394,137 @@ class AASession:
                                     y = pv
                         elif tf == 3 and tw == 0:
                             action = tv
+                    self.last_touch_event = {
+                        "x": x,
+                        "y": y,
+                        "action": action,
+                        "ts": time.time(),
+                    }
                     if action in (0, 1):
                         log.info("TouchEvent x=%d y=%d action=%d", x, y, action)
                     else:
                         log.debug("TouchEvent x=%d y=%d action=%d", x, y, action)
                     self.touch.inject_touch(x, y, action)
+
+    def _handle_audio_sink(
+        self, ch: int, msg_type: int, body: bytes, is_speech: bool
+    ) -> None:
+        label = "Speech" if is_speech else "Media"
+        if msg_type == MSG_CHANNEL_OPEN_RESP:
+            log.info(
+                "%s Audio channel %d open -> sending AVChannelSetupRequest (codec=1 PCM)",
+                label,
+                ch,
+            )
+            self.send_message(ch, MSG_AV_SETUP_REQ, pb_field_varint(1, 1), encrypt=True)
+        elif msg_type == MSG_AV_SETUP_RESP:
+            max_unacked = 4
+            for fnum, wtype, val in pb_iter_fields(body):
+                if fnum == 2 and wtype == 0 and val > 0:
+                    max_unacked = val
+            if is_speech:
+                self.speech_audio_max_unacked = max_unacked
+                self.speech_audio_ready = True
+            else:
+                self.media_audio_max_unacked = max_unacked
+                self.media_audio_ready = True
+                self.start_media_audio()
+            log.info("%s Audio channel %d setup OK (max_unacked=%d)", label, ch, max_unacked)
+        elif msg_type == MSG_AV_ACK:
+            if is_speech:
+                self.speech_audio_unacked = max(0, self.speech_audio_unacked - 1)
+                self.speech_ack_event.set()
+            else:
+                self.media_audio_unacked = max(0, self.media_audio_unacked - 1)
+                self.audio_ack_event.set()
+
+    def _handle_mic(self, msg_type: int, body: bytes) -> None:
+        assert self.mic_ch is not None
+        if msg_type == MSG_CHANNEL_OPEN_RESP:
+            self.mic_ready = True
+            log.info("Microphone channel %d open (ready for AV_INPUT_OPEN_REQ)", self.mic_ch)
+        elif msg_type == MSG_AV_INPUT_OPEN_RESP:
+            log.info("Microphone AV_INPUT_OPEN_RESP received (%d bytes)", len(body))
+            self.mic_open_event.set()
+        elif msg_type in (MSG_AV_MEDIA_WITH_TS, MSG_AV_MEDIA):
+            pcm = body[8:] if (msg_type == MSG_AV_MEDIA_WITH_TS and len(body) >= 8) else body
+            with self.mic_lock:
+                if self.mic_recording:
+                    self.mic_buf.extend(pcm)
+            # ACK received mic frame
+            self.send_message(
+                self.mic_ch,
+                MSG_AV_ACK,
+                pb_field_varint(1, 0) + pb_field_varint(2, 1),
+                encrypt=True,
+            )
+
+    def _write_sensors_file(self) -> None:
+        try:
+            p = Path("/run/nixpilot-aa/sensors.json")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.sensors, indent=2) + "\n")
+            tmp.replace(p)
+        except OSError:
+            pass
+
+    def _handle_sensor(self, msg_type: int, body: bytes) -> None:
+        assert self.sensor_ch is not None
+        if msg_type == MSG_CHANNEL_OPEN_RESP:
+            wanted = [
+                s
+                for s in (
+                    SENSOR_NIGHT_MODE,
+                    SENSOR_DRIVING_STATUS,
+                    SENSOR_PARKING_BRAKE,
+                    SENSOR_GEAR,
+                    SENSOR_SPEED,
+                )
+                if s in self.supported_sensors
+            ]
+            log.info("Sensor channel %d open -> subscribing to %s", self.sensor_ch, wanted)
+            for stype in wanted:
+                self.send_message(
+                    self.sensor_ch,
+                    MSG_SENSOR_START_REQ,
+                    pb_field_varint(1, stype) + pb_field_varint(2, 0),
+                    encrypt=True,
+                )
+        elif msg_type == MSG_SENSOR_START_RESP:
+            log.debug("SensorStartResponse (%d bytes)", len(body))
+        elif msg_type == MSG_SENSOR_EVENT_IND:
+            # SensorEventIndication: field numbers match SensorType enum!
+            # 3=speed, 7=parking_brake, 8=gear, 10=night_mode, 13=driving_status
+            updated = False
+            for fnum, wtype, val in pb_iter_fields(body):
+                if wtype != 2:
+                    continue
+                name = SENSOR_NAMES.get(fnum, f"sensor_{fnum}")
+                inner = list(pb_iter_fields(val))
+                if fnum == SENSOR_NIGHT_MODE and inner:
+                    self.sensors[name] = bool(inner[0][2])
+                    updated = True
+                elif fnum == SENSOR_PARKING_BRAKE and inner:
+                    self.sensors[name] = bool(inner[0][2])
+                    updated = True
+                elif fnum == SENSOR_GEAR and inner:
+                    self.sensors[name] = int(inner[0][2])
+                    updated = True
+                elif fnum == SENSOR_DRIVING_STATUS and inner:
+                    self.sensors[name] = int(inner[0][2])
+                    updated = True
+                elif fnum == SENSOR_SPEED and inner:
+                    # SpeedData field 1 = speed_e3 (m/s * 1000)
+                    self.sensors[name] = round(int(inner[0][2]) / 1000.0, 2)
+                    updated = True
+                else:
+                    self.sensors[name] = val.hex()
+                    updated = True
+            if updated:
+                self.sensors["updated_ts"] = time.time()
+                log.info("Sensors updated: %s", self.sensors)
+                self._write_sensors_file()
 
     def _find_wayland_display(self) -> str | None:
         try:
@@ -1087,36 +1570,72 @@ class AASession:
                 )
             except Exception:
                 pass
-            # Single-slice, single-thread libx264: eliminates both multi-slice green corruption
-            # on strict OEM decoders (DENSO/Starlink) and multi-frame thread queue lag.
             cmd = ["wf-recorder", "-y"]
             if pad_x > 0 or pad_y > 0:
                 cmd += [
                     "-F",
                     f"pad={self.video_width}:{self.video_height}:{pad_x}:{pad_y}:black",
                 ]
-            cmd += [
-                "-c",
-                "libx264",
-                "-x",
-                "yuv420p",
-                "-r",
-                "30",
-                "-p",
-                "preset=ultrafast",
-                "-p",
-                "profile=baseline",
-                "-p",
-                "bf=0",
-                "-p",
-                "g=30",
-                "-p",
-                "x264-params=threads=1:sliced-threads=0:slices=1:rc-lookahead=0:sync-lookahead=0:bframes=0:scenecut=0:repeat-headers=1",
-                "-m",
-                "h264",
-                "-f",
-                "/dev/stdout",
-            ]
+            if probe_nvenc_available():
+                self.video_encoder_name = "h264_nvenc"
+                ld_extra = "/run/opengl-driver/lib"
+                if os.path.isdir(ld_extra) and ld_extra not in env.get("LD_LIBRARY_PATH", ""):
+                    env["LD_LIBRARY_PATH"] = (
+                        f"{ld_extra}:{env['LD_LIBRARY_PATH']}"
+                        if env.get("LD_LIBRARY_PATH")
+                        else ld_extra
+                    )
+                cmd += [
+                    "-c",
+                    "h264_nvenc",
+                    "-x",
+                    "yuv420p",
+                    "-r",
+                    "30",
+                    "-p",
+                    "preset=p1",
+                    "-p",
+                    "tune=ull",
+                    "-p",
+                    "zerolatency=1",
+                    "-p",
+                    "profile=baseline",
+                    "-p",
+                    "bf=0",
+                    "-p",
+                    "g=30",
+                    "-m",
+                    "h264",
+                    "-f",
+                    "/dev/stdout",
+                ]
+            else:
+                # Single-slice, single-thread libx264: eliminates both multi-slice green corruption
+                # on strict OEM decoders (DENSO/Starlink) and multi-frame thread queue lag.
+                # Benchmarked at >65 fps at native 1920x1080 (994x1080 padded) on Orin NX.
+                self.video_encoder_name = "libx264"
+                cmd += [
+                    "-c",
+                    "libx264",
+                    "-x",
+                    "yuv420p",
+                    "-r",
+                    "30",
+                    "-p",
+                    "preset=ultrafast",
+                    "-p",
+                    "profile=baseline",
+                    "-p",
+                    "bf=0",
+                    "-p",
+                    "g=30",
+                    "-p",
+                    "x264-params=threads=1:sliced-threads=0:slices=1:rc-lookahead=0:sync-lookahead=0:bframes=0:scenecut=0:repeat-headers=1",
+                    "-m",
+                    "h264",
+                    "-f",
+                    "/dev/stdout",
+                ]
             return cmd, env
 
         pipeline = (
@@ -1242,11 +1761,450 @@ class AASession:
         if vt is not None and vt is not threading.current_thread():
             vt.join(timeout=2.0)
 
+    # --- Audio Streaming (PipeWire virtual sink -> Ch 3 Media PCM) ---
+    def _request_audio_focus(self, focus_type: int, timeout: float = 1.5) -> int:
+        self.audio_focus_event.clear()
+        self.send_message(
+            0, MSG_AUDIO_FOCUS_REQ, pb_field_varint(1, focus_type), encrypt=True
+        )
+        self.audio_focus_event.wait(timeout=timeout)
+        return self.audio_focus_state
+
+    def start_media_audio(self) -> None:
+        if (
+            self.audio_proc is not None
+            or self.media_audio_ch is None
+            or not self.media_audio_ready
+            or os.environ.get("AA_ENABLE_AUDIO", "1") == "0"
+        ):
+            return
+        pw_sock = os.path.join(self.wayland_runtime_dir, "pipewire-0")
+        if not os.path.exists(pw_sock):
+            log.info(
+                "PipeWire socket not present at %s; skipping automatic media audio bridge",
+                pw_sock,
+            )
+            return
+        env = dict(os.environ)
+        env["XDG_RUNTIME_DIR"] = self.wayland_runtime_dir
+        cmd = [
+            "pw-cat",
+            "--record",
+            "--raw",
+            "--target",
+            "aa-car-audio",
+            "-P",
+            "stream.capture.sink=true",
+            "--format",
+            "s16",
+            "--rate",
+            str(self.media_audio_rate),
+            "--channels",
+            str(self.media_audio_channels),
+            "-",
+        ]
+        try:
+            gen = self.session_gen
+            self.audio_proc = subprocess.Popen(
+                cmd,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            log.info("Started PipeWire car audio bridge: %s", " ".join(cmd))
+            self.audio_thread = threading.Thread(
+                target=self._pump_media_audio, args=(self.audio_proc, gen), daemon=True
+            )
+            self.audio_thread.start()
+        except FileNotFoundError:
+            log.info("pw-cat not found; skipping automatic PipeWire media audio bridge")
+
+    def _pump_media_audio(self, proc: subprocess.Popen, gen: int) -> None:
+        assert proc.stdout is not None and self.media_audio_ch is not None
+        bytes_per_sample = (self.media_audio_bits // 8) * self.media_audio_channels
+        chunk_bytes = int(self.media_audio_rate * 0.02) * bytes_per_sample  # 20ms
+        streaming = False
+        silent_since: float | None = None
+        while (
+            not self.stop_event.is_set()
+            and proc is self.audio_proc
+            and gen == self.session_gen
+        ):
+            buf = proc.stdout.read(chunk_bytes)
+            if not buf:
+                break
+            # Fast peak check on 16-bit signed PCM (sample every 16 bytes)
+            peak = 0
+            for i in range(0, len(buf) - 1, 16):
+                v = abs(struct.unpack_from("<h", buf, i)[0])
+                if v > peak:
+                    peak = v
+            is_silent = peak < 32
+            now = time.monotonic()
+            if not is_silent:
+                silent_since = None
+                if not streaming:
+                    state = self._request_audio_focus(AUDIO_FOCUS_GAIN)
+                    if state in (1, 6):
+                        self.send_message(
+                            self.media_audio_ch,
+                            MSG_AV_START_IND,
+                            pb_field_varint(1, 0) + pb_field_varint(2, 0),
+                            encrypt=True,
+                            gen=gen,
+                        )
+                        streaming = True
+                        log.info("Media audio streaming started (focus_state=%d)", state)
+            elif streaming:
+                if silent_since is None:
+                    silent_since = now
+                elif now - silent_since >= 5.0:
+                    self.send_message(
+                        self.media_audio_ch, MSG_AV_STOP_IND, b"", encrypt=True, gen=gen
+                    )
+                    self._request_audio_focus(AUDIO_FOCUS_RELEASE, timeout=0.5)
+                    streaming = False
+                    log.info("Media audio idle 5s -> released AudioFocus")
+                    continue
+
+            if not streaming:
+                continue
+
+            if self.media_audio_unacked >= self.media_audio_max_unacked:
+                self.audio_ack_event.clear()
+                self.audio_ack_event.wait(timeout=0.05)
+
+            ts_us = int(time.monotonic() * 1_000_000)
+            try:
+                self.media_audio_unacked += 1
+                self.send_message(
+                    self.media_audio_ch,
+                    MSG_AV_MEDIA_WITH_TS,
+                    struct.pack(">Q", ts_us) + buf,
+                    encrypt=True,
+                    gen=gen,
+                )
+            except (OSError, ssl.SSLError) as e:
+                log.warning("Media audio write error: %s", e)
+                break
+
+    def stop_media_audio(self) -> None:
+        proc = self.audio_proc
+        self.audio_proc = None
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except Exception:
+                    pass
+        at = self.audio_thread
+        self.audio_thread = None
+        if at is not None and at is not threading.current_thread():
+            at.join(timeout=1.5)
+
+    # --- Control Socket Commands (for nixpilot-aa-car-test & HUD integration) ---
+    def play_test_tone(
+        self, channel: str = "media", freq: float = 440.0, duration: float = 1.0
+    ) -> dict:
+        is_speech = channel == "speech"
+        ch = self.speech_audio_ch if is_speech else self.media_audio_ch
+        ready = self.speech_audio_ready if is_speech else self.media_audio_ready
+        if ch is None or not ready:
+            return {"ok": False, "error": f"{channel} audio channel not ready"}
+        rate = self.speech_audio_rate if is_speech else self.media_audio_rate
+        chans = self.speech_audio_channels if is_speech else self.media_audio_channels
+        focus_req = (
+            AUDIO_FOCUS_GAIN_TRANSIENT_MAY_DUCK if is_speech else AUDIO_FOCUS_GAIN
+        )
+        state = self._request_audio_focus(focus_req)
+        gen = self.session_gen
+        self.send_message(
+            ch,
+            MSG_AV_START_IND,
+            pb_field_varint(1, 0) + pb_field_varint(2, 0),
+            encrypt=True,
+            gen=gen,
+        )
+        chunk_frames = int(rate * 0.02)
+        total_chunks = max(1, int(duration / 0.02))
+        sent_chunks = 0
+        for cidx in range(total_chunks):
+            samples = bytearray()
+            for i in range(chunk_frames):
+                t = (cidx * chunk_frames + i) / rate
+                val = int(12000 * math.sin(2.0 * math.pi * freq * t))
+                for _ in range(chans):
+                    samples.extend(struct.pack("<h", val))
+            ts_us = int(time.monotonic() * 1_000_000)
+            self.send_message(
+                ch,
+                MSG_AV_MEDIA_WITH_TS,
+                struct.pack(">Q", ts_us) + bytes(samples),
+                encrypt=True,
+                gen=gen,
+            )
+            sent_chunks += 1
+            time.sleep(0.018)
+        self.send_message(ch, MSG_AV_STOP_IND, b"", encrypt=True, gen=gen)
+        self._request_audio_focus(AUDIO_FOCUS_RELEASE, timeout=0.5)
+        return {
+            "ok": True,
+            "channel": channel,
+            "ch_id": ch,
+            "focus_state": state,
+            "chunks_sent": sent_chunks,
+            "rate": rate,
+            "channels": chans,
+        }
+
+    def record_mic_wav(self, duration: float = 3.0, out_path: str = "/tmp/car-mic.wav") -> dict:
+        if self.mic_ch is None or not self.mic_ready:
+            return {"ok": False, "error": "microphone channel not ready"}
+        with self.mic_lock:
+            self.mic_buf = bytearray()
+            self.mic_recording = True
+        self.mic_open_event.clear()
+        # AVInputOpenRequest: open=1 (1), anc=2 (0), ec=3 (0), max_unacked=4 (1)
+        self.send_message(
+            self.mic_ch,
+            MSG_AV_INPUT_OPEN_REQ,
+            pb_field_varint(1, 1)
+            + pb_field_varint(2, 0)
+            + pb_field_varint(3, 0)
+            + pb_field_varint(4, 1),
+            encrypt=True,
+        )
+        opened = self.mic_open_event.wait(timeout=1.5)
+        time.sleep(max(0.1, min(duration, 30.0)))
+        self.send_message(
+            self.mic_ch,
+            MSG_AV_INPUT_OPEN_REQ,
+            pb_field_varint(1, 0),
+            encrypt=True,
+        )
+        with self.mic_lock:
+            self.mic_recording = False
+            pcm = bytes(self.mic_buf)
+        with wave.open(out_path, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(pcm)
+        return {
+            "ok": True,
+            "mic_ch": self.mic_ch,
+            "opened_ack": opened,
+            "bytes": len(pcm),
+            "out": out_path,
+        }
+
+    def send_cluster_nav(
+        self, road: str = "nixpilot HUD", meters: int = 150, maneuver: int = 1
+    ) -> dict:
+        if self.nav_status_ch is None or not self.nav_status_ready:
+            return {"ok": False, "error": "nav status channel not ready"}
+        # NavigationStatus: status = 1 (1 = NAVIGATION_ACTIVE)
+        self.send_message(
+            self.nav_status_ch,
+            MSG_NAV_STATUS,
+            pb_field_varint(1, 1),
+            encrypt=True,
+        )
+        # NavigationTurnEvent: road = 1, maneuver_direction = 2 (1=LEFT,2=RIGHT,3=UNSPEC),
+        # maneuver_type = 3 (1=DEPART, 4=TURN_SLIGHT, 5=TURN_NORMAL, ...)
+        turn_body = (
+            pb_field_bytes(1, road.encode("utf-8"))
+            + pb_field_varint(2, 3)
+            + pb_field_varint(3, maneuver)
+        )
+        self.send_message(
+            self.nav_status_ch, MSG_NAV_TURN_EVENT, turn_body, encrypt=True
+        )
+        # NavigationDistanceEvent: meters = 1, time_to_turn_seconds = 2, distance_unit = 3 (1=METERS, 4=FEET)
+        dist_body = (
+            pb_field_varint(1, max(0, int(meters)))
+            + pb_field_varint(2, max(1, int(meters // 10)))
+            + pb_field_varint(3, 1)
+        )
+        self.send_message(
+            self.nav_status_ch, MSG_NAV_DISTANCE_EVENT, dist_body, encrypt=True
+        )
+        return {"ok": True, "nav_status_ch": self.nav_status_ch, "road": road, "meters": meters}
+
+    def send_cluster_media(
+        self,
+        title: str = "openpilot HUD",
+        artist: str = "nixpilot",
+        album: str = "Orin NX",
+    ) -> dict:
+        if self.media_status_ch is None or not self.media_status_ready:
+            return {"ok": False, "error": "media playback status channel not ready"}
+        # MediaPlaybackStatus: state = 1 (2=PLAYING), source_app = 2
+        self.send_message(
+            self.media_status_ch,
+            MSG_MEDIA_PLAYBACK_STATUS,
+            pb_field_varint(1, 2) + pb_field_bytes(2, b"nixpilot"),
+            encrypt=True,
+        )
+        # MediaPlaybackMetadata: song = 1, artist = 2, album = 3
+        meta = (
+            pb_field_bytes(1, title.encode("utf-8"))
+            + pb_field_bytes(2, artist.encode("utf-8"))
+            + pb_field_bytes(3, album.encode("utf-8"))
+        )
+        self.send_message(
+            self.media_status_ch, MSG_MEDIA_PLAYBACK_METADATA, meta, encrypt=True
+        )
+        return {"ok": True, "media_status_ch": self.media_status_ch, "title": title}
+
+    def get_status_dict(self) -> dict:
+        return {
+            "ok": True,
+            "tls_ready": self.tls_ready,
+            "video": {
+                "ch": self.video_ch,
+                "width": self.video_width,
+                "height": self.video_height,
+                "width_margin": self.video_width_margin,
+                "height_margin": self.video_height_margin,
+                "active_width": self.video_width - self.video_width_margin,
+                "active_height": self.video_height - self.video_height_margin,
+                "config_index": self.video_config_index,
+                "encoder": self.video_encoder_name,
+                "streaming": self.video_proc is not None,
+            },
+            "input": {
+                "ch": self.input_ch,
+                "supported_keycodes": self.supported_keycodes,
+                "last_key": self.last_key_event,
+                "last_touch": self.last_touch_event,
+            },
+            "audio": {
+                "focus_state": self.audio_focus_state,
+                "media_ch": self.media_audio_ch,
+                "media_ready": self.media_audio_ready,
+                "media_rate": self.media_audio_rate,
+                "speech_ch": self.speech_audio_ch,
+                "speech_ready": self.speech_audio_ready,
+                "mic_ch": self.mic_ch,
+                "mic_ready": self.mic_ready,
+            },
+            "sensors": {
+                "ch": self.sensor_ch,
+                "supported": self.supported_sensors,
+                "values": self.sensors,
+            },
+            "cluster": {
+                "media_status_ch": self.media_status_ch,
+                "media_status_ready": self.media_status_ready,
+                "nav_status_ch": self.nav_status_ch,
+                "nav_status_ready": self.nav_status_ready,
+            },
+        }
+
+
+def run_control_server(session: AASession, sock_path: str = "/run/nixpilot-aa/control.sock") -> None:
+    """Serve JSON-line control/test commands over a local AF_UNIX socket."""
+    p = Path(sock_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if p.exists():
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock_path)
+    os.chmod(sock_path, 0o666)
+    srv.listen(4)
+    srv.settimeout(1.0)
+    log.info("Control socket listening at %s", sock_path)
+    while not session.stop_event.is_set():
+        try:
+            conn, _ = srv.accept()
+        except TimeoutError:
+            continue
+        except OSError:
+            break
+        with conn:
+            try:
+                raw = conn.recv(8192).decode("utf-8", "replace").strip()
+                req = json.loads(raw) if raw else {"cmd": "status"}
+                cmd = req.get("cmd", "status")
+                if cmd == "status":
+                    resp = session.get_status_dict()
+                elif cmd == "audio_tone":
+                    resp = session.play_test_tone(
+                        channel=str(req.get("channel", "media")),
+                        freq=float(req.get("freq", 440.0)),
+                        duration=float(req.get("duration", 1.0)),
+                    )
+                elif cmd == "mic_record":
+                    resp = session.record_mic_wav(
+                        duration=float(req.get("duration", 3.0)),
+                        out_path=str(req.get("out", "/tmp/car-mic.wav")),
+                    )
+                elif cmd == "cluster_nav":
+                    resp = session.send_cluster_nav(
+                        road=str(req.get("road", "nixpilot HUD")),
+                        meters=int(req.get("meters", 150)),
+                        maneuver=int(req.get("maneuver", 1)),
+                    )
+                elif cmd == "cluster_media":
+                    resp = session.send_cluster_media(
+                        title=str(req.get("title", "openpilot HUD")),
+                        artist=str(req.get("artist", "nixpilot")),
+                        album=str(req.get("album", "Orin NX")),
+                    )
+                elif cmd == "rebind_udc":
+                    if session.udc_rebind_cb is not None:
+                        session.udc_rebind_cb("manual control command")
+                        resp = {"ok": True}
+                    else:
+                        resp = {"ok": False, "error": "UDC rebind unavailable"}
+                else:
+                    resp = {"ok": False, "error": f"unknown cmd: {cmd}"}
+            except Exception as e:
+                resp = {"ok": False, "error": str(e)}
+            try:
+                conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+            except OSError:
+                pass
+    srv.close()
+
 
 def run_ep0_loop(ep0_fd: int, session: AASession) -> None:
-    """Drain FunctionFS ep0 events and answer USB AOA vendor control transfers."""
+    """Drain FunctionFS ep0 events, answer USB AOA vendor transfers, and run cold-boot watchdog."""
+    aoa_probe_ts: float | None = None
+    rebind_attempts = 0
+    watchdog_secs = float(os.environ.get("AA_COLD_BOOT_WATCHDOG_SECS", "8.0"))
+
     while not session.stop_event.is_set():
         rlist, _, _ = select.select([ep0_fd], [], [], 1.0)
+        if (
+            aoa_probe_ts is not None
+            and not session.got_version_req
+            and rebind_attempts < 2
+            and session.udc_rebind_cb is not None
+            and (time.monotonic() - aoa_probe_ts) >= watchdog_secs
+        ):
+            rebind_attempts += 1
+            aoa_probe_ts = None
+            log.warning(
+                "Cold-boot watchdog: AOA GET_PROTOCOL seen without VersionRequest for %.1fs -> toggling UDC (attempt %d/2)",
+                watchdog_secs,
+                rebind_attempts,
+            )
+            session.udc_rebind_cb("cold-boot AOA watchdog")
+            continue
+
         if not rlist:
             continue
         try:
@@ -1264,9 +2222,12 @@ def run_ep0_loop(ep0_fd: int, session: AASession) -> None:
             )
             if ev_type == FFS_EVENT_ENABLE:
                 log.info("USB gadget ENABLED (host connected)")
+                session.got_version_req = False
                 session.reset_state()
             elif ev_type == FFS_EVENT_DISABLE:
                 log.info("USB gadget DISABLED (host disconnected)")
+                session.got_version_req = False
+                aoa_probe_ts = None
                 session.reset_state()
             elif ev_type == FFS_EVENT_SETUP:
                 log.info(
@@ -1279,6 +2240,8 @@ def run_ep0_loop(ep0_fd: int, session: AASession) -> None:
                 )
                 try:
                     if bReq == AOA_GET_PROTOCOL:
+                        if not session.got_version_req:
+                            aoa_probe_ts = time.monotonic()
                         os.write(ep0_fd, struct.pack("<H", 2))
                     elif bReq == AOA_SEND_STRING and wLen > 0:
                         s = os.read(ep0_fd, wLen)
@@ -1309,13 +2272,15 @@ def main() -> int:
     os.write(ep0, build_ffs_descriptors())
     os.write(ep0, build_ffs_strings())
 
+    udc_name = ""
+    udc_bind_path: Path | None = None
     if udc_file.exists() and udc_bind_file.exists():
-        udc = udc_file.read_text().strip()
-        bind_path = Path(udc_bind_file.read_text().strip())
-        if udc:
-            log.info("Binding UDC %s -> %s", udc, bind_path)
+        udc_name = udc_file.read_text().strip()
+        udc_bind_path = Path(udc_bind_file.read_text().strip())
+        if udc_name:
+            log.info("Binding UDC %s -> %s", udc_name, udc_bind_path)
             try:
-                bind_path.write_text(udc + "\n")
+                udc_bind_path.write_text(udc_name + "\n")
             except OSError as e:
                 if e.errno != errno.EBUSY:
                     raise
@@ -1325,11 +2290,30 @@ def main() -> int:
     log.info("FunctionFS ep0/ep1/ep2 open; waiting for Android Auto head unit")
 
     session = AASession(ep1, ep2, cert, key, touch, wayland_runtime_dir=wayland_dir)
+
+    def _rebind_udc(reason: str) -> None:
+        if not udc_name or udc_bind_path is None:
+            return
+        log.info("Rebinding UDC %s (%s)", udc_name, reason)
+        try:
+            udc_bind_path.write_text("\n")
+        except OSError as e:
+            log.warning("UDC unbind failed: %s", e)
+        time.sleep(0.6)
+        try:
+            udc_bind_path.write_text(udc_name + "\n")
+        except OSError as e:
+            if e.errno != errno.EBUSY:
+                log.warning("UDC rebind failed: %s", e)
+
+    session.udc_rebind_cb = _rebind_udc
     threading.Thread(target=run_ep0_loop, args=(ep0, session), daemon=True).start()
+    threading.Thread(target=run_control_server, args=(session,), daemon=True).start()
 
     def _handle_sig(_signum, _frame):
         session.stop_event.set()
         session.stop_video()
+        session.stop_media_audio()
         touch.close()
         sys.exit(0)
 

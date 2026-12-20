@@ -140,15 +140,15 @@ let
 
   wvkbdArgs = lib.escapeShellArgs [
     "-L"
-    "195"
+    "280"
     "-H"
-    "195"
+    "280"
     "--landscape-layers"
     "landscape,landscapespecial,nav"
     "-l"
     "landscape,landscapespecial,nav"
     "--fn"
-    "DejaVu Sans 13"
+    "DejaVu Sans 16"
     "--bg"
     "0f172a"
     "--fg"
@@ -235,8 +235,8 @@ let
     builtins.toJSON {
       layer = "top";
       position = "top";
-      height = 44;
-      spacing = 8;
+      height = 54;
+      spacing = 10;
       modules-left = [
         "custom/hud"
         "custom/web"
@@ -278,7 +278,7 @@ let
   waybarStyle = pkgs.writeText "aa-waybar-style.css" ''
     * {
       font-family: "DejaVu Sans", sans-serif;
-      font-size: 15px;
+      font-size: 18px;
       font-weight: 700;
       min-height: 0;
     }
@@ -292,9 +292,9 @@ let
     #custom-term,
     #custom-kbd,
     #clock {
-      padding: 6px 16px;
-      margin: 4px 2px;
-      border-radius: 8px;
+      padding: 8px 20px;
+      margin: 5px 3px;
+      border-radius: 10px;
       background: #1e293b;
       color: #f1f5f9;
       border: 1px solid #334155;
@@ -323,8 +323,125 @@ let
       background: transparent;
       border: none;
       color: #94a3b8;
-      padding: 6px 10px;
+      padding: 8px 12px;
     }
+  '';
+
+  pipewireConfigDir = pkgs.runCommand "aa-pipewire-config-dir" { } ''
+    mkdir -p "$out/pipewire.conf.d"
+    ln -s ${pkgs.pipewire}/share/pipewire/* "$out/"
+    cat > "$out/pipewire.conf.d/10-aa-car-audio.conf" <<'EOF'
+    context.properties = {
+      default.clock.rate = 48000
+      default.clock.allowed-rates = [ 48000 ]
+      default.clock.quantum = 960
+    }
+    context.objects = [
+      {
+        factory = adapter
+        args = {
+          factory.name            = support.null-audio-sink
+          node.name               = "aa-car-audio"
+          node.description        = "Android Auto Car Speakers"
+          media.class             = "Audio/Sink"
+          audio.position          = [ FL FR ]
+          audio.rate              = 48000
+          audio.channels          = 2
+          monitor.channel-volumes = true
+          priority.session        = 2000
+          priority.driver         = 2000
+        }
+      }
+    ]
+    EOF
+  '';
+
+  carTestScript = pkgs.writeShellScriptBin "nixpilot-aa-car-test" ''
+    set -euo pipefail
+    CMD="''${1:-status}"
+    shift || true
+    ${pkgs.python3}/bin/python3 - "$CMD" "$@" <<'PY'
+import json, socket, sys, time
+
+SOCK = "/run/nixpilot-aa/control.sock"
+
+def rpc(payload: dict) -> dict:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(35.0)
+    s.connect(SOCK)
+    s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+    chunks = []
+    while True:
+        b = s.recv(65536)
+        if not b:
+            break
+        chunks.append(b)
+    s.close()
+    return json.loads(b"".join(chunks).decode("utf-8"))
+
+cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+args = sys.argv[2:]
+
+if cmd == "status":
+    print(json.dumps(rpc({"cmd": "status"}), indent=2))
+elif cmd == "audio-tone":
+    freq = float(args[0]) if len(args) > 0 else 440.0
+    dur = float(args[1]) if len(args) > 1 else 1.5
+    print(json.dumps(rpc({"cmd": "audio_tone", "channel": "media", "freq": freq, "duration": dur}), indent=2))
+elif cmd == "speech-tone":
+    freq = float(args[0]) if len(args) > 0 else 660.0
+    dur = float(args[1]) if len(args) > 1 else 1.5
+    print(json.dumps(rpc({"cmd": "audio_tone", "channel": "speech", "freq": freq, "duration": dur}), indent=2))
+elif cmd == "mic-record":
+    dur = float(args[0]) if len(args) > 0 else 4.0
+    out = args[1] if len(args) > 1 else "/tmp/car-mic.wav"
+    print(json.dumps(rpc({"cmd": "mic_record", "duration": dur, "out": out}), indent=2))
+elif cmd == "cluster-nav":
+    road = args[0] if len(args) > 0 else "nixpilot Test Rd"
+    meters = int(args[1]) if len(args) > 1 else 150
+    print(json.dumps(rpc({"cmd": "cluster_nav", "road": road, "meters": meters}), indent=2))
+elif cmd == "cluster-media":
+    title = args[0] if len(args) > 0 else "openpilot HUD"
+    artist = args[1] if len(args) > 1 else "nixpilot"
+    print(json.dumps(rpc({"cmd": "cluster_media", "title": title, "artist": artist}), indent=2))
+elif cmd == "rebind":
+    print(json.dumps(rpc({"cmd": "rebind_udc"}), indent=2))
+elif cmd == "watch":
+    secs = float(args[0]) if len(args) > 0 else 20.0
+    end = time.monotonic() + secs
+    last_key = None
+    last_sensors = None
+    print(f"Watching keys & sensors for {secs:.0f}s (press steering wheel buttons / toggle headlights)...")
+    while time.monotonic() < end:
+        st = rpc({"cmd": "status"})
+        k = st.get("input", {}).get("last_key")
+        sn = st.get("sensors", {}).get("values")
+        if k != last_key:
+            print("KEY:", json.dumps(k))
+            last_key = k
+        if sn != last_sensors:
+            print("SENSORS:", json.dumps(sn))
+            last_sensors = sn
+        time.sleep(0.5)
+elif cmd == "all":
+    print("1/6 Status:")
+    print(json.dumps(rpc({"cmd": "status"}), indent=2))
+    print("\n2/6 Cluster Media (Ch 9):")
+    print(json.dumps(rpc({"cmd": "cluster_media", "title": "openpilot HUD", "artist": "nixpilot Orin NX"}), indent=2))
+    print("\n3/6 Cluster Nav (Ch 10):")
+    print(json.dumps(rpc({"cmd": "cluster_nav", "road": "nixpilot Test Ave", "meters": 200}), indent=2))
+    print("\n4/6 Media Audio Chime 440Hz (Ch 3 stereo):")
+    print(json.dumps(rpc({"cmd": "audio_tone", "channel": "media", "freq": 440.0, "duration": 1.2}), indent=2))
+    time.sleep(0.5)
+    print("\n5/6 Speech Ducking Chime 660Hz (Ch 4 mono):")
+    print(json.dumps(rpc({"cmd": "audio_tone", "channel": "speech", "freq": 660.0, "duration": 1.2}), indent=2))
+    time.sleep(0.5)
+    print("\n6/6 Car Microphone Record 3s (Ch 5 -> /tmp/car-mic.wav):")
+    print(json.dumps(rpc({"cmd": "mic_record", "duration": 3.0, "out": "/tmp/car-mic.wav"}), indent=2))
+else:
+    print("Usage: nixpilot-aa-car-test {status|audio-tone|speech-tone|mic-record|cluster-nav|cluster-media|rebind|watch|all}", file=sys.stderr)
+    sys.exit(2)
+PY
   '';
 
   chromiumFlags = lib.escapeShellArgs [
@@ -350,11 +467,21 @@ let
         pkgs.foot
         pkgs.jq
         pkgs.coreutils
+        pkgs.pipewire
+        pkgs.wireplumber
       ]
     }:$PATH"
 
     mkdir -p /tmp/aa-chrome-hud /tmp/aa-chrome-web
     sed -i 's/"exit_type":"Crashed"/"exit_type":"Normal"/g' /tmp/aa-chrome-hud/Default/Preferences /tmp/aa-chrome-web/Default/Preferences 2>/dev/null || true
+
+    # 0. Self-contained PipeWire + WirePlumber + PulseAudio compat with aa-car-audio
+    # virtual sink so Chromium/apps output 48kHz stereo PCM to aa_sender.py (AA Channel 3).
+    PIPEWIRE_CONFIG_DIR=${pipewireConfigDir} pipewire >/dev/null 2>&1 &
+    sleep 0.4
+    wireplumber >/dev/null 2>&1 &
+    sleep 0.3
+    PIPEWIRE_CONFIG_DIR=${pipewireConfigDir} pipewire-pulse >/dev/null 2>&1 &
 
     # 1. Touchscreen control bar + hidden on-screen virtual keyboard
     waybar -c ${waybarConfig} -s ${waybarStyle} >/dev/null 2>&1 &
@@ -397,7 +524,7 @@ let
   '';
 
   swayConfig = pkgs.writeText "aa-sway-config" ''
-    output HEADLESS-1 resolution 662x720@30Hz bg #0b1120 solid_color
+    output HEADLESS-1 resolution 994x1080@30Hz bg #0b1120 solid_color
     default_orientation horizontal
     workspace_layout default
     default_border none
@@ -511,6 +638,7 @@ in
 
     environment.systemPackages = with pkgs; [
       cage
+      carTestScript
       chromium
       ffmpeg
       foot
@@ -523,11 +651,13 @@ in
       i2c-tools
       jq
       openssl
+      pipewire
       sway-unwrapped
       usbutils
       v4l-utils
       waybar
       wf-recorder
+      wireplumber
       wlr-randr
       wvkbd
     ];
@@ -561,13 +691,16 @@ in
         foot
         gnused
         jq
+        pipewire
         procps
         sway-unwrapped
         waybar
+        wireplumber
         wvkbd
       ];
       environment = {
         XDG_RUNTIME_DIR = "/run/nixpilot-aa/wayland";
+        PULSE_SERVER = "unix:/run/nixpilot-aa/wayland/pulse/native";
         XDG_SESSION_TYPE = "wayland";
         WLR_BACKENDS = "headless";
         WLR_LIBINPUT_NO_DEVICES = "1";
@@ -597,23 +730,28 @@ in
       ];
       requires = [ "nixpilot-aa-gadget.service" ];
       path = with pkgs; [
+        ffmpeg
         gst_all_1.gstreamer
         gst_all_1.gst-plugins-base
         gst_all_1.gst-plugins-good
         gst_all_1.gst-plugins-bad
         gst_all_1.gst-plugins-ugly
         openssl
+        pipewire
+        procps
         python3
+        sway-unwrapped
         wf-recorder
         wlr-randr
       ];
       environment = {
         AA_FFS_DIR = cfg.ffsMountPoint;
         AA_WAYLAND_DIR = "/run/nixpilot-aa/wayland";
+        LD_LIBRARY_PATH = "/run/opengl-driver/lib";
         GST_PLUGIN_SYSTEM_PATH_1_0 = lib.makeSearchPath "lib/gstreamer-1.0" (
           with pkgs.gst_all_1;
           [
-            gstreamer
+            (lib.getLib gstreamer)
             gst-plugins-base
             gst-plugins-good
             gst-plugins-bad

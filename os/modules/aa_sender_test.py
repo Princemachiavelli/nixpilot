@@ -35,11 +35,11 @@ class MockTouch:
 
 
 def test_starlink_margins_and_touch() -> None:
-    """Verify 2023 Subaru Ascent Starlink portrait margin & touch mapping."""
+    """Verify 2023 Subaru Ascent Starlink portrait margin & touch mapping (720p & 1080p)."""
     vp = aa.WaylandVirtualPointer()
     vp.set_extent(800, 450)
-    vp.set_margins(1280, 720, 618, 0)
-    # Left visible edge (x ~= 193.125), center (x = 400), right visible edge (x ~= 606.875)
+    vp.set_margins(1920, 1080, 926, 0)
+    # Left visible edge (x ~= 192.9), center (x = 400), right visible edge (x ~= 607.1)
     cx_l, cy_t, ex, ey = vp.map_point(193, 0)
     assert (cx_l, cy_t, ex, ey) == (0, 0, 414, 450), (cx_l, cy_t, ex, ey)
     cx_c, cy_c, _, _ = vp.map_point(400, 225)
@@ -49,8 +49,86 @@ def test_starlink_margins_and_touch() -> None:
     print("OK: Subaru Starlink portrait margin touch mapping verified")
 
 
+def test_starlink_full_sdr_channels() -> None:
+    """Replay the real 460-byte 2023 Subaru Ascent DENSO ServiceDiscoveryResponse."""
+    starlink_sdr_hex = (
+        "0a4e08011a4a0803221708031002189e07200028c401300138ee05409a4e48af01"
+        "22160802100218ea042000288301300138ee05409a4e487522150801100218b801"
+        "2000287a300138ee0540904e486d0a1d080222190a0b5457587e7f818004848004"
+        "120a08a00610c203180120000a1208031a0e080110031a080880f702101018020a"
+        "1108041a0d080110011a0708807d101018010a0f08052a0b0801120708807d1010"
+        "18010a29080612250a0208010a0208030a0208070a0208080a02080a0a02080d0a"
+        "0208140a02081510800218000a1a080732160a1139343a30393a43393a38323a36"
+        "333a31331201020a04080852000a0408094a000a11080a420d08e80710011a0608"
+        "3c103c18200a17080b72130a1139343a30393a63393a38353a37303a3536120653"
+        "55424152551a06417363656e742204323032332a3e445553313932313030303237"
+        "363733313234346633663330336334643335356632663232353534663533366434"
+        "64343220239409c98570569409c982631330003a0544454e534f422332334d5920"
+        "436f636b70697420436f6e74726f6c20556e6974204d6964204d6f64656c4a056d"
+        "756c7469520d463631574d4d3230332d36373068077206417363656e747800"
+    )
+    touch = MockTouch()
+    with tempfile.TemporaryDirectory() as td:
+        # Use a dummy session without starting TLS encryption by stubbing send_message
+        sent: list[tuple[int, int, bytes]] = []
+        rfd, wfd = os.pipe()
+        try:
+            cert_p = Path(td) / "c.pem"
+            key_p = Path(td) / "k.pem"
+            # Minimal valid self-signed cert via ensure_tls_cert if openssl exists, else test parser directly
+            s = object.__new__(aa.AASession)
+            s.touch = touch
+            s.video_ch = None
+            s.input_ch = None
+            s.media_audio_ch = None
+            s.speech_audio_ch = None
+            s.mic_ch = None
+            s.sensor_ch = None
+            s.media_status_ch = None
+            s.nav_status_ch = None
+            s.supported_keycodes = []
+            s.supported_sensors = []
+            s.sensors = {}
+            s.video_width = 800
+            s.video_height = 480
+            s.video_width_margin = 0
+            s.video_height_margin = 0
+            s.video_codec_type = 3
+            s.video_config_index = 0
+            s.media_audio_rate = 48000
+            s.media_audio_bits = 16
+            s.media_audio_channels = 2
+            s.speech_audio_rate = 16000
+            s.speech_audio_bits = 16
+            s.speech_audio_channels = 1
+            s.send_message = lambda ch, mt, body=b"", **kw: sent.append((ch, mt, body))  # type: ignore[method-assign]
+            s._parse_service_discovery(bytes.fromhex(starlink_sdr_hex))
+
+            assert s.video_ch == 1
+            assert (s.video_width, s.video_height, s.video_width_margin, s.video_config_index) == (
+                1920,
+                1080,
+                926,
+                0,
+            ), (s.video_width, s.video_height, s.video_width_margin, s.video_config_index)
+            assert s.input_ch == 2 and touch.extent == (800, 450)
+            assert 84 in s.supported_keycodes and 87 in s.supported_keycodes and 88 in s.supported_keycodes
+            assert s.media_audio_ch == 3 and (s.media_audio_rate, s.media_audio_channels) == (48000, 2)
+            assert s.speech_audio_ch == 4 and (s.speech_audio_rate, s.speech_audio_channels) == (16000, 1)
+            assert s.mic_ch == 5
+            assert s.sensor_ch == 6 and 10 in s.supported_sensors and 13 in s.supported_sensors
+            assert s.media_status_ch == 9 and s.nav_status_ch == 10
+            opened_chs = {ch for ch, mt, _ in sent if mt == aa.MSG_CHANNEL_OPEN_REQ}
+            assert opened_chs == {1, 2, 3, 4, 5, 6, 9, 10}, opened_chs
+            print("OK: 2023 Subaru Ascent Starlink full 460B SDR parsed (8 channels opened)")
+        finally:
+            os.close(rfd)
+            os.close(wfd)
+
+
 def main() -> int:
     test_starlink_margins_and_touch()
+    test_starlink_full_sdr_channels()
     # Pair of sockets emulating USB bulk IN (sender->HU) and bulk OUT (HU->sender)
     hu_sock, dev_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     dev_fd = dev_sock.fileno()
