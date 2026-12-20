@@ -15,6 +15,22 @@
 }:
 let
   cfg = config.nixpilot.orinAndroidAuto;
+  l4tGstreamer = lib.optionals (
+    pkgs ? nvidia-jetpack && pkgs.nvidia-jetpack ? l4t-gstreamer
+  ) [ pkgs.nvidia-jetpack.l4t-gstreamer ];
+  gstPluginPath = lib.makeSearchPath "lib/gstreamer-1.0" (
+    l4tGstreamer
+    ++ (with pkgs.gst_all_1; [
+      (lib.getLib gstreamer)
+      gst-plugins-base
+      gst-plugins-good
+      gst-plugins-bad
+      gst-plugins-ugly
+    ])
+  );
+  nvidiaLdPath = lib.concatStringsSep ":" (
+    [ "/run/opengl-driver/lib" ] ++ map (p: "${p}/lib") l4tGstreamer
+  );
   setupScript = pkgs.writeShellScript "nixpilot-aa-gadget-setup" ''
         set -euo pipefail
         G=/sys/kernel/config/usb_gadget/${cfg.gadgetName}
@@ -360,6 +376,20 @@ let
     set -euo pipefail
     CMD="''${1:-status}"
     shift || true
+    if [ "$CMD" = "nvenc-test" ]; then
+      export GST_PLUGIN_SYSTEM_PATH_1_0=${lib.escapeShellArg gstPluginPath}
+      export LD_LIBRARY_PATH=${lib.escapeShellArg nvidiaLdPath}
+      echo "=== gst-inspect-1.0 nvv4l2h264enc ==="
+      ${pkgs.gst_all_1.gstreamer}/bin/gst-inspect-1.0 nvv4l2h264enc | head -n 20 || true
+      echo "=== 60-frame 1080p nvv4l2h264enc test ==="
+      time ${pkgs.gst_all_1.gstreamer}/bin/gst-launch-1.0 \
+        videotestsrc num-buffers=60 \
+        ! 'video/x-raw,width=1920,height=1080,framerate=30/1,format=NV12' \
+        ! nvvidconv ! 'video/x-raw(memory:NVMM),format=NV12' \
+        ! nvv4l2h264enc insert-sps-pps=true maxperf-enable=true \
+        ! h264parse ! fakesink
+      exit 0
+    fi
     ${pkgs.python3}/bin/python3 - "$CMD" "$@" <<'PY'
 import json, socket, sys, time
 
@@ -439,7 +469,7 @@ elif cmd == "all":
     print("\n6/6 Car Microphone Record 3s (Ch 5 -> /tmp/car-mic.wav):")
     print(json.dumps(rpc({"cmd": "mic_record", "duration": 3.0, "out": "/tmp/car-mic.wav"}), indent=2))
 else:
-    print("Usage: nixpilot-aa-car-test {status|audio-tone|speech-tone|mic-record|cluster-nav|cluster-media|rebind|watch|all}", file=sys.stderr)
+    print("Usage: nixpilot-aa-car-test {status|audio-tone|speech-tone|mic-record|cluster-nav|cluster-media|nvenc-test|rebind|watch|all}", file=sys.stderr)
     sys.exit(2)
 PY
   '';
@@ -636,31 +666,33 @@ in
       dejavu_fonts
     ];
 
-    environment.systemPackages = with pkgs; [
-      cage
-      carTestScript
-      chromium
-      ffmpeg
-      foot
-      grim
-      gst_all_1.gstreamer
-      gst_all_1.gst-plugins-base
-      gst_all_1.gst-plugins-good
-      gst_all_1.gst-plugins-bad
-      gst_all_1.gst-plugins-ugly
-      i2c-tools
-      jq
-      openssl
-      pipewire
-      sway-unwrapped
-      usbutils
-      v4l-utils
-      waybar
-      wf-recorder
-      wireplumber
-      wlr-randr
-      wvkbd
-    ];
+    environment.systemPackages =
+      (with pkgs; [
+        cage
+        carTestScript
+        chromium
+        ffmpeg
+        foot
+        grim
+        gst_all_1.gstreamer
+        gst_all_1.gst-plugins-base
+        gst_all_1.gst-plugins-good
+        gst_all_1.gst-plugins-bad
+        gst_all_1.gst-plugins-ugly
+        i2c-tools
+        jq
+        openssl
+        pipewire
+        sway-unwrapped
+        usbutils
+        v4l-utils
+        waybar
+        wf-recorder
+        wireplumber
+        wlr-randr
+        wvkbd
+      ])
+      ++ l4tGstreamer;
 
     systemd.services.nixpilot-aa-gadget = {
       description = "Configure Tegra XUDC ConfigFS USB Gadget for Android Auto FunctionFS";
@@ -747,17 +779,8 @@ in
       environment = {
         AA_FFS_DIR = cfg.ffsMountPoint;
         AA_WAYLAND_DIR = "/run/nixpilot-aa/wayland";
-        LD_LIBRARY_PATH = "/run/opengl-driver/lib";
-        GST_PLUGIN_SYSTEM_PATH_1_0 = lib.makeSearchPath "lib/gstreamer-1.0" (
-          with pkgs.gst_all_1;
-          [
-            (lib.getLib gstreamer)
-            gst-plugins-base
-            gst-plugins-good
-            gst-plugins-bad
-            gst-plugins-ugly
-          ]
-        );
+        LD_LIBRARY_PATH = nvidiaLdPath;
+        GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginPath;
       }
       // lib.optionalAttrs (cfg.tlsCertFile != null) {
         AA_TLS_CERT = toString cfg.tlsCertFile;
