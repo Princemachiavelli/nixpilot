@@ -12,6 +12,7 @@
 
   networking.hostName = "orin-nx-aa";
   networking.networkmanager.enable = true;
+  hardware.enableRedistributableFirmware = true;
 
   # JetPack 7 (L4T r39) with Bring-Your-Own-Kernel mainline Linux 6.18 (anduril/jetpack-nixos#581).
   hardware.nvidia-jetpack = {
