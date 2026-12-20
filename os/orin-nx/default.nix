@@ -22,11 +22,74 @@
     carrierBoard = "devkit";
     majorVersion = "7";
     kernel.mainline = true;
-    firmware.initialBootOrder = [
-      "usb"
-      "httpv4"
-      "httpv6"
-      "nvme"
+    firmware = {
+      autoUpdate = true;
+      initialBootOrder = [
+        "usb"
+        "httpv4"
+        "httpv6"
+        "nvme"
+      ];
+    };
+    # Force USB-C OTG port (usb2-0 / 3550000.usb) into peripheral mode on carrier boards
+    # without the devkit's fusb301@25 Type-C controller (e.g. Seeed reComputer Industrial J4012).
+    flashScriptOverrides.additionalDtbOverlays = [
+      (pkgs.runCommand "ForceXusbPeripheral.dtbo"
+        {
+          nativeBuildInputs = [ pkgs.buildPackages.dtc ];
+        }
+        ''
+          cat > force-xusb-peripheral.dts <<'EOF'
+          /dts-v1/;
+          /plugin/;
+
+          / {
+            fragment@0 {
+              target-path = "/bus@0/padctl@3520000/ports/usb2-0";
+
+              board_config {
+                sw-modules = "kernel", "uefi";
+              };
+
+              __overlay__ {
+                mode = "peripheral";
+                usb-role-switch;
+                connector {
+                  compatible = "usb-b-connector", "gpio-usb-b-connector";
+                  label = "usb-recovery";
+                  cable-connected-on-boot = <2>;
+                };
+              };
+            };
+
+            fragment@1 {
+              target-path = "/bus@0/usb@3550000";
+
+              board_config {
+                sw-modules = "kernel", "uefi";
+              };
+
+              __overlay__ {
+                status = "okay";
+              };
+            };
+
+            fragment@2 {
+              target-path = "/bus@0/i2c@c240000/fusb301@25";
+
+              board_config {
+                sw-modules = "kernel", "uefi";
+              };
+
+              __overlay__ {
+                status = "disabled";
+              };
+            };
+          };
+          EOF
+          dtc -I dts -O dtb -@ force-xusb-peripheral.dts -o $out
+        ''
+      )
     ];
   };
 

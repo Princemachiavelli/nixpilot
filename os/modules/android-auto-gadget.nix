@@ -58,6 +58,12 @@ let
     mkdir -p "$FFS_DIR"
     mountpoint -q "$FFS_DIR" || mount -t functionfs aa "$FFS_DIR"
 
+    # On carrier boards without a Type-C PD role-switch IC (e.g. Seeed reComputer),
+    # explicitly switch usb2-0-role-switch into device mode if present.
+    if [ -w /sys/class/usb_role/usb2-0-role-switch/role ]; then
+      echo device > /sys/class/usb_role/usb2-0-role-switch/role || true
+    fi
+
     # Note: FunctionFS requires the userspace AA sender daemon to write USB
     # descriptors/strings to $FFS_DIR/ep0 BEFORE writing the UDC name to $G/UDC.
     # Export detected UDC path so the sender service can bind cleanly after ep0 init.
