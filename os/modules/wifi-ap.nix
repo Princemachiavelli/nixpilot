@@ -102,6 +102,8 @@ let
     ssid=${cfg.ssid}
     hw_mode=a
     channel=${toString cfg.channel5g}
+    beacon_int=${toString cfg.beaconInterval}
+    dtim_period=${toString cfg.dtimPeriod}
     ieee80211n=1
     ieee80211ac=1
     wmm_enabled=1
@@ -121,6 +123,8 @@ let
     ssid=${cfg.ssid}
     hw_mode=g
     channel=${toString cfg.channel2g}
+    beacon_int=${toString cfg.beaconInterval}
+    dtim_period=${toString cfg.dtimPeriod}
     ieee80211n=1
     wmm_enabled=1
     ht_capab=[HT40+][SHORT-GI-20][SHORT-GI-40]
@@ -199,8 +203,8 @@ in
 
     channel5g = lib.mkOption {
       type = lib.types.int;
-      default = 36;
-      description = "5 GHz primary channel (default 36 = 5180 MHz, UNII-1 non-DFS).";
+      default = 149;
+      description = "5 GHz primary channel (default 149 = 5745 MHz, UNII-3 non-DFS; avoids UNII-1 ch 36-48 home router collisions).";
     };
 
     channel2g = lib.mkOption {
@@ -211,8 +215,20 @@ in
 
     vhtCenterChannel = lib.mkOption {
       type = lib.types.int;
-      default = 42;
-      description = "80 MHz VHT center channel index (42 for 80 MHz block 36-48).";
+      default = 155;
+      description = "80 MHz VHT center channel index (155 for UNII-3 80 MHz block 149-161).";
+    };
+
+    beaconInterval = lib.mkOption {
+      type = lib.types.int;
+      default = 200;
+      description = "AP beacon interval in TU (1.024 ms units); 200 TU halves MCC radio-switch interrupts while wlan0 STA is active.";
+    };
+
+    dtimPeriod = lib.mkOption {
+      type = lib.types.int;
+      default = 2;
+      description = "DTIM beacon period for buffered multicast/broadcast traffic.";
     };
 
     address = lib.mkOption {
