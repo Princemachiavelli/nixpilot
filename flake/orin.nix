@@ -49,8 +49,32 @@ let
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA0s7ucRRzdvbUnDCSq6SEfwwnugqFetMKaNOuZfjjmV personal"
           ];
 
-          # Serial console (Orin NX UART) + display
+          # Use the same JetPack 7 BYOK mainline 6.18 kernel as orin-nx-aa so
+          # Tegra234 UART (ttyTCU0), PCIe/NVMe, USB, and Ethernet work in the installer.
+          # Override initrd modules because our defconfig kernel omits x86/all-hardware RAID modules (e.g. 3w-9xxx).
+          boot.kernelPackages = lib.mkForce orinNxAa.config.boot.kernelPackages;
+          boot.initrd.includeDefaultModules = lib.mkForce false;
+          boot.initrd.availableKernelModules = lib.mkForce [
+            "xhci_pci"
+            "xhci_tegra"
+            "usb_storage"
+            "uas"
+            "nvme"
+            "squashfs"
+            "iso9660"
+            "overlay"
+            "vfat"
+            "ext4"
+          ];
+          boot.supportedFilesystems = lib.mkForce [
+            "ext4"
+            "vfat"
+            "btrfs"
+            "iso9660"
+            "squashfs"
+          ];
           boot.kernelParams = [
+            "earlycon=tegra_comb_uart,mmio32,0x0c168000"
             "console=ttyTCU0,115200"
             "console=tty0"
           ];

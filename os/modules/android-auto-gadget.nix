@@ -120,6 +120,18 @@ in
       default = false;
       description = "Enable Waydroid (LXC Android container) alongside native Linux.";
     };
+
+    cageCommand = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [
+        "${pkgs.foot}/bin/foot"
+        "--maximized"
+        "--font=monospace:size=14"
+        "${pkgs.python3}/bin/python3"
+        "${./aa_demo_tui.py}"
+      ];
+      description = "Command launched inside the headless cage Wayland compositor streamed over Android Auto.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -127,6 +139,7 @@ in
       "libcomposite"
       "usb_f_fs"
       "tegra-xudc"
+      "uinput"
     ]
     ++ lib.optionals cfg.enableDebugNcm [ "usb_f_ncm" ];
 
@@ -141,23 +154,95 @@ in
     environment.systemPackages = with pkgs; [
       cage
       ffmpeg
+      foot
       gst_all_1.gstreamer
       gst_all_1.gst-plugins-base
       gst_all_1.gst-plugins-good
       gst_all_1.gst-plugins-bad
+      gst_all_1.gst-plugins-ugly
+      openssl
       usbutils
       v4l-utils
+      wf-recorder
+      wlr-randr
     ];
 
     systemd.services.nixpilot-aa-gadget = {
       description = "Configure Tegra XUDC ConfigFS USB Gadget for Android Auto FunctionFS";
       wantedBy = [ "multi-user.target" ];
       after = [ "systemd-udev-settle.service" ];
+      path = with pkgs; [
+        coreutils
+        kmod
+        util-linux
+      ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
         ExecStart = setupScript;
         ExecStop = teardownScript;
+      };
+    };
+
+    systemd.services.nixpilot-aa-cage = {
+      description = "Headless cage Wayland desktop for Android Auto projection";
+      wantedBy = [ "multi-user.target" ];
+      environment = {
+        XDG_RUNTIME_DIR = "/run/nixpilot-aa/wayland";
+        WLR_BACKENDS = "headless";
+        WLR_LIBINPUT_NO_DEVICES = "1";
+        WLR_RENDERER = "pixman";
+      };
+      serviceConfig = {
+        Type = "simple";
+        RuntimeDirectory = "nixpilot-aa/wayland";
+        RuntimeDirectoryMode = "0700";
+        ExecStart = "${pkgs.cage}/bin/cage -- ${lib.escapeShellArgs cfg.cageCommand}";
+        Restart = "always";
+        RestartSec = 2;
+      };
+    };
+
+    systemd.services.nixpilot-aa-sender = {
+      description = "Android Auto FunctionFS/AAP sender (cage H.264 video + Wayland virtual pointer touch)";
+      wantedBy = [ "multi-user.target" ];
+      wants = [ "nixpilot-aa-cage.service" ];
+      after = [
+        "nixpilot-aa-gadget.service"
+        "nixpilot-aa-cage.service"
+      ];
+      requires = [ "nixpilot-aa-gadget.service" ];
+      path = with pkgs; [
+        gst_all_1.gstreamer
+        gst_all_1.gst-plugins-base
+        gst_all_1.gst-plugins-good
+        gst_all_1.gst-plugins-bad
+        gst_all_1.gst-plugins-ugly
+        openssl
+        python3
+        wf-recorder
+        wlr-randr
+      ];
+      environment = {
+        AA_FFS_DIR = cfg.ffsMountPoint;
+        AA_WAYLAND_DIR = "/run/nixpilot-aa/wayland";
+        GST_PLUGIN_SYSTEM_PATH_1_0 = lib.makeSearchPath "lib/gstreamer-1.0" (
+          with pkgs.gst_all_1;
+          [
+            gstreamer
+            gst-plugins-base
+            gst-plugins-good
+            gst-plugins-bad
+            gst-plugins-ugly
+          ]
+        );
+      };
+      serviceConfig = {
+        Type = "simple";
+        ExecStart = "${pkgs.python3}/bin/python3 ${./aa_sender.py}";
+        Restart = "on-failure";
+        RestartSec = 2;
+        StateDirectory = "nixpilot-aa";
       };
     };
   };

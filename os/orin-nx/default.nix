@@ -21,6 +21,12 @@
     carrierBoard = "devkit";
     majorVersion = "7";
     kernel.mainline = true;
+    firmware.initialBootOrder = [
+      "usb"
+      "httpv4"
+      "httpv6"
+      "nvme"
+    ];
   };
 
   # Mirror PR #581 BYOK mainline 6.18 configuration plus USB Gadget (tegra-xudc + FunctionFS)
@@ -120,10 +126,16 @@
   };
   security.sudo.wheelNeedsPassword = false;
 
-  nix.settings.experimental-features = [
-    "nix-command"
-    "flakes"
-  ];
+  nix.settings = {
+    experimental-features = [
+      "nix-command"
+      "flakes"
+    ];
+    trusted-users = [
+      "root"
+      "@wheel"
+    ];
+  };
   nixpkgs.config.allowUnfree = true;
 
   environment.systemPackages = with pkgs; [
