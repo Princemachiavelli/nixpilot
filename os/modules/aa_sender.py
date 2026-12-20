@@ -164,7 +164,7 @@ _NVENC_AVAILABLE_CACHE: bool | None = None
 
 
 def probe_nvenc_available() -> bool:
-    """Return True if ffmpeg h264_nvenc can open an encode session on this host."""
+    """Return True if Jetson GStreamer nvv4l2h264enc (Tegra NVENC) works on this host."""
     global _NVENC_AVAILABLE_CACHE
     if _NVENC_AVAILABLE_CACHE is not None:
         return _NVENC_AVAILABLE_CACHE
@@ -183,21 +183,21 @@ def probe_nvenc_available() -> bool:
     try:
         r = subprocess.run(
             [
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=black:s=128x128:r=30:d=0.05",
-                "-c:v",
-                "h264_nvenc",
-                "-pix_fmt",
-                "yuv420p",
-                "-f",
-                "null",
-                "-",
+                "gst-launch-1.0",
+                "-q",
+                "videotestsrc",
+                "num-buffers=2",
+                "!",
+                "video/x-raw,width=320,height=240,framerate=30/1,format=NV12",
+                "!",
+                "nvvidconv",
+                "!",
+                "video/x-raw(memory:NVMM),format=NV12",
+                "!",
+                "nvv4l2h264enc",
+                "profile=0",
+                "!",
+                "fakesink",
             ],
             env=env,
             stdout=subprocess.DEVNULL,
@@ -209,7 +209,7 @@ def probe_nvenc_available() -> bool:
     except Exception:
         _NVENC_AVAILABLE_CACHE = False
     log.info(
-        "Video encoder probe: h264_nvenc available=%s (AA_VIDEO_ENCODER=%s)",
+        "Video encoder probe: nvv4l2h264enc available=%s (AA_VIDEO_ENCODER=%s)",
         _NVENC_AVAILABLE_CACHE,
         mode,
     )
@@ -719,6 +719,7 @@ class AASession:
         self.tx_queue: queue.Queue[bytes] = queue.Queue(maxsize=256)
         self.session_gen = 0
         self.video_proc: subprocess.Popen | None = None
+        self.video_src_proc: subprocess.Popen | None = None
         self.video_thread: threading.Thread | None = None
         self.ack_event = threading.Event()
         self.audio_proc: subprocess.Popen | None = None
@@ -1537,11 +1538,19 @@ class AASession:
         except OSError:
             return None
 
-    def _build_video_cmd(self) -> tuple[list[str], dict[str, str]]:
+    def _build_video_pipeline(
+        self,
+    ) -> tuple[list[str], list[str] | None, dict[str, str]]:
+        """Return (primary_cmd, optional_pipe_cmd, env).
+
+        When optional_pipe_cmd is set, primary_cmd's stdout feeds optional_pipe_cmd's stdin
+        (used for wf-recorder raw NV12 -> GStreamer nvvidconv + nvv4l2h264enc hardware NVENC).
+        """
         env = dict(os.environ)
         custom = os.environ.get("AA_GST_PIPELINE")
         if custom:
-            return ["gst-launch-1.0", "-q", *custom.split()], env
+            self.video_encoder_name = "custom"
+            return ["gst-launch-1.0", "-q", *custom.split()], None, env
 
         wl_disp = self._find_wayland_display()
         if wl_disp and os.environ.get("AA_USE_TESTSRC", "0") != "1":
@@ -1567,83 +1576,100 @@ class AASession:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     timeout=2,
+                    check=False,
                 )
             except Exception:
                 pass
-            cmd = ["wf-recorder", "-y"]
+
+            wf_base = ["wf-recorder", "-y"]
             if pad_x > 0 or pad_y > 0:
-                cmd += [
+                wf_base += [
                     "-F",
                     f"pad={self.video_width}:{self.video_height}:{pad_x}:{pad_y}:black",
                 ]
-            if probe_nvenc_available():
-                self.video_encoder_name = "h264_nvenc"
-                ld_extra = "/run/opengl-driver/lib"
-                if os.path.isdir(ld_extra) and ld_extra not in env.get("LD_LIBRARY_PATH", ""):
-                    env["LD_LIBRARY_PATH"] = (
-                        f"{ld_extra}:{env['LD_LIBRARY_PATH']}"
-                        if env.get("LD_LIBRARY_PATH")
-                        else ld_extra
-                    )
-                cmd += [
-                    "-c",
-                    "h264_nvenc",
-                    "-x",
-                    "yuv420p",
-                    "-r",
-                    "30",
-                    "-p",
-                    "preset=p1",
-                    "-p",
-                    "tune=ull",
-                    "-p",
-                    "zerolatency=1",
-                    "-p",
-                    "profile=baseline",
-                    "-p",
-                    "bf=0",
-                    "-p",
-                    "g=30",
-                    "-m",
-                    "h264",
-                    "-f",
-                    "/dev/stdout",
-                ]
-            else:
-                # Single-slice, single-thread libx264: eliminates both multi-slice green corruption
-                # on strict OEM decoders (DENSO/Starlink) and multi-frame thread queue lag.
-                # Benchmarked at >65 fps at native 1920x1080 (994x1080 padded) on Orin NX.
-                self.video_encoder_name = "libx264"
-                cmd += [
-                    "-c",
-                    "libx264",
-                    "-x",
-                    "yuv420p",
-                    "-r",
-                    "30",
-                    "-p",
-                    "preset=ultrafast",
-                    "-p",
-                    "profile=baseline",
-                    "-p",
-                    "bf=0",
-                    "-p",
-                    "g=30",
-                    "-p",
-                    "x264-params=threads=1:sliced-threads=0:slices=1:rc-lookahead=0:sync-lookahead=0:bframes=0:scenecut=0:repeat-headers=1",
-                    "-m",
-                    "h264",
-                    "-f",
-                    "/dev/stdout",
-                ]
-            return cmd, env
 
+            if probe_nvenc_available():
+                # Jetson Tegra hardware NVENC via l4t-gstreamer (nvv4l2h264enc):
+                # single-slice Baseline (profile=0), 93+ fps at native 1920x1080, ~0% CPU.
+                self.video_encoder_name = "nvv4l2h264enc"
+                src_cmd = [
+                    *wf_base,
+                    "-c",
+                    "rawvideo",
+                    "-x",
+                    "nv12",
+                    "-r",
+                    "30",
+                    "-m",
+                    "rawvideo",
+                    "-f",
+                    "/dev/stdout",
+                ]
+                enc_cmd = [
+                    "gst-launch-1.0",
+                    "-q",
+                    "fdsrc",
+                    "!",
+                    "rawvideoparse",
+                    "format=nv12",
+                    f"width={self.video_width}",
+                    f"height={self.video_height}",
+                    "framerate=30/1",
+                    "!",
+                    "nvvidconv",
+                    "!",
+                    "video/x-raw(memory:NVMM),format=NV12",
+                    "!",
+                    "nvv4l2h264enc",
+                    "profile=0",
+                    "insert-sps-pps=true",
+                    "idrinterval=30",
+                    "iframeinterval=30",
+                    "maxperf-enable=true",
+                    "bitrate=6000000",
+                    "!",
+                    "video/x-h264,stream-format=byte-stream",
+                    "!",
+                    "fdsink",
+                    "fd=1",
+                ]
+                return src_cmd, enc_cmd, env
+
+            # Fallback: single-slice, single-thread libx264 (eliminates multi-slice green
+            # corruption on DENSO/Starlink and multi-frame thread queue lag).
+            self.video_encoder_name = "libx264"
+            cmd = [
+                *wf_base,
+                "-c",
+                "libx264",
+                "-x",
+                "yuv420p",
+                "-r",
+                "30",
+                "-p",
+                "preset=ultrafast",
+                "-p",
+                "profile=baseline",
+                "-p",
+                "bf=0",
+                "-p",
+                "g=30",
+                "-p",
+                "x264-params=threads=1:sliced-threads=0:slices=1:rc-lookahead=0:sync-lookahead=0:bframes=0:scenecut=0:repeat-headers=1",
+                "-m",
+                "h264",
+                "-f",
+                "/dev/stdout",
+            ]
+            return cmd, None, env
+
+        self.video_encoder_name = "gst-testsrc"
         pipeline = (
             f"videotestsrc is-live=true pattern=ball ! video/x-raw,width={self.video_width},height={self.video_height},framerate=30/1 "
             "! timeoverlay ! x264enc tune=zerolatency speed-preset=ultrafast bframes=0 bitrate=2500 key-int-max=30 "
             "! video/x-h264,profile=baseline,stream-format=byte-stream,alignment=au ! fdsink fd=1"
         )
-        return ["gst-launch-1.0", "-q", *pipeline.split()], env
+        return ["gst-launch-1.0", "-q", *pipeline.split()], None, env
 
     def start_video(self) -> None:
         if self.video_proc is not None or self.video_ch is None:
@@ -1654,15 +1680,40 @@ class AASession:
             pb_field_varint(1, 0) + pb_field_varint(2, self.video_config_index),
             encrypt=True,
         )
-        cmd, env = self._build_video_cmd()
-        log.info("Starting H.264 video capture: %s", " ".join(cmd))
+        src_cmd, enc_cmd, env = self._build_video_pipeline()
         gen = self.session_gen
-        self.video_proc = subprocess.Popen(
-            cmd,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
+        if enc_cmd is not None:
+            log.info(
+                "Starting H.264 hardware NVENC capture: %s | %s",
+                " ".join(src_cmd),
+                " ".join(enc_cmd),
+            )
+            src_proc = subprocess.Popen(
+                src_cmd,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            enc_proc = subprocess.Popen(
+                enc_cmd,
+                env=env,
+                stdin=src_proc.stdout,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            if src_proc.stdout is not None:
+                src_proc.stdout.close()
+            self.video_src_proc = src_proc
+            self.video_proc = enc_proc
+        else:
+            log.info("Starting H.264 video capture: %s", " ".join(src_cmd))
+            self.video_src_proc = None
+            self.video_proc = subprocess.Popen(
+                src_cmd,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
         self.video_thread = threading.Thread(
             target=self._pump_video, args=(self.video_proc, gen), daemon=True
         )
@@ -1740,22 +1791,25 @@ class AASession:
                 break
 
     def stop_video(self) -> None:
+        src_proc = self.video_src_proc
+        self.video_src_proc = None
         proc = self.video_proc
         self.video_proc = None
-        if proc is not None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=2)
-            except Exception:
+        for p in (src_proc, proc):
+            if p is not None:
                 try:
-                    proc.kill()
+                    p.terminate()
+                    p.wait(timeout=2)
                 except Exception:
-                    pass
-            if proc.stdout is not None:
-                try:
-                    proc.stdout.close()
-                except Exception:
-                    pass
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
+                if p.stdout is not None:
+                    try:
+                        p.stdout.close()
+                    except Exception:
+                        pass
         vt = self.video_thread
         self.video_thread = None
         if vt is not None and vt is not threading.current_thread():
