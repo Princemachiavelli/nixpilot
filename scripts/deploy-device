@@ -40,8 +40,19 @@ if [ -z "$HOST" ]; then
   echo "error: comma four unreachable on ${HOSTS[*]}" >&2
   exit 1
 fi
-SSH="ssh -i $SSH_KEY -o ControlPath=none comma@$HOST"
+SSH="ssh -i $SSH_KEY -o ControlPath=none -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 comma@$HOST"
 echo "HOST=$HOST TOPLEVEL=$TOPLEVEL PROFILE=$PROFILE"
+
+wait_ssh() {
+  for _ in $(seq 1 20); do
+    if $SSH true >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "error: timed out waiting for $HOST after Wi-Fi AP state change" >&2
+  return 1
+}
 
 # Safety check: never switch while vehicle is moving
 check_parked() {
@@ -50,7 +61,19 @@ check_parked() {
 check_parked
 
 tmpdir=$(mktemp -d)
-trap 'rm -rf "$tmpdir"' EXIT
+AP_PAUSED=0
+resume_wifi_ap() {
+  if [ "$AP_PAUSED" -eq 1 ]; then
+    echo "Resuming nixpilot-wifi-ap..."
+    $SSH 'sudo systemctl start --no-block nixpilot-wifi-ap.service nixpilot-wifi-ap-dhcp.service' >/dev/null 2>&1 || true
+    AP_PAUSED=0
+  fi
+}
+cleanup() {
+  resume_wifi_ap
+  rm -rf "$tmpdir"
+}
+trap cleanup EXIT
 
 if [ "$COPY_MODE" = "auto" ]; then
   if $SSH "grep -Eq '^trusted-users = .*\bcomma\b' /etc/nix/nix.conf" 2>/dev/null; then
@@ -58,6 +81,17 @@ if [ "$COPY_MODE" = "auto" ]; then
   else
     COPY_MODE="zstd-export"
   fi
+fi
+
+# Pause local 5 GHz AP (ap0) during transfer so single-radio WCN3990 avoids
+# cross-band MCC time-slicing (~3x faster wlan0 transfers, no beacon-loss drops).
+# Use --no-block + wait_ssh since tearing down ap0 briefly renegotiates wlan0.
+if [ "${NIXPILOT_KEEP_AP:-0}" -eq 0 ] && $SSH 'systemctl is-active --quiet nixpilot-wifi-ap.service' 2>/dev/null; then
+  echo "Pausing nixpilot-wifi-ap for transfer..."
+  $SSH 'sudo systemctl stop --no-block nixpilot-wifi-ap.service' || true
+  AP_PAUSED=1
+  sleep 2
+  wait_ssh
 fi
 
 # Tier 1: if TOPLEVEL is already in the private R2 cache, let comma4's nix-daemon
@@ -111,6 +145,7 @@ $SSH "echo '$TOPLEVEL' | sudo tee /etc/nixpilot-base-system >/dev/null"
 
 if [ -n "$CUR_BOOT" ] && [ -n "$NEW_BOOT" ] && [ "$CUR_BOOT" != "$NEW_BOOT" ]; then
   echo "Kernel/boot.img changed ($CUR_BOOT -> $NEW_BOOT): arming 2-try rollback reboot (deferring GC until post-boot confirm)..."
+  AP_PAUSED=0
   $SSH "sudo nixpilot-bootctl arm '$TARGET_SPEC' '$CUR_SPEC'"
   echo "Reboot armed. Once back online, verify with scripts/check-ig-on and run: sudo nixpilot-bootctl confirm"
   exit 0
@@ -118,6 +153,10 @@ fi
 
 # Same kernel: standard switch-to-configuration + generation prune + native nix-store --gc
 $SSH "sudo ln -sfn '$TARGET_SPEC/init' /sbin/init && sudo '$TARGET_SPEC/bin/switch-to-configuration' switch"
+# If target profile does not enable wifi-ap, do not restart it on exit
+if ! $SSH 'systemctl is-enabled --quiet nixpilot-wifi-ap.service' 2>/dev/null; then
+  AP_PAUSED=0
+fi
 
 # Guard: only run native nix-store --gc when last-working (if present) is registered
 # in comma4's Nix DB so an unregistered legacy tar-deployed root can never be swept.
