@@ -46,7 +46,134 @@ def test_starlink_margins_and_touch() -> None:
     assert abs(cx_c - 207) <= 1 and cy_c == 225, (cx_c, cy_c)
     cx_r, cy_b, _, _ = vp.map_point(607, 450)
     assert (cx_r, cy_b) == (414, 450), (cx_r, cy_b)
-    print("OK: Subaru Starlink portrait margin touch mapping verified")
+    # Out-of-bounds touches inside black letterbox margins clamp cleanly to [0, ex] x [0, ey]
+    cx_oob_l, cy_oob_t, _, _ = vp.map_point(0, -10)
+    assert (cx_oob_l, cy_oob_t) == (0, 0), (cx_oob_l, cy_oob_t)
+    cx_oob_r, cy_oob_b, _, _ = vp.map_point(800, 600)
+    assert (cx_oob_r, cy_oob_b) == (414, 450), (cx_oob_r, cy_oob_b)
+
+    # 720p fallback margins (1280x720, width_margin=618)
+    vp720 = aa.WaylandVirtualPointer()
+    vp720.set_extent(800, 450)
+    vp720.set_margins(1280, 720, 618, 0)
+    cx720_c, cy720_c, ex720, ey720 = vp720.map_point(400, 225)
+    assert ex720 == 414 and ey720 == 450 and abs(cx720_c - 207) <= 1 and cy720_c == 225
+    print("OK: Subaru Starlink portrait margin touch mapping verified (1080p & 720p + OOB clamp)")
+
+
+def _make_stub_session() -> tuple[aa.AASession, list[tuple[int, int, bytes]]]:
+    sent: list[tuple[int, int, bytes]] = []
+    s = object.__new__(aa.AASession)
+    s.touch = MockTouch()
+    s.video_ch = None
+    s.input_ch = 2
+    s.media_audio_ch = 3
+    s.speech_audio_ch = 4
+    s.mic_ch = 5
+    s.sensor_ch = 6
+    s.media_status_ch = 9
+    s.nav_status_ch = 10
+    s.supported_keycodes = [aa.KEYCODE_SEARCH, aa.KEYCODE_MEDIA_NEXT, aa.KEYCODE_MEDIA_PREVIOUS]
+    s.supported_sensors = [
+        aa.SENSOR_SPEED,
+        aa.SENSOR_PARKING_BRAKE,
+        aa.SENSOR_GEAR,
+        aa.SENSOR_NIGHT_MODE,
+        aa.SENSOR_DRIVING_STATUS,
+    ]
+    s.sensors = {}
+    s.current_tab = "hud"
+    s.last_key_event = None
+    s.last_touch_event = None
+    s.media_audio_max_unacked = 4
+    s.speech_audio_max_unacked = 4
+    s.media_audio_unacked = 2
+    s.speech_audio_unacked = 1
+    s.media_audio_ready = False
+    s.speech_audio_ready = False
+    s.audio_ack_event = threading.Event()
+    s.speech_ack_event = threading.Event()
+    s.mic_ready = False
+    s.mic_open_event = threading.Event()
+    s.mic_lock = threading.Lock()
+    s.mic_recording = False
+    s.mic_buf = bytearray()
+    s.send_message = lambda ch, mt, body=b"", **kw: sent.append((ch, mt, body))  # type: ignore[method-assign]
+    s.start_media_audio = lambda: None  # type: ignore[method-assign]
+    s._write_sensors_file = lambda: None  # type: ignore[method-assign]
+    return s, sent
+
+
+def test_audio_mic_sensor_and_keys() -> None:
+    """Verify audio sink setup/ACK, mic PCM capture, sensor decoding, and steering-wheel keys."""
+    s, sent = _make_stub_session()
+
+    # 1. Media & Speech audio sink open -> setup -> ACK
+    s._handle_audio_sink(3, aa.MSG_CHANNEL_OPEN_RESP, b"", is_speech=False)
+    assert sent[-1] == (3, aa.MSG_AV_SETUP_REQ, aa.pb_field_varint(1, 1))
+    s._handle_audio_sink(3, aa.MSG_AV_SETUP_RESP, aa.pb_field_varint(1, 2) + aa.pb_field_varint(2, 6), is_speech=False)
+    assert s.media_audio_ready is True and s.media_audio_max_unacked == 6
+    s._handle_audio_sink(3, aa.MSG_AV_ACK, b"", is_speech=False)
+    assert s.media_audio_unacked == 1 and s.audio_ack_event.is_set()
+
+    s._handle_audio_sink(4, aa.MSG_CHANNEL_OPEN_RESP, b"", is_speech=True)
+    s._handle_audio_sink(4, aa.MSG_AV_SETUP_RESP, aa.pb_field_varint(2, 3), is_speech=True)
+    assert s.speech_audio_ready is True and s.speech_audio_max_unacked == 3
+    s._handle_audio_sink(4, aa.MSG_AV_ACK, b"", is_speech=True)
+    assert s.speech_audio_unacked == 0 and s.speech_ack_event.is_set()
+
+    # 2. Microphone open + PCM frame capture + ACK
+    s._handle_mic(aa.MSG_CHANNEL_OPEN_RESP, b"")
+    assert s.mic_ready is True
+    s.mic_recording = True
+    pcm_chunk = b"\x01\x02\x03\x04\x05\x06"
+    s._handle_mic(aa.MSG_AV_MEDIA_WITH_TS, struct.pack(">Q", 12345) + pcm_chunk)
+    assert bytes(s.mic_buf) == pcm_chunk
+    assert sent[-1][0] == 5 and sent[-1][1] == aa.MSG_AV_ACK
+
+    # 3. Sensor subscriptions + SensorEventIndication decoding
+    sent.clear()
+    s._handle_sensor(aa.MSG_CHANNEL_OPEN_RESP, b"")
+    sub_types = [list(aa.pb_iter_fields(b))[0][2] for ch, mt, b in sent if ch == 6 and mt == aa.MSG_SENSOR_START_REQ]
+    assert set(sub_types) == {
+        aa.SENSOR_NIGHT_MODE,
+        aa.SENSOR_DRIVING_STATUS,
+        aa.SENSOR_PARKING_BRAKE,
+        aa.SENSOR_GEAR,
+        aa.SENSOR_SPEED,
+    }, sub_types
+
+    sensor_ind = (
+        aa.pb_field_bytes(aa.SENSOR_NIGHT_MODE, aa.pb_field_varint(1, 1))
+        + aa.pb_field_bytes(aa.SENSOR_PARKING_BRAKE, aa.pb_field_varint(1, 0))
+        + aa.pb_field_bytes(aa.SENSOR_GEAR, aa.pb_field_varint(1, 4))
+        + aa.pb_field_bytes(aa.SENSOR_DRIVING_STATUS, aa.pb_field_varint(1, 31))
+        + aa.pb_field_bytes(aa.SENSOR_SPEED, aa.pb_field_varint(1, 12345))
+    )
+    s._handle_sensor(aa.MSG_SENSOR_EVENT_IND, sensor_ind)
+    assert s.sensors["night_mode"] is True
+    assert s.sensors["parking_brake"] is False
+    assert s.sensors["gear"] == 4
+    assert s.sensors["driving_status"] == 31
+    assert s.sensors["speed"] == 12.35
+
+    # 4. Steering-wheel hardware key decoding via InputEventIndication (field 2 -> key_event)
+    sway_calls: list[tuple[str, ...]] = []
+    s._run_swaymsg = lambda *args: sway_calls.append(args)  # type: ignore[method-assign]
+    key_entry = (
+        aa.pb_field_varint(1, aa.KEYCODE_MEDIA_NEXT)
+        + aa.pb_field_varint(2, 1)  # down=True
+        + aa.pb_field_varint(4, 0)
+    )
+    key_report = aa.pb_field_bytes(2, aa.pb_field_bytes(1, key_entry))
+    s._handle_input(aa.MSG_INPUT_REPORT, key_report)
+    assert s.current_tab == "web" and sway_calls == [("workspace number 2",)]
+
+    # Key release (down=False) must NOT toggle tab again
+    key_up = aa.pb_field_varint(1, aa.KEYCODE_MEDIA_NEXT) + aa.pb_field_varint(2, 0)
+    s._handle_input(aa.MSG_INPUT_REPORT, aa.pb_field_bytes(2, aa.pb_field_bytes(1, key_up)))
+    assert s.current_tab == "web" and len(sway_calls) == 1
+    print("OK: Audio sink, mic PCM, sensors, and steering-wheel keys verified")
 
 
 def test_starlink_full_sdr_channels() -> None:
@@ -128,6 +255,7 @@ def test_starlink_full_sdr_channels() -> None:
 
 def main() -> int:
     test_starlink_margins_and_touch()
+    test_audio_mic_sensor_and_keys()
     test_starlink_full_sdr_channels()
     # Pair of sockets emulating USB bulk IN (sender->HU) and bulk OUT (HU->sender)
     hu_sock, dev_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)

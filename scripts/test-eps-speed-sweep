@@ -1,0 +1,407 @@
+#!/usr/bin/env bash
+# Test 2: Empty parking lot speed-vs-angle Subaru Ascent 2023 EPS limit sweep.
+#
+# Runs strictly inside real SAFETY_SUBARU (param=57, alt_exp=4) via panda, AND
+# applies Ascent 2023's VehicleModel lateral accel/jerk limits so panda never
+# blocks a frame. Stops comma.service while running and restarts it on exit.
+#
+# Usage:
+#   ./scripts/test-eps-speed-sweep [comma@<host>]
+#
+# Optional env vars:
+#   SIGN=-1|1                 Turn direction (-1=right circle [default], +1=left)
+#   START_DEG=160             First hold step in deg (default 160)
+#   MAX_DEG=320               Highest target step in deg (default 320)
+#   STEP_DEG=10               Step increment in deg (default 10)
+#   HOLD_S=1.5                Hold seconds at each step (default 1.5)
+#   RATE=40                   Max ramp rate in deg/s (default 40 = 0.8 deg/frame)
+#   MIN_SPEED_MPH=2.0         Minimum speed to engage/stay active (default 2.0)
+#   MAX_SPEED_MPH=15.0        Maximum speed ceiling (default 15.0)
+#   ABORT_TORQUE=150          Hands-on abort threshold (default 150)
+#   CONTINUE_ON_WARN=0|1      Keep ramping on Steer_Warning (default 0)
+#   NIXPILOT_SSH_KEY=...      SSH key (default ~/.ssh/personal)
+
+set -euo pipefail
+
+SSH_KEY="${NIXPILOT_SSH_KEY:-$HOME/.ssh/personal}"
+TARGET="${1:-}"
+
+if [ -z "$TARGET" ]; then
+  for h in 192.168.4.26 100.102.238.81; do
+    if ssh -i "$SSH_KEY" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=3 "comma@$h" 'echo ok' >/dev/null 2>&1; then
+      TARGET="comma@$h"
+      break
+    fi
+  done
+  if [ -z "$TARGET" ]; then
+    echo "error: comma four unreachable on 192.168.4.26 or 100.102.238.81" >&2
+    exit 1
+  fi
+fi
+
+echo "Target: $TARGET (Test 2: Parking-Lot Speed-vs-Angle Sweep)"
+
+ssh -T -i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=8 -o ServerAliveInterval=5 "$TARGET" \
+  "SIGN='${SIGN:--1}' START_DEG='${START_DEG:-160}' MAX_DEG='${MAX_DEG:-320}' STEP_DEG='${STEP_DEG:-10}' HOLD_S='${HOLD_S:-1.5}' RATE='${RATE:-40}' MIN_SPEED_MPH='${MIN_SPEED_MPH:-2.0}' MAX_SPEED_MPH='${MAX_SPEED_MPH:-15.0}' ABORT_TORQUE='${ABORT_TORQUE:-150}' CONTINUE_ON_WARN='${CONTINUE_ON_WARN:-0}' bash -s" <<'REMOTE'
+set -euo pipefail
+
+LAUNCH=$(systemctl cat comma 2>/dev/null | sed -n 's|.*tmux new-session -s comma -d ||p' | tail -n 1 || true)
+OP_PYTHON=""
+OP_PYTHONPATH=""
+if [ -n "$LAUNCH" ] && [ -r "$LAUNCH" ]; then
+  OP_PYTHONPATH=$(sed -n 's|^export PYTHONPATH="\([^"]*\)"|\1|p' "$LAUNCH" | head -n 1 || true)
+  OP_PYTHON=$(sed -n 's|^exec "\([^"]*\)" \./manager\.py|\1|p' "$LAUNCH" | head -n 1 || true)
+fi
+if [ -z "$OP_PYTHONPATH" ]; then
+  op_dir=$(ls -1d /nix/store/*-openpilot-device-with-models-* 2>/dev/null | tail -n 1 || true)
+  OP_PYTHONPATH="$op_dir:$op_dir/msgq_repo:$op_dir/opendbc_repo:$op_dir/rednose_repo:$op_dir/teleoprtc_repo:$op_dir/tinygrad_repo"
+fi
+if [ -z "$OP_PYTHON" ]; then
+  OP_PYTHON=$(ls -1 /nix/store/*-python3-*-env/bin/python3 2>/dev/null | tail -n 1 || command -v python3)
+fi
+export PYTHONPATH="$OP_PYTHONPATH"
+
+cleanup() {
+  echo ""
+  echo "Restarting comma.service..."
+  sudo systemctl start comma.service || true
+}
+trap cleanup EXIT
+
+echo "Stopping comma.service to claim panda..."
+sudo systemctl stop comma.service
+sleep 0.5
+
+"$OP_PYTHON" -u - <<'PY'
+import csv, os, signal, sys, time
+from collections import deque
+from datetime import datetime
+
+from panda import Panda
+from opendbc.can import CANPacker, CANParser
+from opendbc.car import Bus, structs
+from opendbc.car.lateral import apply_steer_angle_limits_vm, get_max_angle_vm
+from opendbc.car.subaru import subarucan
+from opendbc.car.subaru.carcontroller import get_safety_CP
+from opendbc.car.subaru.values import CAR, DBC, CanBus, CarControllerParams
+from opendbc.car.vehicle_model import VehicleModel
+
+SIGN = 1.0 if float(os.environ.get("SIGN", "-1")) >= 0 else -1.0
+START_DEG = float(os.environ.get("START_DEG", "160"))
+MAX_DEG = float(os.environ.get("MAX_DEG", "320"))
+STEP_DEG = float(os.environ.get("STEP_DEG", "10"))
+HOLD_S = float(os.environ.get("HOLD_S", "1.5"))
+RATE_DEG_S = float(os.environ.get("RATE", "40"))
+MIN_SPEED_MPH = float(os.environ.get("MIN_SPEED_MPH", "2.0"))
+MAX_SPEED_MPH = float(os.environ.get("MAX_SPEED_MPH", "15.0"))
+ABORT_TORQUE = float(os.environ.get("ABORT_TORQUE", "150"))
+CONTINUE_ON_WARN = os.environ.get("CONTINUE_ON_WARN", "0") == "1"
+
+DT = 0.02  # 50 Hz
+MAX_STEP_PER_FRAME = min(RATE_DEG_S * DT, 4.0)
+SAFETY_PARAM = 57  # GEN2(1) | LKAS_ANGLE(8) | ASCENT_LKAS_ALERT(16) | SNG(32)
+ALT_EXP_ALWAYS_ON_LATERAL = 4
+RELAY_ADDRS = {0x321, 0x322, 0x323, 0x3C4}
+
+stop_requested = False
+def _sig(signum, frame):
+  global stop_requested
+  stop_requested = True
+
+signal.signal(signal.SIGINT, _sig)
+signal.signal(signal.SIGTERM, _sig)
+
+CP = get_safety_CP()
+VM = VehicleModel(CP)
+LIMITS = CarControllerParams(CP)
+
+dbc_name = DBC[CAR.SUBARU_ASCENT_2023][Bus.pt]
+packer = CANPacker(dbc_name)
+cp0 = CANParser(dbc_name, [("Steering_Torque", 0), ("Steering_2", 0), ("Transmission", 0)], CanBus.main)
+cp1 = CANParser(dbc_name, [("Wheel_Speeds", 0), ("Brake_Status", 0), ("ES_Status", 0)], CanBus.alt)
+cp2 = CANParser(dbc_name, [("ES_DashStatus", 0)], CanBus.camera)
+
+ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+csv_path = f"/data/media/0/eps_test_speed_{ts_str}.csv"
+
+steps = []
+d = START_DEG
+while d <= MAX_DEG + 1e-6:
+  steps.append(d)
+  d += STEP_DEG
+
+p = Panda()
+print(f"Connected to panda {p.get_serial()} | CSV: {csv_path}")
+print(
+  f"Config: dir={'LEFT(+)' if SIGN > 0 else 'RIGHT(-)'} steps={int(START_DEG)}..{int(MAX_DEG)} by {int(STEP_DEG)}deg "
+  f"hold={HOLD_S}s rate={RATE_DEG_S}deg/s speed=[{MIN_SPEED_MPH},{MAX_SPEED_MPH}]mph"
+)
+print("Aborts immediately on: grab wheel | tap brake | ACC Main OFF | speed outside band | EPS fault/warn | Ctrl-C")
+
+p.set_alternative_experience(ALT_EXP_ALWAYS_ON_LATERAL)
+p.set_safety_mode(structs.CarParams.SafetyModel.subaru, SAFETY_PARAM)
+p.send_heartbeat(engaged=True)
+p.can_clear(0xFFFF)
+
+state = {
+  "st": 0.0,
+  "trq_sens": 0.0,
+  "trq_out": 0.0,
+  "err1": 0,
+  "err2": 0,
+  "warn": 0,
+  "v_ms": 0.0,
+  "v_mph": 0.0,
+  "brake": 0,
+  "cruise_on": 0,
+  "cruise_fault": 0,
+  "seen_st": False,
+}
+
+def poll_can():
+  msgs0, msgs1, msgs2 = [], [], []
+  relay_sends = []
+  now_ns = time.monotonic_ns()
+  for addr, dat, src in p.can_recv():
+    if src == 0:
+      msgs0.append((addr, dat, src))
+    elif src == 1:
+      msgs1.append((addr, dat, src))
+    elif src == 2:
+      msgs2.append((addr, dat, src))
+      if addr in RELAY_ADDRS:
+        relay_sends.append((addr, dat, 0))
+  if relay_sends:
+    p.can_send_many(relay_sends)
+  if msgs0:
+    cp0.update([(now_ns, msgs0)])
+    vl_t = cp0.vl["Steering_Torque"]
+    vl_2 = cp0.vl["Steering_2"]
+    state["st"] = float(vl_2["Steering_Angle"])
+    state["trq_sens"] = float(vl_t["Steer_Torque_Sensor"])
+    state["trq_out"] = float(vl_t["Steer_Torque_Output"])
+    state["err1"] = int(vl_t["Steer_Error_1"])
+    state["err2"] = int(vl_t["Steer_Error_2"])
+    state["warn"] = int(vl_t["Steer_Warning"])
+    state["seen_st"] = True
+  if msgs1:
+    cp1.update([(now_ns, msgs1)])
+    ws = cp1.vl["Wheel_Speeds"]
+    v_kph = (ws["FL"] + ws["FR"] + ws["RL"] + ws["RR"]) / 4.0
+    state["v_ms"] = float(v_kph / 3.6)
+    state["v_mph"] = float(v_kph * 0.621371)
+    state["brake"] = int(cp1.vl["Brake_Status"]["Brake"])
+    state["cruise_fault"] = int(cp1.vl["ES_Status"]["Cruise_Fault"])
+  if msgs2:
+    cp2.update([(now_ns, msgs2)])
+    state["cruise_on"] = int(cp2.vl["ES_DashStatus"]["Cruise_On"])
+
+def send_124(ang: float, req: bool):
+  addr, dat, bus = subarucan.create_steering_control_angle(packer, ang, req)
+  p.can_send(addr, dat, bus)
+
+hist = deque(maxlen=25)
+csv_f = open(csv_path, "w", newline="")
+writer = csv.writer(csv_f)
+writer.writerow([
+  "t", "step_deg", "req", "cmd_deg", "vm_max_deg", "actual_deg", "err_deg",
+  "v_mph", "trq_sens", "trq_out", "warn", "err1", "err2", "cruise_fault",
+  "brake", "controls_allowed", "tx_blocked",
+])
+
+t_start = time.monotonic()
+last_hb = 0.0
+last_health_t = 0.0
+last_status_t = 0.0
+health = p.health()
+
+try:
+  print("\nWaiting in empty parking lot for:")
+  print(f"  1) ACC Main ON (controls_allowed=True)")
+  print(f"  2) Rolling steadily inside [{MIN_SPEED_MPH:.1f}, {MAX_SPEED_MPH:.1f}] mph, brake released")
+  print(f"  3) Hands light on wheel (|trq_sens| < 80) for 1.0s")
+  armed_since = None
+  while not stop_requested:
+    loop_t = time.monotonic()
+    poll_can()
+    if loop_t - last_hb >= 0.4:
+      p.send_heartbeat(engaged=True)
+      last_hb = loop_t
+    if loop_t - last_health_t >= 0.2:
+      health = p.health()
+      last_health_t = loop_t
+    send_124(state["st"], False)
+
+    ready = (
+      state["seen_st"]
+      and health["controls_allowed"]
+      and not health["safety_rx_checks_invalid"]
+      and MIN_SPEED_MPH <= state["v_mph"] <= MAX_SPEED_MPH
+      and state["brake"] == 0
+      and abs(state["trq_sens"]) < 80.0
+      and state["err1"] == 0
+      and state["err2"] == 0
+    )
+    if ready:
+      if armed_since is None:
+        armed_since = loop_t
+        print(f"\nARMED at v={state['v_mph']:.1f} mph, st={state['st']:+.1f} deg — starting in 1.0s...")
+      elif loop_t - armed_since >= 1.0:
+        break
+    else:
+      armed_since = None
+      if loop_t - last_status_t >= 1.0:
+        last_status_t = loop_t
+        print(
+          f"  wait: ctrlAllowed={health['controls_allowed']} rxChkInv={health['safety_rx_checks_invalid']} "
+          f"v={state['v_mph']:.1f}mph brk={state['brake']} st={state['st']:+.1f} ts={state['trq_sens']:+.0f} err1={state['err1']}"
+        )
+    sleep_s = DT - (time.monotonic() - loop_t)
+    if sleep_s > 0:
+      time.sleep(sleep_s)
+
+  if stop_requested:
+    print("Aborted before sweep started.")
+    sys.exit(0)
+
+  base_tx_blocked = p.health()["safety_tx_blocked"]
+  apply_angle_last = state["st"]
+  step_idx = 0
+  hold_start = None
+  max_clean_cmd = 0.0
+  max_clean_v = 0.0
+  v_samples = []
+  consec_gt_200 = 0
+  consec_gt_210 = 0
+  consec_gt_220 = 0
+  abort_reason = None
+  last_print_t = 0.0
+
+  print("\n=== SPEED SWEEP ACTIVE (50 Hz) ===")
+  while not stop_requested and step_idx < len(steps):
+    loop_t = time.monotonic()
+    rel_t = loop_t - t_start
+    poll_can()
+
+    if loop_t - last_hb >= 0.4:
+      p.send_heartbeat(engaged=True)
+      last_hb = loop_t
+    if loop_t - last_health_t >= 0.1:
+      health = p.health()
+      last_health_t = loop_t
+
+    if state["err1"] or state["err2"]:
+      abort_reason = f"EPS FAULT (Steer_Error_1={state['err1']}, Steer_Error_2={state['err2']})"
+      break
+    if state["warn"] and not CONTINUE_ON_WARN:
+      abort_reason = "EPS Steer_Warning=1"
+      break
+    if not health["controls_allowed"]:
+      abort_reason = "controls_allowed dropped (ACC Main OFF)"
+      break
+    if health["safety_tx_blocked"] > base_tx_blocked:
+      abort_reason = f"panda safety_tx_blocked incremented ({base_tx_blocked} -> {health['safety_tx_blocked']})"
+      break
+    if state["brake"]:
+      abort_reason = "brake pressed"
+      break
+    if abs(state["trq_sens"]) > ABORT_TORQUE:
+      abort_reason = f"driver grabbed wheel (trq_sens={state['trq_sens']:+.0f})"
+      break
+    if state["v_mph"] < MIN_SPEED_MPH or state["v_mph"] > MAX_SPEED_MPH:
+      abort_reason = f"speed {state['v_mph']:.1f} mph outside [{MIN_SPEED_MPH}, {MAX_SPEED_MPH}]"
+      break
+
+    target = SIGN * steps[step_idx]
+    vm_max = get_max_angle_vm(max(state["v_ms"], 1.0), VM, LIMITS)
+    if abs(target) > vm_max - 2.0:
+      abort_reason = f"reached panda VM lateral-accel angle ceiling ({vm_max:.1f} deg at {state['v_mph']:.1f} mph) with NO EPS fault"
+      break
+
+    # Gentle ramp bounded by BOTH RATE_DEG_S and Ascent VM limits
+    diff = target - apply_angle_last
+    if abs(diff) <= MAX_STEP_PER_FRAME:
+      desired = target
+    else:
+      desired = apply_angle_last + (MAX_STEP_PER_FRAME if diff > 0 else -MAX_STEP_PER_FRAME)
+
+    apply_angle = apply_steer_angle_limits_vm(
+      desired, apply_angle_last, state["v_ms"], state["st"], True, LIMITS, VM
+    )
+    apply_angle_last = apply_angle
+    send_124(apply_angle, True)
+
+    if abs(target - apply_angle) <= 1.0:
+      if hold_start is None:
+        hold_start = loop_t
+        print(f"  [t={rel_t:5.2f}s] Holding {target:+.0f} deg @ v={state['v_mph']:.1f} mph (st={state['st']:+.1f} to={state['trq_out']:+.0f}) for {HOLD_S:.1f}s")
+      elif loop_t - hold_start >= HOLD_S:
+        step_idx += 1
+        hold_start = None
+    else:
+      hold_start = None
+
+    err = apply_angle - state["st"]
+    abs_cmd = abs(apply_angle)
+    consec_gt_200 = consec_gt_200 + 1 if abs_cmd > 200.0 else 0
+    consec_gt_210 = consec_gt_210 + 1 if abs_cmd > 210.0 else 0
+    consec_gt_220 = consec_gt_220 + 1 if abs_cmd > 220.0 else 0
+    v_samples.append(state["v_mph"])
+
+    if state["err1"] == 0 and state["err2"] == 0 and abs_cmd > max_clean_cmd:
+      max_clean_cmd = abs_cmd
+      max_clean_v = state["v_mph"]
+
+    writer.writerow([
+      f"{rel_t:.3f}", f"{steps[step_idx] if step_idx < len(steps) else MAX_DEG:.1f}",
+      1, f"{apply_angle:.2f}", f"{vm_max:.2f}", f"{state['st']:.2f}", f"{err:.2f}",
+      f"{state['v_mph']:.2f}", f"{state['trq_sens']:.0f}", f"{state['trq_out']:.0f}",
+      state["warn"], state["err1"], state["err2"], state["cruise_fault"],
+      state["brake"], int(health["controls_allowed"]), health["safety_tx_blocked"],
+    ])
+    hist.append(
+      f"t={rel_t:6.3f} v={state['v_mph']:4.1f} cmd={apply_angle:+7.2f} (vm<={vm_max:5.1f}) "
+      f"st={state['st']:+7.2f} err={err:+6.2f} ts={state['trq_sens']:+5.0f} to={state['trq_out']:+6.0f} "
+      f"w={state['warn']} e1={state['err1']} (>200:{consec_gt_200} >210:{consec_gt_210} >220:{consec_gt_220})"
+    )
+
+    if loop_t - last_print_t >= 0.25:
+      last_print_t = loop_t
+      print(" ", hist[-1])
+
+    sleep_s = DT - (time.monotonic() - loop_t)
+    if sleep_s > 0:
+      time.sleep(sleep_s)
+
+  print("\nReleasing LKAS_Request=0...")
+  for _ in range(10):
+    poll_can()
+    send_124(state["st"], False)
+    time.sleep(DT)
+
+  avg_v = (sum(v_samples) / len(v_samples)) if v_samples else 0.0
+  print("\n================ TEST 2 SUMMARY ================")
+  print(f"Result:          {abort_reason or 'COMPLETED ALL STEPS CLEANLY'}")
+  print(f"Speed range:     avg={avg_v:.1f} mph (at max |cmd|: {max_clean_v:.1f} mph)")
+  print(f"Max clean |cmd|: {max_clean_cmd:.2f} deg")
+  print(f"Consec frames at stop: >200={consec_gt_200}, >210={consec_gt_210}, >220={consec_gt_220}")
+  print(f"CSV saved:       {csv_path}")
+  if abort_reason and "FAULT" in abort_reason:
+    print("\nLast 15 frames before fault:")
+    for line in list(hist)[-15:]:
+      print("  ", line)
+finally:
+  try:
+    for _ in range(5):
+      poll_can()
+      send_124(state["st"], False)
+      time.sleep(DT)
+  except Exception:
+    pass
+  try:
+    p.set_safety_mode(structs.CarParams.SafetyModel.noOutput, 0)
+  except Exception:
+    pass
+  csv_f.close()
+PY
+REMOTE

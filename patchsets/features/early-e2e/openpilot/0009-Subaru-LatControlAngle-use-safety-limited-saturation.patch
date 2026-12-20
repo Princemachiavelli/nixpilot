@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Sun, 20 Dec 2026 12:05:00 -0800
+Subject: [PATCH] Subaru: use safety-limited saturation in LatControlAngle
+
+Subaru angle-steering platforms (LKAS_ANGLE) calculate max lateral accel,
+jerk, and active angle limits in carcontroller.py via apply_steer_angle_limits_vm
+and report the clipped angle in actuatorsOutput.steeringAngleDeg, just like
+Tesla and Hyundai. Without "subaru" in use_steer_limited_by_safety, LatControlAngle
+fell back to the raw 2.5 deg |desired - actual| check with Subaru's short 0.4 s
+steerLimitTimer, causing false "take control / turn exceeds limit" alerts during
+normal EPS motor tracking lag on sweeping curves and off-ramps (e.g. route
+00000048 seg 74 Palomar Airport Rd at +75 deg while well inside +/-198 deg).
+---
+diff -ruN a/openpilot/selfdrive/controls/lib/latcontrol_angle.py b/openpilot/selfdrive/controls/lib/latcontrol_angle.py
+--- a/openpilot/selfdrive/controls/lib/latcontrol_angle.py	2026-12-20 12:03:58.459172277 -0800
++++ b/openpilot/selfdrive/controls/lib/latcontrol_angle.py	2026-12-20 12:04:15.403396549 -0800
+@@ -11,7 +11,7 @@
+   def __init__(self, CP, CI, dt):
+     super().__init__(CP, CI, dt)
+     self.sat_check_min_speed = 5.
+-    self.use_steer_limited_by_safety = CP.brand in ("tesla", "hyundai")
++    self.use_steer_limited_by_safety = CP.brand in ("tesla", "hyundai", "subaru")
+ 
+   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay):
+     angle_log = log.ControlsState.LateralAngleState.new_message()
+diff -ruN a/openpilot/selfdrive/controls/tests/test_latcontrol.py b/openpilot/selfdrive/controls/tests/test_latcontrol.py
+--- a/openpilot/selfdrive/controls/tests/test_latcontrol.py	2026-12-20 12:03:58.460172291 -0800
++++ b/openpilot/selfdrive/controls/tests/test_latcontrol.py	2026-12-20 12:14:19.990390675 -0800
+@@ -48,3 +48,28 @@
+     for _ in range(1000):
+       _, _, lac_log = controller.update(True, CS, VM, params, False, 1, False, 0.2)
+     assert lac_log.saturated
++
++  def test_subaru_angle_saturation_uses_safety_limit(self):
++    from opendbc.car.subaru.values import CAR as SUBARU
++    CarInterface = interfaces[SUBARU.SUBARU_ASCENT_2023]
++    CP = CarInterface.get_non_essential_params(SUBARU.SUBARU_ASCENT_2023)
++    CI = CarInterface(CP)
++    VM = VehicleModel(CP)
++    controller = LatControlAngle(CP.as_reader(), CI, DT_CTRL)
++
++    CS = car.CarState.new_message()
++    CS.vEgo = 12.0  # ~27 mph (Palomar off-ramp)
++    CS.steeringAngleDeg = 60.0
++    CS.steeringPressed = False
++    params = log.VehicleParameters.new_message()
++
++    # Normal EPS tracking lag (desired ~75 deg vs actual 60 deg) without safety clipping must NOT saturate
++    curv = -VM.calc_curvature(75.0 * 3.141592653589793 / 180.0, CS.vEgo, 0.0)
++    for _ in range(100):
++      _, _, lac_log = controller.update(True, CS, VM, params, False, curv, False, 0.2)
++    assert not lac_log.saturated
++
++    # Actual safety / +/-198 deg cap clipping (steer_limited_by_safety=True) MUST saturate after steerLimitTimer
++    for _ in range(100):
++      _, _, lac_log = controller.update(True, CS, VM, params, True, curv, False, 0.2)
++    assert lac_log.saturated

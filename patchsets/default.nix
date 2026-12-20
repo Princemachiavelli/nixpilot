@@ -294,7 +294,7 @@ let
     (githubCommit "commaai/openpilot" "3a6d72e0910f49fafd2ec750240494f518efd49f"
       "sha256-+hjXtGpRGnibwTAW3OPB01Io+CcOeBjiT7DiFkSf460="
     )
-  ];
+  ] ++ patchesIn ./mainline-pix/openpilot;
 
   mainlinePixMsgq = [
     # commaai/msgq #726: visionipc: add mainline dma-buf backend

@@ -9,6 +9,7 @@ in
       pkgs,
       pkgsDevice,
       python,
+      opPackages,
       vehicles,
       patchsets,
       stacks,
@@ -358,6 +359,184 @@ in
             python3 -m unittest discover -s "$src/openpilot/selfdrive/modeld/tests" -p "test_blendful.py" -v 2>&1 | tee $out
           '';
 
+      # Host unit tests for Early E2E desire helper & navd LTE resilience (selfdrive/controls/tests/test_desire_helper.py)
+      earlyE2ETest =
+        pkgs.runCommand "early-e2e-test"
+          {
+            nativeBuildInputs = [
+              (pkgs.python312.withPackages (ps: [
+                ps.numpy
+                ps.pycapnp
+                ps.pytest
+                ps.requests
+                ps.setproctitle
+                ps.zstandard
+              ]))
+            ];
+          }
+          ''
+            src="${stacks.ascent-2023-mainline-pix-sng.openpilot-src}"
+            export PYTHONPATH="$src:$src/opendbc_repo"
+            pytest -v -o cache_dir=/tmp/pytest-cache "$src/openpilot/selfdrive/controls/tests/test_desire_helper.py" 2>&1 | tee $out
+          '';
+
+      # Closed-loop 2D lateral maneuver & LatControlAngle suite against empirical 2023 Subaru Ascent EPS plant
+      hostTestPython = pkgs.python312.withPackages (
+        ps:
+        opPackages.run ps
+        ++ [
+          ps.pytest
+          ps.parameterized
+        ]
+      );
+
+      lateralManeuversTest =
+        pkgs.runCommand "lateral-maneuvers-test"
+          {
+            nativeBuildInputs = [ hostTestPython ];
+          }
+          ''
+            host="${stacks.ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir=/tmp/pytest-cache \
+              "$host/openpilot/selfdrive/controls/tests/test_latcontrol.py" \
+              "${../tests/sim-container/lateral_maneuvers_closed_loop.py}" 2>&1 | tee $out
+          '';
+
+      # Host tests for controlsd MADS pause/resume/EPS-stall guards and card.py cold-boot POST wait
+      controlsdMadsCardTest =
+        pkgs.runCommand "controlsd-mads-card-test"
+          {
+            nativeBuildInputs = [ hostTestPython ];
+          }
+          ''
+            host="${stacks.ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir=/tmp/pytest-cache \
+              "${../tests/host/test_controlsd_mads_and_card.py}" 2>&1 | tee $out
+          '';
+
+      # Host tests for Early E2E 0007 modeld turn action->plan curvature blend & Blendful gating interaction
+      modeldTurnBlendTest =
+        pkgs.runCommand "modeld-turn-blend-test"
+          {
+            nativeBuildInputs = [ hostTestPython ];
+          }
+          ''
+            host="${stacks.ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir=/tmp/pytest-cache \
+              "${../tests/host/test_modeld_turn_blend_and_blendful.py}" 2>&1 | tee $out
+          '';
+
+      # Closed-loop Ascent 2023 longitudinal & subaru-gen2-long CAN/UDS DID 0x1530 protocol tests
+      ascentLongitudinalTest =
+        pkgs.runCommand "ascent-longitudinal-test"
+          {
+            nativeBuildInputs = [ hostTestPython ];
+          }
+          ''
+            host="${stacks.ascent-2023-mainline-pix-long.openpilot-host { }}"
+            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir=/tmp/pytest-cache \
+              "${../tests/host/test_ascent_longitudinal_closed_loop.py}" 2>&1 | tee $out
+          '';
+
+      # Pinned official public 2023 Subaru Ascent CI segment (openpilotci) for deterministic open-loop replay
+      ascent2023CiRlog = pkgs.fetchurl {
+        name = "ascent-2023-ci-seg7-rlog.zst";
+        url = "https://commadataci.blob.core.windows.net/openpilotci/99437cef6d5ff2ee/2023-03-13--21-21-38/7/rlog.zst";
+        hash = "sha256-mcXN40lyOLtNkyvbngWeDQWuYOvMwNC+e6ui3hfips0=";
+      };
+
+      # Deterministic open-loop replay of real 2023 Ascent CAN/0x124 + Panda C libsafety + multi-scenario DesireHelper
+      ascentRouteReplayTest =
+        pkgs.runCommand "ascent-route-replay-test"
+          {
+            nativeBuildInputs = [
+              pkgs.stdenv.cc
+              hostTestPython
+            ];
+            hardeningDisable = [ "fortify" ];
+          }
+          ''
+            host="${stacks.ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            cp -r --no-preserve=mode "$host/opendbc_repo" "$TMPDIR/opendbc_repo"
+            export PYTHONPATH="$TMPDIR/opendbc_repo:$host:$host/msgq_repo"
+            export ASCENT_CI_RLOG="${ascent2023CiRlog}"
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir=/tmp/pytest-cache \
+              "${../tests/host/test_ascent_route_replay.py}" 2>&1 | tee $out
+          '';
+
+      # Host unit & loopback protocol tests for Orin NX Android Auto sender (os/modules/aa_sender.py)
+      aaSenderTest =
+        pkgs.runCommand "aa-sender-test"
+          {
+            nativeBuildInputs = [
+              pkgs.python3
+              pkgs.openssl
+              pkgs.gst_all_1.gstreamer
+              pkgs.gst_all_1.gst-plugins-base
+              pkgs.gst_all_1.gst-plugins-good
+              pkgs.gst_all_1.gst-plugins-ugly
+            ];
+          }
+          ''
+            export PYTHONPATH="${../os/modules}"
+            export GST_PLUGIN_SYSTEM_PATH_1_0="${
+              lib.makeSearchPathOutput "out" "lib/gstreamer-1.0" [
+                pkgs.gst_all_1.gstreamer
+                pkgs.gst_all_1.gst-plugins-base
+                pkgs.gst_all_1.gst-plugins-good
+                pkgs.gst_all_1.gst-plugins-ugly
+              ]
+            }"
+            # Avoid fontconfig dependency from timeoverlay inside the Nix sandbox
+            export AA_GST_PIPELINE="videotestsrc is-live=true pattern=ball ! video/x-raw,width=800,height=480,framerate=30/1 ! x264enc tune=zerolatency speed-preset=ultrafast bframes=0 bitrate=2500 key-int-max=30 ! video/x-h264,profile=baseline,stream-format=byte-stream,alignment=au ! fdsink fd=1"
+            export HOME="$TMPDIR"
+            python3 "${../os/modules/aa_sender_test.py}" 2>&1 | tee $out
+          '';
+
+      # Host behavioral tests for mapd (cereal + M-TSC planner cap) & nixos-profiles-ui
+      mapdProfilesTest =
+        pkgs.runCommand "mapd-profiles-test"
+          {
+            nativeBuildInputs = [ hostTestPython ];
+          }
+          ''
+            host="${stacks.ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir=/tmp/pytest-cache \
+              "${../tests/host/test_mapd_and_profiles_ui.py}" 2>&1 | tee $out
+          '';
+
+      # Upstream core openpilot host unit tests (state machine, alerts, longcontrol, following distance, leads, cruise speed, navd)
+      openpilotCoreTests =
+        pkgs.runCommand "openpilot-core-tests"
+          {
+            nativeBuildInputs = [ hostTestPython ];
+          }
+          ''
+            host="${stacks.ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir=/tmp/pytest-cache \
+              "$host/openpilot/selfdrive/selfdrived/tests/test_state_machine.py" \
+              "$host/openpilot/selfdrive/selfdrived/tests/test_alertmanager.py" \
+              "$host/openpilot/selfdrive/selfdrived/tests/test_alerts.py" \
+              "$host/openpilot/selfdrive/controls/tests/test_longcontrol.py" \
+              "$host/openpilot/selfdrive/controls/tests/test_following_distance.py" \
+              "$host/openpilot/selfdrive/controls/tests/test_leads.py" \
+              "$host/openpilot/selfdrive/car/tests/test_cruise_speed.py" \
+              "$host/openpilot/selfdrive/navigation/tests/test_navigation.py" 2>&1 | tee $out
+          '';
+
       # Verify content-addressed panda-fw determinism:
       # - Patchsets with identical panda + opendbc/safety C code (ascent-2023 vs ascent-2023-mainline-pix)
       #   must produce bit-for-bit identical panda_h7.bin.signed, bootstub.panda_h7.bin, and version.
@@ -427,6 +606,15 @@ in
           boot-rollback-test = bootRollbackTest;
           nav-bridge-test = navBridgeTest;
           blendful-test = blendfulTest;
+          early-e2e-test = earlyE2ETest;
+          lateral-maneuvers-test = lateralManeuversTest;
+          controlsd-mads-card-test = controlsdMadsCardTest;
+          modeld-turn-blend-test = modeldTurnBlendTest;
+          ascent-longitudinal-test = ascentLongitudinalTest;
+          ascent-route-replay-test = ascentRouteReplayTest;
+          aa-sender-test = aaSenderTest;
+          mapd-profiles-test = mapdProfilesTest;
+          openpilot-core-tests = openpilotCoreTests;
           panda-fw-determinism = pandaFwDeterminismCheck;
         };
     };

@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Sat, 19 Dec 2026 22:15:00 -0800
+Subject: [PATCH] camerad(camss): track frame_id by per-frame SOF delta instead of cumulative drift
+
+Empirical route 00000040--b15f2b9662 on comma four (Linux 7.3 CAMSS PIX)
+showed 4 spurious locationdTemporaryError/softDisable (and 1 commIssue)
+alerts, including while stopped at a red light (seg 8, 0.0 mph), with zero
+actual dropped camera frames (every frame arrived in 49.3..50.7 ms).
+
+Because the OS04C10 sensor frame period averages 50.006..50.031 ms (+7 to
++38 ms/min vs an ideal 50.000 ms), anchoring every frame against a frozen
+initial base_sof_ns crossed a +25 ms rounding boundary every ~1.5-4 minutes
+and skipped an integer frame_id (gap=2). modeld then reported
+vipc_dropped_frames=1 -> cameraOdometry.valid=False -> locationd inputsOK=False
+-> immediate TAKE CONTROL alert.
+
+Align frame_id to base_sof_ns only on the first frame of each camera (narrow
+and wide remain locked within +-0.05 ms across the drive), then advance by
+round(dt_ns / 50ms) from the previous frame's SOF so normal clock drift never
+synthesizes a frame drop while genuine dropped frames (>= 75 ms gap) still
+advance frame_id accurately.
+---
+diff -ruN a/openpilot/system/camerad/cameras/camera_camss.cc b/openpilot/system/camerad/cameras/camera_camss.cc
+--- a/openpilot/system/camerad/cameras/camera_camss.cc	2026-12-19 22:15:00.000000000 -0800
++++ b/openpilot/system/camerad/cameras/camera_camss.cc	2026-12-19 22:15:00.000000000 -0800
+@@ -867,6 +867,7 @@
+   int vipc_buf_idx = 0;
+   uint32_t frame_id = 0;
+   uint32_t request_id = 0;
++  uint64_t last_ts_sof = 0;
+ 
+   int exposure_time = 16;
+   bool dc_gain_enabled = false;
+@@ -1506,11 +1507,17 @@
+     const uint64_t ts_eof = monotonic_to_boottime_ns(buf.timestamp);
+     const uint64_t ts_sof = (ts_eof > spec.readout_time_ns) ? (ts_eof - spec.readout_time_ns) : ts_eof;
+ 
+-    uint64_t expected_base = 0;
+-    base_sof_ns.compare_exchange_strong(expected_base, ts_sof);
+-    const uint64_t base = base_sof_ns.load();
+-    const int64_t rel_ns = static_cast<int64_t>(ts_sof) - static_cast<int64_t>(base);
+-    const uint32_t synced_id = static_cast<uint32_t>(std::max<int64_t>(1, (rel_ns + 25000000LL) / 50000000LL + 1));
+-    frame_id = std::max(frame_id + 1, synced_id);
++    if (last_ts_sof == 0) {
++      uint64_t expected_base = 0;
++      base_sof_ns.compare_exchange_strong(expected_base, ts_sof);
++      const uint64_t base = base_sof_ns.load();
++      const int64_t rel_ns = static_cast<int64_t>(ts_sof) - static_cast<int64_t>(base);
++      frame_id = static_cast<uint32_t>(std::max<int64_t>(1, (rel_ns + 25000000LL) / 50000000LL + 1));
++    } else {
++      const int64_t dt_ns = static_cast<int64_t>(ts_sof) - static_cast<int64_t>(last_ts_sof);
++      const uint32_t step = static_cast<uint32_t>(std::max<int64_t>(1, (dt_ns + 25000000LL) / 50000000LL));
++      frame_id += step;
++    }
++    last_ts_sof = ts_sof;
+     request_id++;
+ 
+     const int ae_max_bin = (cc.camera_num == 0) ? 210 : 255;

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Sun, 20 Dec 2026 00:56:00 -0800
+Subject: [PATCH] Subaru: reduce low-speed angle_filter lag without torque dumps
+
+Cut stock 0.30 s low-speed angle_filter rc down to 0.16 s (0.104 s during
+sharp turns) instead of 0.02 s. In route 00000042 seg 6 (Willow right turn),
+dropping rc to 0.02 s let a single noisy crawl-speed plan dip (-122 -> -60
+deg at 3.5 mph) reverse 0x124 past actual wheel angle and dump EPS motor
+torque from -1520 to -50. Keeping ~0.10 s rc during turns removes ~2/3 of
+stock lag while smoothing crawl-speed curvature noise.
+---
+diff -ruN a/opendbc/car/subaru/carcontroller.py b/opendbc/car/subaru/carcontroller.py
+--- a/opendbc/car/subaru/carcontroller.py	2026-12-20 01:00:06.637153253 -0800
++++ b/opendbc/car/subaru/carcontroller.py	2026-12-20 01:00:06.645708158 -0800
+@@ -45,7 +45,15 @@
+   def update_angle_steering(self, CC, CS):
+     # filter at the control loop rate, including frames without a steering message
+     if CC.latActive:
+-      self.angle_filter.update_alpha(float(np.interp(CS.out.vEgo, [5.0, 10.0, 20.0], [0.3, 0.1, 0.0])))
++      # Keep moderate low-speed smoothing so crawl-speed plan noise cannot reverse 0x124
++      # mid-turn and dump EPS torque, while cutting stock 0.30s lag ~2-3x during 90-deg turns.
++      base_rc = float(np.interp(CS.out.vEgo, [5.0, 10.0, 20.0], [0.16, 0.08, 0.0]))
++      turn_demand = max(
++        abs(CC.actuators.steeringAngleDeg),
++        abs(CC.actuators.steeringAngleDeg - CS.out.steeringAngleDeg) * 2.5,
++      )
++      turn_scale = float(np.interp(turn_demand, [15.0, 40.0], [1.0, 0.65]))
++      self.angle_filter.update_alpha(base_rc * turn_scale)
+       self.angle_filter.update(CC.actuators.steeringAngleDeg)
+     else:
+       self.angle_filter.x = CS.out.steeringAngleDeg

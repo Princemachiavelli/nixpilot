@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Sat, 19 Dec 2026 22:22:00 -0800
+Subject: [PATCH] Early E2E: blend model plan curvature during 90-deg turns & fix nav turn handoff
+
+Fixes three turn failures observed in route 00000040--b15f2b9662:
+1. modeld.py (Turns 1, 3a, 3b, 4): Springbock's direct 'action' head
+   outputs 3x-25x less curvature than its own 'plan' trajectory head during
+   low-speed 90-deg turns (e.g. +26 deg vs +160 deg on S Chestnut Pl;
+   -8 deg vs -257 deg on W Seaside Way; +0.3 deg vs -21 deg on Aquarium Way).
+   When EarlyE2ENavEnabled is on and v_ego <= NAV_TURN_MAX_SPEED (25 mph),
+   smoothly blend desiredCurvature from the action head to get_curvature_from_plan()
+   as raw turn_prob ramps across 0.15..0.50 (strictly zero change on straight
+   driving, highway curves, lane changes, or non-E2E profiles).
+2. desire_helper.py (Turn 2, seg 3 I-710 S): allow an active laneChangeStarting
+   to hand off cleanly into a matching-direction nav 90-deg turn once inside
+   the nav turn speed/distance window (<= 25 mph) and either lc_prob < 0.50
+   or dist <= NAV_TURN_DIST_MIN.
+3. desire_helper.py (Turn 3b, seg 9 W Seaside Way): widen NAV_PAST_MANEUVER_MIN
+   from -5.0 m to -15.0 m so coarse urban GPS jumps (-7..-8 m mid-intersection)
+   do not drop turnRight before the corner starts.
+---
+diff -ruN a/openpilot/selfdrive/controls/lib/desire_helper.py b/openpilot/selfdrive/controls/lib/desire_helper.py
+--- a/openpilot/selfdrive/controls/lib/desire_helper.py	2026-12-19 22:20:33.349128236 -0800
++++ b/openpilot/selfdrive/controls/lib/desire_helper.py	2026-12-19 22:20:33.351975117 -0800
+@@ -25,7 +25,7 @@
+ NAV_KEEP_DIST_MIN = 60.0
+ NAV_KEEP_DIST_MAX = 220.0
+ NAV_KEEP_DIST_TIME = 5.0
+-NAV_PAST_MANEUVER_MIN = -5.0
++NAV_PAST_MANEUVER_MIN = -15.0
+ NAV_STEP_JUMP_DIST = 15.0
+ 
+ NAV_TURN_TYPES = frozenset({"turn", "end of road", "continue"})
+@@ -526,8 +526,21 @@
+       elif self.lane_change_state == LaneChangeState.laneChangeStarting:
+         self.lane_change_timer += DT_MDL
+ 
+-        if self.early_e2e_nav and v_ego < LANE_CHANGE_ABORT_SPEED and lane_change_prob < 0.10:
+-          # Braking into a low-speed corner/stop after a >20 mph lane change: exit cleanly
++        nav_turn_handoff = False
++        if self.early_e2e_nav and has_active_nav_route(nav_instruction):
++          mtype = str(getattr(nav_instruction, "maneuverType", "") or "")
++          mmod = str(getattr(nav_instruction, "maneuverModifier", "") or "")
++          dist = float(getattr(nav_instruction, "maneuverDistance", float("inf")))
++          nav_target, nav_is_turn = classify_nav_maneuver(mtype, mmod, dist, v_ego)
++          same_dir = (
++            (nav_target == log.Desire.turnLeft and self.lane_change_direction == LaneChangeDirection.left) or
++            (nav_target == log.Desire.turnRight and self.lane_change_direction == LaneChangeDirection.right)
++          )
++          if nav_is_turn and same_dir and (lane_change_prob < 0.50 or dist <= NAV_TURN_DIST_MIN):
++            nav_turn_handoff = True
++
++        if nav_turn_handoff or (self.early_e2e_nav and v_ego < LANE_CHANGE_ABORT_SPEED and lane_change_prob < 0.10):
++          # Braking into a matching nav turn or low-speed corner/stop after a >20 mph lane change: exit cleanly
+           self.lane_change_state = LaneChangeState.off
+           self.lane_change_direction = LaneChangeDirection.none
+           self.lane_change_timer = 0.0
+diff -ruN a/openpilot/selfdrive/controls/tests/test_desire_helper.py b/openpilot/selfdrive/controls/tests/test_desire_helper.py
+--- a/openpilot/selfdrive/controls/tests/test_desire_helper.py	2026-12-19 22:20:33.349208537 -0800
++++ b/openpilot/selfdrive/controls/tests/test_desire_helper.py	2026-12-19 22:20:33.352188690 -0800
+@@ -467,3 +467,36 @@
+       _cs(v_mph=15.0),
+     )
+     assert side == "R"
++
++  def test_lane_change_hands_off_to_matching_nav_turn(self):
++    """Route 00000040 seg 3 (I-710 S): >20 mph laneChangeRight hands off to nav turnRight at <=25 mph."""
++    dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
++    # Enter laneChangeRight at 34 mph while 100m from right turn
++    dh.update(_cs(v_mph=34.0, right=True), True, 0.0, nav_instruction=_nav("turn", "right", 100.0, "I 710 South"))
++    dh.update(_cs(v_mph=34.0, right=True, pressed=True, torque=-150.0), True, 0.0,
++              nav_instruction=_nav("turn", "right", 100.0, "I 710 South"))
++    assert dh.desire == log.Desire.laneChangeRight
++
++    # Still above 25 mph at 27m -> stays in laneChangeRight
++    dh.update(_cs(v_mph=27.0, right=True), True, 0.65, nav_instruction=_nav("turn", "right", 27.0, "I 710 South"))
++    assert dh.desire == log.Desire.laneChangeRight
++
++    # Slows to 24 mph at 27m with right blinker still on -> exits laneChangeStarting and emits turnRight
++    dh.update(_cs(v_mph=24.0, right=True), True, 0.60, nav_instruction=_nav("turn", "right", 27.0, "I 710 South"))
++    assert dh.lane_change_state == log.LaneChangeState.off
++    assert dh.desire == log.Desire.turnRight
++
++  def test_lane_change_does_not_handoff_to_opposite_nav_turn(self):
++    """A left lane change must never hand off into a nav turnRight."""
++    dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
++    dh.update(_cs(v_mph=28.0, left=True), True, 0.0, nav_instruction=_nav("turn", "right", 80.0, "Main St"))
++    dh.update(_cs(v_mph=28.0, left=True, pressed=True, torque=150.0), True, 0.0,
++              nav_instruction=_nav("turn", "right", 80.0, "Main St"))
++    assert dh.desire == log.Desire.laneChangeLeft
++    dh.update(_cs(v_mph=22.0, left=True), True, 0.30, nav_instruction=_nav("turn", "right", 20.0, "Main St"))
++    assert dh.desire == log.Desire.laneChangeLeft
++
++  def test_nav_past_maneuver_gps_overshoot_tolerance(self):
++    """Route 00000040 seg 9 (W Seaside Way): GPS jump to -8m inside intersection still fires turnRight."""
++    assert classify_nav_maneuver("turn", "right", -8.0, 8.0 * CV.MPH_TO_MS) == (log.Desire.turnRight, True)
++    assert classify_nav_maneuver("turn", "right", -16.0, 8.0 * CV.MPH_TO_MS) == (log.Desire.none, False)
+diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/modeld.py
+--- a/openpilot/selfdrive/modeld/modeld.py	2026-12-19 22:20:33.351030257 -0800
++++ b/openpilot/selfdrive/modeld/modeld.py	2026-12-19 22:20:33.352083278 -0800
+@@ -38,7 +38,7 @@
+ from openpilot.common.transformations.camera import DEVICE_CAMERAS
+ from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
+ from openpilot.common.transformations.model import get_warp_matrix
+-from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
++from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, NAV_TURN_MAX_SPEED
+ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
+ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
+ from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
+@@ -54,7 +54,8 @@
+ 
+ 
+ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
+-                          lat_action_t: float, long_action_t: float, v_ego: float) -> log.ModelDataV2.Action:
++                          lat_action_t: float, long_action_t: float, v_ego: float,
++                          turn_plan_weight: float = 0.0) -> log.ModelDataV2.Action:
+   if 'action' not in model_output:
+     plan = model_output['plan'][0]
+     desired_accel = get_accel_from_plan(plan[:,Plan.VELOCITY][:,0],
+@@ -69,6 +70,14 @@
+   else:
+     desired_accel = model_output['action'][0,1]
+     desired_curvature = model_output['action'][0,0] / (max(2.5, v_ego))**2
++    if turn_plan_weight > 0.0 and 'plan' in model_output:
++      plan = model_output['plan'][0]
++      plan_curvature = get_curvature_from_plan(plan[:,Plan.T_FROM_CURRENT_EULER][:,2],
++                                               plan[:,Plan.ORIENTATION_RATE][:,2],
++                                               ModelConstants.T_IDXS,
++                                               v_ego,
++                                               lat_action_t)
++      desired_curvature = (1.0 - turn_plan_weight) * desired_curvature + turn_plan_weight * plan_curvature
+   stop = should_stop(v_ego, desired_accel)
+   desired_accel = smooth_value(desired_accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)
+   if v_ego > MIN_LAT_CONTROL_SPEED:
+@@ -470,7 +479,16 @@
+ 
+       if not sm['carControl'].latActive:
+         prev_action.desiredCurvature = sm['controlsState'].curvature
+-      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego)
++      raw_desire_state = model_output['desire_state'][0].reshape(-1)
++      turn_prob_raw = float(
++        raw_desire_state[log.Desire.turnLeft]
++        + raw_desire_state[log.Desire.turnRight]
++      )
++      turn_plan_weight = 0.0
++      if DH.early_e2e_nav and v_ego <= NAV_TURN_MAX_SPEED:
++        turn_plan_weight = float(np.clip((turn_prob_raw - 0.15) / 0.35, 0.0, 1.0))
++      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
++                                     turn_plan_weight=turn_plan_weight)
+       prev_action = action
+       fill_model_msg(modelv2_send, model_output, action,
+                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,

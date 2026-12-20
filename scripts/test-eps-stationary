@@ -1,0 +1,387 @@
+#!/usr/bin/env bash
+# Test 1: Stationary driveway Subaru Ascent 2023 EPS angle & torque limit sweep.
+#
+# Runs strictly inside real SAFETY_SUBARU (param=57, alt_exp=4) via panda.
+# Stops comma.service while running and always restarts it on exit.
+#
+# Usage:
+#   ./scripts/test-eps-stationary [comma@<host>] [sweep|torque]
+#
+# Optional env vars:
+#   SIGN=-1|1                 Direction (-1=right [default], +1=left)
+#   STEPS=150,180,200,...     Comma-separated target angles in deg
+#   RATE=50                   Ramp rate in deg/s (default 50 = 1.0 deg/frame)
+#   HOLD=2.0                  Hold seconds at each step (default 2.0)
+#   ABORT_TORQUE=140          Hands-on abort threshold in sweep mode (default 140)
+#   CONTINUE_ON_WARN=0|1      Keep ramping on Steer_Warning (default 0)
+#   NIXPILOT_SSH_KEY=...      SSH key (default ~/.ssh/personal)
+
+set -euo pipefail
+
+SSH_KEY="${NIXPILOT_SSH_KEY:-$HOME/.ssh/personal}"
+TARGET="${1:-}"
+MODE="${2:-sweep}"
+
+if [ -z "$TARGET" ]; then
+  for h in 192.168.4.26 100.102.238.81; do
+    if ssh -i "$SSH_KEY" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=3 "comma@$h" 'echo ok' >/dev/null 2>&1; then
+      TARGET="comma@$h"
+      break
+    fi
+  done
+  if [ -z "$TARGET" ]; then
+    echo "error: comma four unreachable on 192.168.4.26 or 100.102.238.81" >&2
+    exit 1
+  fi
+fi
+
+echo "Target: $TARGET | Mode: $MODE"
+
+ssh -T -i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=8 -o ServerAliveInterval=5 "$TARGET" \
+  "MODE='$MODE' SIGN='${SIGN:--1}' STEPS='${STEPS:-150,180,200,210,220,230,250,280,320}' RATE='${RATE:-50}' HOLD='${HOLD:-2.0}' ABORT_TORQUE='${ABORT_TORQUE:-140}' CONTINUE_ON_WARN='${CONTINUE_ON_WARN:-0}' bash -s" <<'REMOTE'
+set -euo pipefail
+
+# Discover exact Nix python3 + PYTHONPATH from comma.service / nixpilot-launch
+LAUNCH=$(systemctl cat comma 2>/dev/null | sed -n 's|.*tmux new-session -s comma -d ||p' | tail -n 1 || true)
+OP_PYTHON=""
+OP_PYTHONPATH=""
+if [ -n "$LAUNCH" ] && [ -r "$LAUNCH" ]; then
+  OP_PYTHONPATH=$(sed -n 's|^export PYTHONPATH="\([^"]*\)"|\1|p' "$LAUNCH" | head -n 1 || true)
+  OP_PYTHON=$(sed -n 's|^exec "\([^"]*\)" \./manager\.py|\1|p' "$LAUNCH" | head -n 1 || true)
+fi
+if [ -z "$OP_PYTHONPATH" ]; then
+  op_dir=$(ls -1d /nix/store/*-openpilot-device-with-models-* 2>/dev/null | tail -n 1 || true)
+  OP_PYTHONPATH="$op_dir:$op_dir/msgq_repo:$op_dir/opendbc_repo:$op_dir/rednose_repo:$op_dir/teleoprtc_repo:$op_dir/tinygrad_repo"
+fi
+if [ -z "$OP_PYTHON" ]; then
+  OP_PYTHON=$(ls -1 /nix/store/*-python3-*-env/bin/python3 2>/dev/null | tail -n 1 || command -v python3)
+fi
+export PYTHONPATH="$OP_PYTHONPATH"
+
+cleanup() {
+  echo ""
+  echo "Restarting comma.service..."
+  sudo systemctl start comma.service || true
+}
+trap cleanup EXIT
+
+echo "Stopping comma.service to claim panda..."
+sudo systemctl stop comma.service
+sleep 0.5
+
+"$OP_PYTHON" -u - <<'PY'
+import csv, os, signal, sys, time
+from collections import deque
+from datetime import datetime
+
+from panda import Panda
+from opendbc.can import CANPacker, CANParser
+from opendbc.car import Bus, structs
+from opendbc.car.subaru import subarucan
+from opendbc.car.subaru.values import CAR, DBC, CanBus
+
+MODE = os.environ.get("MODE", "sweep")
+SIGN = 1.0 if float(os.environ.get("SIGN", "-1")) >= 0 else -1.0
+STEPS = [float(x) for x in os.environ.get("STEPS", "150,180,200,210,220,230,250,280,320").split(",") if x.strip()]
+RATE_DEG_S = float(os.environ.get("RATE", "50"))
+HOLD_S = float(os.environ.get("HOLD", "2.0"))
+ABORT_TORQUE = float(os.environ.get("ABORT_TORQUE", "140"))
+CONTINUE_ON_WARN = os.environ.get("CONTINUE_ON_WARN", "0") == "1"
+
+DT = 0.02  # 50 Hz ES_LKAS_ANGLE cadence
+MAX_STEP_PER_FRAME = min(RATE_DEG_S * DT, 4.5)  # strictly inside panda 5 deg/frame limit
+SAFETY_PARAM = 57  # GEN2(1) | LKAS_ANGLE(8) | ASCENT_LKAS_ALERT(16) | SNG(32)
+ALT_EXP_ALWAYS_ON_LATERAL = 4
+RELAY_ADDRS = {0x321, 0x322, 0x323, 0x3C4}
+
+stop_requested = False
+def _sig(signum, frame):
+  global stop_requested
+  stop_requested = True
+
+signal.signal(signal.SIGINT, _sig)
+signal.signal(signal.SIGTERM, _sig)
+
+dbc_name = DBC[CAR.SUBARU_ASCENT_2023][Bus.pt]
+packer = CANPacker(dbc_name)
+cp0 = CANParser(dbc_name, [("Steering_Torque", 0), ("Steering_2", 0), ("Transmission", 0)], CanBus.main)
+cp1 = CANParser(dbc_name, [("Wheel_Speeds", 0), ("Brake_Status", 0), ("ES_Status", 0)], CanBus.alt)
+cp2 = CANParser(dbc_name, [("ES_DashStatus", 0)], CanBus.camera)
+
+ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+csv_path = f"/data/media/0/eps_test_stationary_{MODE}_{ts_str}.csv"
+
+p = Panda()
+print(f"Connected to panda {p.get_serial()} | CSV: {csv_path}")
+print(f"Config: mode={MODE} dir={'LEFT(+)' if SIGN > 0 else 'RIGHT(-)'} steps={STEPS} rate={RATE_DEG_S}deg/s hold={HOLD_S}s")
+
+p.set_alternative_experience(ALT_EXP_ALWAYS_ON_LATERAL)
+p.set_safety_mode(structs.CarParams.SafetyModel.subaru, SAFETY_PARAM)
+p.send_heartbeat(engaged=True)
+p.can_clear(0xFFFF)
+
+state = {
+  "st": 0.0,
+  "st_119": 0.0,
+  "trq_sens": 0.0,
+  "trq_out": 0.0,
+  "err1": 0,
+  "err2": 0,
+  "warn": 0,
+  "v_mph": 0.0,
+  "brake": 0,
+  "gear": 0,
+  "cruise_on": 0,
+  "cruise_fault": 0,
+  "seen_st": False,
+}
+
+def poll_can():
+  msgs0, msgs1, msgs2 = [], [], []
+  relay_sends = []
+  now_ns = time.monotonic_ns()
+  for addr, dat, src in p.can_recv():
+    if src == 0:
+      msgs0.append((addr, dat, src))
+    elif src == 1:
+      msgs1.append((addr, dat, src))
+    elif src == 2:
+      msgs2.append((addr, dat, src))
+      if addr in RELAY_ADDRS:
+        relay_sends.append((addr, dat, 0))
+  if relay_sends:
+    p.can_send_many(relay_sends)
+  if msgs0:
+    cp0.update([(now_ns, msgs0)])
+    vl_t = cp0.vl["Steering_Torque"]
+    vl_2 = cp0.vl["Steering_2"]
+    state["st"] = float(vl_2["Steering_Angle"])
+    state["st_119"] = float(vl_t["Steering_Angle"])
+    state["trq_sens"] = float(vl_t["Steer_Torque_Sensor"])
+    state["trq_out"] = float(vl_t["Steer_Torque_Output"])
+    state["err1"] = int(vl_t["Steer_Error_1"])
+    state["err2"] = int(vl_t["Steer_Error_2"])
+    state["warn"] = int(vl_t["Steer_Warning"])
+    state["gear"] = int(cp0.vl["Transmission"]["Gear"])
+    state["seen_st"] = True
+  if msgs1:
+    cp1.update([(now_ns, msgs1)])
+    ws = cp1.vl["Wheel_Speeds"]
+    v_kph = (ws["FL"] + ws["FR"] + ws["RL"] + ws["RR"]) / 4.0
+    state["v_mph"] = float(v_kph * 0.621371)
+    state["brake"] = int(cp1.vl["Brake_Status"]["Brake"])
+    state["cruise_fault"] = int(cp1.vl["ES_Status"]["Cruise_Fault"])
+  if msgs2:
+    cp2.update([(now_ns, msgs2)])
+    state["cruise_on"] = int(cp2.vl["ES_DashStatus"]["Cruise_On"])
+
+def send_124(ang: float, req: bool):
+  addr, dat, bus = subarucan.create_steering_control_angle(packer, ang, req)
+  p.can_send(addr, dat, bus)
+
+hist = deque(maxlen=25)
+csv_f = open(csv_path, "w", newline="")
+writer = csv.writer(csv_f)
+writer.writerow([
+  "t", "phase", "target_deg", "req", "cmd_deg", "actual_deg", "err_deg",
+  "v_mph", "trq_sens", "trq_out", "warn", "err1", "err2", "cruise_fault",
+  "brake", "gear", "controls_allowed", "tx_blocked",
+])
+
+t_start = time.monotonic()
+last_hb = 0.0
+last_health_t = 0.0
+last_status_t = 0.0
+health = p.health()
+base_tx_blocked = health["safety_tx_blocked"]
+
+try:
+  print("\nWaiting for ignition + valid RX + ACC Main ON (controls_allowed=True)...")
+  print("Keep car PARKED (v=0 mph). Press ACC Main ON on steering wheel. Ctrl-C anytime to abort.")
+  ready_since = None
+  while not stop_requested:
+    loop_t = time.monotonic()
+    poll_can()
+    if loop_t - last_hb >= 0.4:
+      p.send_heartbeat(engaged=True)
+      last_hb = loop_t
+    if loop_t - last_health_t >= 0.2:
+      health = p.health()
+      last_health_t = loop_t
+    send_124(state["st"], False)
+
+    ready = (
+      state["seen_st"]
+      and health["controls_allowed"]
+      and not health["safety_rx_checks_invalid"]
+      and state["v_mph"] < 0.5
+      and state["err1"] == 0
+      and state["err2"] == 0
+    )
+    if ready:
+      if ready_since is None:
+        ready_since = loop_t
+        print("\nREADY! Starting in 3.0s (keep hands ready, touch wheel or turn ACC Main OFF to abort)...")
+      elif loop_t - ready_since >= 3.0:
+        break
+    else:
+      ready_since = None
+      if loop_t - last_status_t >= 1.0:
+        last_status_t = loop_t
+        print(
+          f"  wait: ctrlAllowed={health['controls_allowed']} rxChkInv={health['safety_rx_checks_invalid']} "
+          f"cruiseOn={state['cruise_on']} v={state['v_mph']:.1f}mph st={state['st']:+.1f} "
+          f"gear={state['gear']} brk={state['brake']} err1={state['err1']}"
+        )
+    sleep_s = DT - (time.monotonic() - loop_t)
+    if sleep_s > 0:
+      time.sleep(sleep_s)
+
+  if stop_requested:
+    print("Aborted before ramp started.")
+    sys.exit(0)
+
+  base_tx_blocked = p.health()["safety_tx_blocked"]
+  cmd = state["st"]
+
+  # Build target sequence: steps in chosen direction, then return to 0
+  plan = [(SIGN * s, HOLD_S, f"step_{int(s)}") for s in STEPS]
+  plan.append((0.0, 0.5, "return_zero"))
+
+  step_idx = 0
+  hold_start = None
+  ignore_start = None
+  max_clean_cmd = 0.0
+  max_clean_actual = 0.0
+  consec_gt_200 = 0
+  consec_gt_210 = 0
+  consec_gt_220 = 0
+  abort_reason = None
+  last_print_t = 0.0
+
+  print("\n=== RAMP ACTIVE (50 Hz) ===")
+  while not stop_requested and step_idx < len(plan):
+    loop_t = time.monotonic()
+    rel_t = loop_t - t_start
+    poll_can()
+
+    if loop_t - last_hb >= 0.4:
+      p.send_heartbeat(engaged=True)
+      last_hb = loop_t
+    if loop_t - last_health_t >= 0.1:
+      health = p.health()
+      last_health_t = loop_t
+
+    target, hold_dur, phase = plan[step_idx]
+
+    # Safety checks BEFORE sending req=1
+    if state["err1"] or state["err2"]:
+      abort_reason = f"EPS FAULT (Steer_Error_1={state['err1']}, Steer_Error_2={state['err2']})"
+      break
+    if state["warn"] and not CONTINUE_ON_WARN:
+      abort_reason = "EPS Steer_Warning=1 (re-run with CONTINUE_ON_WARN=1 to continue past warning)"
+      break
+    if not health["controls_allowed"]:
+      abort_reason = "controls_allowed dropped (ACC Main OFF or safety exit)"
+      break
+    if health["safety_tx_blocked"] > base_tx_blocked:
+      abort_reason = f"panda safety_tx_blocked incremented ({base_tx_blocked} -> {health['safety_tx_blocked']})"
+      break
+    if state["v_mph"] >= 0.5:
+      abort_reason = f"vehicle moved (v={state['v_mph']:.1f} mph)"
+      break
+    if MODE == "sweep" and abs(state["trq_sens"]) > ABORT_TORQUE:
+      abort_reason = f"driver override (trq_sens={state['trq_sens']:+.0f})"
+      break
+
+    # Advance ramp command
+    diff = target - cmd
+    if abs(diff) <= MAX_STEP_PER_FRAME:
+      cmd = target
+      if hold_start is None:
+        hold_start = loop_t
+        print(f"  [t={rel_t:5.2f}s] Reached {phase} (cmd={cmd:+.1f} actual={state['st']:+.1f} err={cmd-state['st']:+.1f} to={state['trq_out']:+.0f}) -> holding {hold_dur:.1f}s")
+      elif loop_t - hold_start >= hold_dur:
+        step_idx += 1
+        hold_start = None
+    else:
+      cmd += MAX_STEP_PER_FRAME if diff > 0 else -MAX_STEP_PER_FRAME
+
+    send_124(cmd, True)
+
+    err = cmd - state["st"]
+    abs_cmd = abs(cmd)
+    consec_gt_200 = consec_gt_200 + 1 if abs_cmd > 200.0 else 0
+    consec_gt_210 = consec_gt_210 + 1 if abs_cmd > 210.0 else 0
+    consec_gt_220 = consec_gt_220 + 1 if abs_cmd > 220.0 else 0
+
+    if state["err1"] == 0 and state["err2"] == 0:
+      max_clean_cmd = max(max_clean_cmd, abs_cmd)
+      max_clean_actual = max(max_clean_actual, abs(state["st"]))
+
+    # Detect if EPS ignores 0x124 completely at 0.0 mph
+    if abs(err) > 25.0 and abs(state["trq_out"]) < 120.0:
+      if ignore_start is None:
+        ignore_start = loop_t
+      elif loop_t - ignore_start >= 1.2:
+        abort_reason = (
+          f"EPS appears to ignore ES_LKAS_ANGLE at 0.0 mph (cmd={cmd:+.1f}, actual={state['st']:+.1f}, "
+          f"trq_out={state['trq_out']:+.0f}). Try Drive+brake or proceed to ./scripts/test-eps-speed-sweep!"
+        )
+        break
+    else:
+      ignore_start = None
+
+    row = [
+      f"{rel_t:.3f}", phase, f"{target:.2f}", 1, f"{cmd:.2f}", f"{state['st']:.2f}", f"{err:.2f}",
+      f"{state['v_mph']:.2f}", f"{state['trq_sens']:.0f}", f"{state['trq_out']:.0f}",
+      state["warn"], state["err1"], state["err2"], state["cruise_fault"],
+      state["brake"], state["gear"], int(health["controls_allowed"]), health["safety_tx_blocked"],
+    ]
+    writer.writerow(row)
+    hist.append(
+      f"t={rel_t:6.3f} {phase:11s} cmd={cmd:+7.2f} st={state['st']:+7.2f} err={err:+6.2f} "
+      f"ts={state['trq_sens']:+5.0f} to={state['trq_out']:+6.0f} w={state['warn']} e1={state['err1']} "
+      f"(>200:{consec_gt_200} >210:{consec_gt_210} >220:{consec_gt_220})"
+    )
+
+    if loop_t - last_print_t >= 0.25:
+      last_print_t = loop_t
+      print(" ", hist[-1])
+
+    sleep_s = DT - (time.monotonic() - loop_t)
+    if sleep_s > 0:
+      time.sleep(sleep_s)
+
+  # Release cleanly
+  print("\nReleasing LKAS_Request=0...")
+  for _ in range(10):
+    poll_can()
+    send_124(state["st"], False)
+    time.sleep(DT)
+
+  print("\n================ TEST 1 SUMMARY ================")
+  print(f"Result:       {abort_reason or 'COMPLETED ALL STEPS CLEANLY'}")
+  print(f"Max clean |cmd|:    {max_clean_cmd:.2f} deg")
+  print(f"Max clean |actual|: {max_clean_actual:.2f} deg")
+  print(f"Consec frames at stop: >200={consec_gt_200}, >210={consec_gt_210}, >220={consec_gt_220}")
+  print(f"CSV saved:    {csv_path}")
+  if abort_reason and "FAULT" in abort_reason:
+    print("\nLast 15 frames before fault:")
+    for line in list(hist)[-15:]:
+      print("  ", line)
+finally:
+  try:
+    for _ in range(5):
+      poll_can()
+      send_124(state["st"], False)
+      time.sleep(DT)
+  except Exception:
+    pass
+  try:
+    p.set_safety_mode(structs.CarParams.SafetyModel.noOutput, 0)
+  except Exception:
+    pass
+  csv_f.close()
+PY
+REMOTE

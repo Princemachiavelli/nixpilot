@@ -1,6 +1,6 @@
 diff -ruN a/openpilot/selfdrive/modeld/blendful.py b/openpilot/selfdrive/modeld/blendful.py
 --- a/openpilot/selfdrive/modeld/blendful.py	1969-12-31 16:00:00.000000000 -0800
-+++ b/openpilot/selfdrive/modeld/blendful.py	2026-12-19 16:18:12.135611085 -0800
++++ b/openpilot/selfdrive/modeld/blendful.py	2026-12-19 22:20:53.923921617 -0800
 @@ -0,0 +1,232 @@
 +"""
 +Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
@@ -235,8 +235,8 @@ diff -ruN a/openpilot/selfdrive/modeld/blendful.py b/openpilot/selfdrive/modeld/
 +    self.dk = dk
 +    return float(self.trust * dk)
 diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/modeld.py
---- a/openpilot/selfdrive/modeld/modeld.py	2026-12-19 16:18:12.132732981 -0800
-+++ b/openpilot/selfdrive/modeld/modeld.py	2026-12-19 16:18:12.150281977 -0800
+--- a/openpilot/selfdrive/modeld/modeld.py	2026-12-19 22:20:53.923222959 -0800
++++ b/openpilot/selfdrive/modeld/modeld.py	2026-12-19 22:20:53.924076369 -0800
 @@ -42,6 +42,8 @@
  from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
  from openpilot.selfdrive.modeld.parse_model_outputs import Parser
@@ -246,26 +246,24 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
  from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
  from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
  
-@@ -54,7 +56,8 @@
- 
+@@ -55,6 +57,7 @@
  
  def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
--                          lat_action_t: float, long_action_t: float, v_ego: float) -> log.ModelDataV2.Action:
-+                          lat_action_t: float, long_action_t: float, v_ego: float,
-+                          blendful: Callable[[float], float] | None = None) -> log.ModelDataV2.Action:
+                           lat_action_t: float, long_action_t: float, v_ego: float,
++                          blendful: Callable[[float], float] | None = None,
+                           turn_plan_weight: float = 0.0) -> log.ModelDataV2.Action:
    if 'action' not in model_output:
      plan = model_output['plan'][0]
-     desired_accel = get_accel_from_plan(plan[:,Plan.VELOCITY][:,0],
-@@ -69,6 +72,8 @@
-   else:
-     desired_accel = model_output['action'][0,1]
-     desired_curvature = model_output['action'][0,0] / (max(2.5, v_ego))**2
+@@ -78,6 +81,8 @@
+                                                v_ego,
+                                                lat_action_t)
+       desired_curvature = (1.0 - turn_plan_weight) * desired_curvature + turn_plan_weight * plan_curvature
 +  if blendful is not None:
 +    desired_curvature += blendful(desired_curvature)
    stop = should_stop(v_ego, desired_accel)
    desired_accel = smooth_value(desired_accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)
    if v_ego > MIN_LAT_CONTROL_SPEED:
-@@ -364,6 +369,9 @@
+@@ -373,6 +378,9 @@
  
    DH = DesireHelper(early_e2e_nav=params.get_bool("EarlyE2ENavEnabled"),
                      confirm_nav_turns=params.get_bool("EarlyE2EConfirmTurns"))
@@ -275,7 +273,7 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
  
    while True:
      # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
-@@ -412,6 +420,11 @@
+@@ -421,6 +429,11 @@
        has_wide_camera = use_extra_client or main_wide_camera
        extra_intrinsics = dc.wide_road.intrinsics if has_wide_camera else dc.narrow_road.intrinsics
        model_transform_extra = get_warp_matrix(device_from_calib_euler, extra_intrinsics, True).astype(np.float32)
@@ -287,15 +285,14 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
        extrinsics_calibration_seen = True
  
      traffic_convention = np.zeros(2)
-@@ -470,7 +483,23 @@
- 
-       if not sm['carControl'].latActive:
-         prev_action.desiredCurvature = sm['controlsState'].curvature
--      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego)
-+      raw_desire_state = model_output['desire_state'][0].reshape(-1)
+@@ -487,8 +500,22 @@
+       turn_plan_weight = 0.0
+       if DH.early_e2e_nav and v_ego <= NAV_TURN_MAX_SPEED:
+         turn_plan_weight = float(np.clip((turn_prob_raw - 0.15) / 0.35, 0.0, 1.0))
+-      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
+-                                     turn_plan_weight=turn_plan_weight)
 +      turn_or_lc_prob = float(
-+        raw_desire_state[log.Desire.turnLeft]
-+        + raw_desire_state[log.Desire.turnRight]
++        turn_prob_raw
 +        + raw_desire_state[log.Desire.laneChangeLeft]
 +        + raw_desire_state[log.Desire.laneChangeRight]
 +      )
@@ -308,13 +305,14 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
 +      action = get_action_from_model(
 +        model_output, prev_action, lat_action_t, long_action_t, v_ego,
 +        partial(blendful.update, model_output, v_ego, blendful_active, enabled=blendful_enabled),
++        turn_plan_weight=turn_plan_weight,
 +      )
        prev_action = action
        fill_model_msg(modelv2_send, model_output, action,
                       publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
 diff -ruN a/openpilot/selfdrive/modeld/tests/test_blendful.py b/openpilot/selfdrive/modeld/tests/test_blendful.py
 --- a/openpilot/selfdrive/modeld/tests/test_blendful.py	1969-12-31 16:00:00.000000000 -0800
-+++ b/openpilot/selfdrive/modeld/tests/test_blendful.py	2026-12-19 16:18:12.137562848 -0800
++++ b/openpilot/selfdrive/modeld/tests/test_blendful.py	2026-12-19 22:20:53.923975888 -0800
 @@ -0,0 +1,165 @@
 +"""
 +Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
