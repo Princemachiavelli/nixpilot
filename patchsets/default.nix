@@ -315,7 +315,8 @@ let
     ++ patchesIn ./features/mapd/openpilot
     ++ patchesIn ./features/nixos-profiles-ui/openpilot
     ++ patchesIn ./features/subaru-gen2-mads/openpilot
-    ++ patchesIn ./features/early-e2e/openpilot;
+    ++ patchesIn ./features/early-e2e/openpilot
+    ++ patchesIn ./features/blendful/openpilot;
 
   ascentOpendbcBasePatches = elkoledAngleLkas ++ upstreamOpendbcSubaruFixes;
 in

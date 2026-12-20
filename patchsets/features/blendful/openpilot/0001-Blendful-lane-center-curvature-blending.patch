@@ -1,0 +1,483 @@
+diff -ruN a/openpilot/selfdrive/modeld/blendful.py b/openpilot/selfdrive/modeld/blendful.py
+--- a/openpilot/selfdrive/modeld/blendful.py	1969-12-31 16:00:00.000000000 -0800
++++ b/openpilot/selfdrive/modeld/blendful.py	2026-12-19 16:18:12.135611085 -0800
+@@ -0,0 +1,232 @@
++"""
++Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
++
++Ported from sunnypilot (openpilot/sunnypilot/modeld_v2/blendful.py and
++camera_offset_helper.py, MIT License) with configurable parameters and
++Early E2E desire gating for openpilot-nix.
++"""
++from dataclasses import dataclass
++import os
++import numpy as np
++
++from openpilot.common.filter_simple import FirstOrderFilter
++from openpilot.common.realtime import DT_MDL
++from openpilot.selfdrive.modeld.constants import ModelConstants
++
++LANE_WIDTH_DEFAULT = 3.6  # m
++LANE_WIDTH_CLIP = (2.8, 4.5)  # m
++LOOKAHEAD_TIME = 1.5  # s
++MIN_LOOKAHEAD = 10.0  # m
++MIN_SPEED = 5.0  # m/s
++LINE_STD = (0.2, 0.6)
++POINT_STD = 0.1
++YIELD = (0.2, 0.45)
++BUILD_RATE = 0.5  # m/s^2 per s
++RELEASE_RATE = 2.0  # m/s^2 per s
++MAX_CAMERA_OFFSET = 0.35  # m
++X_IDXS = np.array(ModelConstants.X_IDXS)
++
++
++def _env_float(name: str, default: float) -> float:
++  raw = os.getenv(name)
++  if raw is None or raw == "":
++    return default
++  try:
++    val = float(raw)
++    return val if np.isfinite(val) else default
++  except ValueError:
++    return default
++
++
++@dataclass(frozen=True)
++class BlendfulConfig:
++  lane_width_default: float = LANE_WIDTH_DEFAULT
++  lane_width_min: float = LANE_WIDTH_CLIP[0]
++  lane_width_max: float = LANE_WIDTH_CLIP[1]
++  lookahead_time: float = LOOKAHEAD_TIME
++  min_lookahead: float = MIN_LOOKAHEAD
++  min_speed: float = MIN_SPEED
++  line_std_min: float = LINE_STD[0]
++  line_std_max: float = LINE_STD[1]
++  point_std: float = POINT_STD
++  yield_min: float = YIELD[0]
++  yield_max: float = YIELD[1]
++  build_rate: float = BUILD_RATE
++  release_rate: float = RELEASE_RATE
++
++  @classmethod
++  def from_env(cls) -> "BlendfulConfig":
++    return cls(
++      lane_width_default=_env_float("NIXPILOT_BLENDFUL_LANE_WIDTH_DEFAULT", LANE_WIDTH_DEFAULT),
++      lane_width_min=_env_float("NIXPILOT_BLENDFUL_LANE_WIDTH_MIN", LANE_WIDTH_CLIP[0]),
++      lane_width_max=_env_float("NIXPILOT_BLENDFUL_LANE_WIDTH_MAX", LANE_WIDTH_CLIP[1]),
++      lookahead_time=_env_float("NIXPILOT_BLENDFUL_LOOKAHEAD_TIME", LOOKAHEAD_TIME),
++      min_lookahead=_env_float("NIXPILOT_BLENDFUL_MIN_LOOKAHEAD", MIN_LOOKAHEAD),
++      min_speed=_env_float("NIXPILOT_BLENDFUL_MIN_SPEED", MIN_SPEED),
++      line_std_min=_env_float("NIXPILOT_BLENDFUL_LINE_STD_MIN", LINE_STD[0]),
++      line_std_max=_env_float("NIXPILOT_BLENDFUL_LINE_STD_MAX", LINE_STD[1]),
++      point_std=_env_float("NIXPILOT_BLENDFUL_POINT_STD", POINT_STD),
++      yield_min=_env_float("NIXPILOT_BLENDFUL_YIELD_MIN", YIELD[0]),
++      yield_max=_env_float("NIXPILOT_BLENDFUL_YIELD_MAX", YIELD[1]),
++      build_rate=_env_float("NIXPILOT_BLENDFUL_BUILD_RATE", BUILD_RATE),
++      release_rate=_env_float("NIXPILOT_BLENDFUL_RELEASE_RATE", RELEASE_RATE),
++    )
++
++
++def get_v_horizon(intrinsics: np.ndarray, rpy_calib) -> float:
++  cy = intrinsics[1, 2]
++  if len(rpy_calib) == 3 and np.isfinite(rpy_calib).all():
++    fy = intrinsics[1, 1]
++    pitch = rpy_calib[1]
++    return float(cy - fy * np.tan(pitch))
++  return float(cy)
++
++
++def apply_camera_offset(model_transform: np.ndarray, height: float, offset_param: float, v_horizon: float) -> np.ndarray:
++  if not np.isfinite(offset_param) or abs(offset_param) <= 1e-6 or not np.isfinite(height) or height <= 0.1:
++    return model_transform
++  offset_clamped = float(np.clip(offset_param, -MAX_CAMERA_OFFSET, MAX_CAMERA_OFFSET))
++  shear = np.eye(3, dtype=np.float32)
++  shear[0, 1] = offset_clamped / height
++  shear[0, 2] = -offset_clamped / height * v_horizon
++  return (shear @ model_transform).astype(np.float32)
++
++
++def camera_offset_from_env() -> float:
++  val = _env_float("NIXPILOT_CAMERA_OFFSET", 0.0)
++  return float(np.clip(val, -MAX_CAMERA_OFFSET, MAX_CAMERA_OFFSET))
++
++
++class Blendful:
++  def __init__(self, config: BlendfulConfig | None = None):
++    self.config = config if config is not None else BlendfulConfig()
++    self._reset()
++
++  def _reset(self) -> None:
++    self.lane_width = FirstOrderFilter(self.config.lane_width_default, 10.0, DT_MDL, initialized=False)
++    self.line_gone = FirstOrderFilter(np.zeros(2), 2.0, DT_MDL)
++    self.line_probs_slow = FirstOrderFilter(np.zeros(2), 3.0, DT_MDL)
++    self.line_probs = FirstOrderFilter(np.zeros(2), 0.5, DT_MDL)
++    self.usual_offset = FirstOrderFilter(0.0, 10.0, DT_MDL, initialized=False)
++    self.going_around = False
++    self.since_turning = 0.0
++    self.trust = 0.0
++    self.line_trust = 0.0
++    self.dk = 0.0  # delta kappa; difference between lane center and model plan
++    self.l_prob = 0.0
++    self.r_prob = 0.0
++    self.model_curvature = 0.0
++    self.smooth = 0.0  # smooths the correction target below .53 lat accel
++    self.curvature = 0.0
++
++  def update(self, model_output: dict[str, np.ndarray], v_ego: float, active: bool, model_curvature: float, enabled: bool = True) -> float:
++    self.l_prob = self.r_prob = 0.0
++    self.model_curvature = model_curvature
++    if not enabled:
++      if self.curvature or self.trust:
++        self._reset()
++      return 0.0
++    fading = not active or v_ego < self.config.min_speed
++    if fading:
++      self.trust = self.line_trust = 0.0
++      self.usual_offset.initialized = False
++      self.lane_width.initialized = False
++      self.going_around = False
++    target = 0.0 if fading else self._target(model_output, v_ego, model_curvature)
++    target = self.smooth = self.smooth + (target - self.smooth) * DT_MDL / (
++      DT_MDL + np.interp(abs(model_curvature) * v_ego ** 2, [0.18, 0.53], [0.5, 0.0])
++    )
++    build = self.config.build_rate / max(v_ego, 1.0) ** 2 * DT_MDL  # jerk over 1 second
++    release = (self.config.build_rate if fading else self.config.release_rate) / max(v_ego, 1.0) ** 2 * DT_MDL
++    k = self.curvature
++    self.curvature = float(np.clip(target, max(k - release, -build) if k > 0 else k - build, min(k + release, build) if k < 0 else k + build))
++    return self.curvature
++
++  def _target(self, model_output: dict[str, np.ndarray], v_ego: float, model_curvature: float) -> float:
++    cfg = self.config
++    lane_width_clip = (cfg.lane_width_min, cfg.lane_width_max)
++    line_std = (cfg.line_std_min, cfg.line_std_max)
++    yield_range = (cfg.yield_min, cfg.yield_max)
++
++    lookahead = max(v_ego * cfg.lookahead_time, cfg.min_lookahead)
++    lines = model_output['lane_lines'][0, :, :, 0]
++    stds = model_output['lane_lines_stds'][0, :, :, 0]
++
++    lone_weight = np.interp(abs(model_curvature) * v_ego ** 2, [0.18, 0.53], [0.5, 1.0])  # 0.5 on straights, 1.0 in curves
++    probs = self.line_probs.update(model_output['lane_lines_prob'][0, 1::2][1:3])
++    absent = (probs < 0.3) & (lone_weight > 0.5)
++    gone = self.line_gone.update((model_output['lane_lines_prob'][0, 1::2][1:3] < 0.3).astype(float))
++    missing = np.where(absent, 1.0, gone)
++    dropping = bool(np.any((probs < 0.6 * self.line_probs_slow.update(model_output['lane_lines_prob'][0, 1::2][1:3])) & ~absent))
++    l_prob = float(probs[0] * np.interp(np.interp(0.5 * lookahead, X_IDXS, stds[1]), line_std, [1.0, 0.0]))
++    r_prob = float(probs[1] * np.interp(np.interp(0.5 * lookahead, X_IDXS, stds[2]), line_std, [1.0, 0.0]))
++    self.l_prob, self.r_prob = l_prob, r_prob
++    # one line steadily on its own still centers at lone_weight. a line that is disappearing gives control back to laneless
++    if missing[1] > 0.8 and l_prob > 0.5:
++      lane_trust = l_prob * lone_weight
++    elif missing[0] > 0.8 and r_prob > 0.5:
++      lane_trust = r_prob * lone_weight
++    elif dropping:
++      lane_trust = min(l_prob, r_prob)
++    else:
++      lane_trust = l_prob + r_prob - l_prob * r_prob
++    if lone_weight > 0.5 and lane_trust < self.line_trust:
++      lane_trust = self.line_trust + (lane_trust - self.line_trust) * DT_MDL / (lone_weight - 0.5 + DT_MDL)
++    self.line_trust = lane_trust
++    if lane_trust <= 0.0:
++      self.trust = 0.0
++      return 0.0
++    if l_prob + r_prob <= 0.0:  # keep the last fit while trust lets go
++      self.trust = min(self.trust, lane_trust)
++      return float(self.trust * self.dk)
++
++    win = (X_IDXS >= 0.5 * lookahead) & (X_IDXS <= 1.5 * lookahead)
++    x = X_IDXS[win]
++    half_width = self.lane_width.x / 2
++    if l_prob * r_prob > 0.5:
++      width = np.interp(lookahead, X_IDXS, lines[2]) - np.interp(lookahead, X_IDXS, lines[1])
++      self.lane_width.update(float(np.clip(width, *lane_width_clip)))
++      half_width = np.clip(lines[2, win] - lines[1, win], *lane_width_clip) / 2
++    l_var = stds[1, win] ** 2 / max(l_prob, 1e-4)
++    r_var = stds[2, win] ** 2 / max(r_prob, 1e-4)
++    center = (r_var * (lines[1, win] + half_width) + l_var * (lines[2, win] - half_width)) / (l_var + r_var)
++    weight = 1.0 / (l_var * r_var / (l_var + r_var) + cfg.point_std ** 2)
++
++    # Fit curvature to place the plant in center: e ~ dk x^2 / 2
++    plan_x = np.interp(x, model_output['plan'][0, :, 0], model_output['plan'][0, :, 1])
++    plan_share = np.interp(abs(model_curvature) * lookahead ** 2 / 2, [0.5, 2.0], [0.3, 0.5])  # up to 50% plan y vs curvature parabola in sharp curves
++    error = np.clip(center - ((1 - plan_share) * model_curvature * x ** 2 / 2 + plan_share * plan_x), -1.0, 1.0)
++    dk = 2.0 * np.sum(weight * error * x ** 2) / np.sum(weight * x ** 4)
++
++    # A model planning to end up further from its usual spot in the lane than the plant is now is likely going around something
++    hw_now = np.clip(lines[2, 0] - lines[1, 0], *lane_width_clip) / 2 if l_prob * r_prob > 0.5 else self.lane_width.x / 2
++    center_now = (l_prob * (lines[1, 0] + hw_now) + r_prob * (lines[2, 0] - hw_now)) / (l_prob + r_prob)
++    plan_y = np.interp(lookahead, model_output['plan'][0, :, 0], model_output['plan'][0, :, 1])
++    offset = plan_y - np.interp(lookahead, x, center)
++    if min(gone) > 0.5:  # both lines gone: turns, intersections, relearn ideal model position
++      self.usual_offset.initialized = False
++    usual = self.usual_offset.x if self.usual_offset.initialized else offset
++    swerve = abs(offset - usual) - 0.25 * abs(model_curvature) * lookahead ** 2 / 2
++    away = swerve - abs(-center_now - usual)
++    lane_curvature = 2.0 * np.polyfit(x, center, 2)[0]
++    inside_curve = abs(lane_curvature) * lookahead ** 2 / 2 > 0.1 and (offset - usual) * lane_curvature > 0
++    self.since_turning = 0.0 if abs(model_curvature) * lookahead ** 2 / 2 > 0.5 else self.since_turning + DT_MDL
++    if inside_curve:
++      self.going_around = False
++    elif away > yield_range[0] and self.since_turning > 2.0:
++      self.going_around = True
++    elif swerve < yield_range[0] / 2:
++      self.going_around = False
++    self.usual_offset.update_alpha(20.0 if self.going_around else 10.0)
++    self.usual_offset.update(offset)
++
++    if inside_curve:
++      lane_trust *= np.interp(abs(offset) - abs(center_now) - 0.25 * abs(model_curvature) * lookahead ** 2 / 2, (0.5, 1.0), [1.0, 0.0])
++    else:
++      lane_trust *= np.interp(swerve, (yield_range[0] / 2, yield_range[0]), [1.0, 0.0]) if self.going_around else np.interp(away, yield_range, [1.0, 0.0])
++
++    if lane_trust < self.trust:
++      dk = float(np.clip(dk, min(self.dk, 0.0), max(self.dk, 0.0)))
++    self.trust = lane_trust if lane_trust < self.trust else self.trust + (lane_trust - self.trust) * DT_MDL / (1.5 + DT_MDL)
++    self.dk = dk
++    return float(self.trust * dk)
+diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/modeld.py
+--- a/openpilot/selfdrive/modeld/modeld.py	2026-12-19 16:18:12.132732981 -0800
++++ b/openpilot/selfdrive/modeld/modeld.py	2026-12-19 16:18:12.150281977 -0800
+@@ -42,6 +42,8 @@
+ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
+ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
+ from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
++from functools import partial
++from openpilot.selfdrive.modeld.blendful import Blendful, BlendfulConfig, apply_camera_offset, camera_offset_from_env, get_v_horizon
+ from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
+ from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
+ 
+@@ -54,7 +56,8 @@
+ 
+ 
+ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
+-                          lat_action_t: float, long_action_t: float, v_ego: float) -> log.ModelDataV2.Action:
++                          lat_action_t: float, long_action_t: float, v_ego: float,
++                          blendful: Callable[[float], float] | None = None) -> log.ModelDataV2.Action:
+   if 'action' not in model_output:
+     plan = model_output['plan'][0]
+     desired_accel = get_accel_from_plan(plan[:,Plan.VELOCITY][:,0],
+@@ -69,6 +72,8 @@
+   else:
+     desired_accel = model_output['action'][0,1]
+     desired_curvature = model_output['action'][0,0] / (max(2.5, v_ego))**2
++  if blendful is not None:
++    desired_curvature += blendful(desired_curvature)
+   stop = should_stop(v_ego, desired_accel)
+   desired_accel = smooth_value(desired_accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)
+   if v_ego > MIN_LAT_CONTROL_SPEED:
+@@ -364,6 +369,9 @@
+ 
+   DH = DesireHelper(early_e2e_nav=params.get_bool("EarlyE2ENavEnabled"),
+                     confirm_nav_turns=params.get_bool("EarlyE2EConfirmTurns"))
++  blendful = Blendful(BlendfulConfig.from_env())
++  blendful_enabled = os.getenv("NIXPILOT_BLENDFUL", "0") == "1"
++  camera_offset = camera_offset_from_env()
+ 
+   while True:
+     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
+@@ -412,6 +420,11 @@
+       has_wide_camera = use_extra_client or main_wide_camera
+       extra_intrinsics = dc.wide_road.intrinsics if has_wide_camera else dc.narrow_road.intrinsics
+       model_transform_extra = get_warp_matrix(device_from_calib_euler, extra_intrinsics, True).astype(np.float32)
++      if abs(camera_offset) > 1e-6:
++        calib_height = sm["extrinsicsCalibration"].height[0] if sm["extrinsicsCalibration"].height else 1.22
++        rpy_calib = sm["extrinsicsCalibration"].rpyCalib
++        model_transform_main = apply_camera_offset(model_transform_main, calib_height, camera_offset, get_v_horizon(main_intrinsics, rpy_calib))
++        model_transform_extra = apply_camera_offset(model_transform_extra, calib_height, camera_offset, get_v_horizon(extra_intrinsics, rpy_calib))
+       extrinsics_calibration_seen = True
+ 
+     traffic_convention = np.zeros(2)
+@@ -470,7 +483,23 @@
+ 
+       if not sm['carControl'].latActive:
+         prev_action.desiredCurvature = sm['controlsState'].curvature
+-      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego)
++      raw_desire_state = model_output['desire_state'][0].reshape(-1)
++      turn_or_lc_prob = float(
++        raw_desire_state[log.Desire.turnLeft]
++        + raw_desire_state[log.Desire.turnRight]
++        + raw_desire_state[log.Desire.laneChangeLeft]
++        + raw_desire_state[log.Desire.laneChangeRight]
++      )
++      blendful_active = (
++        sm['carControl'].latActive
++        and desire == log.Desire.none
++        and DH.lane_change_state == log.LaneChangeState.off
++        and turn_or_lc_prob < 0.25
++      )
++      action = get_action_from_model(
++        model_output, prev_action, lat_action_t, long_action_t, v_ego,
++        partial(blendful.update, model_output, v_ego, blendful_active, enabled=blendful_enabled),
++      )
+       prev_action = action
+       fill_model_msg(modelv2_send, model_output, action,
+                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
+diff -ruN a/openpilot/selfdrive/modeld/tests/test_blendful.py b/openpilot/selfdrive/modeld/tests/test_blendful.py
+--- a/openpilot/selfdrive/modeld/tests/test_blendful.py	1969-12-31 16:00:00.000000000 -0800
++++ b/openpilot/selfdrive/modeld/tests/test_blendful.py	2026-12-19 16:18:12.137562848 -0800
+@@ -0,0 +1,165 @@
++"""
++Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
++
++Ported from sunnypilot (openpilot/sunnypilot/modeld_v2/tests/test_blendful.py,
++MIT License) with additional tests for configurable parameters and camera offset.
++"""
++import os
++import unittest
++import numpy as np
++
++from openpilot.common.realtime import DT_MDL
++from openpilot.selfdrive.modeld.blendful import (
++  Blendful,
++  BlendfulConfig,
++  apply_camera_offset,
++  camera_offset_from_env,
++  get_v_horizon,
++)
++from openpilot.selfdrive.modeld.constants import ModelConstants
++
++X = np.array(ModelConstants.X_IDXS)
++BUILD, RELEASE = 0.5, 2.0
++
++
++def frame(center=0.0, plan=0.0, k=0.0, probs=(0.9, 0.9), stds=(0.1, 0.1), width=3.5):
++  road = k * X ** 2 / 2
++  lines = np.zeros((1, 4, 33, 2))
++  lane_stds = np.ones((1, 4, 33, 2))
++  for i, off in enumerate((-1.5 * width, -width / 2, width / 2, 1.5 * width)):
++    lines[0, i, :, 0] = road + center + off
++  lane_stds[0, 1, :, 0], lane_stds[0, 2, :, 0] = stds
++  lane_probs = np.zeros((1, 8))
++  lane_probs[0, 3], lane_probs[0, 5] = probs
++  path = np.zeros((1, 33, 3))
++  path[0, :, 0] = X
++  path[0, :, 1] = road + plan * np.clip(X / 10, 0, 1)
++  return {'lane_lines': lines, 'lane_lines_stds': lane_stds, 'lane_lines_prob': lane_probs, 'plan': path}
++
++
++def drive(bf, seconds, v=20.0, k=0.0, **kw):
++  out = [bf.update(frame(k=k, **kw), v, True, k) for _ in range(int(seconds / DT_MDL))]
++  return np.array(out) * v ** 2  # m/s^2
++
++
++class TestBlendful(unittest.TestCase):
++  def setUp(self):
++    self.bf = Blendful()
++
++  def test_centered_adds_nothing(self):
++    push = drive(self.bf, 5.0)
++    assert self.bf.trust > 0.9
++    assert np.abs(push).max() < 1e-3
++
++  def test_pulls_toward_lane_center(self):
++    push = drive(self.bf, 5.0, center=0.5)
++    assert push[-1] > 0.02  # + y side, where the lane center is
++    assert self.bf.trust > 0.9
++    assert np.all(np.diff(push) <= BUILD * DT_MDL + 1e-9)
++
++  def test_flipping_sides_builds_slowly(self):
++    k = 0.002  # 0.8 m/s^2 at 20 m/s
++    drive(self.bf, 5.0, k=k, center=0.5)
++    push = drive(self.bf, 5.0, k=k, center=-0.5)
++    rate = np.diff(push) / DT_MDL
++    assert push[-1] < 0
++    assert np.all(rate >= -RELEASE - 1e-6)
++    assert np.all(rate[push[:-1] <= 0] >= -BUILD - 1e-6)  # once past zero it builds
++    crossing = push[1:][(push[:-1] > 0) & (push[1:] <= 0)]
++    assert len(crossing) and np.all(crossing >= -BUILD * DT_MDL - 1e-9)
++
++  def test_weak_lines_drive_laneless(self):
++    clear = drive(Blendful(), 5.0, center=0.5)[-1]
++    faint = Blendful()
++    push = drive(faint, 5.0, center=0.5, probs=(0.1, 0.1))
++    assert faint.trust < 0.25 and abs(push[-1]) < 0.25 * clear  # faint lines = trust and push scale down
++    blurry = Blendful()
++    push = drive(blurry, 5.0, center=0.5, stds=(0.8, 0.8))
++    assert blurry.trust == 0.0 and np.abs(push).max() < 1e-6  # lines too uncertain = laneless
++
++  def test_lone_line_holds_through_a_blink_in_a_curve(self):
++    k, v = 1 / 20, 6.0
++    drive(self.bf, 6.0, v=v, k=k, plan=0.4, probs=(0.9, 0.05))
++    before = self.bf.trust
++    drive(self.bf, 0.25, v=v, k=k, plan=0.4, probs=(0.1, 0.05), stds=(1.0, 0.1))
++    bottom = self.bf.trust
++    drive(self.bf, 2.0, v=v, k=k, plan=0.4, probs=(0.9, 0.05))
++    assert before > 0.5
++    assert bottom > 0.5 * before  # keeps latched through flicker
++    assert self.bf.trust > 0.85 * before
++
++  def test_yields_when_the_model_goes_around(self):
++    drive(self.bf, 6.0)
++    push = drive(self.bf, 3.0, plan=0.8)
++    assert self.bf.going_around
++    assert self.bf.trust < 0.05
++    assert abs(push[-1]) < 0.01
++
++  def test_resists_inside_curve_cutting(self):
++    # Right curve (k > 0) where model plan cuts inside (+y = right)
++    k = 0.008  # 1.8 m/s^2 at 15 m/s
++    push = drive(self.bf, 5.0, v=15.0, k=k, center=0.0, plan=0.5)
++    assert not self.bf.going_around
++    assert self.bf.trust > 0.7
++    assert push[-1] < -0.05  # pushes LEFT (negative curvature) away from inside edge
++
++  def test_fit_does_not_grow_while_trust_falls(self):
++    drive(self.bf, 5.0, center=0.3)
++    for i in range(40):
++      dk, trust = self.bf.dk, self.bf.trust
++      p = 0.9 - 0.02 * i
++      self.bf.update(frame(center=0.3, plan=-0.02 * i, probs=(p, p)), 20.0, True, 0.0)
++      if self.bf.trust < trust:
++        assert abs(self.bf.dk) <= abs(dk) + 1e-12
++
++  def test_toggle_off_returns_zero_and_resets(self):
++    drive(self.bf, 5.0, center=0.5)
++    assert self.bf.curvature != 0.0
++    assert self.bf.update(frame(center=0.5), 20.0, True, 0.0, enabled=False) == 0.0
++    assert self.bf.curvature == 0.0 and self.bf.trust == 0.0
++
++  def test_fades_below_min_speed(self):
++    drive(self.bf, 5.0, v=10.0, center=0.5)
++    start = self.bf.curvature
++    out = np.array([self.bf.update(frame(center=0.5), 4.0, True, 0.0) for _ in range(100)])
++    assert self.bf.trust == 0.0
++    assert abs(out[0]) < abs(start)
++    assert abs(out[-1]) < 1e-6
++
++  def test_fades_when_inactive(self):
++    drive(self.bf, 5.0, v=15.0, center=0.5)
++    start = self.bf.curvature
++    out = np.array([self.bf.update(frame(center=0.5), 15.0, False, 0.0) for _ in range(100)])
++    assert self.bf.trust == 0.0
++    assert abs(out[0]) < abs(start)
++    assert abs(out[-1]) < 1e-6
++
++  def test_config_from_env_and_camera_offset(self):
++    old = {k: os.environ.get(k) for k in ("NIXPILOT_BLENDFUL_LOOKAHEAD_TIME", "NIXPILOT_CAMERA_OFFSET")}
++    try:
++      os.environ["NIXPILOT_BLENDFUL_LOOKAHEAD_TIME"] = "1.8"
++      os.environ["NIXPILOT_CAMERA_OFFSET"] = "0.5"  # clamped to 0.35
++      cfg = BlendfulConfig.from_env()
++      assert cfg.lookahead_time == 1.8
++      assert camera_offset_from_env() == 0.35
++
++      intrinsics = np.array([[1000.0, 0.0, 500.0], [0.0, 1000.0, 300.0], [0.0, 0.0, 1.0]])
++      vh = get_v_horizon(intrinsics, [0.0, 0.0, 0.0])
++      assert vh == 300.0
++      eye = np.eye(3, dtype=np.float32)
++      # Zero offset is exact no-op
++      np.testing.assert_array_equal(apply_camera_offset(eye, 1.22, 0.0, vh), eye)
++      # Non-zero offset produces expected shear
++      res = apply_camera_offset(eye, 1.22, 0.1, vh)
++      np.testing.assert_almost_equal(res[0, 1], 0.1 / 1.22, decimal=5)
++      np.testing.assert_almost_equal(res[0, 2], -0.1 / 1.22 * vh, decimal=4)
++    finally:
++      for k, v in old.items():
++        if v is None:
++          os.environ.pop(k, None)
++        else:
++          os.environ[k] = v
++
++
++if __name__ == "__main__":
++  unittest.main()

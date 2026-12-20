@@ -339,6 +339,25 @@ in
         python3 ${../os/modules/nav_bridge_test.py} ${../os/modules/nav_bridge.py} -v 2>&1 | tee $out
       '';
 
+      # Host unit tests for Blendful lane-center curvature blending & camera offset (selfdrive/modeld/blendful.py)
+      blendfulTest =
+        pkgs.runCommand "blendful-test"
+          {
+            nativeBuildInputs = [
+              (pkgs.python312.withPackages (ps: [
+                ps.numpy
+                ps.pycapnp
+                ps.setproctitle
+                ps.zstandard
+              ]))
+            ];
+          }
+          ''
+            src="${stacks.ascent-2023-mainline-pix-sng.openpilot-src}"
+            export PYTHONPATH="$src:$src/opendbc_repo"
+            python3 -m unittest discover -s "$src/openpilot/selfdrive/modeld/tests" -p "test_blendful.py" -v 2>&1 | tee $out
+          '';
+
       # Verify content-addressed panda-fw determinism:
       # - Patchsets with identical panda + opendbc/safety C code (ascent-2023 vs ascent-2023-mainline-pix)
       #   must produce bit-for-bit identical panda_h7.bin.signed, bootstub.panda_h7.bin, and version.
@@ -407,6 +426,7 @@ in
           gpu-isp-math-test-mainline-pix = gpuIspMathTest;
           boot-rollback-test = bootRollbackTest;
           nav-bridge-test = navBridgeTest;
+          blendful-test = blendfulTest;
           panda-fw-determinism = pandaFwDeterminismCheck;
         };
     };

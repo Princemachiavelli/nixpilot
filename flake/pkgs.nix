@@ -149,6 +149,7 @@
                 isSpecialisation = lib.mkForce true;
                 experimentalLongitudinal = lib.mkForce false;
                 earlyE2e = lib.mkForce false;
+                blendful.enable = lib.mkForce true;
               };
             };
             long.configuration = {
@@ -180,6 +181,7 @@
                 isSpecialisation = lib.mkForce true;
                 experimentalLongitudinal = lib.mkForce false;
                 earlyE2e = lib.mkForce false;
+                blendful.enable = lib.mkForce true;
               };
             };
             mainline-pix-sng-e2e.configuration = {
@@ -194,6 +196,7 @@
                 earlyE2e = lib.mkForce true;
                 navBridge.enable = lib.mkForce true;
                 wifiAp.enable = lib.mkForce true;
+                blendful.enable = lib.mkForce true;
               };
             };
             mainline-pix-long.configuration = {
