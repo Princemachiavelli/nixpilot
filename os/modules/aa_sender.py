@@ -431,6 +431,10 @@ def build_ffs_strings() -> bytes:
 
 
 def ensure_tls_cert(state_dir: Path) -> tuple[Path, Path]:
+    env_cert = os.environ.get("AA_TLS_CERT")
+    env_key = os.environ.get("AA_TLS_KEY")
+    if env_cert and env_key:
+        return Path(env_cert), Path(env_key)
     state_dir.mkdir(parents=True, exist_ok=True)
     cert = state_dir / "aa-cert.pem"
     key = state_dir / "aa-key.pem"
@@ -673,8 +677,9 @@ class AASession:
         if msg_type == MSG_VERSION_REQ:
             self.reset_state()
             major, minor = struct.unpack_from(">HH", body, 0) if len(body) >= 4 else (1, 6)
-            log.info("AAP VersionRequest %d.%d -> replying 1.6 OK", major, minor)
-            self.send_message(0, MSG_VERSION_RESP, struct.pack(">HHH", 1, 6, 0), encrypt=False)
+            neg_major, neg_minor = min(major, 1), min(minor, 6)
+            log.info("AAP VersionRequest %d.%d -> replying %d.%d OK", major, minor, neg_major, neg_minor)
+            self.send_message(0, MSG_VERSION_RESP, struct.pack(">HHH", neg_major, neg_minor, 0), encrypt=False)
         elif msg_type == MSG_SSL_HANDSHAKE:
             with self.ssl_lock:
                 self.in_bio.write(body)
@@ -691,8 +696,14 @@ class AASession:
             status = 0
             for fnum, wtype, val in pb_iter_fields(body):
                 if fnum == 1 and wtype == 0:
-                    status = val
-            log.info("AAP AuthComplete from head unit (status=%d) -> sending ServiceDiscoveryRequest", status)
+                    status = val - (1 << 64) if val >= (1 << 63) else val
+            if status != 0:
+                log.warning(
+                    "AAP AuthComplete rejected by head unit (status=%d; -3 = certificate trust/date error)",
+                    status,
+                )
+                return
+            log.info("AAP AuthComplete from head unit (status=0) -> sending ServiceDiscoveryRequest")
             req = pb_field_bytes(4, b"nixpilot-orin-nx") + pb_field_bytes(5, b"nixpilot")
             self.send_message(0, MSG_SERVICE_DISCOVERY_REQ, req, encrypt=True)
         elif msg_type == MSG_SERVICE_DISCOVERY_RESP:

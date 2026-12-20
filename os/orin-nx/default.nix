@@ -11,7 +11,16 @@
   ];
 
   networking.hostName = "orin-nx-aa";
-  networking.networkmanager.enable = true;
+  networking.networkmanager = {
+    enable = true;
+    # Never tear down an interface (or drop IPv6 link-local) when IPv4 DHCP has no lease.
+    settings."connection-keep-link-up" = {
+      "match-device" = "*";
+      "ipv4.dhcp-timeout" = 2147483647;
+      "ipv4.required-timeout" = 0;
+      "ipv6.required-timeout" = 0;
+    };
+  };
   hardware.enableRedistributableFirmware = true;
 
   # JetPack 7 (L4T r39) with Bring-Your-Own-Kernel mainline Linux 6.18 (anduril/jetpack-nixos#581).

@@ -34,9 +34,9 @@ let
     echo 0x2d00 > idProduct
     echo 0x0100 > bcdDevice
     echo 0x0200 > bcdUSB
-    echo 0xEF > bDeviceClass
-    echo 0x02 > bDeviceSubClass
-    echo 0x01 > bDeviceProtocol
+    echo 0x00 > bDeviceClass
+    echo 0x00 > bDeviceSubClass
+    echo 0x00 > bDeviceProtocol
 
     mkdir -p strings/0x409
     echo "nixpilot-orin-nx" > strings/0x409/serialnumber
