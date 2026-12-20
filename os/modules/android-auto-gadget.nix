@@ -153,6 +153,11 @@ in
       description = "Configure Tegra XUDC ConfigFS USB Gadget for Android Auto FunctionFS";
       wantedBy = [ "multi-user.target" ];
       after = [ "systemd-udev-settle.service" ];
+      path = with pkgs; [
+        coreutils
+        kmod
+        util-linux
+      ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
