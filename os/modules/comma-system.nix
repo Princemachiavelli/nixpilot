@@ -813,6 +813,8 @@ in
     environment.systemPackages =
       (with pkgs; [
         tmux
+        tio
+        util-linux
         gitMinimal
         rsync
         vim

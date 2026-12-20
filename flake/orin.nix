@@ -83,6 +83,8 @@ let
             parted
             gptfdisk
             nvme-cli
+            tio
+            util-linux
           ];
         }
       )

@@ -26,6 +26,7 @@ let
       importd = "importd"; # systemd-importd service name
       persisten = "persisten"; # upstream vamOS 0016 patch filename truncation
       som = "som"; # Jetson System-on-Module (hardware.nvidia-jetpack.som)
+      tio = "tio"; # serial terminal CLI
       # keep-sorted end
     };
   };
