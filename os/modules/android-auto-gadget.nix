@@ -16,102 +16,102 @@
 let
   cfg = config.nixpilot.orinAndroidAuto;
   setupScript = pkgs.writeShellScript "nixpilot-aa-gadget-setup" ''
-    set -euo pipefail
-    G=/sys/kernel/config/usb_gadget/${cfg.gadgetName}
-    FFS_DIR=${cfg.ffsMountPoint}
+        set -euo pipefail
+        G=/sys/kernel/config/usb_gadget/${cfg.gadgetName}
+        FFS_DIR=${cfg.ffsMountPoint}
 
-    modprobe libcomposite || true
-    modprobe usb_f_fs || true
-    ${lib.optionalString cfg.enableDebugNcm "modprobe usb_f_ncm || true"}
-    modprobe tegra-xudc || true
+        modprobe libcomposite || true
+        modprobe usb_f_fs || true
+        ${lib.optionalString cfg.enableDebugNcm "modprobe usb_f_ncm || true"}
+        modprobe tegra-xudc || true
 
-    mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+        mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
 
-    mkdir -p "$G"
-    cd "$G"
+        mkdir -p "$G"
+        cd "$G"
 
-    echo 0x18d1 > idVendor
-    echo 0x2d00 > idProduct
-    echo 0x0100 > bcdDevice
-    echo 0x0200 > bcdUSB
-    echo 0x00 > bDeviceClass
-    echo 0x00 > bDeviceSubClass
-    echo 0x00 > bDeviceProtocol
+        echo 0x18d1 > idVendor
+        echo 0x2d00 > idProduct
+        echo 0x0100 > bcdDevice
+        echo 0x0200 > bcdUSB
+        echo 0x00 > bDeviceClass
+        echo 0x00 > bDeviceSubClass
+        echo 0x00 > bDeviceProtocol
 
-    mkdir -p strings/0x409
-    echo "nixpilot-orin-nx" > strings/0x409/serialnumber
-    echo "nixpilot" > strings/0x409/manufacturer
-    echo "Orin NX Android Auto Bridge" > strings/0x409/product
+        mkdir -p strings/0x409
+        echo "nixpilot-orin-nx" > strings/0x409/serialnumber
+        echo "nixpilot" > strings/0x409/manufacturer
+        echo "Orin NX Android Auto Bridge" > strings/0x409/product
 
-    mkdir -p configs/c.1/strings/0x409
-    echo "Android Auto FunctionFS" > configs/c.1/strings/0x409/configuration
-    echo 500 > configs/c.1/MaxPower
+        mkdir -p configs/c.1/strings/0x409
+        echo "Android Auto FunctionFS" > configs/c.1/strings/0x409/configuration
+        echo 500 > configs/c.1/MaxPower
 
-    mkdir -p functions/ffs.aa
-    ln -sfn "$G/functions/ffs.aa" "$G/configs/c.1/ffs.aa"
+        mkdir -p functions/ffs.aa
+        ln -sfn "$G/functions/ffs.aa" "$G/configs/c.1/ffs.aa"
 
-    ${lib.optionalString cfg.enableDebugNcm ''
-      mkdir -p functions/ncm.usb0
-      ln -sfn "$G/functions/ncm.usb0" "$G/configs/c.1/ncm.usb0"
-    ''}
+        ${lib.optionalString cfg.enableDebugNcm ''
+          mkdir -p functions/ncm.usb0
+          ln -sfn "$G/functions/ncm.usb0" "$G/configs/c.1/ncm.usb0"
+        ''}
 
-    mkdir -p "$FFS_DIR"
-    mountpoint -q "$FFS_DIR" || mount -t functionfs aa "$FFS_DIR"
+        mkdir -p "$FFS_DIR"
+        mountpoint -q "$FFS_DIR" || mount -t functionfs aa "$FFS_DIR"
 
-    # On Seeed reComputer Robotics J4012, J19 (USB-C ALT Mode, usb2-2) has an ANX7447
-    # TCPCI controller at i2c-0 0x2c strapped for DFP by default. Switch it to UFP (Rd/Rd)
-    # and disable VBUS sourcing so both USB-A-to-C and USB-C-to-C head units detect us as
-    # a standard USB peripheral without back-powering VBUS.
-    python3 - <<'PY' || true
-import ctypes, fcntl, os
-I2C_SLAVE_FORCE, I2C_SMBUS = 0x0706, 0x0720
-class smbus_data(ctypes.Union):
-    _fields_ = [("byte", ctypes.c_uint8), ("word", ctypes.c_uint16), ("block", ctypes.c_uint8 * 34)]
-class smbus_ioctl(ctypes.Structure):
-    _fields_ = [("read_write", ctypes.c_uint8), ("command", ctypes.c_uint8), ("size", ctypes.c_uint32), ("data", ctypes.POINTER(smbus_data))]
-if os.path.exists("/dev/i2c-0"):
-    fd = os.open("/dev/i2c-0", os.O_RDWR)
-    try:
-        fcntl.ioctl(fd, I2C_SLAVE_FORCE, 0x2c)
-        def rb(r):
-            d = smbus_data()
-            fcntl.ioctl(fd, I2C_SMBUS, smbus_ioctl(1, r, 2, ctypes.pointer(d)))
-            return d.byte
-        def wb(r, v):
-            d = smbus_data(); d.byte = v
-            fcntl.ioctl(fd, I2C_SMBUS, smbus_ioctl(0, r, 2, ctypes.pointer(d)))
-        pid = rb(0x02) | (rb(0x03) << 8)
-        if pid == 0x7447:
-            wb(0x23, 0x66) # DISABLE_SRC_VBUS
-            wb(0x1a, 0x0a) # ROLE_CTRL: CC1=Rd, CC2=Rd (UFP)
-            wb(0x23, 0x99) # LOOK4CONNECTION
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-PY
+        # On Seeed reComputer Robotics J4012, J19 (USB-C ALT Mode, usb2-2) has an ANX7447
+        # TCPCI controller at i2c-0 0x2c strapped for DFP by default. Switch it to UFP (Rd/Rd)
+        # and disable VBUS sourcing so both USB-A-to-C and USB-C-to-C head units detect us as
+        # a standard USB peripheral without back-powering VBUS.
+        python3 - <<'PY' || true
+    import ctypes, fcntl, os
+    I2C_SLAVE_FORCE, I2C_SMBUS = 0x0706, 0x0720
+    class smbus_data(ctypes.Union):
+        _fields_ = [("byte", ctypes.c_uint8), ("word", ctypes.c_uint16), ("block", ctypes.c_uint8 * 34)]
+    class smbus_ioctl(ctypes.Structure):
+        _fields_ = [("read_write", ctypes.c_uint8), ("command", ctypes.c_uint8), ("size", ctypes.c_uint32), ("data", ctypes.POINTER(smbus_data))]
+    if os.path.exists("/dev/i2c-0"):
+        fd = os.open("/dev/i2c-0", os.O_RDWR)
+        try:
+            fcntl.ioctl(fd, I2C_SLAVE_FORCE, 0x2c)
+            def rb(r):
+                d = smbus_data()
+                fcntl.ioctl(fd, I2C_SMBUS, smbus_ioctl(1, r, 2, ctypes.pointer(d)))
+                return d.byte
+            def wb(r, v):
+                d = smbus_data(); d.byte = v
+                fcntl.ioctl(fd, I2C_SMBUS, smbus_ioctl(0, r, 2, ctypes.pointer(d)))
+            pid = rb(0x02) | (rb(0x03) << 8)
+            if pid == 0x7447:
+                wb(0x23, 0x66) # DISABLE_SRC_VBUS
+                wb(0x1a, 0x0a) # ROLE_CTRL: CC1=Rd, CC2=Rd (UFP)
+                wb(0x23, 0x99) # LOOK4CONNECTION
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+    PY
 
-    # Explicitly switch the peripheral USB2 role-switch (usb2-2 on Robotics J4012,
-    # usb2-0 on devkit) into device mode.
-    for role_file in /sys/class/usb_role/usb2-*-role-switch/role; do
-      if [ -w "$role_file" ]; then
-        echo device > "$role_file" || true
-      fi
-    done
+        # Explicitly switch the peripheral USB2 role-switch (usb2-2 on Robotics J4012,
+        # usb2-0 on devkit) into device mode.
+        for role_file in /sys/class/usb_role/usb2-*-role-switch/role; do
+          if [ -w "$role_file" ]; then
+            echo device > "$role_file" || true
+          fi
+        done
 
-    # Note: FunctionFS requires the userspace AA sender daemon to write USB
-    # descriptors/strings to $FFS_DIR/ep0 BEFORE writing the UDC name to $G/UDC.
-    # Export detected UDC path so the sender service can bind cleanly after ep0 init.
-    UDC=""
-    for candidate in /sys/class/udc/*xudc* /sys/class/udc/*; do
-      if [ -e "$candidate" ]; then
-        UDC=$(basename "$candidate")
-        break
-      fi
-    done
-    mkdir -p /run/nixpilot-aa
-    echo "$UDC" > /run/nixpilot-aa/udc
-    echo "$G/UDC" > /run/nixpilot-aa/udc_bind_path
+        # Note: FunctionFS requires the userspace AA sender daemon to write USB
+        # descriptors/strings to $FFS_DIR/ep0 BEFORE writing the UDC name to $G/UDC.
+        # Export detected UDC path so the sender service can bind cleanly after ep0 init.
+        UDC=""
+        for candidate in /sys/class/udc/*xudc* /sys/class/udc/*; do
+          if [ -e "$candidate" ]; then
+            UDC=$(basename "$candidate")
+            break
+          fi
+        done
+        mkdir -p /run/nixpilot-aa
+        echo "$UDC" > /run/nixpilot-aa/udc
+        echo "$G/UDC" > /run/nixpilot-aa/udc_bind_path
   '';
 
   teardownScript = pkgs.writeShellScript "nixpilot-aa-gadget-teardown" ''
@@ -168,7 +168,12 @@ PY
   ];
 
   toggleKeyboardScript = pkgs.writeShellScript "aa-toggle-keyboard" ''
-    export PATH="${lib.makeBinPath [ pkgs.procps pkgs.wvkbd ]}:$PATH"
+    export PATH="${
+      lib.makeBinPath [
+        pkgs.procps
+        pkgs.wvkbd
+      ]
+    }:$PATH"
     if pgrep -x wvkbd-mobintl >/dev/null; then
       pkill -SIGRTMIN wvkbd-mobintl
     else
@@ -177,7 +182,14 @@ PY
   '';
 
   toggleTermScript = pkgs.writeShellScript "aa-toggle-term" ''
-    export PATH="${lib.makeBinPath [ pkgs.sway-unwrapped pkgs.jq pkgs.foot pkgs.coreutils ]}:$PATH"
+    export PATH="${
+      lib.makeBinPath [
+        pkgs.sway-unwrapped
+        pkgs.jq
+        pkgs.foot
+        pkgs.coreutils
+      ]
+    }:$PATH"
     if swaymsg -t get_tree | jq -e '.. | objects | select(.app_id? == "aa-term")' >/dev/null 2>&1; then
       swaymsg '[app_id="aa-term"] scratchpad show' >/dev/null 2>&1 || true
     else
@@ -193,34 +205,28 @@ PY
   '';
 
   layoutScript = pkgs.writeShellScript "aa-layout" ''
-    export PATH="${lib.makeBinPath [ pkgs.sway-unwrapped pkgs.jq ]}:$PATH"
-    action="''${1:-split}"
+    export PATH="${
+      lib.makeBinPath [
+        pkgs.sway-unwrapped
+        pkgs.jq
+      ]
+    }:$PATH"
+    action="''${1:-hud}"
     hide_term() {
       if swaymsg -t get_tree | jq -e '.nodes[]?.nodes[]?.floating_nodes[]? | select(.app_id? == "aa-term")' >/dev/null 2>&1; then
         swaymsg '[app_id="aa-term"] move scratchpad' >/dev/null 2>&1 || true
       fi
     }
     case "$action" in
-      split)
-        hide_term
-        swaymsg '[con_mark="aa_hud"] fullscreen disable' >/dev/null 2>&1 || true
-        swaymsg '[con_mark="aa_web"] fullscreen disable' >/dev/null 2>&1 || true
-        swaymsg 'workspace number 1; layout splith' >/dev/null 2>&1 || true
-        swaymsg '[con_mark="aa_hud"] resize set width 50 ppt' >/dev/null 2>&1 || true
-        ;;
       hud)
         hide_term
-        swaymsg '[con_mark="aa_web"] fullscreen disable' >/dev/null 2>&1 || true
+        swaymsg 'workspace number 1' >/dev/null 2>&1 || true
         swaymsg '[con_mark="aa_hud"] focus' >/dev/null 2>&1 || true
         ;;
       web)
         hide_term
-        swaymsg '[con_mark="aa_hud"] fullscreen disable' >/dev/null 2>&1 || true
+        swaymsg 'workspace number 2' >/dev/null 2>&1 || true
         swaymsg '[con_mark="aa_web"] focus' >/dev/null 2>&1 || true
-        ;;
-      full)
-        hide_term
-        swaymsg 'fullscreen toggle' >/dev/null 2>&1 || true
         ;;
     esac
   '';
@@ -229,13 +235,11 @@ PY
     builtins.toJSON {
       layer = "top";
       position = "top";
-      height = 40;
-      spacing = 6;
+      height = 44;
+      spacing = 8;
       modules-left = [
-        "custom/split"
         "custom/hud"
         "custom/web"
-        "custom/full"
       ];
       modules-center = [
         "custom/term"
@@ -244,11 +248,6 @@ PY
       modules-right = [
         "clock"
       ];
-      "custom/split" = {
-        format = "Split";
-        tooltip = false;
-        on-click = "${layoutScript} split";
-      };
       "custom/hud" = {
         format = "HUD";
         tooltip = false;
@@ -258,11 +257,6 @@ PY
         format = "Web";
         tooltip = false;
         on-click = "${layoutScript} web";
-      };
-      "custom/full" = {
-        format = "Full";
-        tooltip = false;
-        on-click = "${layoutScript} full";
       };
       "custom/term" = {
         format = ">_ Term";
@@ -284,7 +278,7 @@ PY
   waybarStyle = pkgs.writeText "aa-waybar-style.css" ''
     * {
       font-family: "DejaVu Sans", sans-serif;
-      font-size: 14px;
+      font-size: 15px;
       font-weight: 700;
       min-height: 0;
     }
@@ -293,14 +287,12 @@ PY
       color: #f8fafc;
       border-bottom: 1px solid #1e293b;
     }
-    #custom-split,
     #custom-hud,
     #custom-web,
-    #custom-full,
     #custom-term,
     #custom-kbd,
     #clock {
-      padding: 4px 12px;
+      padding: 6px 16px;
       margin: 4px 2px;
       border-radius: 8px;
       background: #1e293b;
@@ -310,6 +302,11 @@ PY
     #custom-hud {
       background: #1d4ed8;
       border-color: #3b82f6;
+      color: #ffffff;
+    }
+    #custom-web {
+      background: #0369a1;
+      border-color: #38bdf8;
       color: #ffffff;
     }
     #custom-term {
@@ -326,7 +323,7 @@ PY
       background: transparent;
       border: none;
       color: #94a3b8;
-      padding: 4px 10px;
+      padding: 6px 10px;
     }
   '';
 
@@ -366,7 +363,8 @@ PY
     # 2. Pre-launch scratchpad terminal so toggling from the touch bar is instant
     foot --app-id=aa-term --font="DejaVu Sans Mono:size=11" --window-size-chars=76x10 >/dev/null 2>&1 &
 
-    # 3. Left pane: openpilot Companion HUD (auto-reconnecting launcher -> /hud)
+    # 3. Tab 1 (workspace 1): openpilot Companion HUD (always full viewport below Waybar)
+    swaymsg 'workspace number 1' >/dev/null 2>&1 || true
     chromium ${chromiumFlags} \
       --user-data-dir=/tmp/aa-chrome-hud \
       --app="file://${hudLauncherHtml}" >/dev/null 2>&1 &
@@ -375,13 +373,13 @@ PY
     for _ in $(seq 1 100); do
       hud_id=$(swaymsg -t get_tree | jq -r '.. | objects | select((.app_id? // "") | test("chrome|chromium"; "i")) | .id' | head -1)
       if [ -n "$hud_id" ]; then
-        swaymsg "[con_id=$hud_id] mark aa_hud, focus, split h" >/dev/null 2>&1 || true
+        swaymsg "[con_id=$hud_id] mark aa_hud, move container to workspace number 1" >/dev/null 2>&1 || true
         break
       fi
       sleep 0.2
     done
 
-    # 4. Right pane: full Chromium browser for testing any webapp
+    # 4. Tab 2 (workspace 2): full Chromium browser (always full viewport below Waybar)
     chromium ${chromiumFlags} \
       --user-data-dir=/tmp/aa-chrome-web \
       "${cfg.browserUrl}" >/dev/null 2>&1 &
@@ -389,8 +387,9 @@ PY
     for _ in $(seq 1 100); do
       web_id=$(swaymsg -t get_tree | jq -r --arg hid "$hud_id" '.. | objects | select(((.app_id? // "") | test("chrome|chromium"; "i")) and ((.id | tostring) != $hid)) | .id' | head -1)
       if [ -n "$web_id" ]; then
-        swaymsg "[con_id=$web_id] mark aa_web" >/dev/null 2>&1 || true
-        swaymsg '[con_mark="aa_hud"] resize set width 50 ppt' >/dev/null 2>&1 || true
+        swaymsg "[con_id=$web_id] mark aa_web, move container to workspace number 2" >/dev/null 2>&1 || true
+        swaymsg 'workspace number 1' >/dev/null 2>&1 || true
+        swaymsg '[con_mark="aa_hud"] focus' >/dev/null 2>&1 || true
         break
       fi
       sleep 0.2
@@ -398,11 +397,12 @@ PY
   '';
 
   swayConfig = pkgs.writeText "aa-sway-config" ''
-    output HEADLESS-1 resolution 800x480@30Hz bg #0b1120 solid_color
+    output HEADLESS-1 resolution 662x720@30Hz bg #0b1120 solid_color
     default_orientation horizontal
     workspace_layout default
-    default_border pixel 2
+    default_border none
     default_floating_border pixel 2
+    hide_edge_borders both
     focus_follows_mouse no
     mouse_warping none
 

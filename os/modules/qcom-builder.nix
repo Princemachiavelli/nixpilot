@@ -109,10 +109,10 @@ in
 
         services.tribuchet-worker = {
           enable = true;
-          package = cfg.package;
+          inherit (cfg) package;
           agents = 1;
           settings = {
-            hub = cfg.hub;
+            inherit (cfg) hub;
             auth = "tailscale";
             max-jobs = 1;
             import-jobs = 2;

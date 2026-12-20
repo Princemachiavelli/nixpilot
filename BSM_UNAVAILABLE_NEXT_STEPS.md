@@ -13,9 +13,10 @@ Companion to [`BSD_RADAR_DEBUG.md`](./BSD_RADAR_DEBUG.md). Tracks the fork branc
 | `Princemachiavelli/StarPilot` | `bsm-unavailable` | `9b25e0d` | All of the above **plus** `DesireHelper` inhibits nudgeless Auto Lane Change (`auto_status = "manualRequired"`) while BSM is unavailable, unit tests |
 
 Links:
-- https://github.com/Princemachiavelli/opendbc/tree/bsm-unavailable
-- https://github.com/Princemachiavelli/openpilot/tree/bsm-unavailable
-- https://github.com/Princemachiavelli/StarPilot/tree/bsm-unavailable
+
+- <https://github.com/Princemachiavelli/opendbc/tree/bsm-unavailable>
+- <https://github.com/Princemachiavelli/openpilot/tree/bsm-unavailable>
+- <https://github.com/Princemachiavelli/StarPilot/tree/bsm-unavailable>
 
 ---
 
@@ -24,6 +25,7 @@ Links:
 You can test these branches directly in this flake without editing `flake.nix` using `--override-input`:
 
 ### StarPilot fork (`bsm-unavailable`)
+
 ```bash
 # Run opendbc car/safety/misra tests + panda firmware build against the fork
 nix flake check \
@@ -39,6 +41,7 @@ nix run .#sim-test-starpilot \
 ```
 
 ### Upstream `openpilot` + `opendbc` forks (`bsm-unavailable`)
+
 ```bash
 # Run opendbc car tests
 nix build .#checks.x86_64-linux.opendbc-car-tests-upstream \
@@ -57,6 +60,7 @@ nix build .#openpilot-host-upstream \
 ## 3. Hardware Steps Once Comma 4 Arrives
 
 ### Step 1 — Capture `0x228` (`BSD_RCTA`) in Cabana across a BSD disable event
+
 The OBD-II Central Gateway (`0x763`) blocks raw `0x228` frames, so the comma 4 on the EyeSight harness is needed to observe `0x228` directly:
 
 1. **Quick stationary test (dashcam mode):** Record CAN while toggling BSD/RCTA **OFF** and **ON** via the Ascent's settings/switch.
@@ -66,6 +70,7 @@ The OBD-II Central Gateway (`0x763`) blocks raw `0x228` frames, so the comma 4 o
    - Confirm whether `L_ADJACENT` / `L_APPROACHING` / `R_ADJACENT` / `R_APPROACHING` stay `0` while disabled.
 
 ### Step 2 — Map the `0x228` fault/off bit in DBC & `CarState`
+
 If `0x228` keeps transmitting with a status/fault bit set:
 
 1. Add the verified signal(s) (e.g., `SRVD_OFF` / `SRVD_FAULT`) to `opendbc/dbc/generator/subaru/_subaru_global.dbc` under `BO_ 552 BSD_RCTA`.
@@ -74,6 +79,7 @@ If `0x228` keeps transmitting with a status/fault bit set:
 4. Add a unit test in `opendbc/car/subaru/tests/test_subaru.py` packing a fresh `BSD_RCTA` frame with the fault bit set and asserting `out.bsmUnavailable is True` and `out.leftBlindspot == out.rightBlindspot is False`.
 
 ### Step 3 — Replay & On-Car Verification
+
 1. **Offline replay on your recorded Ascent route** (before deploying to live control):
    - Verify `bsmUnavailable` flips `False -> True` at the exact timestamp the dash shows "BSD/RCTA Disabled".
    - Verify `EventName.bsmUnavailable` fires on `preLaneChange` (and does **not** falsely fire `laneChangeBlocked`, red blindspot UI border, or loud blindspot chime).
@@ -83,6 +89,8 @@ If `0x228` keeps transmitting with a status/fault bit set:
    - After dropout: `"Blindspot Unavailable / Check Mirrors"` appears on the comma 4 when signaling, and StarPilot requires a manual wheel nudge instead of auto-changing lanes.
 
 ### Step 4 — Optional Upstreaming
+
 Once verified with real Ascent 2023 routes (and ideally a clean Cabana diff of `0x228`):
+
 - Export final patches into `nixpilot`'s `patchsets/` (or merge into your personal default branch).
 - Optionally open upstream PRs against `commaai/opendbc`, `commaai/openpilot`, and `StarPilotHQ/StarPilot` with the verified `0x228` route evidence.

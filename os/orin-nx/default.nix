@@ -341,12 +341,27 @@
   # Orin NX Android Auto USB-C AOA/FunctionFS gadget + HUD/CV sidecar
   # Connect over comma four's local Wi-Fi AP (nixpilot-ap -> 10.42.0.1) for
   # high-throughput local HUD/camera links (Tailscale 100.102.238.81 also works as fallback).
-  nixpilot.orinAndroidAuto = {
-    enable = true;
-    commaHost = "10.42.0.1";
-    enableDebugNcm = false;
-    waydroid.enable = false;
-  };
+  nixpilot.orinAndroidAuto =
+    let
+      cert = pkgs.requireFile {
+        name = "certificate.pem";
+        hash = "sha256-TqIJdLOgSW+J+vz3OhypQCMYCWmSKpCxNRoUKioMNYA=";
+        message = "Create cert";
+      };
+      key = pkgs.requireFile {
+        name = "private-key.pem";
+        hash = "sha256-4WFNv09Lumykd/ga+Z3Gr64qynz8XuB4lRcMlHkFWrg=";
+        message = "Create key";
+      };
+    in
+    {
+      enable = true;
+      commaHost = "10.42.0.1";
+      enableDebugNcm = false;
+      waydroid.enable = false;
+      tlsCertFile = cert;
+      tlsKeyFile = key;
+    };
 
   # GPU / CUDA container support for offloaded CV/VLM experiments
   hardware.nvidia-container-toolkit.enable = true;

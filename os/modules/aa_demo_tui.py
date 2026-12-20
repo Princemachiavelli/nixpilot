@@ -61,7 +61,9 @@ def main() -> int:
 
             out = [f"{bg}\x1b[2J\x1b[H{fg}"]
             title = " NIXPILOT ORIN NX — ANDROID AUTO CAGE DEMO "
-            out.append(f"\x1b[2;{max(1, (cols - len(title)) // 2)}H\x1b[1m{title}\x1b[0m{bg}{fg}")
+            out.append(
+                f"\x1b[2;{max(1, (cols - len(title)) // 2)}H\x1b[1m{title}\x1b[0m{bg}{fg}"
+            )
 
             info = f"Host: {host}   IP: {ip}   Time: {now}   Theme: {tname}"
             out.append(f"\x1b[4;{max(1, (cols - len(info)) // 2)}H{info}")
@@ -76,14 +78,20 @@ def main() -> int:
             for dy in range(3):
                 label1 = "  [ TAP COUNTER ]  " if dy == 1 else "                   "
                 label2 = "  [ SWITCH COLOR ] " if dy == 1 else "                   "
-                out.append(f"\x1b[{btn_row + dy};{b1_col}H{btn_bg}\x1b[97;1m{label1}\x1b[0m{bg}{fg}")
-                out.append(f"\x1b[{btn_row + dy};{b2_col}H{btn_bg}\x1b[97;1m{label2}\x1b[0m{bg}{fg}")
+                out.append(
+                    f"\x1b[{btn_row + dy};{b1_col}H{btn_bg}\x1b[97;1m{label1}\x1b[0m{bg}{fg}"
+                )
+                out.append(
+                    f"\x1b[{btn_row + dy};{b2_col}H{btn_bg}\x1b[97;1m{label2}\x1b[0m{bg}{fg}"
+                )
 
             # Draw crosshair at last touch position
             if 1 <= last_x <= cols and 1 <= last_y <= rows:
                 out.append(f"\x1b[{last_y};{last_x}H\x1b[41;97;1m+\x1b[0m{bg}{fg}")
 
-            hint = "Tap anywhere on the car touchscreen to test Wayland pointer injection"
+            hint = (
+                "Tap anywhere on the car touchscreen to test Wayland pointer injection"
+            )
             out.append(f"\x1b[{rows - 1};{max(1, (cols - len(hint)) // 2)}H{hint}")
             sys.stdout.write("".join(out))
             sys.stdout.flush()
@@ -96,7 +104,12 @@ def main() -> int:
                 break
             buf += chunk
             for m in SGR_RE.finditer(buf):
-                btn, cx, cy, kind = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+                btn, cx, cy, kind = (
+                    int(m.group(1)),
+                    int(m.group(2)),
+                    int(m.group(3)),
+                    m.group(4),
+                )
                 last_x, last_y = cx, cy
                 if kind == "M" and (btn & 32) == 0:
                     taps += 1
@@ -109,7 +122,9 @@ def main() -> int:
                     last_ev = "DRAG"
             buf = ""
     finally:
-        sys.stdout.write("\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[2J\x1b[H")
+        sys.stdout.write(
+            "\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[2J\x1b[H"
+        )
         sys.stdout.flush()
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
     return 0

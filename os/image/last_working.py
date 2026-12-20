@@ -20,11 +20,17 @@ import pwd
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
-GCROOT_PATH = Path(os.environ.get("NIXPILOT_LAST_WORKING_GCROOT", "/nix/var/nix/gcroots/nixpilot-last-working"))
-META_JSON_PATH = Path(os.environ.get("NIXPILOT_LAST_WORKING_META", "/data/nixpilot/last-working.json"))
+GCROOT_PATH = Path(
+    os.environ.get(
+        "NIXPILOT_LAST_WORKING_GCROOT", "/nix/var/nix/gcroots/nixpilot-last-working"
+    )
+)
+META_JSON_PATH = Path(
+    os.environ.get("NIXPILOT_LAST_WORKING_META", "/data/nixpilot/last-working.json")
+)
 PARAMS_DIR = Path(os.environ.get("NIXPILOT_PARAMS_DIR", "/data/params/d"))
 CURRENT_SYSTEM = Path(os.environ.get("NIXPILOT_CURRENT_SYSTEM", "/run/current-system"))
 SYSTEMCTL_BIN = os.environ.get("NIXPILOT_SYSTEMCTL", "systemctl")
@@ -193,11 +199,15 @@ def promote(
     driving_params: dict[str, str | None] | None = None,
 ) -> dict:
     real_target = os.path.realpath(target)
-    if not os.path.isdir(real_target) or not os.path.exists(os.path.join(real_target, "bin", "switch-to-configuration")):
+    if not os.path.isdir(real_target) or not os.path.exists(
+        os.path.join(real_target, "bin", "switch-to-configuration")
+    ):
         raise SystemExit(f"error: invalid NixOS system target: {real_target}")
 
     meta = resolve_spec_meta(real_target)
-    params_snap = driving_params if driving_params is not None else snapshot_driving_params()
+    params_snap = (
+        driving_params if driving_params is not None else snapshot_driving_params()
+    )
     record = {
         "target": real_target,
         "profile": meta.get("profile", "base"),
@@ -211,7 +221,7 @@ def promote(
         "lat_active_s": round(lat_active_s, 1),
         "max_mph": round(max_mph, 1),
         "driving_params": params_snap,
-        "promoted_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "promoted_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     atomic_symlink(GCROOT_PATH, real_target)
     atomic_write_json(META_JSON_PATH, record)
@@ -314,8 +324,7 @@ def watch_drive() -> None:
                 cs = sm["carState"]
                 v = max(0.0, float(cs.vEgo))
                 dist_m += v * dt
-                if v > max_v:
-                    max_v = v
+                max_v = max(max_v, v)
                 if disqualified is None:
                     if cs.steerFaultPermanent:
                         disqualified = "steerFaultPermanent"
@@ -341,9 +350,15 @@ def watch_drive() -> None:
             if now - last_pid_check >= 5.0:
                 last_pid_check = now
                 cur_pid = get_comma_pid()
-                if disqualified is None and ((comma_pid and cur_pid and cur_pid != comma_pid) or not is_comma_active()):
+                if disqualified is None and (
+                    (comma_pid and cur_pid and cur_pid != comma_pid)
+                    or not is_comma_active()
+                ):
                     disqualified = f"commaRestarted({comma_pid}->{cur_pid})"
-                if disqualified is None and os.path.realpath(str(CURRENT_SYSTEM)) != spec:
+                if (
+                    disqualified is None
+                    and os.path.realpath(str(CURRENT_SYSTEM)) != spec
+                ):
                     disqualified = "profileSwitchedMidDrive"
     finally:
         # Release all /dev/shm/msgq_* subscriptions cleanly before sleeping offroad
@@ -362,16 +377,24 @@ def watch_drive() -> None:
         return
 
     if duration_s < MIN_DURATION_S:
-        log(f"drive ended without promotion: dur={duration_s:.0f}s < {MIN_DURATION_S:.0f}s")
+        log(
+            f"drive ended without promotion: dur={duration_s:.0f}s < {MIN_DURATION_S:.0f}s"
+        )
         return
     if dist_m < MIN_DISTANCE_M:
-        log(f"drive ended without promotion: dist={dist_m:.0f}m < {MIN_DISTANCE_M:.0f}m")
+        log(
+            f"drive ended without promotion: dist={dist_m:.0f}m < {MIN_DISTANCE_M:.0f}m"
+        )
         return
     if max_v < MIN_MAX_SPEED_MS:
-        log(f"drive ended without promotion: max_v={max_mph:.1f}mph < {MIN_MAX_SPEED_MS*2.236936:.1f}mph")
+        log(
+            f"drive ended without promotion: max_v={max_mph:.1f}mph < {MIN_MAX_SPEED_MS * 2.236936:.1f}mph"
+        )
         return
     if lat_active_s < MIN_LAT_ACTIVE_S:
-        log(f"drive ended without promotion: lat_active={lat_active_s:.0f}s < {MIN_LAT_ACTIVE_S:.0f}s")
+        log(
+            f"drive ended without promotion: lat_active={lat_active_s:.0f}s < {MIN_LAT_ACTIVE_S:.0f}s"
+        )
         return
     if os.path.realpath(str(CURRENT_SYSTEM)) != spec:
         log("drive ended without promotion: active system changed")
@@ -392,7 +415,7 @@ def watch_drive() -> None:
 def cmd_watch(_args: argparse.Namespace) -> int:
     log(
         f"watcher started (min dur={MIN_DURATION_S:.0f}s, dist={MIN_DISTANCE_M:.0f}m, "
-        f"speed={MIN_MAX_SPEED_MS*2.236936:.1f}mph, lat={MIN_LAT_ACTIVE_S:.0f}s)"
+        f"speed={MIN_MAX_SPEED_MS * 2.236936:.1f}mph, lat={MIN_LAT_ACTIVE_S:.0f}s)"
     )
     while True:
         try:
@@ -404,13 +427,24 @@ def cmd_watch(_args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="NixOS last-working specialisation GC root manager")
+    p = argparse.ArgumentParser(
+        description="NixOS last-working specialisation GC root manager"
+    )
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status", help="Show current last-working GC root and metadata")
-    p_mark = sub.add_parser("mark", help="Manually pin a NixOS system path as last-working")
-    p_mark.add_argument("--target", default="", help="NixOS system store path (default: /run/current-system)")
+    p_mark = sub.add_parser(
+        "mark", help="Manually pin a NixOS system path as last-working"
+    )
+    p_mark.add_argument(
+        "--target",
+        default="",
+        help="NixOS system store path (default: /run/current-system)",
+    )
     p_mark.add_argument("--reason", default="manual", help="Promotion reason tag")
-    sub.add_parser("restore-params", help="Restore driving settings snapshot from last-working metadata")
+    sub.add_parser(
+        "restore-params",
+        help="Restore driving settings snapshot from last-working metadata",
+    )
     sub.add_parser("watch", help="Watch drives and auto-promote clean completed drives")
 
     args = p.parse_args()

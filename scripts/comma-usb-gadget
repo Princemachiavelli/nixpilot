@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Ensure comma four's USB-C ECM Ethernet gadget is up and print the connected
+# peer's IPv6 link-local address (e.g. for SSHing to orin-nx-aa over usb1).
+#
+# Usage: scripts/comma-usb-gadget [up|down|status]
+set -euo pipefail
+
+ACTION=${1:-up}
+SSH_KEY=${NIXPILOT_SSH_KEY:-$HOME/.ssh/personal}
+HOSTS=(${NIXPILOT_HOSTS:-192.168.4.26 100.102.238.81})
+
+HOST=""
+for h in "${HOSTS[@]}"; do
+  if ssh -i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=3 "comma@$h" 'echo ok' >/dev/null 2>&1; then
+    HOST=$h
+    break
+  fi
+done
+if [ -z "$HOST" ]; then
+  echo "error: comma four unreachable on ${HOSTS[*]}" >&2
+  exit 1
+fi
+
+echo "COMMA_HOST=$HOST"
+ssh -i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=5 "comma@$HOST" "
+if command -v nixpilot-usb-gadget >/dev/null 2>&1; then
+  sudo nixpilot-usb-gadget '$ACTION'
+elif [ -x /data/nixpilot/usb-gadget.sh ]; then
+  sudo /data/nixpilot/usb-gadget.sh '$ACTION'
+else
+  echo 'error: neither nixpilot-usb-gadget nor /data/nixpilot/usb-gadget.sh found on comma4' >&2
+  exit 1
+fi
+"

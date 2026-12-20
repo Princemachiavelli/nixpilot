@@ -18,10 +18,14 @@ import aa_sender as aa
 class MockTouch:
     def __init__(self) -> None:
         self.extent = (0, 0)
+        self.margins = (0, 0, 0, 0)
         self.events: list[tuple[int, int, int]] = []
 
     def set_extent(self, w: int, h: int) -> None:
         self.extent = (w, h)
+
+    def set_margins(self, vw: int, vh: int, wm: int, hm: int) -> None:
+        self.margins = (vw, vh, wm, hm)
 
     def inject_touch(self, x: int, y: int, action: int) -> None:
         self.events.append((x, y, action))
@@ -30,7 +34,23 @@ class MockTouch:
         pass
 
 
+def test_starlink_margins_and_touch() -> None:
+    """Verify 2023 Subaru Ascent Starlink portrait margin & touch mapping."""
+    vp = aa.WaylandVirtualPointer()
+    vp.set_extent(800, 450)
+    vp.set_margins(1280, 720, 618, 0)
+    # Left visible edge (x ~= 193.125), center (x = 400), right visible edge (x ~= 606.875)
+    cx_l, cy_t, ex, ey = vp.map_point(193, 0)
+    assert (cx_l, cy_t, ex, ey) == (0, 0, 414, 450), (cx_l, cy_t, ex, ey)
+    cx_c, cy_c, _, _ = vp.map_point(400, 225)
+    assert abs(cx_c - 207) <= 1 and cy_c == 225, (cx_c, cy_c)
+    cx_r, cy_b, _, _ = vp.map_point(607, 450)
+    assert (cx_r, cy_b) == (414, 450), (cx_r, cy_b)
+    print("OK: Subaru Starlink portrait margin touch mapping verified")
+
+
 def main() -> int:
+    test_starlink_margins_and_touch()
     # Pair of sockets emulating USB bulk IN (sender->HU) and bulk OUT (HU->sender)
     hu_sock, dev_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
     dev_fd = dev_sock.fileno()
@@ -63,9 +83,19 @@ def main() -> int:
         out_bio = ssl.MemoryBIO()
         hu_ssl = hu_ctx.wrap_bio(in_bio, out_bio, server_side=False)
 
-        def hu_send(ch: int, msg_type: int, body: bytes = b"", encrypt: bool = True, control: bool = False):
+        def hu_send(
+            ch: int,
+            msg_type: int,
+            body: bytes = b"",
+            encrypt: bool = True,
+            control: bool = False,
+        ):
             plain = struct.pack(">H", msg_type) + body
-            flags = aa.FLAG_BULK | (aa.FLAG_ENCRYPTED if encrypt else 0) | (aa.FLAG_CONTROL if control else 0)
+            flags = (
+                aa.FLAG_BULK
+                | (aa.FLAG_ENCRYPTED if encrypt else 0)
+                | (aa.FLAG_CONTROL if control else 0)
+            )
             if encrypt:
                 hu_ssl.write(plain)
                 wire = out_bio.read()
@@ -153,9 +183,19 @@ def main() -> int:
         opened = set()
         for _ in range(2):
             ch, flags, mtype, body = hu_recv()
-            assert mtype == aa.MSG_CHANNEL_OPEN_REQ and (flags & aa.FLAG_CONTROL), (ch, hex(flags), hex(mtype))
+            assert mtype == aa.MSG_CHANNEL_OPEN_REQ and (flags & aa.FLAG_CONTROL), (
+                ch,
+                hex(flags),
+                hex(mtype),
+            )
             opened.add(ch)
-            hu_send(ch, aa.MSG_CHANNEL_OPEN_RESP, aa.pb_field_varint(1, 0), encrypt=True, control=True)
+            hu_send(
+                ch,
+                aa.MSG_CHANNEL_OPEN_RESP,
+                aa.pb_field_varint(1, 0),
+                encrypt=True,
+                control=True,
+            )
         assert opened == {3, 4}, opened
         print("OK: Video (ch=3) and Input (ch=4) opened with CONTROL flag")
 
@@ -165,11 +205,19 @@ def main() -> int:
         for _ in range(2):
             ch, flags, mtype, body = hu_recv()
             if ch == 3 and mtype == aa.MSG_AV_SETUP_REQ:
+                assert body == aa.pb_field_varint(1, 3), body.hex()
                 got_setup = True
-                hu_send(3, aa.MSG_AV_SETUP_RESP, aa.pb_field_varint(1, 2) + aa.pb_field_varint(2, 4), encrypt=True)
+                hu_send(
+                    3,
+                    aa.MSG_AV_SETUP_RESP,
+                    aa.pb_field_varint(1, 2) + aa.pb_field_varint(2, 4),
+                    encrypt=True,
+                )
             elif ch == 4 and mtype == aa.MSG_INPUT_BINDING_REQ:
                 got_bind = True
-                hu_send(4, aa.MSG_INPUT_BINDING_RESP, aa.pb_field_varint(1, 0), encrypt=True)
+                hu_send(
+                    4, aa.MSG_INPUT_BINDING_RESP, aa.pb_field_varint(1, 0), encrypt=True
+                )
         assert got_setup and got_bind
         print("OK: Video setup + Input binding")
 
@@ -191,12 +239,21 @@ def main() -> int:
                 nal = body[8:]
                 assert nal.startswith(b"\x00\x00\x00\x01")
                 got_h264_frames += 1
-                hu_send(3, aa.MSG_AV_ACK, aa.pb_field_varint(1, 0) + aa.pb_field_varint(2, 1), encrypt=True)
+                hu_send(
+                    3,
+                    aa.MSG_AV_ACK,
+                    aa.pb_field_varint(1, 0) + aa.pb_field_varint(2, 1),
+                    encrypt=True,
+                )
         assert got_start and got_h264_frames >= 3, (got_start, got_h264_frames)
         print(f"OK: Received AVStart + {got_h264_frames} Annex-B H.264 video frames")
 
         # 8. Send TouchEvent (PRESS at 400, 240) and verify touch injection
-        tloc = aa.pb_field_varint(1, 400) + aa.pb_field_varint(2, 240) + aa.pb_field_varint(3, 0)
+        tloc = (
+            aa.pb_field_varint(1, 400)
+            + aa.pb_field_varint(2, 240)
+            + aa.pb_field_varint(3, 0)
+        )
         tev = aa.pb_field_bytes(1, tloc) + aa.pb_field_varint(3, 0)
         hu_send(4, aa.MSG_INPUT_REPORT, aa.pb_field_bytes(3, tev), encrypt=True)
         time.sleep(0.2)

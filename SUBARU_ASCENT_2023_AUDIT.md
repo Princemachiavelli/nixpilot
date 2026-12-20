@@ -26,6 +26,7 @@ Measured via [`scripts/probe-subaru-obd`](scripts/probe-subaru-obd) (logs stored
 ## 2. Architecture Comparison: `ascent-2023` vs `StarPilot`
 
 ### Where Both Agree (High Confidence)
+
 - **Angle command message & bus:** `ES_LKAS_ANGLE` (`0x124`) on **bus 0 (`SUBARU_MAIN_BUS`)**, 50 Hz (`STEER_STEP = 2`), 17-bit signed angle at `0.01 deg/bit` (inverted sign), `LKAS_Request` at bit 12, `SET_3 = 3`, standard Subaru additive checksum + 4-bit counter.
 - **Measured steering angle:** `Steering_2` (`0x11A`) on **bus 0**, 17-bit signed `0.01 deg/bit`.
 - **Cruise engagement source:** `ES_Status` (`0x222`) bit 29 (`Cruise_Activated`) on **bus 1 (`SUBARU_ALT_BUS`)** (20 Hz RX check in Panda safety). Both avoid `ES_Brake` (`0x220`) which can latch high when braking at a stop.
