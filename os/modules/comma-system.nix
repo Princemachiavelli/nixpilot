@@ -752,6 +752,13 @@ in
     networking.networkmanager = {
       enable = lib.mkDefault true;
       wifi.scanRandMacAddress = false;
+      # Never tear down an interface (or drop IPv6 link-local) when IPv4 DHCP has no lease.
+      settings."connection-keep-link-up" = {
+        "match-device" = "*";
+        "ipv4.dhcp-timeout" = 2147483647;
+        "ipv4.required-timeout" = 0;
+        "ipv6.required-timeout" = 0;
+      };
       # openpilot's modem.py owns cellular addressing, routes and DNS (including Quectel usb0)
       unmanaged = [
         "interface-name:ppp*"

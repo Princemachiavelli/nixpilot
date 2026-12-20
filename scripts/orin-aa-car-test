@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Run interactive Subaru Starlink feature tests on orin-nx-aa via comma4 USB gadget IPv6 link-local.
+#
+# Usage: scripts/orin-aa-car-test [status|audio-tone|speech-tone|mic-record|cluster-nav|cluster-media|rebind|watch|all]
+set -euo pipefail
+
+SSH_KEY=${NIXPILOT_SSH_KEY:-$HOME/.ssh/personal}
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+
+OUT=$("$SCRIPT_DIR/comma-usb-gadget" up)
+echo "$OUT"
+COMMA_HOST=$(printf '%s\n' "$OUT" | awk -F= '/^COMMA_HOST=/{print $2; exit}')
+IFACE=$(printf '%s\n' "$OUT" | sed -n 's/.*iface=\([^ ]*\).*/\1/p' | head -n1)
+PEER=$(printf '%s\n' "$OUT" | awk '/^peer: fe80:/{print $2; exit}')
+
+if [ -z "$COMMA_HOST" ] || [ -z "$IFACE" ] || [ -z "$PEER" ]; then
+  echo "error: could not resolve orin-nx-aa IPv6 link-local peer via comma4" >&2
+  exit 1
+fi
+
+echo "ORIN_PEER=${PEER}%${IFACE}"
+ssh -i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=10 \
+  -o "ProxyCommand=ssh -i $SSH_KEY -o ControlPath=none -o ConnectTimeout=10 -W '[%h]:%p' comma@$COMMA_HOST" \
+  "jhoffer@${PEER}%${IFACE}" \
+  nixpilot-aa-car-test "$@"

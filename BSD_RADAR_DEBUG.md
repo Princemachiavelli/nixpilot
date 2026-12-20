@@ -14,6 +14,7 @@ Findings from BLE ELM327 OBD-II scans (`~/obd-ascent-scan/`, 2026-12-15) using
 | **EyeSight** | `0x787 / 0x78F` | `05 21 08 1E 4C ...` | **`B28BC-00`** (`A8BC00`) | Companion code ("Rear Radar Abnormal") triggered by `0x742` |
 
 ### Live dropout capture (`bsd-drive.log`)
+
 - Starts every drive active and detects cars normally (no startup lockout like `B2329`).
 - At **poll #87** during steady straight driving, `19 02 AF` added a fresh **`B2328-00`** entry with status **`0xAF`** (`ACTIVE(testFailed)` + `failedThisCycle` + `pending` + `confirmed` + `failedSinceClear` + `WARNING_LAMP`), disabling SRVD/BSD for the rest of that ignition cycle.
 - **No other DTCs occurred** (no power `B2300`, blockage `B2320`, internal circuit `B2327`, or comm `B2350` faults).
@@ -35,6 +36,7 @@ Findings from BLE ELM327 OBD-II scans (`~/obd-ascent-scan/`, 2026-12-15) using
 ## 2. Step 1 — Try Dealer Warranty First (Before Removing the Bumper)
 
 Before touching any bolts or shims:
+
 1. Check warranty eligibility (3 yr / 36k bumper-to-bumper or Subaru Added Security Gold Plus).
 2. Confirm the rear-left bumper exterior has no visible impact/scuff marks (dealers often deny warranty if exterior impact is visible).
 3. Report: **"Intermittent BSD/SRVD Disabled while driving — left rear radar (`RADAR ASSY B&S LH`) throws `B2328` (and EyeSight logs `B28BC`)."**
@@ -45,6 +47,7 @@ Before touching any bolts or shims:
 ## 3. Step 2 — DIY Bumper-Off Inspection & Adjustment (If Warranty Is Declined)
 
 ### A. Baseline NVM check (Ignition ON, engine OFF)
+
 Run `ssm-dump` once before touching anything to see whether `0x103B` changed from `00 4D 00 00` after your last drive's key-off:
 
 ```bash
@@ -54,6 +57,7 @@ Run `ssm-dump` once before touching anything to see whether `0x103B` changed fro
 ```
 
 ### B. Physical inspection behind the rear-left bumper corner
+
 Remove the rear bumper cover (or release both left and right rear corners so you can compare LH directly against the healthy RH side):
 
 1. **Inspect the bumper fascia over the LH radar zone:**
@@ -71,6 +75,7 @@ Remove the rear bumper cover (or release both left and right rear corners so you
    - If the bracket looks straight and you test a small shim/washer on one horizontal mounting stud, note which side you shimmed and by how much (e.g. 1 mm washer ≈ ~1°–1.5° yaw) so you can tell which direction reduces `0x103B`.
 
 ### C. Verification drive (triggers a fresh online alignment check)
+
 Reinstall the bumper cover, then do a **5–10 minute steady straight drive at 30–50 mph** alongside continuous stationary roadside objects (guardrails, curbs, parked cars — avoid empty open lots):
 
 ```bash
@@ -98,6 +103,7 @@ Reinstall the bumper cover, then do a **5–10 minute steady straight drive at 3
 ## 4. Step 3 — Static Calibration or Module Replacement (If Needed)
 
 Take it to an **independent ADAS calibration / collision shop** (typically ~$150–$350 vs $500–$1,000+ at a dealer) if:
+
 - The LH bracket measures 100% identical/mirror-symmetric to RH (not physically bent), **or**
 - `B2328` (`0xAF`) still trips on straight drives after squaring the bracket, **or**
 - `0x103B` never updates without running Subaru's static **Radar Axis Adjustment** (corner reflector target at STIS floor coordinates + SSM4/Autel).

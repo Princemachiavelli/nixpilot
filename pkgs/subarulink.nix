@@ -5,7 +5,7 @@
   writableTmpDirAsHomeHook,
 }:
 
-python312Packages.buildPythonApplication (finalAttrs: {
+python312Packages.buildPythonApplication (_finalAttrs: {
   pname = "subarulink";
   version = "0.7.21-unstable-2026-12-17";
   pyproject = true;

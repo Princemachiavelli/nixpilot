@@ -3,12 +3,14 @@
 Architecture, wiring diagram, and parts list for intercepting **Bus 1 (`P/U1 CAN`, pins 14/2)** alongside the existing **Bus 0/2 (`Chassis CAN`, pins 13/1)** on the 24-pin EyeSight mirror connector.
 
 ## Why Two Pandas Are Required
+
 - Confirmed in `panda/board/boards/cuatro.h`: the comma four's internal STM32H7 panda only has **3 hardware FDCAN peripherals** (`FDCAN1`, `FDCAN2`, `FDCAN3`; transceiver 4 is OBD-II muxed onto `FDCAN2`) and the OBD-C cable only carries 3 CAN pairs.
 - Intercepting both Chassis CAN (`0x124` angle LKAS, `0x3C4` alert suppression) and Powertrain/ACC CAN (`P/U1 CAN`) simultaneously requires **4 simultaneous CAN transceivers + 2 fail-safe relays**.
 - **No USB hub needed:** the comma four has **two USB-C ports** — Port 1 (`OBD-C`, internal panda) and Port 2 (`USB 3.1 Gen 2`, connects directly to an external STM32H7 **Red Panda**).
 - **Red Panda (STM32H7) required:** modern openpilot 0.10 `panda` firmware dropped STM32F4 Black Panda (`panda/board/boards/` only supports `cuatro.h`, `tres.h`, and `red.h`).
 
 ## What This Unlocks (Leaving EyeSight 100% Awake)
+
 - **Full stock EyeSight hydraulic braking to 0 mph + HOLD + AEB** untouched (`0x220` / `0x22B` SecOC / `0x23B` forwarded straight through at STM32 MCU speed `< 0.2 ms`).
 - **True Gen2 SNG HOLD auto-resume:** inject `0x040` gas tap on EyeSight's side of Bus 1 when a stopped lead departs.
 - **Hybrid openpilot accel (`0 -> 20+ mph`) & `mapd` speed-limit/curve capping:** replace `0x221` / `0x22C` / `0x222` in-line whenever EyeSight is not braking (`Brake_Pressure == 0` and `AEB_Status == 0`), yielding instantly to EyeSight if any brake or AEB request fires.
@@ -103,9 +105,11 @@ flowchart LR
 ---
 
 ## Why a 2nd Harness Box Is Recommended
+
 A Red Panda has **no internal relay** — it only has `SBU1`/`SBU2` relay-driver pins (`panda/board/boards/red.h`) that drive the normally-closed (NC) fail-safe relay inside a Harness Box. Without a fail-safe relay, anytime the comma four or Red Panda is powered off, rebooting, or unplugged, `P/U1 CAN` is severed and EyeSight/AEB/ABS/Transmission will fault on the dash.
 
 ## Konik.ai Shopping List (26-Pin Matching Set)
+
 *(Note: Konik Harness Boxes use the pre-Oct 2024 **26-pin Molex** connector, whereas post-Oct 2024 comma Harness Boxes use 18-pin Molex. Keep Harness Box #2 and Harness Cable #2 from the same vendor — your existing comma Harness Box #1 + `subaru_d` stay untouched.)*
 
 1. **1× [Konik Red Panda](https://konik.ai/shop/red-panda/)** (~349 zł / ~$90) — STM32H7 CAN/CAN-FD, built-in DFU button.
@@ -118,6 +122,7 @@ A Red Panda has **no internal relay** — it only has `SBU1`/`SBU2` relay-driver
    - **1× short standard USB-A (male) to USB-C (male) data cable (1–2 ft)** → Red Panda USB-A host port ↔ comma four Port 2 (USB 3.1 Gen 2).
 
 ## Software Implementation Plan (in `openpilot-nix`)
+
 1. Restore 2-panda support in `openpilot/selfdrive/pandad/pandad.cc` (or run a lightweight dedicated Panda #2 service) mapping Panda #1 (internal SPI) to buses `0–2` and Panda #2 (external USB Red Panda) to buses `4–6`.
 2. Add a `SUBARU_BUS1` safety mode in `opendbc/safety/modes/subaru.h`:
    - Pass `0x220`, `0x22B`, `0x23B` straight through EyeSight → Car in STM32 `fwd_hook` (`< 0.2 ms`, never blocked).

@@ -120,11 +120,11 @@ for seg_idx, f in enumerate(files):
                 d222 = cur_can.get(0x222, b"\x00"*8)
                 d121 = cur_can.get(0x121, b"\x00"*8)
                 bp = int.from_bytes(d220[2:4], "little")
-                thr = int.from_bytes(d221[2:4], "little") & 0x1FFF
+                the = int.from_bytes(d221[2:4], "little") & 0x1FFF
                 rpm = int.from_bytes(d222[2:4], "little") & 0x1FFF
                 b222_3 = d222[3]
                 bp121 = int.from_bytes(d121[4:6], "little")
-                long_samples.append((seg_idx, t, cs.vEgo*2.237, v_cruise*0.62137, mapd_speed*2.237, cc_last.actuators.accel, cs.aEgo, thr, rpm, bp, bp121, b222_3, cs.gasPressed, cs.brakePressed))
+                long_samples.append((seg_idx, t, cs.vEgo*2.237, v_cruise*0.62137, mapd_speed*2.237, cc_last.actuators.accel, cs.aEgo, the, rpm, bp, bp121, b222_3, cs.gasPressed, cs.brakePressed))
                 last_sample_t = t
 
 print(f"FP: {fp_info}")
