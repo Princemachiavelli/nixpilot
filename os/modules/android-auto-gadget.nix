@@ -462,6 +462,18 @@ in
       description = "Unprivileged user that runs the headless Sway + Chromium + terminal + keyboard session.";
     };
 
+    tlsCertFile = lib.mkOption {
+      type = lib.types.nullOr (lib.types.either lib.types.path lib.types.str);
+      default = null;
+      description = "Optional path to a PEM TLS certificate (or certificate chain) for the AAP server (e.g. a sops-nix secret path like /run/secrets/aa-cert.pem). Falls back to /var/lib/nixpilot-aa/aa-cert.pem when null.";
+    };
+
+    tlsKeyFile = lib.mkOption {
+      type = lib.types.nullOr (lib.types.either lib.types.path lib.types.str);
+      default = null;
+      description = "Optional path to the PEM TLS private key matching tlsCertFile (e.g. /run/secrets/aa-key.pem). Falls back to /var/lib/nixpilot-aa/aa-key.pem when null.";
+    };
+
     waydroid.enable = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -470,6 +482,13 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = (cfg.tlsCertFile == null) == (cfg.tlsKeyFile == null);
+        message = "nixpilot.orinAndroidAuto.tlsCertFile and tlsKeyFile must either both be set or both be null.";
+      }
+    ];
+
     boot.kernelModules = [
       "libcomposite"
       "usb_f_fs"
@@ -601,6 +620,12 @@ in
             gst-plugins-ugly
           ]
         );
+      }
+      // lib.optionalAttrs (cfg.tlsCertFile != null) {
+        AA_TLS_CERT = toString cfg.tlsCertFile;
+      }
+      // lib.optionalAttrs (cfg.tlsKeyFile != null) {
+        AA_TLS_KEY = toString cfg.tlsKeyFile;
       };
       serviceConfig = {
         Type = "simple";
