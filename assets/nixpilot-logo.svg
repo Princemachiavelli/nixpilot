@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="nixpilot logo">
+  <title>nixpilot — One flake to rule them all</title>
+  <defs>
+    <!-- Official NixOS snowflake lambda geometry centered at origin -->
+    <path id="lambda" d="M -97.73,5.47 L 24.47,217.15 L -31.69,217.67 L -64.31,160.80 L -97.17,217.37 L -125.07,217.36 L -139.36,192.67 L -92.55,112.18 L -125.78,54.35 Z"/>
+
+    <!--
+      Six openpilot fork & ecosystem hues arranged around the hexagonal flake,
+      preserving the NixOS interlocking shadow-to-highlight gradient on every lambda:
+        0°   Nix / BluePilot / Mainline  (Nix Cobalt Blue)
+        60°  StarPilot                   (Cosmic Violet)
+        120° dragonpilot                 (Dragon Crimson)
+        180° carrotpilot                 (Carrot Orange)
+        240° sunnypilot                  (Solar Gold)
+        300° FrogPilot                   (Frog Emerald)
+    -->
+    <linearGradient id="grad-nix" gradientUnits="userSpaceOnUse" x1="-136" y1="12" x2="-46" y2="167">
+      <stop offset="0%" stop-color="#3B5BA9"/>
+      <stop offset="25%" stop-color="#5277C3"/>
+      <stop offset="100%" stop-color="#7EBAE4"/>
+    </linearGradient>
+    <linearGradient id="grad-starpilot" gradientUnits="userSpaceOnUse" x1="-136" y1="12" x2="-46" y2="167">
+      <stop offset="0%" stop-color="#5B21B6"/>
+      <stop offset="25%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#C084FC"/>
+    </linearGradient>
+    <linearGradient id="grad-dragonpilot" gradientUnits="userSpaceOnUse" x1="-136" y1="12" x2="-46" y2="167">
+      <stop offset="0%" stop-color="#9F1239"/>
+      <stop offset="25%" stop-color="#E11D48"/>
+      <stop offset="100%" stop-color="#FB7185"/>
+    </linearGradient>
+    <linearGradient id="grad-carrotpilot" gradientUnits="userSpaceOnUse" x1="-136" y1="12" x2="-46" y2="167">
+      <stop offset="0%" stop-color="#B43403"/>
+      <stop offset="25%" stop-color="#EA580C"/>
+      <stop offset="100%" stop-color="#FB923C"/>
+    </linearGradient>
+    <linearGradient id="grad-sunnypilot" gradientUnits="userSpaceOnUse" x1="-136" y1="12" x2="-46" y2="167">
+      <stop offset="0%" stop-color="#B45309"/>
+      <stop offset="25%" stop-color="#EAB308"/>
+      <stop offset="100%" stop-color="#FDE047"/>
+    </linearGradient>
+    <linearGradient id="grad-frogpilot" gradientUnits="userSpaceOnUse" x1="-136" y1="12" x2="-46" y2="167">
+      <stop offset="0%" stop-color="#15803D"/>
+      <stop offset="25%" stop-color="#22C55E"/>
+      <stop offset="100%" stop-color="#4ADE80"/>
+    </linearGradient>
+
+    <linearGradient id="grad-hex-core" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1C2333"/>
+      <stop offset="100%" stop-color="#0B0F17"/>
+    </linearGradient>
+  </defs>
+
+  <g transform="translate(256, 256) scale(0.95)">
+    <!-- Obsidian inner hexagon framing the comma core cleanly on both light & dark themes -->
+    <polygon
+      points="83,0 41.5,71.88 -41.5,71.88 -83,0 -41.5,-71.88 41.5,-71.88"
+      fill="url(#grad-hex-core)"
+      stroke="#334155"
+      stroke-width="1.8"
+      stroke-linejoin="round"/>
+
+    <!-- 6 interlocking fork-colored Nix lambdas -->
+    <use href="#lambda" fill="url(#grad-nix)"         transform="rotate(0)"/>
+    <use href="#lambda" fill="url(#grad-starpilot)"   transform="rotate(60)"/>
+    <use href="#lambda" fill="url(#grad-dragonpilot)" transform="rotate(120)"/>
+    <use href="#lambda" fill="url(#grad-carrotpilot)" transform="rotate(180)"/>
+    <use href="#lambda" fill="url(#grad-sunnypilot)"  transform="rotate(240)"/>
+    <use href="#lambda" fill="url(#grad-frogpilot)"   transform="rotate(300)"/>
+
+    <!-- Official comma mark silhouette traced from openpilot docs/assets/comma-logo.png (71x128 -> 55x100) -->
+    <g transform="translate(0, 1) scale(1.06) translate(-27.5, -50)">
+      <path
+        fill="#FFFFFF"
+        d="M 25.0,0.0
+           C 10.5,0.0 0.0,11.2 0.0,26.0
+           C 0.0,39.4 9.5,48.2 21.8,48.2
+           C 26.8,48.2 30.8,46.8 33.8,45.2
+           C 35.8,44.2 37.0,45.6 36.8,49.8
+           C 36.2,66.2 26.8,82.6 8.2,91.8
+           C 6.2,92.8 5.5,93.8 5.5,95.8
+           L 5.5,100.0
+           C 28.6,93.8 54.7,74.8 54.7,37.8
+           C 54.7,14.8 43.2,0.0 25.0,0.0 Z"/>
+    </g>
+  </g>
+</svg>

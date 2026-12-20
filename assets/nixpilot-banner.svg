@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 300" width="1120" height="300" role="img" aria-label="nixpilot — One flake to rule them all">
+  <title>nixpilot — One flake to rule them all</title>
+  <defs>
+    <path id="lambda" d="M -97.73,5.47 L 24.47,217.15 L -31.69,217.67 L -64.31,160.80 L -97.17,217.37 L -125.07,217.36 L -139.36,192.67 L -92.55,112.18 L -125.78,54.35 Z"/>
+
+    <linearGradient id="bg-card" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0D1117"/>
+      <stop offset="55%" stop-color="#111827"/>
+      <stop offset="100%" stop-color="#0B1120"/>
+    </linearGradient>
+
+    <radialGradient id="bg-glow" cx="16%" cy="50%" r="42%">
+      <stop offset="0%" stop-color="#5277C3" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#7C3AED" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0D1117" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="grad-nix" gradientUnits="userSpaceOnUse" x1="-136" y1="12" x2="-46" y2="167">
+      <stop offset="0%" stop-color="#3B5BA9"/>
+      <stop offset="25%" stop-color="#5277C3"/>
+      <stop offset="100%" stop-color="#7EBAE4"/>
+    </linearGradient>
+    <linearGradient id="grad-starpilot" gradientUnits="userSpaceOnUse" x1="-136" y1="12" x2="-46" y2="167">
+      <stop offset="0%" stop-color="#5B21B6"/>
+      <stop offset="25%" stop-color="#7C3AED"/>
+      <stop offset="100%" stop-color="#C084FC"/>
+    </linearGradient>
+    <linearGradient id="grad-dragonpilot" gradientUnits="userSpaceOnUse" x1="-136" y1="12" x2="-46" y2="167">
+      <stop offset="0%" stop-color="#9F1239"/>
+      <stop offset="25%" stop-color="#E11D48"/>
+      <stop offset="100%" stop-color="#FB7185"/>
+    </linearGradient>
+    <linearGradient id="grad-carrotpilot" gradientUnits="userSpaceOnUse" x1="-136" y1="12" x2="-46" y2="167">
+      <stop offset="0%" stop-color="#B43403"/>
+      <stop offset="25%" stop-color="#EA580C"/>
+      <stop offset="100%" stop-color="#FB923C"/>
+    </linearGradient>
+    <linearGradient id="grad-sunnypilot" gradientUnits="userSpaceOnUse" x1="-136" y1="12" x2="-46" y2="167">
+      <stop offset="0%" stop-color="#B45309"/>
+      <stop offset="25%" stop-color="#EAB308"/>
+      <stop offset="100%" stop-color="#FDE047"/>
+    </linearGradient>
+    <linearGradient id="grad-frogpilot" gradientUnits="userSpaceOnUse" x1="-136" y1="12" x2="-46" y2="167">
+      <stop offset="0%" stop-color="#15803D"/>
+      <stop offset="25%" stop-color="#22C55E"/>
+      <stop offset="100%" stop-color="#4ADE80"/>
+    </linearGradient>
+    <linearGradient id="grad-hex-core" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1C2333"/>
+      <stop offset="100%" stop-color="#0B0F17"/>
+    </linearGradient>
+    <linearGradient id="accent-bar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#7EBAE4"/>
+      <stop offset="20%" stop-color="#C084FC"/>
+      <stop offset="40%" stop-color="#FB7185"/>
+      <stop offset="60%" stop-color="#FB923C"/>
+      <stop offset="80%" stop-color="#FDE047"/>
+      <stop offset="100%" stop-color="#4ADE80"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded dark hero card -->
+  <rect x="2" y="2" width="1116" height="296" rx="22" fill="url(#bg-card)" stroke="#243044" stroke-width="2"/>
+  <rect x="2" y="2" width="1116" height="296" rx="22" fill="url(#bg-glow)"/>
+
+  <!-- Emblem -->
+  <g transform="translate(168, 150) scale(0.46)">
+    <polygon
+      points="83,0 41.5,71.88 -41.5,71.88 -83,0 -41.5,-71.88 41.5,-71.88"
+      fill="url(#grad-hex-core)"
+      stroke="#334155"
+      stroke-width="2.2"
+      stroke-linejoin="round"/>
+    <use href="#lambda" fill="url(#grad-nix)"         transform="rotate(0)"/>
+    <use href="#lambda" fill="url(#grad-starpilot)"   transform="rotate(60)"/>
+    <use href="#lambda" fill="url(#grad-dragonpilot)" transform="rotate(120)"/>
+    <use href="#lambda" fill="url(#grad-carrotpilot)" transform="rotate(180)"/>
+    <use href="#lambda" fill="url(#grad-sunnypilot)"  transform="rotate(240)"/>
+    <use href="#lambda" fill="url(#grad-frogpilot)"   transform="rotate(300)"/>
+    <g transform="translate(0, 1) scale(1.06) translate(-27.5, -50)">
+      <path
+        fill="#FFFFFF"
+        d="M 25.0,0.0
+           C 10.5,0.0 0.0,11.2 0.0,26.0
+           C 0.0,39.4 9.5,48.2 21.8,48.2
+           C 26.8,48.2 30.8,46.8 33.8,45.2
+           C 35.8,44.2 37.0,45.6 36.8,49.8
+           C 36.2,66.2 26.8,82.6 8.2,91.8
+           C 6.2,92.8 5.5,93.8 5.5,95.8
+           L 5.5,100.0
+           C 28.6,93.8 54.7,74.8 54.7,37.8
+           C 54.7,14.8 43.2,0.0 25.0,0.0 Z"/>
+    </g>
+  </g>
+
+  <!-- Wordmark & Tagline -->
+  <g transform="translate(334, 0)">
+    <text x="0" y="126" fill="#F8FAFC" font-family="'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, 'DejaVu Sans', sans-serif" font-size="82" font-weight="800" letter-spacing="-2.5">nix<tspan fill="#7EBAE4">pilot</tspan></text>
+    <rect x="2" y="146" width="714" height="4" rx="2" fill="url(#accent-bar)"/>
+    <text x="2" y="186" fill="#CBD5E1" font-family="'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, 'DejaVu Sans', sans-serif" font-size="21" font-weight="500" letter-spacing="0.1">One flake to rule them all — openpilot forks as NixOS modules</text>
+
+    <!-- 6-fork legend pills matching the spectrum order of the accent bar -->
+    <g transform="translate(2, 224)" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'DejaVu Sans Mono', monospace" font-size="13.5" font-weight="600">
+      <circle cx="6" cy="0" r="6" fill="#7EBAE4"/>
+      <text x="18" y="4.5" fill="#94A3B8">upstream</text>
+
+      <circle cx="122" cy="0" r="6" fill="#C084FC"/>
+      <text x="134" y="4.5" fill="#94A3B8">StarPilot</text>
+
+      <circle cx="242" cy="0" r="6" fill="#FB7185"/>
+      <text x="254" y="4.5" fill="#94A3B8">dragonpilot</text>
+
+      <circle cx="380" cy="0" r="6" fill="#FB923C"/>
+      <text x="392" y="4.5" fill="#94A3B8">carrotpilot</text>
+
+      <circle cx="516" cy="0" r="6" fill="#FDE047"/>
+      <text x="528" y="4.5" fill="#94A3B8">sunnypilot</text>
+
+      <circle cx="642" cy="0" r="6" fill="#4ADE80"/>
+      <text x="654" y="4.5" fill="#94A3B8">FrogPilot</text>
+    </g>
+  </g>
+</svg>

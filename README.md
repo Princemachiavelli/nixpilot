@@ -1,6 +1,10 @@
 # nixpilot
 
-Nix flake that packages openpilot and its forks (`upstream`, `starpilot`, `sunnypilot`, `mainline`, `mainline-camss`, `mainline-pix`, plus optional vehicle patchsets) and builds a native NixOS replacement for AGNOS on comma devices.
+![nixpilot — One flake to rule them all](assets/nixpilot-banner.svg)
+
+Nix flake that packages openpilot and its forks (`upstream`, `starpilot`, `sunnypilot`, `mainline`, `mainline-camss`, `mainline-pix`, plus optional vehicle and feature patchsets) and builds a native NixOS replacement for AGNOS on comma devices.
+
+> **New here?** See [`README-ONE-FLAKE.md`](README-ONE-FLAKE.md) for the **"One Flake to Rule Them All"** architecture, live QEMU/Renode & closed-loop simulation demos, system diagrams, and how monolithic openpilot forks decompose into composable NixOS modules and patchsets.
 
 ## Layout
 
