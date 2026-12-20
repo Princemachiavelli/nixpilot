@@ -27,6 +27,7 @@ import errno
 import fcntl
 import logging
 import os
+import queue
 import select
 import signal
 import socket
@@ -454,29 +455,44 @@ def ensure_tls_cert(state_dir: Path) -> tuple[Path, Path]:
 
 
 # --- Annex-B H.264 Access Unit splitter ---
+def _find_start_code(buf: bytearray, start: int = 0) -> tuple[int, int]:
+    """Return (start_idx, sc_len) for the next 3- or 4-byte Annex-B start code, or (-1, 0)."""
+    idx = buf.find(b"\x00\x00\x01", start)
+    if idx < 0:
+        return -1, 0
+    if idx > start and buf[idx - 1] == 0:
+        return idx - 1, 4
+    return idx, 3
+
+
 def iter_annexb_nals(stream):
-    """Yield complete Annex-B NAL units (including 4-byte 00 00 00 01 start code)."""
+    """Yield complete Annex-B NAL units normalized with 4-byte 00 00 00 01 start code."""
     buf = bytearray()
-    start_code = b"\x00\x00\x00\x01"
     while True:
         chunk = stream.read(16384)
         if not chunk:
-            if buf:
-                yield bytes(buf)
+            pos, sc_len = _find_start_code(buf, 0)
+            if pos >= 0 and pos + sc_len < len(buf):
+                yield b"\x00\x00\x00\x01" + bytes(buf[pos + sc_len :])
             return
         buf.extend(chunk)
-        # Find start codes
-        first = buf.find(start_code)
-        if first < 0:
+        pos, sc_len = _find_start_code(buf, 0)
+        if pos < 0:
+            if len(buf) > 4:
+                del buf[:-4]
             continue
-        if first > 0:
-            del buf[:first]
+        if pos > 0:
+            del buf[:pos]
+            pos = 0
         while True:
-            nxt = buf.find(start_code, 4)
+            nxt, nxt_len = _find_start_code(buf, sc_len)
             if nxt < 0:
                 break
-            yield bytes(buf[:nxt])
+            body = bytes(buf[sc_len:nxt])
             del buf[:nxt]
+            sc_len = nxt_len
+            if body:
+                yield b"\x00\x00\x00\x01" + body
 
 
 # --- AAP Session ---
@@ -499,12 +515,39 @@ class AASession:
         self.write_lock = threading.Lock()
         self.ssl_lock = threading.Lock()
         self.stop_event = threading.Event()
+        self.tx_queue: queue.Queue[bytes] = queue.Queue(maxsize=256)
+        self.session_gen = 0
         self.video_proc: subprocess.Popen | None = None
+        self.video_thread: threading.Thread | None = None
         self.ack_event = threading.Event()
         self.reset_state()
+        threading.Thread(target=self._tx_loop, daemon=True).start()
+
+    def _tx_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                pkt = self.tx_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                os.write(self.ep_in_fd, pkt)
+            except OSError as e:
+                if e.errno in (errno.ESHUTDOWN, errno.EINTR, errno.EAGAIN, errno.EPIPE, errno.ENODEV):
+                    log.debug("ep_in write transient error: %s", e)
+                else:
+                    log.warning("ep_in write error: %s", e)
+
+    def _drain_tx_queue(self) -> None:
+        while True:
+            try:
+                self.tx_queue.get_nowait()
+            except queue.Empty:
+                break
 
     def reset_state(self) -> None:
+        self.session_gen += 1
         self.stop_video()
+        self._drain_tx_queue()
         with self.ssl_lock:
             self.ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             self.ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
@@ -549,6 +592,7 @@ class AASession:
         body: bytes = b"",
         encrypt: bool = True,
         control: bool = False,
+        gen: int | None = None,
     ) -> None:
         """Send an AAP message with proper 16 KiB multi-frame chunking & per-frame TLS."""
         full_plain = struct.pack(">H", msg_type) + body
@@ -556,10 +600,12 @@ class AASession:
         base_flags = (FLAG_ENCRYPTED if encrypt else 0) | (FLAG_CONTROL if control else 0)
 
         with self.write_lock:
+            if gen is not None and gen != self.session_gen:
+                return
             if total_plain_len < MAX_FRAME_PAYLOAD:
                 wire_payload = self._encrypt_chunk(full_plain) if encrypt else full_plain
                 header = struct.pack(">BBH", ch, base_flags | FLAG_BULK, len(wire_payload))
-                os.write(self.ep_in_fd, header + wire_payload)
+                self.tx_queue.put(header + wire_payload)
                 return
 
             offset = 0
@@ -576,7 +622,7 @@ class AASession:
                 else:
                     ftype = 0
                     header = struct.pack(">BBH", ch, base_flags | ftype, len(wire_payload))
-                os.write(self.ep_in_fd, header + wire_payload)
+                self.tx_queue.put(header + wire_payload)
                 offset = end
 
     def feed_usb_frame(self, buf: bytes) -> None:
@@ -621,6 +667,7 @@ class AASession:
 
     def _handle_control(self, flags: int, msg_type: int, body: bytes) -> None:
         if msg_type == MSG_VERSION_REQ:
+            self.reset_state()
             major, minor = struct.unpack_from(">HH", body, 0) if len(body) >= 4 else (1, 6)
             log.info("AAP VersionRequest %d.%d -> replying 1.6 OK", major, minor)
             self.send_message(0, MSG_VERSION_RESP, struct.pack(">HHH", 1, 6, 0), encrypt=False)
@@ -653,8 +700,8 @@ class AASession:
             self.send_message(0, MSG_NAV_FOCUS_RESP, pb_field_varint(1, 2), encrypt=True)
         elif msg_type == MSG_SHUTDOWN_REQ:
             log.info("AAP ShutdownRequest received")
-            self.send_message(0, MSG_SHUTDOWN_RESP, b"", encrypt=True)
             self.stop_video()
+            self.send_message(0, MSG_SHUTDOWN_RESP, b"", encrypt=True)
 
     def _parse_service_discovery(self, body: bytes) -> None:
         # ServiceDiscoveryResponse: repeated ChannelDescriptor channels = 1
@@ -773,7 +820,10 @@ class AASession:
                                     y = pv
                         elif tf == 3 and tw == 0:
                             action = tv
-                    log.debug("TouchEvent x=%d y=%d action=%d", x, y, action)
+                    if action in (0, 1):
+                        log.info("TouchEvent x=%d y=%d action=%d", x, y, action)
+                    else:
+                        log.debug("TouchEvent x=%d y=%d action=%d", x, y, action)
                     self.touch.inject_touch(x, y, action)
 
     def _find_wayland_display(self) -> str | None:
@@ -852,20 +902,22 @@ class AASession:
         )
         cmd, env = self._build_video_cmd()
         log.info("Starting H.264 video capture: %s", " ".join(cmd))
+        gen = self.session_gen
         self.video_proc = subprocess.Popen(
             cmd,
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
-        threading.Thread(target=self._pump_video, args=(self.video_proc,), daemon=True).start()
+        self.video_thread = threading.Thread(target=self._pump_video, args=(self.video_proc, gen), daemon=True)
+        self.video_thread.start()
 
-    def _pump_video(self, proc: subprocess.Popen) -> None:
+    def _pump_video(self, proc: subprocess.Popen, gen: int) -> None:
         assert proc.stdout is not None and self.video_ch is not None
         sps_pps = bytearray()
         sent_config = False
         for nal in iter_annexb_nals(proc.stdout):
-            if self.stop_event.is_set() or proc is not self.video_proc:
+            if self.stop_event.is_set() or proc is not self.video_proc or gen != self.session_gen:
                 break
             if len(nal) < 5:
                 continue
@@ -877,23 +929,28 @@ class AASession:
                 else:
                     sps_pps.extend(nal)
                     try:
-                        self.send_message(self.video_ch, MSG_AV_MEDIA, bytes(sps_pps), encrypt=True)
+                        self.send_message(self.video_ch, MSG_AV_MEDIA, bytes(sps_pps), encrypt=True, gen=gen)
                         sent_config = True
-                    except OSError as e:
+                    except (OSError, ssl.SSLError) as e:
                         log.warning("Video config write error: %s", e)
                         break
+                continue
+            if nal_type in (6, 9):
                 continue
 
             # Prepend SPS/PPS before IDR keyframes (type 5) for robust decoding
             payload = (bytes(sps_pps) + nal) if (nal_type == 5 and sps_pps) else nal
             if not sent_config and sps_pps:
-                self.send_message(self.video_ch, MSG_AV_MEDIA, bytes(sps_pps), encrypt=True)
+                self.send_message(self.video_ch, MSG_AV_MEDIA, bytes(sps_pps), encrypt=True, gen=gen)
                 sent_config = True
 
             # Respect max_unacked with a short timeout so we never deadlock
             if self.unacked >= self.max_unacked:
                 self.ack_event.clear()
                 self.ack_event.wait(timeout=0.05)
+
+            if self.stop_event.is_set() or proc is not self.video_proc or gen != self.session_gen:
+                break
 
             ts_us = int(time.monotonic() * 1_000_000)
             try:
@@ -903,19 +960,33 @@ class AASession:
                     MSG_AV_MEDIA_WITH_TS,
                     struct.pack(">Q", ts_us) + payload,
                     encrypt=True,
+                    gen=gen,
                 )
-            except OSError as e:
+            except (OSError, ssl.SSLError) as e:
                 log.warning("Video frame write error: %s", e)
                 break
 
     def stop_video(self) -> None:
-        if self.video_proc is not None:
+        proc = self.video_proc
+        self.video_proc = None
+        if proc is not None:
             try:
-                self.video_proc.terminate()
-                self.video_proc.wait(timeout=2)
+                proc.terminate()
+                proc.wait(timeout=2)
             except Exception:
-                pass
-            self.video_proc = None
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except Exception:
+                    pass
+        vt = self.video_thread
+        self.video_thread = None
+        if vt is not None and vt is not threading.current_thread():
+            vt.join(timeout=2.0)
 
 
 def run_ep0_loop(ep0_fd: int, session: AASession) -> None:

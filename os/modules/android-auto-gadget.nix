@@ -58,11 +58,46 @@ let
     mkdir -p "$FFS_DIR"
     mountpoint -q "$FFS_DIR" || mount -t functionfs aa "$FFS_DIR"
 
-    # On carrier boards without a Type-C PD role-switch IC (e.g. Seeed reComputer),
-    # explicitly switch usb2-0-role-switch into device mode if present.
-    if [ -w /sys/class/usb_role/usb2-0-role-switch/role ]; then
-      echo device > /sys/class/usb_role/usb2-0-role-switch/role || true
-    fi
+    # On Seeed reComputer Robotics J4012, J19 (USB-C ALT Mode, usb2-2) has an ANX7447
+    # TCPCI controller at i2c-0 0x2c strapped for DFP by default. Switch it to UFP (Rd/Rd)
+    # and disable VBUS sourcing so both USB-A-to-C and USB-C-to-C head units detect us as
+    # a standard USB peripheral without back-powering VBUS.
+    python3 - <<'PY' || true
+import ctypes, fcntl, os
+I2C_SLAVE_FORCE, I2C_SMBUS = 0x0706, 0x0720
+class smbus_data(ctypes.Union):
+    _fields_ = [("byte", ctypes.c_uint8), ("word", ctypes.c_uint16), ("block", ctypes.c_uint8 * 34)]
+class smbus_ioctl(ctypes.Structure):
+    _fields_ = [("read_write", ctypes.c_uint8), ("command", ctypes.c_uint8), ("size", ctypes.c_uint32), ("data", ctypes.POINTER(smbus_data))]
+if os.path.exists("/dev/i2c-0"):
+    fd = os.open("/dev/i2c-0", os.O_RDWR)
+    try:
+        fcntl.ioctl(fd, I2C_SLAVE_FORCE, 0x2c)
+        def rb(r):
+            d = smbus_data()
+            fcntl.ioctl(fd, I2C_SMBUS, smbus_ioctl(1, r, 2, ctypes.pointer(d)))
+            return d.byte
+        def wb(r, v):
+            d = smbus_data(); d.byte = v
+            fcntl.ioctl(fd, I2C_SMBUS, smbus_ioctl(0, r, 2, ctypes.pointer(d)))
+        pid = rb(0x02) | (rb(0x03) << 8)
+        if pid == 0x7447:
+            wb(0x23, 0x66) # DISABLE_SRC_VBUS
+            wb(0x1a, 0x0a) # ROLE_CTRL: CC1=Rd, CC2=Rd (UFP)
+            wb(0x23, 0x99) # LOOK4CONNECTION
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+PY
+
+    # Explicitly switch the peripheral USB2 role-switch (usb2-2 on Robotics J4012,
+    # usb2-0 on devkit) into device mode.
+    for role_file in /sys/class/usb_role/usb2-*-role-switch/role; do
+      if [ -w "$role_file" ]; then
+        echo device > "$role_file" || true
+      fi
+    done
 
     # Note: FunctionFS requires the userspace AA sender daemon to write USB
     # descriptors/strings to $FFS_DIR/ep0 BEFORE writing the UDC name to $G/UDC.
@@ -166,6 +201,7 @@ in
       gst_all_1.gst-plugins-good
       gst_all_1.gst-plugins-bad
       gst_all_1.gst-plugins-ugly
+      i2c-tools
       openssl
       usbutils
       v4l-utils
@@ -180,6 +216,7 @@ in
       path = with pkgs; [
         coreutils
         kmod
+        python3
         util-linux
       ];
       serviceConfig = {
