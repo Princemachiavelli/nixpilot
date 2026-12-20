@@ -296,9 +296,28 @@
             USB_CONFIGFS = module;
             USB_CONFIGFS_F_FS = yes;
             USB_CONFIGFS_NCM = yes;
+            # Bluetooth Classic RFCOMM (Wireless Android Auto WPP bootstrap)
+            BT = module;
+            BT_RFCOMM = module;
+            BT_RFCOMM_TTY = yes;
+            BT_BNEP = module;
+            BT_HIDP = module;
+            BT_HCIBTUSB = module;
+            # Waydroid Android container (binderfs + PSI + veth/bridge/NAT)
             ANDROID_BINDER_IPC = yes;
             ANDROID_BINDERFS = yes;
             PSI = yes;
+            BRIDGE = module;
+            VETH = module;
+            NETFILTER = yes;
+            NF_TABLES = module;
+            NF_NAT = module;
+            NFT_NAT = module;
+            NFT_MASQ = module;
+            IP_NF_IPTABLES = module;
+            IP_NF_NAT = module;
+            IP_NF_TARGET_MASQUERADE = module;
+            NETFILTER_XT_MATCH_COMMENT = module;
           };
         };
       }
@@ -317,6 +336,25 @@
 
   boot.loader.systemd-boot.enable = lib.mkDefault true;
   boot.loader.efi.canTouchEfiVariables = lib.mkDefault false;
+  # Required for Waydroid Pressure Stall Information (PSI) support on mainline Linux 6.18.
+  boot.kernelParams = [ "psi=1" ];
+
+  # Bluetooth Classic + LE for Wireless Android Auto RFCOMM WPP bootstrap & pairing.
+  hardware.bluetooth = {
+    enable = true;
+    powerOnBoot = true;
+    settings = {
+      General = {
+        Name = "nixpilot-orin-aa";
+        Class = "0x200408"; # Audio/Hands-Free Car Audio Head Unit
+        JustWorksRepairing = "always";
+        FastConnectable = true;
+      };
+      Policy = {
+        AutoEnable = true;
+      };
+    };
+  };
 
   # Work around jetpack-nixos r39/oot-modules.nix `cp --no-preserve=all` stripping +x from helper
   # scripts (notably nvdisplay/kernel-open/pahole.sh during BTF generation on Linux 6.18).
@@ -338,29 +376,64 @@
     })
   ];
 
-  # Orin NX Android Auto USB-C AOA/FunctionFS gadget + HUD/CV sidecar
+  # Orin NX Android Auto 1.7 USB-C AOA/FunctionFS sender + Real-Phone AA Bridge + Waydroid + HUD/CV sidecar
   # Connect over comma four's local Wi-Fi AP (nixpilot-ap -> 10.42.0.1) for
   # high-throughput local HUD/camera links (Tailscale 100.102.238.81 also works as fallback).
   nixpilot.orinAndroidAuto =
     let
+      # Phone/Sender identity (Android Auto 18.2.664664-release CarService cert -> Subaru Starlink)
       cert = pkgs.requireFile {
         name = "certificate.pem";
         hash = "sha256-TqIJdLOgSW+J+vz3OhypQCMYCWmSKpCxNRoUKioMNYA=";
-        message = "Create cert";
+        message = "Add android-auto/latest/certificate.pem via: nix store add-file ~/android-auto-certificates/android-auto/latest/certificate.pem";
       };
       key = pkgs.requireFile {
         name = "private-key.pem";
         hash = "sha256-4WFNv09Lumykd/ga+Z3Gr64qynz8XuB4lRcMlHkFWrg=";
-        message = "Create key";
+        message = "Add android-auto/latest/private-key.pem via: nix store add-file ~/android-auto-certificates/android-auto/latest/private-key.pem";
+      };
+      # Head-Unit/Receiver identity (Google DHU 2.1 cert -> real Android phone mTLS)
+      dhuCert = pkgs.requireFile {
+        name = "dhu-certificate.pem";
+        hash = "sha256-nFoo4sm/KVcvOY9xfB+XMbUViG3ia0SLXr8/sGPSHy0=";
+        message = "Add dhu/latest/certificate.pem via: nix store add-file --name dhu-certificate.pem ~/android-auto-certificates/dhu/latest/certificate.pem";
+      };
+      dhuKey = pkgs.requireFile {
+        name = "dhu-private-key.pem";
+        hash = "sha256-bDyF7ng/nKGgx5IUeSfh8hHQTJkWMk0htb+ZGcqKtoE=";
+        message = "Add dhu/latest/private-key.pem via: nix store add-file --name dhu-private-key.pem ~/android-auto-certificates/dhu/latest/private-key.pem";
       };
     in
     {
       enable = true;
       commaHost = "10.42.0.1";
       enableDebugNcm = false;
-      waydroid.enable = false;
       tlsCertFile = cert;
       tlsKeyFile = key;
+      dhuTlsCertFile = dhuCert;
+      dhuTlsKeyFile = dhuKey;
+      phoneBridge = {
+        enable = true;
+        usbHost = true;
+        wireless = {
+          enable = true;
+          tcpPort = 5288;
+          # Enable a local Wireless AA AP on aa-ap0 (shares wlan0 PHY on dual-role M.2 cards)
+          # with no default gateway so the phone retains cellular internet.
+          ap.enable = true;
+        };
+      };
+      carplayBridge = {
+        enable = true;
+        fps = 30;
+        dpi = 160;
+        wifi5g = true;
+        boxName = "nixpilot-carplay";
+      };
+      waydroid = {
+        enable = true;
+        imageVariant = "GAPPS";
+      };
     };
 
   # GPU / CUDA container support for offloaded CV/VLM experiments

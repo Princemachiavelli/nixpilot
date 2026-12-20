@@ -1,12 +1,16 @@
-# Android Auto USB-Gadget (AOA / FunctionFS) + Companion HUD / CV Sidecar module
-# for NVIDIA Jetson Orin NX on mainline Linux (JetPack 7 BYOK).
+# Android Auto USB-Gadget (AOA / FunctionFS / AAP 1.7) + Real-Phone Android Auto Bridge
+# + Waydroid Android Apps + Companion HUD / CV Sidecar module for NVIDIA Jetson Orin NX.
 #
 # Configures the Orin NX USB-C OTG controller (tegra-xudc) via Linux ConfigFS as an
 # Android Open Accessory (VID 0x18D1, PID 0x2D00) FunctionFS gadget at /dev/ffs-aa,
-# optionally paired with a CDC-NCM USB-Ethernet interface for debugging/comma tether,
-# plus GStreamer/NVENC + Wayland/Chromium tooling to render the comma four's /hud PWA
-# or sidecar CV overlays onto a factory Android Auto head unit (e.g., 2023 Subaru
-# Ascent 11.6" Starlink).
+# paired with:
+#   - Full AAP 1.7 sender (aa_sender.py) with Jetson NVENC hardware H.264 + dual-mode mux
+#   - Real-phone Android Auto Receiver/Bridge (aa_phone_bridge.py) supporting Wireless AA
+#     (BlueZ RFCOMM WPP + Wi-Fi TCP :5288) and USB-A AOA host phones, usable both inside
+#     Sway (AA / Split tabs via aa_phone_viewer.py) AND in zero-reencode Native Passthrough
+#   - Waydroid local Android container (LineageOS 20 Android 13 GAPPS arm64, optional OTA override)
+#   - Headless Sway desktop with openpilot HUD, Chromium, AA Phone tab, Split HUD+AA,
+#     Waydroid Apps tab, floating terminal, and on-screen keyboard.
 {
   config,
   lib,
@@ -15,9 +19,14 @@
 }:
 let
   cfg = config.nixpilot.orinAndroidAuto;
-  l4tGstreamer = lib.optionals (
-    pkgs ? nvidia-jetpack && pkgs.nvidia-jetpack ? l4t-gstreamer
-  ) [ pkgs.nvidia-jetpack.l4t-gstreamer ];
+  pbCfg = cfg.phoneBridge;
+  cpCfg = cfg.carplayBridge;
+  apCfg = pbCfg.wireless.ap;
+
+  l4tGstreamer = lib.optionals (pkgs ? nvidia-jetpack && pkgs.nvidia-jetpack ? l4t-gstreamer) [
+    pkgs.nvidia-jetpack.l4t-gstreamer
+  ];
+
   gstPluginPath = lib.makeSearchPath "lib/gstreamer-1.0" (
     l4tGstreamer
     ++ (with pkgs.gst_all_1; [
@@ -26,11 +35,36 @@ let
       gst-plugins-good
       gst-plugins-bad
       gst-plugins-ugly
+      gst-libav
     ])
   );
+
   nvidiaLdPath = lib.concatStringsSep ":" (
     [ "/run/opengl-driver/lib" ] ++ map (p: "${p}/lib") l4tGstreamer
   );
+
+  pythonWithGi = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
+
+  giTypelibPath = lib.makeSearchPath "lib/girepository-1.0" [
+    pkgs.glib.out
+    pkgs.gtk3
+    pkgs.gdk-pixbuf
+    pkgs.pango.out
+    pkgs.atk
+    pkgs.harfbuzz
+    pkgs.gst_all_1.gstreamer.out
+    pkgs.gst_all_1.gst-plugins-base
+  ];
+
+  aaScriptsDir = pkgs.runCommand "nixpilot-aa-scripts" { } ''
+    mkdir -p "$out"
+    cp ${./aap_proto.py} "$out/aap_proto.py"
+    cp ${./aa_carplay_bridge.py} "$out/aa_carplay_bridge.py"
+    cp ${./aa_phone_bridge.py} "$out/aa_phone_bridge.py"
+    cp ${./aa_sender.py} "$out/aa_sender.py"
+    cp ${./aa_phone_viewer.py} "$out/aa_phone_viewer.py"
+  '';
+
   setupScript = pkgs.writeShellScript "nixpilot-aa-gadget-setup" ''
         set -euo pipefail
         G=/sys/kernel/config/usb_gadget/${cfg.gadgetName}
@@ -115,9 +149,7 @@ let
           fi
         done
 
-        # Note: FunctionFS requires the userspace AA sender daemon to write USB
-        # descriptors/strings to $FFS_DIR/ep0 BEFORE writing the UDC name to $G/UDC.
-        # Export detected UDC path so the sender service can bind cleanly after ep0 init.
+        # FunctionFS requires aa_sender.py to write descriptors/strings to ep0 BEFORE UDC bind.
         UDC=""
         for candidate in /sys/class/udc/*xudc* /sys/class/udc/*; do
           if [ -e "$candidate" ]; then
@@ -144,6 +176,129 @@ let
     rmdir "$G/configs/c.1/strings/0x409" "$G/configs/c.1" "$G/functions/ffs.aa" "$G/functions/ncm.usb0" "$G/strings/0x409" "$G" 2>/dev/null || true
   '';
 
+  # Optional local 5 GHz / 2.4 GHz Wi-Fi AP for Wireless Android Auto phone connections
+  phoneApStart = pkgs.writeShellScript "nixpilot-aa-phone-ap-start" ''
+        set -euo pipefail
+        IFACE=${lib.escapeShellArg apCfg.interface}
+        BASE=${lib.escapeShellArg apCfg.baseInterface}
+        PSK_FILE=${lib.escapeShellArg apCfg.pskFile}
+        RUN_DIR=/run/nixpilot-aa-ap
+        CONF="$RUN_DIR/hostapd.conf"
+
+        mkdir -p "$RUN_DIR" "$(dirname "$PSK_FILE")"
+        if [ ! -s "$PSK_FILE" ]; then
+          umask 077
+          head -c 64 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | cut -c1-24 > "$PSK_FILE"
+          chmod 600 "$PSK_FILE"
+        fi
+        PSK=$(tr -d '\r\n' < "$PSK_FILE")
+
+        for _ in $(seq 1 30); do
+          if [ -d "/sys/class/net/$BASE" ]; then
+            break
+          fi
+          sleep 0.5
+        done
+        if [ ! -d "/sys/class/net/$BASE" ]; then
+          echo "base wireless interface $BASE not found" >&2
+          exit 1
+        fi
+
+        ${pkgs.iw}/bin/iw reg set US || true
+        BASE_MAC=$(tr '[:upper:]' '[:lower:]' < "/sys/class/net/$BASE/address")
+        FIRST_OCTET=$(( (0x''${BASE_MAC%%:*} | 0x02) & 0xfe ))
+        AP_MAC=$(printf '%02x:%s' "$FIRST_OCTET" "''${BASE_MAC#*:}")
+        if [ "$AP_MAC" = "$BASE_MAC" ]; then
+          FIRST_OCTET=$(( (FIRST_OCTET ^ 0x04) & 0xfe ))
+          AP_MAC=$(printf '%02x:%s' "$FIRST_OCTET" "''${BASE_MAC#*:}")
+        fi
+
+        if [ ! -d "/sys/class/net/$IFACE" ]; then
+          ${pkgs.iw}/bin/iw dev "$BASE" interface add "$IFACE" type __ap addr "$AP_MAC"
+        fi
+
+        ${pkgs.iproute2}/bin/ip link set "$IFACE" up
+        ${pkgs.iproute2}/bin/ip addr replace ${lib.escapeShellArg "${apCfg.address}/${toString apCfg.prefixLength}"} dev "$IFACE"
+
+        USE_5G=0
+        if [ ${lib.escapeShellArg apCfg.band} = "5g" ]; then
+          USE_5G=1
+        elif [ ${lib.escapeShellArg apCfg.band} = "auto" ]; then
+          PHY=$(basename "$(readlink -f "/sys/class/net/$BASE/phy80211")")
+          if ${pkgs.iw}/bin/iw phy "$PHY" channels | ${pkgs.gawk}/bin/awk -v ch="[${toString apCfg.channel5g}]" '
+            /\* [0-9]+ MHz \[/ {
+              active = (index($0, ch) > 0)
+              if (active) ok = ($0 !~ /(No IR|disabled|Radar)/)
+              next
+            }
+            active && /(No IR|disabled|Radar)/ { ok = 0 }
+            END { exit (ok ? 0 : 1) }
+          '; then
+            USE_5G=1
+          fi
+        fi
+
+        umask 077
+        if [ "$USE_5G" -eq 1 ]; then
+          cat > "$CONF" <<EOF
+    interface=$IFACE
+    driver=nl80211
+    ssid=${apCfg.ssid}
+    hw_mode=a
+    channel=${toString apCfg.channel5g}
+    ieee80211n=1
+    ieee80211ac=1
+    wmm_enabled=1
+    ht_capab=[HT40+][SHORT-GI-20][SHORT-GI-40]
+    vht_oper_chwidth=1
+    vht_oper_centr_freq_seg0_idx=${toString apCfg.vhtCenterChannel}
+    auth_algs=1
+    wpa=2
+    wpa_key_mgmt=WPA-PSK
+    rsn_pairwise=CCMP
+    wpa_passphrase=$PSK
+    EOF
+        else
+          cat > "$CONF" <<EOF
+    interface=$IFACE
+    driver=nl80211
+    ssid=${apCfg.ssid}
+    hw_mode=g
+    channel=${toString apCfg.channel2g}
+    ieee80211n=1
+    wmm_enabled=1
+    ht_capab=[HT40+][SHORT-GI-20][SHORT-GI-40]
+    auth_algs=1
+    wpa=2
+    wpa_key_mgmt=WPA-PSK
+    rsn_pairwise=CCMP
+    wpa_passphrase=$PSK
+    EOF
+        fi
+
+        exec ${pkgs.hostapd}/bin/hostapd "$CONF"
+  '';
+
+  phoneApStop = pkgs.writeShellScript "nixpilot-aa-phone-ap-stop" ''
+    set -euo pipefail
+    IFACE=${lib.escapeShellArg apCfg.interface}
+    rm -f /run/nixpilot-aa-ap/hostapd.conf
+    if [ -d "/sys/class/net/$IFACE" ]; then
+      ${pkgs.iw}/bin/iw dev "$IFACE" del || true
+    fi
+  '';
+
+  phoneApDnsmasqConf = pkgs.writeText "nixpilot-aa-phone-ap-dnsmasq.conf" ''
+    interface=${apCfg.interface}
+    bind-dynamic
+    port=0
+    dhcp-range=${apCfg.dhcpRangeStart},${apCfg.dhcpRangeEnd},255.255.255.0,12h
+    dhcp-option=3
+    dhcp-option=6
+    dhcp-leasefile=/run/nixpilot-aa-ap/dnsmasq.leases
+    no-hosts
+  '';
+
   primaryHudUrl = "http://${cfg.commaHost}:8082/hud";
   fallbackHudUrl = "http://${cfg.commaFallbackHost}:8082/hud";
 
@@ -152,6 +307,57 @@ let
       -e 's|@primaryHudUrl@|${primaryHudUrl}|g' \
       -e 's|@fallbackHudUrl@|${fallbackHudUrl}|g' \
       ${./hud-launcher.html} > $out
+  '';
+
+  # Waydroid initialization & launch helpers (targets latest arm64 LineageOS 20 Android 13 GAPPS by default)
+  waydroidInitScript = pkgs.writeShellScriptBin "nixpilot-waydroid-init" ''
+    set -euo pipefail
+    VARIANT="''${1:-${cfg.waydroid.imageVariant}}"
+    echo "Initializing Waydroid ($VARIANT, arm64 — latest official LineageOS 20 / Android 13)..."
+    INIT_ARGS=(-s "$VARIANT")
+    ${lib.optionalString (cfg.waydroid.systemOta != null) ''
+      INIT_ARGS+=(-c ${lib.escapeShellArg cfg.waydroid.systemOta})
+    ''}
+    ${lib.optionalString (cfg.waydroid.vendorOta != null) ''
+      INIT_ARGS+=(-v ${lib.escapeShellArg cfg.waydroid.vendorOta})
+    ''}
+    sudo ${pkgs.waydroid}/bin/waydroid init "''${INIT_ARGS[@]}"
+    # Configure headless pixman Sway compatibility (SwiftShader software EGL fallback)
+    # and Starlink portrait active dimensions (994x1026 below Waybar).
+    if [ -f /var/lib/waydroid/waydroid_base.prop ]; then
+      sudo sed -i '/^ro\.hardware\.gralloc=/d;/^ro\.hardware\.egl=/d' /var/lib/waydroid/waydroid_base.prop
+      {
+        echo "ro.hardware.gralloc=default"
+        echo "ro.hardware.egl=swiftshader"
+      } | sudo tee -a /var/lib/waydroid/waydroid_base.prop >/dev/null
+    fi
+    sudo systemctl enable --now waydroid-container.service || true
+    ${pkgs.waydroid}/bin/waydroid prop set persist.waydroid.multi_windows false || true
+    ${pkgs.waydroid}/bin/waydroid prop set persist.waydroid.width 994 || true
+    ${pkgs.waydroid}/bin/waydroid prop set persist.waydroid.height 1026 || true
+    echo "Waydroid initialized! Start from the 'Apps' tab in Waybar or run: nixpilot-waydroid-launch"
+    echo "If using GAPPS, register your Google Play device ID with:"
+    echo "  sudo waydroid shell -- sh -c 'sqlite3 /data/data/com.google.android.gsf/databases/gservices.db \"select value from main where name=\\\"android_id\\\";\"'"
+  '';
+
+  waydroidLaunchScript = pkgs.writeShellScriptBin "nixpilot-waydroid-launch" ''
+    set -euo pipefail
+    export XDG_RUNTIME_DIR="''${XDG_RUNTIME_DIR:-/run/nixpilot-aa/wayland}"
+    export PULSE_SERVER="''${PULSE_SERVER:-unix:/run/nixpilot-aa/wayland/pulse/native}"
+    if [ ! -f /var/lib/waydroid/waydroid.cfg ]; then
+      echo "Waydroid is not initialized yet. Run: nixpilot-waydroid-init" >&2
+      exit 1
+    fi
+    if ! ${pkgs.waydroid}/bin/waydroid status 2>/dev/null | grep -q "Session:.*RUNNING"; then
+      ${pkgs.waydroid}/bin/waydroid session start >/dev/null 2>&1 &
+      for _ in $(seq 1 30); do
+        if ${pkgs.waydroid}/bin/waydroid status 2>/dev/null | grep -q "Session:.*RUNNING"; then
+          break
+        fi
+        sleep 0.5
+      done
+    fi
+    exec ${pkgs.waydroid}/bin/waydroid show-full-ui
   '';
 
   wvkbdArgs = lib.escapeShellArgs [
@@ -220,12 +426,55 @@ let
     fi
   '';
 
+  passthroughToggleScript = pkgs.writeShellScript "aa-toggle-passthrough" ''
+        ${pkgs.python3}/bin/python3 - <<'PY' >/dev/null 2>&1 || true
+    import json, socket
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(2.0)
+    s.connect("/run/nixpilot-aa/control.sock")
+    s.sendall(b'{"cmd": "set_mode", "mode": "toggle"}\n')
+    s.recv(4096)
+    s.close()
+    PY
+  '';
+
+  passthroughStatusScript = pkgs.writeShellScript "aa-passthrough-status" ''
+        ${pkgs.python3}/bin/python3 - <<'PY'
+    import json, socket
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(1.0)
+        s.connect("/run/nixpilot-aa/control.sock")
+        s.sendall(b'{"cmd": "phone_status"}\n')
+        raw = s.recv(8192).decode("utf-8", "replace")
+        s.close()
+        res = json.loads(raw)
+        phone = res.get("phone") or {}
+        carplay = res.get("carplay") or {}
+        if res.get("display_mode") == "passthrough":
+            print(json.dumps({"text": "Pass*", "class": "active"}))
+        elif phone.get("connected") or carplay.get("connected"):
+            print(json.dumps({"text": "Pass", "class": "ready"}))
+        else:
+            print(json.dumps({"text": "Pass", "class": "idle"}))
+    except Exception:
+        print(json.dumps({"text": "Pass", "class": "idle"}))
+    PY
+  '';
+
   layoutScript = pkgs.writeShellScript "aa-layout" ''
     export PATH="${
-      lib.makeBinPath [
-        pkgs.sway-unwrapped
-        pkgs.jq
-      ]
+      lib.makeBinPath (
+        [
+          pkgs.sway-unwrapped
+          pkgs.jq
+          pkgs.coreutils
+        ]
+        ++ lib.optionals cfg.waydroid.enable [
+          pkgs.waydroid
+          waydroidLaunchScript
+        ]
+      )
     }:$PATH"
     action="''${1:-hud}"
     hide_term() {
@@ -236,6 +485,8 @@ let
     case "$action" in
       hud)
         hide_term
+        swaymsg '[con_mark="aa_hud"] move container to workspace number 1' >/dev/null 2>&1 || true
+        swaymsg '[con_mark="aa_phone"] move container to workspace number 3' >/dev/null 2>&1 || true
         swaymsg 'workspace number 1' >/dev/null 2>&1 || true
         swaymsg '[con_mark="aa_hud"] focus' >/dev/null 2>&1 || true
         ;;
@@ -244,57 +495,111 @@ let
         swaymsg 'workspace number 2' >/dev/null 2>&1 || true
         swaymsg '[con_mark="aa_web"] focus' >/dev/null 2>&1 || true
         ;;
+      aa)
+        hide_term
+        swaymsg '[con_mark="aa_phone"] move container to workspace number 3' >/dev/null 2>&1 || true
+        swaymsg 'workspace number 3' >/dev/null 2>&1 || true
+        swaymsg '[con_mark="aa_phone"] focus' >/dev/null 2>&1 || true
+        ;;
+      split)
+        hide_term
+        # Vertical stack on portrait 994x1080 Starlink display: top=openpilot HUD, bottom=AA Phone
+        swaymsg 'workspace number 4' >/dev/null 2>&1 || true
+        swaymsg 'layout splitv' >/dev/null 2>&1 || true
+        swaymsg '[con_mark="aa_hud"] move container to workspace number 4' >/dev/null 2>&1 || true
+        swaymsg '[con_mark="aa_phone"] move container to workspace number 4' >/dev/null 2>&1 || true
+        swaymsg 'workspace number 4; layout splitv' >/dev/null 2>&1 || true
+        ;;
+      apps)
+        hide_term
+        swaymsg 'workspace number 5' >/dev/null 2>&1 || true
+        ${lib.optionalString cfg.waydroid.enable ''
+          if ! swaymsg -t get_tree | jq -e '.. | objects | select((.app_id? // "") | test("waydroid"; "i"))' >/dev/null 2>&1; then
+            nixpilot-waydroid-launch >/dev/null 2>&1 &
+          fi
+        ''}
+        ;;
     esac
   '';
 
   waybarConfig = pkgs.writeText "aa-waybar-config.json" (
-    builtins.toJSON {
-      layer = "top";
-      position = "top";
-      height = 54;
-      spacing = 10;
-      modules-left = [
-        "custom/hud"
-        "custom/web"
-      ];
-      modules-center = [
-        "custom/term"
-        "custom/kbd"
-      ];
-      modules-right = [
-        "clock"
-      ];
-      "custom/hud" = {
-        format = "HUD";
-        tooltip = false;
-        on-click = "${layoutScript} hud";
-      };
-      "custom/web" = {
-        format = "Web";
-        tooltip = false;
-        on-click = "${layoutScript} web";
-      };
-      "custom/term" = {
-        format = ">_ Term";
-        tooltip = false;
-        on-click = "${toggleTermScript}";
-      };
-      "custom/kbd" = {
-        format = "Keys";
-        tooltip = false;
-        on-click = "${toggleKeyboardScript}";
-      };
-      clock = {
-        format = "{:%H:%M}";
-        tooltip = false;
-      };
-    }
+    builtins.toJSON (
+      {
+        layer = "top";
+        position = "top";
+        height = 54;
+        spacing = 6;
+        modules-left = [
+          "custom/aa"
+          "custom/pass"
+          "custom/hud"
+          "custom/split"
+          "custom/web"
+        ]
+        ++ lib.optionals cfg.waydroid.enable [ "custom/apps" ];
+        modules-center = [
+          "custom/term"
+          "custom/kbd"
+        ];
+        modules-right = [
+          "clock"
+        ];
+        "custom/aa" = {
+          format = "AA/CP";
+          tooltip = false;
+          on-click = "${layoutScript} aa";
+        };
+        "custom/pass" = {
+          exec = "${passthroughStatusScript}";
+          return-type = "json";
+          interval = 3;
+          tooltip = false;
+          on-click = "${passthroughToggleScript}";
+        };
+        "custom/hud" = {
+          format = "HUD";
+          tooltip = false;
+          on-click = "${layoutScript} hud";
+        };
+        "custom/split" = {
+          format = "Split";
+          tooltip = false;
+          on-click = "${layoutScript} split";
+        };
+        "custom/web" = {
+          format = "Web";
+          tooltip = false;
+          on-click = "${layoutScript} web";
+        };
+        "custom/term" = {
+          format = ">_";
+          tooltip = false;
+          on-click = "${toggleTermScript}";
+        };
+        "custom/kbd" = {
+          format = "Keys";
+          tooltip = false;
+          on-click = "${toggleKeyboardScript}";
+        };
+        clock = {
+          format = "{:%H:%M}";
+          tooltip = false;
+        };
+      }
+      // lib.optionalAttrs cfg.waydroid.enable {
+        "custom/apps" = {
+          format = "Apps";
+          tooltip = false;
+          on-click = "${layoutScript} apps";
+        };
+      }
+    )
   );
 
   waybarStyle = pkgs.writeText "aa-waybar-style.css" ''
     * {
       font-family: "DejaVu Sans", sans-serif;
-      font-size: 18px;
+      font-size: 16px;
       font-weight: 700;
       min-height: 0;
     }
@@ -303,26 +608,60 @@ let
       color: #f8fafc;
       border-bottom: 1px solid #1e293b;
     }
+    #custom-aa,
+    #custom-pass,
     #custom-hud,
+    #custom-split,
     #custom-web,
+    #custom-apps,
     #custom-term,
     #custom-kbd,
     #clock {
-      padding: 8px 20px;
-      margin: 5px 3px;
+      padding: 8px 14px;
+      margin: 5px 2px;
       border-radius: 10px;
       background: #1e293b;
       color: #f1f5f9;
       border: 1px solid #334155;
+    }
+    #custom-aa {
+      background: #15803d;
+      border-color: #22c55e;
+      color: #ffffff;
+    }
+    #custom-pass.ready {
+      background: #047857;
+      border-color: #34d399;
+      color: #ffffff;
+    }
+    #custom-pass.active {
+      background: #16a34a;
+      border-color: #86efac;
+      color: #ffffff;
+    }
+    #custom-pass.idle {
+      background: #1e293b;
+      border-color: #334155;
+      color: #64748b;
     }
     #custom-hud {
       background: #1d4ed8;
       border-color: #3b82f6;
       color: #ffffff;
     }
+    #custom-split {
+      background: #6d28d9;
+      border-color: #a78bfa;
+      color: #ffffff;
+    }
     #custom-web {
       background: #0369a1;
       border-color: #38bdf8;
+      color: #ffffff;
+    }
+    #custom-apps {
+      background: #b45309;
+      border-color: #f59e0b;
       color: #ffffff;
     }
     #custom-term {
@@ -339,7 +678,7 @@ let
       background: transparent;
       border: none;
       color: #94a3b8;
-      padding: 8px 12px;
+      padding: 8px 10px;
     }
   '';
 
@@ -373,105 +712,131 @@ let
   '';
 
   carTestScript = pkgs.writeShellScriptBin "nixpilot-aa-car-test" ''
-    set -euo pipefail
-    CMD="''${1:-status}"
-    shift || true
-    if [ "$CMD" = "nvenc-test" ]; then
-      export GST_PLUGIN_SYSTEM_PATH_1_0=${lib.escapeShellArg gstPluginPath}
-      export LD_LIBRARY_PATH=${lib.escapeShellArg nvidiaLdPath}
-      echo "=== gst-inspect-1.0 nvv4l2h264enc ==="
-      ${pkgs.gst_all_1.gstreamer}/bin/gst-inspect-1.0 nvv4l2h264enc | head -n 20 || true
-      echo "=== 60-frame 1080p nvv4l2h264enc test ==="
-      time ${pkgs.gst_all_1.gstreamer}/bin/gst-launch-1.0 \
-        videotestsrc num-buffers=60 \
-        ! 'video/x-raw,width=1920,height=1080,framerate=30/1,format=NV12' \
-        ! nvvidconv ! 'video/x-raw(memory:NVMM),format=NV12' \
-        ! nvv4l2h264enc insert-sps-pps=true maxperf-enable=true \
-        ! h264parse ! fakesink
-      exit 0
-    fi
-    ${pkgs.python3}/bin/python3 - "$CMD" "$@" <<'PY'
-import json, socket, sys, time
+        set -euo pipefail
+        CMD="''${1:-status}"
+        shift || true
+        if [ "$CMD" = "nvenc-test" ]; then
+          export GST_PLUGIN_SYSTEM_PATH_1_0=${lib.escapeShellArg gstPluginPath}
+          export LD_LIBRARY_PATH=${lib.escapeShellArg nvidiaLdPath}
+          echo "=== gst-inspect-1.0 nvv4l2h264enc ==="
+          ${pkgs.gst_all_1.gstreamer}/bin/gst-inspect-1.0 nvv4l2h264enc | head -n 20 || true
+          echo "=== 60-frame 1080p nvv4l2h264enc test ==="
+          time ${pkgs.gst_all_1.gstreamer}/bin/gst-launch-1.0 \
+            videotestsrc num-buffers=60 \
+            ! 'video/x-raw,width=1920,height=1080,framerate=30/1,format=NV12' \
+            ! nvvidconv ! 'video/x-raw(memory:NVMM),format=NV12' \
+            ! nvv4l2h264enc insert-sps-pps=true maxperf-enable=true \
+            ! h264parse ! fakesink
+          exit 0
+        elif [ "$CMD" = "bt-pairable" ]; then
+          ${pkgs.bluez}/bin/bluetoothctl <<'BT'
+    power on
+    discoverable-timeout 180
+    pairable-timeout 180
+    discoverable on
+    pairable on
+    agent NoInputNoOutput
+    default-agent
+    BT
+          echo "Orin NX Bluetooth is now discoverable & pairable for 180s (Wireless Android Auto ready)."
+          exit 0
+        elif [ "$CMD" = "waydroid-status" ]; then
+          if command -v waydroid >/dev/null 2>&1; then
+            waydroid status || true
+          else
+            echo "Waydroid is disabled in NixOS configuration."
+          fi
+          exit 0
+        fi
+        ${pkgs.python3}/bin/python3 - "$CMD" "$@" <<'PY'
+    import json, socket, sys, time
 
-SOCK = "/run/nixpilot-aa/control.sock"
+    SOCK = "/run/nixpilot-aa/control.sock"
 
-def rpc(payload: dict) -> dict:
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(35.0)
-    s.connect(SOCK)
-    s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
-    chunks = []
-    while True:
-        b = s.recv(65536)
-        if not b:
-            break
-        chunks.append(b)
-    s.close()
-    return json.loads(b"".join(chunks).decode("utf-8"))
+    def rpc(payload: dict) -> dict:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(35.0)
+        s.connect(SOCK)
+        s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+        chunks = []
+        while True:
+            b = s.recv(65536)
+            if not b:
+                break
+            chunks.append(b)
+        s.close()
+        return json.loads(b"".join(chunks).decode("utf-8"))
 
-cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
-args = sys.argv[2:]
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    args = sys.argv[2:]
 
-if cmd == "status":
-    print(json.dumps(rpc({"cmd": "status"}), indent=2))
-elif cmd == "audio-tone":
-    freq = float(args[0]) if len(args) > 0 else 440.0
-    dur = float(args[1]) if len(args) > 1 else 1.5
-    print(json.dumps(rpc({"cmd": "audio_tone", "channel": "media", "freq": freq, "duration": dur}), indent=2))
-elif cmd == "speech-tone":
-    freq = float(args[0]) if len(args) > 0 else 660.0
-    dur = float(args[1]) if len(args) > 1 else 1.5
-    print(json.dumps(rpc({"cmd": "audio_tone", "channel": "speech", "freq": freq, "duration": dur}), indent=2))
-elif cmd == "mic-record":
-    dur = float(args[0]) if len(args) > 0 else 4.0
-    out = args[1] if len(args) > 1 else "/tmp/car-mic.wav"
-    print(json.dumps(rpc({"cmd": "mic_record", "duration": dur, "out": out}), indent=2))
-elif cmd == "cluster-nav":
-    road = args[0] if len(args) > 0 else "nixpilot Test Rd"
-    meters = int(args[1]) if len(args) > 1 else 150
-    print(json.dumps(rpc({"cmd": "cluster_nav", "road": road, "meters": meters}), indent=2))
-elif cmd == "cluster-media":
-    title = args[0] if len(args) > 0 else "openpilot HUD"
-    artist = args[1] if len(args) > 1 else "nixpilot"
-    print(json.dumps(rpc({"cmd": "cluster_media", "title": title, "artist": artist}), indent=2))
-elif cmd == "rebind":
-    print(json.dumps(rpc({"cmd": "rebind_udc"}), indent=2))
-elif cmd == "watch":
-    secs = float(args[0]) if len(args) > 0 else 20.0
-    end = time.monotonic() + secs
-    last_key = None
-    last_sensors = None
-    print(f"Watching keys & sensors for {secs:.0f}s (press steering wheel buttons / toggle headlights)...")
-    while time.monotonic() < end:
-        st = rpc({"cmd": "status"})
-        k = st.get("input", {}).get("last_key")
-        sn = st.get("sensors", {}).get("values")
-        if k != last_key:
-            print("KEY:", json.dumps(k))
-            last_key = k
-        if sn != last_sensors:
-            print("SENSORS:", json.dumps(sn))
-            last_sensors = sn
+    if cmd == "status":
+        print(json.dumps(rpc({"cmd": "status"}), indent=2))
+    elif cmd == "phone-status":
+        print(json.dumps(rpc({"cmd": "phone_status"}), indent=2))
+    elif cmd == "phone-disconnect":
+        print(json.dumps(rpc({"cmd": "phone_disconnect"}), indent=2))
+    elif cmd == "mode":
+        target = args[0] if args else "toggle"
+        print(json.dumps(rpc({"cmd": "set_mode", "mode": target}), indent=2))
+    elif cmd == "audio-tone":
+        freq = float(args[0]) if len(args) > 0 else 440.0
+        dur = float(args[1]) if len(args) > 1 else 1.5
+        print(json.dumps(rpc({"cmd": "audio_tone", "channel": "media", "freq": freq, "duration": dur}), indent=2))
+    elif cmd == "speech-tone":
+        freq = float(args[0]) if len(args) > 0 else 660.0
+        dur = float(args[1]) if len(args) > 1 else 1.5
+        print(json.dumps(rpc({"cmd": "audio_tone", "channel": "speech", "freq": freq, "duration": dur}), indent=2))
+    elif cmd == "mic-record":
+        dur = float(args[0]) if len(args) > 0 else 4.0
+        out = args[1] if len(args) > 1 else "/tmp/car-mic.wav"
+        print(json.dumps(rpc({"cmd": "mic_record", "duration": dur, "out": out}), indent=2))
+    elif cmd == "cluster-nav":
+        road = args[0] if len(args) > 0 else "nixpilot Test Rd"
+        meters = int(args[1]) if len(args) > 1 else 150
+        print(json.dumps(rpc({"cmd": "cluster_nav", "road": road, "meters": meters}), indent=2))
+    elif cmd == "cluster-media":
+        title = args[0] if len(args) > 0 else "openpilot HUD"
+        artist = args[1] if len(args) > 1 else "nixpilot"
+        print(json.dumps(rpc({"cmd": "cluster_media", "title": title, "artist": artist}), indent=2))
+    elif cmd == "rebind":
+        print(json.dumps(rpc({"cmd": "rebind_udc"}), indent=2))
+    elif cmd == "watch":
+        secs = float(args[0]) if len(args) > 0 else 20.0
+        end = time.monotonic() + secs
+        last_key = None
+        last_sensors = None
+        print(f"Watching keys & sensors for {secs:.0f}s (press steering wheel buttons / toggle headlights)...")
+        while time.monotonic() < end:
+            st = rpc({"cmd": "status"})
+            k = st.get("input", {}).get("last_key")
+            sn = st.get("sensors", {}).get("values")
+            if k != last_key:
+                print("KEY:", json.dumps(k))
+                last_key = k
+            if sn != last_sensors:
+                print("SENSORS:", json.dumps(sn))
+                last_sensors = sn
+            time.sleep(0.5)
+    elif cmd == "all":
+        print("1/6 Status:")
+        print(json.dumps(rpc({"cmd": "status"}), indent=2))
+        print("\n2/6 Cluster Media (Ch 9):")
+        print(json.dumps(rpc({"cmd": "cluster_media", "title": "openpilot HUD", "artist": "nixpilot Orin NX"}), indent=2))
+        print("\n3/6 Cluster Nav (Ch 10):")
+        print(json.dumps(rpc({"cmd": "cluster_nav", "road": "nixpilot Test Ave", "meters": 200}), indent=2))
+        print("\n4/6 Media Audio Chime 440Hz (Ch 3 stereo):")
+        print(json.dumps(rpc({"cmd": "audio_tone", "channel": "media", "freq": 440.0, "duration": 1.2}), indent=2))
         time.sleep(0.5)
-elif cmd == "all":
-    print("1/6 Status:")
-    print(json.dumps(rpc({"cmd": "status"}), indent=2))
-    print("\n2/6 Cluster Media (Ch 9):")
-    print(json.dumps(rpc({"cmd": "cluster_media", "title": "openpilot HUD", "artist": "nixpilot Orin NX"}), indent=2))
-    print("\n3/6 Cluster Nav (Ch 10):")
-    print(json.dumps(rpc({"cmd": "cluster_nav", "road": "nixpilot Test Ave", "meters": 200}), indent=2))
-    print("\n4/6 Media Audio Chime 440Hz (Ch 3 stereo):")
-    print(json.dumps(rpc({"cmd": "audio_tone", "channel": "media", "freq": 440.0, "duration": 1.2}), indent=2))
-    time.sleep(0.5)
-    print("\n5/6 Speech Ducking Chime 660Hz (Ch 4 mono):")
-    print(json.dumps(rpc({"cmd": "audio_tone", "channel": "speech", "freq": 660.0, "duration": 1.2}), indent=2))
-    time.sleep(0.5)
-    print("\n6/6 Car Microphone Record 3s (Ch 5 -> /tmp/car-mic.wav):")
-    print(json.dumps(rpc({"cmd": "mic_record", "duration": 3.0, "out": "/tmp/car-mic.wav"}), indent=2))
-else:
-    print("Usage: nixpilot-aa-car-test {status|audio-tone|speech-tone|mic-record|cluster-nav|cluster-media|nvenc-test|rebind|watch|all}", file=sys.stderr)
-    sys.exit(2)
-PY
+        print("\n5/6 Speech Ducking Chime 660Hz (Ch 4 mono):")
+        print(json.dumps(rpc({"cmd": "audio_tone", "channel": "speech", "freq": 660.0, "duration": 1.2}), indent=2))
+        time.sleep(0.5)
+        print("\n6/6 Car Microphone Record 3s (Ch 5 -> /tmp/car-mic.wav):")
+        print(json.dumps(rpc({"cmd": "mic_record", "duration": 3.0, "out": "/tmp/car-mic.wav"}), indent=2))
+    else:
+        print("Usage: nixpilot-aa-car-test {status|phone-status|phone-disconnect|mode [sway|passthrough|toggle]|bt-pairable|waydroid-status|audio-tone|speech-tone|mic-record|cluster-nav|cluster-media|nvenc-test|rebind|watch|all}", file=sys.stderr)
+        sys.exit(2)
+    PY
   '';
 
   chromiumFlags = lib.escapeShellArgs [
@@ -499,14 +864,19 @@ PY
         pkgs.coreutils
         pkgs.pipewire
         pkgs.wireplumber
+        pythonWithGi
       ]
     }:$PATH"
+    export GI_TYPELIB_PATH=${lib.escapeShellArg giTypelibPath}
+    export GST_PLUGIN_SYSTEM_PATH_1_0=${lib.escapeShellArg gstPluginPath}
+    export LD_LIBRARY_PATH=${lib.escapeShellArg nvidiaLdPath}
+    export GDK_BACKEND=wayland
 
     mkdir -p /tmp/aa-chrome-hud /tmp/aa-chrome-web
     sed -i 's/"exit_type":"Crashed"/"exit_type":"Normal"/g' /tmp/aa-chrome-hud/Default/Preferences /tmp/aa-chrome-web/Default/Preferences 2>/dev/null || true
 
     # 0. Self-contained PipeWire + WirePlumber + PulseAudio compat with aa-car-audio
-    # virtual sink so Chromium/apps output 48kHz stereo PCM to aa_sender.py (AA Channel 3).
+    # virtual sink so Chromium/Waydroid/apps output 48kHz stereo PCM to aa_sender.py (AA Channel 3).
     PIPEWIRE_CONFIG_DIR=${pipewireConfigDir} pipewire >/dev/null 2>&1 &
     sleep 0.4
     wireplumber >/dev/null 2>&1 &
@@ -520,7 +890,20 @@ PY
     # 2. Pre-launch scratchpad terminal so toggling from the touch bar is instant
     foot --app-id=aa-term --font="DejaVu Sans Mono:size=11" --window-size-chars=76x10 >/dev/null 2>&1 &
 
-    # 3. Tab 1 (workspace 1): openpilot Companion HUD (always full viewport below Waybar)
+    # 3. Tab 3 (workspace 3): Android Auto / CarPlay Phone Viewer
+    ${lib.optionalString (pbCfg.enable || cpCfg.enable) ''
+      ${pythonWithGi}/bin/python3 ${aaScriptsDir}/aa_phone_viewer.py >/dev/null 2>&1 &
+      for _ in $(seq 1 60); do
+        phone_id=$(swaymsg -t get_tree | jq -r '.. | objects | select((.app_id? // "") == "aa-phone" or (.name? // "") == "Android Auto Phone") | .id' | head -1)
+        if [ -n "$phone_id" ]; then
+          swaymsg "[con_id=$phone_id] mark aa_phone, move container to workspace number 3" >/dev/null 2>&1 || true
+          break
+        fi
+        sleep 0.2
+      done
+    ''}
+
+    # 4. Tab 1 (workspace 1): openpilot Companion HUD
     swaymsg 'workspace number 1' >/dev/null 2>&1 || true
     chromium ${chromiumFlags} \
       --user-data-dir=/tmp/aa-chrome-hud \
@@ -536,7 +919,7 @@ PY
       sleep 0.2
     done
 
-    # 4. Tab 2 (workspace 2): full Chromium browser (always full viewport below Waybar)
+    # 5. Tab 2 (workspace 2): full Chromium browser
     chromium ${chromiumFlags} \
       --user-data-dir=/tmp/aa-chrome-web \
       "${cfg.browserUrl}" >/dev/null 2>&1 &
@@ -555,7 +938,7 @@ PY
 
   swayConfig = pkgs.writeText "aa-sway-config" ''
     output HEADLESS-1 resolution 994x1080@30Hz bg #0b1120 solid_color
-    default_orientation horizontal
+    default_orientation vertical
     workspace_layout default
     default_border none
     default_floating_border pixel 2
@@ -569,13 +952,14 @@ PY
     client.unfocused        #1e293b #0b1120 #64748b #1e293b #1e293b
 
     for_window [app_id="aa-term"] floating enable, resize set 92 ppt 220 px, move position 32 px 46 px, move scratchpad
+    for_window [app_id="Waydroid"] move container to workspace number 5
 
     exec ${swaySessionInit}
   '';
 in
 {
   options.nixpilot.orinAndroidAuto = {
-    enable = lib.mkEnableOption "Orin NX Android Auto USB-C AOA/FunctionFS gadget + HUD/CV sidecar";
+    enable = lib.mkEnableOption "Orin NX Android Auto USB-C AOA/FunctionFS gadget + Phone Bridge + Waydroid + HUD/CV sidecar";
 
     gadgetName = lib.mkOption {
       type = lib.types.str;
@@ -610,31 +994,210 @@ in
     browserUrl = lib.mkOption {
       type = lib.types.str;
       default = "https://duckduckgo.com";
-      description = "Initial URL opened in the right-hand split-screen browser pane.";
+      description = "Initial URL opened in the Chromium Web tab.";
     };
 
     desktopUser = lib.mkOption {
       type = lib.types.str;
       default = "jhoffer";
-      description = "Unprivileged user that runs the headless Sway + Chromium + terminal + keyboard session.";
+      description = "Unprivileged user that runs the headless Sway + Chromium + AA Viewer + Waydroid session.";
     };
 
     tlsCertFile = lib.mkOption {
       type = lib.types.nullOr (lib.types.either lib.types.path lib.types.str);
       default = null;
-      description = "Optional path to a PEM TLS certificate (or certificate chain) for the AAP server (e.g. a sops-nix secret path like /run/secrets/aa-cert.pem). Falls back to /var/lib/nixpilot-aa/aa-cert.pem when null.";
+      description = "PEM TLS certificate chain for the AAP Phone/Sender role toward the car head unit (Android Auto 18.2.664664-release CarService cert).";
     };
 
     tlsKeyFile = lib.mkOption {
       type = lib.types.nullOr (lib.types.either lib.types.path lib.types.str);
       default = null;
-      description = "Optional path to the PEM TLS private key matching tlsCertFile (e.g. /run/secrets/aa-key.pem). Falls back to /var/lib/nixpilot-aa/aa-key.pem when null.";
+      description = "PEM TLS private key matching tlsCertFile.";
     };
 
-    waydroid.enable = lib.mkOption {
-      type = lib.types.bool;
-      default = false;
-      description = "Enable Waydroid (LXC Android container) alongside native Linux.";
+    dhuTlsCertFile = lib.mkOption {
+      type = lib.types.nullOr (lib.types.either lib.types.path lib.types.str);
+      default = null;
+      description = "PEM TLS client certificate for the AAP Head-Unit/Receiver role toward a real Android phone (Google DHU 2.1 cert signed by Google Automotive Link CA).";
+    };
+
+    dhuTlsKeyFile = lib.mkOption {
+      type = lib.types.nullOr (lib.types.either lib.types.path lib.types.str);
+      default = null;
+      description = "PEM TLS private key matching dhuTlsCertFile.";
+    };
+
+    phoneBridge = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Enable the AAP 1.7 Phone Receiver/Bridge so a real Android phone can project full Android Auto into Sway or Native Passthrough mode.";
+      };
+
+      usbHost = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Watch Orin NX USB-A host ports for Android phones and switch them into AOA v2 Android Auto mode.";
+      };
+
+      wireless = {
+        enable = lib.mkOption {
+          type = lib.types.bool;
+          default = true;
+          description = "Enable Wireless Android Auto receiver (BlueZ RFCOMM WPP UUID 4de17a00-52cb-11e6-bdf4-0800200c9a66 + Wi-Fi TCP listener).";
+        };
+
+        tcpPort = lib.mkOption {
+          type = lib.types.port;
+          default = 5288;
+          description = "TCP port on which aa_phone_bridge accepts Wireless Android Auto connections.";
+        };
+
+        ap = {
+          enable = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+            description = "Run a dedicated local hostapd + DHCP-only dnsmasq Wi-Fi AP (aa-ap0) on Orin NX for Wireless Android Auto phone connections.";
+          };
+
+          baseInterface = lib.mkOption {
+            type = lib.types.str;
+            default = "wlan0";
+            description = "Underlying wireless interface for the virtual Wireless AA AP.";
+          };
+
+          interface = lib.mkOption {
+            type = lib.types.str;
+            default = "aa-ap0";
+            description = "Virtual AP interface name (left unmanaged by NetworkManager).";
+          };
+
+          ssid = lib.mkOption {
+            type = lib.types.str;
+            default = "nixpilot-orin-aa";
+            description = "SSID advertised over WPP Bluetooth RFCOMM for Wireless Android Auto.";
+          };
+
+          band = lib.mkOption {
+            type = lib.types.enum [
+              "auto"
+              "5g"
+              "2g"
+            ];
+            default = "auto";
+            description = "Wi-Fi band for the Wireless AA AP.";
+          };
+
+          channel5g = lib.mkOption {
+            type = lib.types.int;
+            default = 36;
+            description = "5 GHz channel for Wireless AA AP (36 avoids UNII-3 ch 149 used by comma four's nixpilot-ap).";
+          };
+
+          channel2g = lib.mkOption {
+            type = lib.types.int;
+            default = 11;
+            description = "2.4 GHz fallback channel for Wireless AA AP.";
+          };
+
+          vhtCenterChannel = lib.mkOption {
+            type = lib.types.int;
+            default = 42;
+            description = "80 MHz VHT center channel index for 5 GHz Wireless AA AP.";
+          };
+
+          address = lib.mkOption {
+            type = lib.types.str;
+            default = "10.43.0.1";
+            description = "Static IPv4 address of the Wireless AA AP interface.";
+          };
+
+          prefixLength = lib.mkOption {
+            type = lib.types.int;
+            default = 24;
+            description = "Subnet prefix length for Wireless AA AP.";
+          };
+
+          dhcpRangeStart = lib.mkOption {
+            type = lib.types.str;
+            default = "10.43.0.10";
+            description = "First DHCP IP handed to phones on the Wireless AA AP.";
+          };
+
+          dhcpRangeEnd = lib.mkOption {
+            type = lib.types.str;
+            default = "10.43.0.50";
+            description = "Last DHCP IP handed to phones on the Wireless AA AP.";
+          };
+
+          pskFile = lib.mkOption {
+            type = lib.types.str;
+            default = "/var/lib/nixpilot-aa/wireless-ap-psk";
+            description = "Persistent on-device file storing the Wireless AA WPA2-PSK passphrase (auto-generated if absent).";
+          };
+        };
+      };
+    };
+
+    carplayBridge = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Enable CarlinKit CPC200-CCPA / CPC200-CCPM USB-A Apple CarPlay passthrough bridge (VID 0x1314, PID 0x1520/0x1521).";
+      };
+
+      fps = lib.mkOption {
+        type = lib.types.int;
+        default = 30;
+        description = "Target CarPlay H.264 stream frame rate (30 or 60 fps; 30 matches Subaru Starlink AA sink).";
+      };
+
+      dpi = lib.mkOption {
+        type = lib.types.int;
+        default = 160;
+        description = "CarPlay display DPI sent to /tmp/screen_dpi on the CPC200-CCPA/CCPM dongle.";
+      };
+
+      wifi5g = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Use 5 GHz 802.11ac Wi-Fi on the CPC200-CCPA dongle for Wireless CarPlay.";
+      };
+
+      boxName = lib.mkOption {
+        type = lib.types.str;
+        default = "nixpilot-carplay";
+        description = "Bluetooth/Wi-Fi name advertised by the CPC200-CCPA dongle to iPhones.";
+      };
+    };
+
+    waydroid = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Enable Waydroid (LXC Android container) for running local Android apps in Sway alongside native Linux apps and phone Android Auto.";
+      };
+
+      imageVariant = lib.mkOption {
+        type = lib.types.enum [
+          "GAPPS"
+          "VANILLA"
+        ];
+        default = "GAPPS";
+        description = "Official Waydroid LineageOS 20 (Android 13) arm64 image variant initialized by nixpilot-waydroid-init.";
+      };
+
+      systemOta = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Optional custom Waydroid system OTA URL (e.g. for experimental LineageOS 21/22 arm64 builds).";
+      };
+
+      vendorOta = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Optional custom Waydroid vendor OTA URL.";
+      };
     };
   };
 
@@ -643,6 +1206,10 @@ in
       {
         assertion = (cfg.tlsCertFile == null) == (cfg.tlsKeyFile == null);
         message = "nixpilot.orinAndroidAuto.tlsCertFile and tlsKeyFile must either both be set or both be null.";
+      }
+      {
+        assertion = (cfg.dhuTlsCertFile == null) == (cfg.dhuTlsKeyFile == null);
+        message = "nixpilot.orinAndroidAuto.dhuTlsCertFile and dhuTlsKeyFile must either both be set or both be null.";
       }
     ];
 
@@ -656,6 +1223,15 @@ in
 
     virtualisation.waydroid.enable = cfg.waydroid.enable;
 
+    # Open Wireless AA TCP port when phone bridge wireless mode is enabled
+    networking.firewall.allowedTCPPorts = lib.optionals (pbCfg.enable && pbCfg.wireless.enable) [
+      pbCfg.wireless.tcpPort
+    ];
+
+    networking.networkmanager.unmanaged = lib.optionals (
+      pbCfg.enable && pbCfg.wireless.enable && apCfg.enable
+    ) [ "interface-name:${apCfg.interface}" ];
+
     environment.sessionVariables = {
       COMMA_HUD_URL = "http://${cfg.commaHost}:8082/hud";
       COMMA_EVENTS_URL = "http://${cfg.commaHost}:8082/events";
@@ -668,6 +1244,7 @@ in
 
     environment.systemPackages =
       (with pkgs; [
+        bluez
         cage
         carTestScript
         chromium
@@ -679,10 +1256,13 @@ in
         gst_all_1.gst-plugins-good
         gst_all_1.gst-plugins-bad
         gst_all_1.gst-plugins-ugly
+        gst_all_1.gst-libav
+        gtk3
         i2c-tools
         jq
         openssl
         pipewire
+        pythonWithGi
         sway-unwrapped
         usbutils
         v4l-utils
@@ -692,6 +1272,10 @@ in
         wlr-randr
         wvkbd
       ])
+      ++ lib.optionals cfg.waydroid.enable [
+        waydroidInitScript
+        waydroidLaunchScript
+      ]
       ++ l4tGstreamer;
 
     systemd.services.nixpilot-aa-gadget = {
@@ -712,24 +1296,59 @@ in
       };
     };
 
+    systemd.services.nixpilot-aa-phone-ap =
+      lib.mkIf (pbCfg.enable && pbCfg.wireless.enable && apCfg.enable)
+        {
+          description = "nixpilot Wireless Android Auto local Wi-Fi AP (hostapd on ${apCfg.interface})";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+          serviceConfig = {
+            ExecStart = phoneApStart;
+            ExecStopPost = phoneApStop;
+            Restart = "on-failure";
+            RestartSec = 5;
+          };
+        };
+
+    systemd.services.nixpilot-aa-phone-ap-dhcp =
+      lib.mkIf (pbCfg.enable && pbCfg.wireless.enable && apCfg.enable)
+        {
+          description = "nixpilot Wireless Android Auto AP DHCP server (dnsmasq on ${apCfg.interface})";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "nixpilot-aa-phone-ap.service" ];
+          requires = [ "nixpilot-aa-phone-ap.service" ];
+          serviceConfig = {
+            ExecStartPre = "${pkgs.coreutils}/bin/mkdir -p /run/nixpilot-aa-ap";
+            ExecStart = "${pkgs.dnsmasq}/bin/dnsmasq -k --conf-file=${phoneApDnsmasqConf}";
+            Restart = "on-failure";
+            RestartSec = 3;
+          };
+        };
+
     systemd.services.nixpilot-aa-cage = {
-      description = "Headless Sway split-screen Wayland desktop (openpilot HUD + Browser + Touch Bar + Terminal + OSK)";
+      description = "Headless Sway desktop (AA Phone Viewer + openpilot HUD + Split + Browser + Waydroid Apps + Terminal + OSK)";
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
-      path = with pkgs; [
-        bash
-        chromium
-        coreutils
-        foot
-        gnused
-        jq
-        pipewire
-        procps
-        sway-unwrapped
-        waybar
-        wireplumber
-        wvkbd
-      ];
+      path =
+        (with pkgs; [
+          bash
+          chromium
+          coreutils
+          foot
+          gnused
+          jq
+          pipewire
+          procps
+          pythonWithGi
+          sway-unwrapped
+          waybar
+          wireplumber
+          wvkbd
+        ])
+        ++ lib.optionals cfg.waydroid.enable [
+          pkgs.waydroid
+          waydroidLaunchScript
+        ];
       environment = {
         XDG_RUNTIME_DIR = "/run/nixpilot-aa/wayland";
         PULSE_SERVER = "unix:/run/nixpilot-aa/wayland/pulse/native";
@@ -739,6 +1358,9 @@ in
         WLR_RENDERER = "pixman";
         WLR_NO_HARDWARE_CURSORS = "1";
         NIXOS_OZONE_WL = "1";
+        GI_TYPELIB_PATH = giTypelibPath;
+        GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginPath;
+        LD_LIBRARY_PATH = nvidiaLdPath;
       };
       serviceConfig = {
         Type = "simple";
@@ -753,12 +1375,16 @@ in
     };
 
     systemd.services.nixpilot-aa-sender = {
-      description = "Android Auto FunctionFS/AAP sender (cage H.264 video + Wayland virtual pointer touch)";
+      description = "Android Auto 1.7 FunctionFS/AAP sender + Phone Bridge (Sway NVENC + Zero-Reencode Passthrough)";
       wantedBy = [ "multi-user.target" ];
-      wants = [ "nixpilot-aa-cage.service" ];
+      wants = [
+        "nixpilot-aa-cage.service"
+        "bluetooth.service"
+      ];
       after = [
         "nixpilot-aa-gadget.service"
         "nixpilot-aa-cage.service"
+        "bluetooth.service"
       ];
       requires = [ "nixpilot-aa-gadget.service" ];
       path = with pkgs; [
@@ -768,10 +1394,11 @@ in
         gst_all_1.gst-plugins-good
         gst_all_1.gst-plugins-bad
         gst_all_1.gst-plugins-ugly
+        gst_all_1.gst-libav
         openssl
         pipewire
         procps
-        python3
+        pythonWithGi
         sway-unwrapped
         wf-recorder
         wlr-randr
@@ -781,16 +1408,36 @@ in
         AA_WAYLAND_DIR = "/run/nixpilot-aa/wayland";
         LD_LIBRARY_PATH = nvidiaLdPath;
         GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginPath;
+        GI_TYPELIB_PATH = giTypelibPath;
+        AA_PHONE_BRIDGE_ENABLE = if pbCfg.enable then "1" else "0";
+        AA_PHONE_WIRELESS = if pbCfg.wireless.enable then "1" else "0";
+        AA_PHONE_USB_HOST = if pbCfg.usbHost then "1" else "0";
+        AA_PHONE_TCP_PORT = toString pbCfg.wireless.tcpPort;
+        AA_PHONE_AP_IP = apCfg.address;
+        AA_PHONE_AP_SSID = apCfg.ssid;
+        AA_PHONE_AP_IFACE = apCfg.interface;
+        AA_PHONE_AP_PSK_FILE = apCfg.pskFile;
+        AA_CARPLAY_ENABLE = if cpCfg.enable then "1" else "0";
+        AA_CARPLAY_FPS = toString cpCfg.fps;
+        AA_CARPLAY_DPI = toString cpCfg.dpi;
+        AA_CARPLAY_WIFI_5G = if cpCfg.wifi5g then "1" else "0";
+        AA_CARPLAY_NAME = cpCfg.boxName;
       }
       // lib.optionalAttrs (cfg.tlsCertFile != null) {
         AA_TLS_CERT = toString cfg.tlsCertFile;
       }
       // lib.optionalAttrs (cfg.tlsKeyFile != null) {
         AA_TLS_KEY = toString cfg.tlsKeyFile;
+      }
+      // lib.optionalAttrs (cfg.dhuTlsCertFile != null) {
+        AA_DHU_TLS_CERT = toString cfg.dhuTlsCertFile;
+      }
+      // lib.optionalAttrs (cfg.dhuTlsKeyFile != null) {
+        AA_DHU_TLS_KEY = toString cfg.dhuTlsKeyFile;
       };
       serviceConfig = {
         Type = "simple";
-        ExecStart = "${pkgs.python3}/bin/python3 ${./aa_sender.py}";
+        ExecStart = "${pythonWithGi}/bin/python3 ${aaScriptsDir}/aa_sender.py";
         Restart = "on-failure";
         RestartSec = 2;
         StateDirectory = "nixpilot-aa";

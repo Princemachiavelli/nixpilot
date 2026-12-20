@@ -1,28 +1,35 @@
 #!/usr/bin/env python3
-"""Android Auto USB-Gadget (FunctionFS / AAP) sender for Jetson Orin NX.
+"""Android Auto USB-Gadget (FunctionFS / AAP 1.7) sender + Dual-Mode Phone Bridge for Jetson Orin NX.
 
 Architecture:
   1. Writes FunctionFS v2 descriptors (1 vendor-specific interface, Bulk IN + Bulk OUT,
      with ALL_CTRL_RECIP) to /dev/ffs-aa/ep0, binds Tegra XUDC (VID 0x18D1 / PID 0x2D00),
      and runs an ep0 event thread handling USB ENABLE/DISABLE and AOA control transfers.
-  2. Speaks the Android Auto Protocol (AAP) mobile-device role over ep1/ep2:
-     - VersionRequest -> VersionResponse (1.6)
+  2. Speaks full Android Auto Protocol (AAP 1.7, backwards-compatible with 1.5/1.6)
+     mobile-device role over ep1/ep2:
+     - VersionRequest -> VersionResponse (up to 1.7)
      - TLS 1.2 Server handshake over SSL_HANDSHAKE (0x0003) using MemoryBIO
-     - Waits for AuthComplete (0x0004) -> sends encrypted ServiceDiscoveryRequest (0x0005)
-     - Parses ServiceDiscoveryResponse (0x0006) for Video Sink + Input Source channels,
-       negotiated video resolution, and touchscreen dimensions
-     - Opens channels with MessageType::CONTROL (0x04), performs AVChannelSetup &
-       InputBinding, handles VideoFocus, and responds to PingRequest with matching encryption.
-  3. Streams Annex-B H.264 Access Units from the headless `cage` Wayland desktop via
-     `wf-recorder` (falling back to GStreamer `videotestsrc` if Wayland is unavailable),
-     using proper AAP 16 KiB multi-frame chunking and per-frame TLS encryption.
-  4. Translates incoming AAP InputEventIndication TouchEvents (PRESS / DRAG / RELEASE)
-     directly into Wayland `zwlr_virtual_pointer_v1` absolute pointer events on `cage`
-     (with optional `/dev/uinput` fallback).
+     - ServiceDiscoveryRequest/Response across all AAP channels: Video Sink (H.264/H.265,
+       10 resolutions incl. 1440p/4K/portrait, UpdateUiConfig 0x8009/0x800A), Input Source
+       (multi-touch + steering-wheel keys), Media/Speech/System Audio Sinks, Car Microphone
+       Source, Sensor Channel (all 21 sensor types), Bluetooth Channel, Media Browser,
+       Cluster Media/Nav Status, and Wi-Fi Projection.
+  3. Dual-Mode Display Multiplexer:
+     - "sway" mode: streams Annex-B H.264 from the headless Sway Wayland desktop
+       (HUD, Web, AA Phone Viewer tab, Split HUD+AA, Waydroid Android Apps, Term, OSK)
+       using Jetson hardware NVENC (nvv4l2h264enc) with single-slice libx264 fallback.
+     - "passthrough" mode: forwards raw Annex-B H.264 frames directly from a real
+       Android phone connected via AAPhoneBridge (Wireless AA Bluetooth+Wi-Fi TCP or
+       USB-A AOA host) with zero decode/re-encode latency! Double-tapping the top-left
+       escape corner or long-pressing steering-wheel NEXT/PREV/VOICE returns to Sway
+       without disconnecting the phone's Android Auto session.
+  4. Bridges phone audio/mic/sensors/cluster metadata bidirectionally with the car head
+     unit in BOTH Sway and Passthrough modes.
 """
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import fcntl
 import json
@@ -41,6 +48,193 @@ import threading
 import time
 import wave
 from pathlib import Path
+
+# Ensure sibling modules (aap_proto, aa_phone_bridge) are importable when run directly.
+_MOD_DIR = str(Path(__file__).resolve().parent)
+if _MOD_DIR not in sys.path:
+    sys.path.insert(0, _MOD_DIR)
+
+from aa_carplay_bridge import CarPlayBridge, CarPlayConfig
+from aa_phone_bridge import (
+    AAPhoneBridge,
+    PhoneHeadUnitProfile,
+    WirelessAPConfig,
+)
+from aap_proto import (
+    AAP_PROTOCOL_MAJOR,
+    AAP_PROTOCOL_MINOR,
+    AUDIO_FOCUS_GAIN,
+    AUDIO_FOCUS_GAIN_TRANSIENT,
+    AUDIO_FOCUS_GAIN_TRANSIENT_MAY_DUCK,
+    AUDIO_FOCUS_RELEASE,
+    AUDIO_STREAM_GUIDANCE,
+    AUDIO_STREAM_MEDIA,
+    AUDIO_STREAM_SYSTEM,
+    CODEC_AUDIO_PCM,
+    CODEC_VIDEO_H264_BP,
+    FLAG_BULK,
+    FLAG_CONTROL,
+    FLAG_ENCRYPTED,
+    FLAG_FIRST,
+    FLAG_LAST,
+    KEYCODE_MEDIA_NEXT,
+    KEYCODE_MEDIA_PAUSE,
+    KEYCODE_MEDIA_PLAY,
+    KEYCODE_MEDIA_PREVIOUS,
+    KEYCODE_SEARCH,
+    MAX_FRAME_PAYLOAD,
+    MSG_AUDIO_FOCUS_REQ,
+    MSG_AUDIO_FOCUS_RESP,
+    MSG_AUTH_COMPLETE,
+    MSG_AV_ACK,
+    MSG_AV_INPUT_OPEN_REQ,
+    MSG_AV_INPUT_OPEN_RESP,
+    MSG_AV_MEDIA,
+    MSG_AV_MEDIA_WITH_TS,
+    MSG_AV_SETUP_REQ,
+    MSG_AV_SETUP_RESP,
+    MSG_AV_START_IND,
+    MSG_AV_STOP_IND,
+    MSG_BATTERY_STATUS_NOTIF,
+    MSG_BT_AUTH_DATA,
+    MSG_BT_AUTH_RESULT,
+    MSG_BT_PAIRING_REQ,
+    MSG_BT_PAIRING_RESP,
+    MSG_CALL_AVAILABILITY_STATUS,
+    MSG_CHANNEL_OPEN_REQ,
+    MSG_CHANNEL_OPEN_RESP,
+    MSG_INPUT_BINDING_REQ,
+    MSG_INPUT_BINDING_RESP,
+    MSG_INPUT_REPORT,
+    MSG_MEDIA_PLAYBACK_METADATA,
+    MSG_MEDIA_PLAYBACK_STATUS,
+    MSG_NAV_DISTANCE_EVENT,
+    MSG_NAV_FOCUS_REQ,
+    MSG_NAV_FOCUS_RESP,
+    MSG_NAV_STATUS,
+    MSG_NAV_TURN_EVENT,
+    MSG_PING_REQ,
+    MSG_PING_RESP,
+    MSG_SENSOR_EVENT_IND,
+    MSG_SENSOR_START_REQ,
+    MSG_SENSOR_START_RESP,
+    MSG_SERVICE_DISCOVERY_REQ,
+    MSG_SERVICE_DISCOVERY_RESP,
+    MSG_SERVICE_DISCOVERY_UPDATE,
+    MSG_SHUTDOWN_REQ,
+    MSG_SHUTDOWN_RESP,
+    MSG_SSL_HANDSHAKE,
+    MSG_UPDATE_UI_CONFIG_REPLY,
+    MSG_UPDATE_UI_CONFIG_REQ,
+    MSG_VERSION_REQ,
+    MSG_VERSION_RESP,
+    MSG_VIDEO_FOCUS_IND,
+    MSG_VIDEO_FOCUS_REQ,
+    MSG_VOICE_SESSION_REQ,
+    MSG_WIFI_CRED_REQ,
+    MSG_WIFI_CRED_RESP,
+    SENSOR_DRIVING_STATUS,
+    SENSOR_GEAR,
+    SENSOR_LOCATION,
+    SENSOR_NAMES,
+    SENSOR_NIGHT_MODE,
+    SENSOR_PARKING_BRAKE,
+    SENSOR_SPEED,
+    TOUCH_ACTION_DOWN,
+    TOUCH_ACTION_UP,
+    VIDEO_FOCUS_PROJECTED,
+    VIDEO_RES_MAP,
+    TouchPointer,
+    build_update_ui_config_reply,
+    parse_touch_event,
+    parse_update_ui_config_req,
+    pb_field_bytes,
+    pb_field_varint,
+    pb_iter_fields,
+    pb_packed_varints,
+    pb_signed,
+    pb_varint,
+)
+
+__all__ = [
+    "AAP_PROTOCOL_MAJOR",
+    "AAP_PROTOCOL_MINOR",
+    "AUDIO_FOCUS_GAIN",
+    "AUDIO_FOCUS_GAIN_TRANSIENT",
+    "AUDIO_FOCUS_GAIN_TRANSIENT_MAY_DUCK",
+    "AUDIO_FOCUS_RELEASE",
+    "FLAG_BULK",
+    "FLAG_CONTROL",
+    "FLAG_ENCRYPTED",
+    "FLAG_FIRST",
+    "FLAG_LAST",
+    "KEYCODE_MEDIA_NEXT",
+    "KEYCODE_MEDIA_PAUSE",
+    "KEYCODE_MEDIA_PLAY",
+    "KEYCODE_MEDIA_PREVIOUS",
+    "KEYCODE_SEARCH",
+    "MAX_FRAME_PAYLOAD",
+    "MSG_AUDIO_FOCUS_REQ",
+    "MSG_AUDIO_FOCUS_RESP",
+    "MSG_AUTH_COMPLETE",
+    "MSG_AV_ACK",
+    "MSG_AV_INPUT_OPEN_REQ",
+    "MSG_AV_INPUT_OPEN_RESP",
+    "MSG_AV_MEDIA",
+    "MSG_AV_MEDIA_WITH_TS",
+    "MSG_AV_SETUP_REQ",
+    "MSG_AV_SETUP_RESP",
+    "MSG_AV_START_IND",
+    "MSG_AV_STOP_IND",
+    "MSG_BT_PAIRING_REQ",
+    "MSG_BT_PAIRING_RESP",
+    "MSG_CHANNEL_OPEN_REQ",
+    "MSG_CHANNEL_OPEN_RESP",
+    "MSG_INPUT_BINDING_REQ",
+    "MSG_INPUT_BINDING_RESP",
+    "MSG_INPUT_REPORT",
+    "MSG_MEDIA_PLAYBACK_METADATA",
+    "MSG_MEDIA_PLAYBACK_STATUS",
+    "MSG_NAV_DISTANCE_EVENT",
+    "MSG_NAV_FOCUS_REQ",
+    "MSG_NAV_FOCUS_RESP",
+    "MSG_NAV_STATUS",
+    "MSG_NAV_TURN_EVENT",
+    "MSG_PING_REQ",
+    "MSG_PING_RESP",
+    "MSG_SENSOR_EVENT_IND",
+    "MSG_SENSOR_START_REQ",
+    "MSG_SENSOR_START_RESP",
+    "MSG_SERVICE_DISCOVERY_REQ",
+    "MSG_SERVICE_DISCOVERY_RESP",
+    "MSG_SHUTDOWN_REQ",
+    "MSG_SHUTDOWN_RESP",
+    "MSG_SSL_HANDSHAKE",
+    "MSG_UPDATE_UI_CONFIG_REPLY",
+    "MSG_UPDATE_UI_CONFIG_REQ",
+    "MSG_VERSION_REQ",
+    "MSG_VERSION_RESP",
+    "MSG_VIDEO_FOCUS_IND",
+    "MSG_VIDEO_FOCUS_REQ",
+    "MSG_VOICE_SESSION_REQ",
+    "SENSOR_DRIVING_STATUS",
+    "SENSOR_GEAR",
+    "SENSOR_LOCATION",
+    "SENSOR_NAMES",
+    "SENSOR_NIGHT_MODE",
+    "SENSOR_PARKING_BRAKE",
+    "SENSOR_SPEED",
+    "VIDEO_RES_MAP",
+    "AASession",
+    "TouchDispatcher",
+    "WaylandVirtualPointer",
+    "ensure_tls_cert",
+    "pb_field_bytes",
+    "pb_field_varint",
+    "pb_iter_fields",
+    "pb_packed_varints",
+    "pb_varint",
+]
 
 logging.basicConfig(
     level=os.environ.get("AA_LOG_LEVEL", "INFO"),
@@ -66,99 +260,6 @@ FFS_EVENT_SETUP = 4
 AOA_GET_PROTOCOL = 51
 AOA_SEND_STRING = 52
 AOA_START = 53
-
-# --- AAP framing constants (verified against f1xpl/aasdk) ---
-FLAG_FIRST = 0x01
-FLAG_LAST = 0x02
-FLAG_BULK = FLAG_FIRST | FLAG_LAST
-FLAG_CONTROL = 0x04
-FLAG_ENCRYPTED = 0x08
-MAX_FRAME_PAYLOAD = 16384
-
-# Control channel (0) & channel-control message types
-MSG_VERSION_REQ = 0x0001
-MSG_VERSION_RESP = 0x0002
-MSG_SSL_HANDSHAKE = 0x0003
-MSG_AUTH_COMPLETE = 0x0004
-MSG_SERVICE_DISCOVERY_REQ = 0x0005
-MSG_SERVICE_DISCOVERY_RESP = 0x0006
-MSG_CHANNEL_OPEN_REQ = 0x0007
-MSG_CHANNEL_OPEN_RESP = 0x0008
-MSG_PING_REQ = 0x000B
-MSG_PING_RESP = 0x000C
-MSG_NAV_FOCUS_REQ = 0x000D
-MSG_NAV_FOCUS_RESP = 0x000E
-MSG_SHUTDOWN_REQ = 0x000F
-MSG_SHUTDOWN_RESP = 0x0010
-MSG_AUDIO_FOCUS_REQ = 0x0012
-MSG_AUDIO_FOCUS_RESP = 0x0013
-
-# AudioFocusRequestType / AudioFocusState
-AUDIO_FOCUS_GAIN = 1
-AUDIO_FOCUS_GAIN_TRANSIENT = 2
-AUDIO_FOCUS_GAIN_TRANSIENT_MAY_DUCK = 3
-AUDIO_FOCUS_RELEASE = 4
-
-# Media / Video / Audio / Mic channel message types
-MSG_AV_MEDIA_WITH_TS = 0x0000
-MSG_AV_MEDIA = 0x0001
-MSG_AV_SETUP_REQ = 0x8000
-MSG_AV_START_IND = 0x8001
-MSG_AV_STOP_IND = 0x8002
-MSG_AV_SETUP_RESP = 0x8003
-MSG_AV_ACK = 0x8004
-MSG_AV_INPUT_OPEN_REQ = 0x8005
-MSG_AV_INPUT_OPEN_RESP = 0x8006
-MSG_VIDEO_FOCUS_REQ = 0x8007
-MSG_VIDEO_FOCUS_IND = 0x8008
-
-# Input channel message types & common Android KeyEvent keycodes
-MSG_INPUT_REPORT = 0x8001
-MSG_INPUT_BINDING_REQ = 0x8002
-MSG_INPUT_BINDING_RESP = 0x8003
-
-KEYCODE_SEARCH = 84
-KEYCODE_MEDIA_NEXT = 87
-KEYCODE_MEDIA_PREVIOUS = 88
-KEYCODE_MEDIA_PLAY = 126
-KEYCODE_MEDIA_PAUSE = 127
-
-# Sensor channel message types & sensor type IDs
-MSG_SENSOR_START_REQ = 0x8001
-MSG_SENSOR_START_RESP = 0x8002
-MSG_SENSOR_EVENT_IND = 0x8003
-
-SENSOR_LOCATION = 1
-SENSOR_SPEED = 3
-SENSOR_PARKING_BRAKE = 7
-SENSOR_GEAR = 8
-SENSOR_NIGHT_MODE = 10
-SENSOR_DRIVING_STATUS = 13
-
-SENSOR_NAMES = {
-    1: "location",
-    3: "speed",
-    7: "parking_brake",
-    8: "gear",
-    10: "night_mode",
-    13: "driving_status",
-    20: "accel",
-    21: "gyro",
-}
-
-# Media Playback Status (Ch 9) & Navigation Status (Ch 10 — instrument cluster)
-MSG_MEDIA_PLAYBACK_STATUS = 0x8001
-MSG_MEDIA_PLAYBACK_METADATA = 0x8003
-MSG_NAV_STATUS = 0x8004
-MSG_NAV_TURN_EVENT = 0x8005
-MSG_NAV_DISTANCE_EVENT = 0x8006
-
-# VideoResolutionEnum -> (width, height)
-VIDEO_RES_MAP = {
-    1: (800, 480),
-    2: (1280, 720),
-    3: (1920, 1080),
-}
 
 _NVENC_AVAILABLE_CACHE: bool | None = None
 
@@ -206,7 +307,7 @@ def probe_nvenc_available() -> bool:
             check=False,
         )
         _NVENC_AVAILABLE_CACHE = r.returncode == 0
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         _NVENC_AVAILABLE_CACHE = False
     log.info(
         "Video encoder probe: nvv4l2h264enc available=%s (AA_VIDEO_ENCODER=%s)",
@@ -216,81 +317,9 @@ def probe_nvenc_available() -> bool:
     return _NVENC_AVAILABLE_CACHE
 
 
-def pb_packed_varints(data: bytes) -> list[int]:
-    """Decode packed repeated varints from a protobuf length-delimited field."""
-    out: list[int] = []
-    pos = 0
-    n = len(data)
-    while pos < n:
-        val, pos = _pb_read_varint(data, pos)
-        out.append(val)
-    return out
-
-
-# --- Minimal Protobuf wire helpers (zero external deps) ---
-def pb_varint(val: int) -> bytes:
-    out = bytearray()
-    val &= 0xFFFFFFFFFFFFFFFF
-    while True:
-        b = val & 0x7F
-        val >>= 7
-        if val:
-            out.append(b | 0x80)
-        else:
-            out.append(b)
-            break
-    return bytes(out)
-
-
-def pb_field_varint(field_num: int, val: int) -> bytes:
-    return pb_varint((field_num << 3) | 0) + pb_varint(val)
-
-
-def pb_field_bytes(field_num: int, data: bytes) -> bytes:
-    return pb_varint((field_num << 3) | 2) + pb_varint(len(data)) + data
-
-
-def pb_iter_fields(data: bytes):
-    """Yield (field_num, wire_type, value) from a protobuf message."""
-    pos = 0
-    n = len(data)
-    while pos < n:
-        tag, pos = _pb_read_varint(data, pos)
-        field_num = tag >> 3
-        wire_type = tag & 0x07
-        if wire_type == 0:
-            val, pos = _pb_read_varint(data, pos)
-            yield field_num, wire_type, val
-        elif wire_type == 2:
-            length, pos = _pb_read_varint(data, pos)
-            yield field_num, wire_type, data[pos : pos + length]
-            pos += length
-        elif wire_type == 1:
-            yield field_num, wire_type, data[pos : pos + 8]
-            pos += 8
-        elif wire_type == 5:
-            yield field_num, wire_type, data[pos : pos + 4]
-            pos += 4
-        else:
-            break
-
-
-def _pb_read_varint(data: bytes, pos: int) -> tuple[int, int]:
-    result = 0
-    shift = 0
-    while pos < len(data):
-        b = data[pos]
-        pos += 1
-        result |= (b & 0x7F) << shift
-        if not (b & 0x80):
-            return result, pos
-        shift += 7
-    return result, pos
-
-
 # --- Pure-Python Wayland zwlr_virtual_pointer_v1 injector ---
 class WaylandVirtualPointer:
-    """Injects absolute mouse/touch events directly into a wlroots compositor (cage)."""
+    """Injects absolute mouse/touch events directly into a wlroots compositor (Sway/cage)."""
 
     BTN_LEFT = 0x110
 
@@ -363,7 +392,6 @@ class WaylandVirtualPointer:
             return True
         sock_path = os.path.join(self.runtime_dir, self.display_name)
         if not os.path.exists(sock_path):
-            # Auto-detect first wayland-* socket in runtime_dir
             try:
                 candidates = sorted(
                     f
@@ -381,7 +409,6 @@ class WaylandVirtualPointer:
             s.connect(sock_path)
             s.settimeout(1.0)
             self.sock = s
-            # 1: wl_display.get_registry(new_id=2), 2: wl_display.sync(new_id=3)
             self._send_msg(1, 1, struct.pack("<I", 2))
             self._send_msg(1, 0, struct.pack("<I", 3))
 
@@ -425,14 +452,12 @@ class WaylandVirtualPointer:
                 self.close()
                 return False
 
-            # Bind zwlr_virtual_pointer_manager_v1 as id=4
             bind_payload = (
                 struct.pack("<I", mgr_name)
                 + self._wl_str(b"zwlr_virtual_pointer_manager_v1")
                 + struct.pack("<II", mgr_ver, 4)
             )
             self._send_msg(2, 0, bind_payload)
-            # create_virtual_pointer(seat=0 [null], id=5)
             self._send_msg(4, 0, struct.pack("<II", 0, 5))
             self.vp_id = 5
             s.settimeout(None)
@@ -452,26 +477,21 @@ class WaylandVirtualPointer:
             ts_ms = int(time.monotonic() * 1000) & 0xFFFFFFFF
             cx, cy, ex, ey = self.map_point(x, y)
             try:
-                # opcode 1: motion_absolute(time, x, y, x_extent, y_extent)
                 self._send_msg(
                     self.vp_id,
                     1,
                     struct.pack("<IIIII", ts_ms, cx, cy, ex, ey),
                 )
                 if action == 0:
-                    # Commit pointer motion + wl_pointer.enter in its own frame
                     self._send_msg(self.vp_id, 4)
                     time.sleep(0.002)
-                    # opcode 2: button(time, BTN_LEFT, pressed=1)
                     self._send_msg(
                         self.vp_id, 2, struct.pack("<III", ts_ms, self.BTN_LEFT, 1)
                     )
                 elif action == 1:
-                    # opcode 2: button(time, BTN_LEFT, released=0)
                     self._send_msg(
                         self.vp_id, 2, struct.pack("<III", ts_ms, self.BTN_LEFT, 0)
                     )
-                # opcode 4: frame()
                 self._send_msg(self.vp_id, 4)
             except OSError as e:
                 log.warning(
@@ -580,6 +600,9 @@ class TouchDispatcher:
         self, video_w: int, video_h: int, width_margin: int, height_margin: int
     ) -> None:
         self.wl.set_margins(video_w, video_h, width_margin, height_margin)
+
+    def map_point(self, x: int, y: int) -> tuple[int, int, int, int]:
+        return self.wl.map_point(x, y)
 
     def inject_touch(self, x: int, y: int, action: int) -> None:
         self.wl.inject_touch(x, y, action)
@@ -696,7 +719,7 @@ def iter_annexb_nals(stream):
                 yield b"\x00\x00\x00\x01" + body
 
 
-# --- AAP Session ---
+# --- AAP 1.7 Session + Dual-Mode Multiplexer ---
 class AASession:
     def __init__(
         self,
@@ -715,6 +738,7 @@ class AASession:
         self.wayland_runtime_dir = wayland_runtime_dir
         self.write_lock = threading.Lock()
         self.ssl_lock = threading.Lock()
+        self.mode_lock = threading.Lock()
         self.stop_event = threading.Event()
         self.tx_queue: queue.Queue[bytes] = queue.Queue(maxsize=256)
         self.session_gen = 0
@@ -727,6 +751,7 @@ class AASession:
         self.audio_focus_event = threading.Event()
         self.audio_ack_event = threading.Event()
         self.speech_ack_event = threading.Event()
+        self.system_ack_event = threading.Event()
         self.mic_open_event = threading.Event()
         self.mic_lock = threading.Lock()
         self.mic_buf = bytearray()
@@ -735,8 +760,50 @@ class AASession:
         self.got_version_req = False
         self.last_key_event: dict | None = None
         self.last_touch_event: dict | None = None
+
+        # Dual-mode display multiplexer ("sway" | "passthrough") + optional phone/CarPlay bridges
+        self.display_mode = "sway"
+        self.phone_bridge: AAPhoneBridge | None = None
+        self.carplay_bridge: CarPlayBridge | None = None
+        self.phone_audio_active_until = 0.0
+        self._phone_audio_started: set[str] = set()
+        self._passthrough_video_started = False
+        self._escape_tap_ts = 0.0
+        self._car_video_focused = False
+
         self.reset_state()
         threading.Thread(target=self._tx_loop, daemon=True).start()
+
+    def attach_phone_bridge(self, bridge: AAPhoneBridge) -> None:
+        """Bind an AAPhoneBridge so real phone AA can project via Sway tab OR zero-reencode passthrough."""
+        self.phone_bridge = bridge
+        bridge.on_video_config = self._on_phone_video_config
+        bridge.on_video_frame = self._on_phone_video_frame
+        bridge.on_audio_pcm = self._on_phone_audio_pcm
+        bridge.on_audio_focus_req = self._on_phone_audio_focus_req
+        bridge.on_mic_open = self._on_phone_mic_open
+        bridge.on_cluster_nav = self._on_phone_cluster_nav
+        bridge.on_cluster_media = self._on_phone_cluster_media
+        bridge.on_phone_state_change = self._on_phone_state_change
+        bridge.on_viewer_input = self._on_viewer_input
+
+    def attach_carplay_bridge(self, bridge: CarPlayBridge) -> None:
+        """Bind a CarlinKit CPC200-CCPA/CCPM CarPlayBridge into the same dual-mode pipeline."""
+        self.carplay_bridge = bridge
+        bridge.on_video_config = self._on_carplay_video_config
+        bridge.on_video_frame = self._on_carplay_video_frame
+        bridge.on_audio_pcm = self._on_phone_audio_pcm
+        bridge.on_audio_focus_req = self._on_phone_audio_focus_req
+        bridge.on_mic_open = self._on_phone_mic_open
+        bridge.on_phone_state_change = self._on_phone_state_change
+
+    def active_projection_source(self) -> str | None:
+        """Return 'android_auto', 'carplay', or None based on currently connected phone."""
+        if self.phone_bridge is not None and self.phone_bridge.connected:
+            return "android_auto"
+        if self.carplay_bridge is not None and self.carplay_bridge.connected:
+            return "carplay"
+        return None
 
     def _tx_loop(self) -> None:
         while not self.stop_event.is_set():
@@ -781,6 +848,10 @@ class AASession:
                 self.in_bio, self.out_bio, server_side=True
             )
             self.tls_ready = False
+        self.negotiated_version: tuple[int, int] = (
+            AAP_PROTOCOL_MAJOR,
+            AAP_PROTOCOL_MINOR,
+        )
         self.video_ch: int | None = None
         self.input_ch: int | None = None
         self.media_audio_ch: int | None = None
@@ -797,15 +868,31 @@ class AASession:
         self.speech_audio_channels = 1
         self.speech_audio_max_unacked = 4
         self.speech_audio_unacked = 0
+        self.system_audio_ch: int | None = None
+        self.system_audio_ready = False
+        self.system_audio_rate = 16000
+        self.system_audio_bits = 16
+        self.system_audio_channels = 1
+        self.system_audio_max_unacked = 4
+        self.system_audio_unacked = 0
         self.mic_ch: int | None = None
         self.mic_ready = False
+        self.mic_forwarded_to_phone = False
         self.sensor_ch: int | None = None
         self.supported_sensors: list[int] = []
         self.sensors: dict[str, object] = {}
+        self.bt_ch: int | None = None
+        self.bt_ready = False
+        self.car_bt_mac: str = ""
+        self.media_browser_ch: int | None = None
+        self.media_browser_ready = False
         self.media_status_ch: int | None = None
         self.media_status_ready = False
         self.nav_status_ch: int | None = None
         self.nav_status_ready = False
+        self.wifi_proj_ch: int | None = None
+        self.wifi_proj_ready = False
+        self.car_wifi_bssid: str = ""
         self.supported_keycodes: list[int] = []
         self.audio_focus_state = 3  # LOSS
         self.audio_focus_event.clear()
@@ -813,14 +900,18 @@ class AASession:
         self.video_height = 480
         self.video_width_margin = 0
         self.video_height_margin = 0
-        self.video_codec_type = 3  # MediaCodecType::VIDEO_H264_BP
+        self.video_codec_type = CODEC_VIDEO_H264_BP
         self.video_config_index = 0
         self.video_encoder_name = "x264"
+        self.ui_config_updates: dict[str, int] = {}
         self.max_unacked = 4
         self.unacked = 0
         self.rx_reassembly: dict[int, bytearray] = {}
         self.rx_flags: dict[int, int] = {}
         self.current_tab = "hud"
+        self._car_video_focused = False
+        self._passthrough_video_started = False
+        self._phone_audio_started.clear()
 
     def _encrypt_chunk(self, plain: bytes) -> bytes:
         with self.ssl_lock:
@@ -935,13 +1026,21 @@ class AASession:
         elif ch == self.input_ch:
             self._handle_input(msg_type, body)
         elif ch == self.media_audio_ch:
-            self._handle_audio_sink(ch, msg_type, body, is_speech=False)
+            self._handle_audio_sink(ch, msg_type, body, stream="media")
         elif ch == self.speech_audio_ch:
-            self._handle_audio_sink(ch, msg_type, body, is_speech=True)
+            self._handle_audio_sink(ch, msg_type, body, stream="speech")
+        elif ch == self.system_audio_ch:
+            self._handle_audio_sink(ch, msg_type, body, stream="system")
         elif ch == self.mic_ch:
             self._handle_mic(msg_type, body)
         elif ch == self.sensor_ch:
             self._handle_sensor(msg_type, body)
+        elif ch == self.bt_ch:
+            self._handle_bluetooth(msg_type, body)
+        elif ch == self.media_browser_ch:
+            if msg_type == MSG_CHANNEL_OPEN_RESP:
+                self.media_browser_ready = True
+                log.info("MediaBrowser channel %d open", ch)
         elif ch == self.media_status_ch:
             if msg_type == MSG_CHANNEL_OPEN_RESP:
                 self.media_status_ready = True
@@ -950,6 +1049,8 @@ class AASession:
             if msg_type == MSG_CHANNEL_OPEN_RESP:
                 self.nav_status_ready = True
                 log.info("NavigationStatus channel %d open", ch)
+        elif ch == self.wifi_proj_ch:
+            self._handle_wifi_projection(msg_type, body)
         else:
             log.debug(
                 "Unhandled message ch=%d flags=0x%02x type=0x%04x len=%d",
@@ -964,9 +1065,17 @@ class AASession:
             self.got_version_req = True
             self.reset_state()
             major, minor = (
-                struct.unpack_from(">HH", body, 0) if len(body) >= 4 else (1, 6)
+                struct.unpack_from(">HH", body, 0)
+                if len(body) >= 4
+                else (AAP_PROTOCOL_MAJOR, AAP_PROTOCOL_MINOR)
             )
-            neg_major, neg_minor = min(major, 1), min(minor, 6)
+            neg_major = min(major, AAP_PROTOCOL_MAJOR)
+            neg_minor = (
+                min(minor, AAP_PROTOCOL_MINOR)
+                if neg_major == AAP_PROTOCOL_MAJOR
+                else minor
+            )
+            self.negotiated_version = (neg_major, neg_minor)
             log.info(
                 "AAP VersionRequest %d.%d -> replying %d.%d OK",
                 major,
@@ -996,7 +1105,7 @@ class AASession:
             status = 0
             for fnum, wtype, val in pb_iter_fields(body):
                 if fnum == 1 and wtype == 0:
-                    status = val - (1 << 64) if val >= (1 << 63) else val
+                    status = pb_signed(val)
             if status != 0:
                 log.warning(
                     "AAP AuthComplete rejected by head unit (status=%d; -3 = certificate trust/date error)",
@@ -1012,6 +1121,9 @@ class AASession:
             self.send_message(0, MSG_SERVICE_DISCOVERY_REQ, req, encrypt=True)
         elif msg_type == MSG_SERVICE_DISCOVERY_RESP:
             log.info("AAP ServiceDiscoveryResponse received (%d bytes)", len(body))
+            self._parse_service_discovery(body)
+        elif msg_type == MSG_SERVICE_DISCOVERY_UPDATE:
+            log.info("AAP 1.7 ServiceDiscoveryUpdate received (%d bytes)", len(body))
             self._parse_service_discovery(body)
         elif msg_type == MSG_PING_REQ:
             self.send_message(
@@ -1029,6 +1141,15 @@ class AASession:
             self.audio_focus_state = state
             self.audio_focus_event.set()
             log.info("AudioFocusNotification state=%d", state)
+        elif msg_type == MSG_VOICE_SESSION_REQ:
+            log.info("AAP VoiceSessionRequest received (%d bytes)", len(body))
+            if self.phone_bridge and self.phone_bridge.active_session:
+                self.phone_bridge.active_session.send_key(KEYCODE_SEARCH, True)
+                self.phone_bridge.active_session.send_key(KEYCODE_SEARCH, False)
+        elif msg_type == MSG_CALL_AVAILABILITY_STATUS:
+            log.debug("AAP CallAvailabilityStatus (%d bytes)", len(body))
+        elif msg_type == MSG_BATTERY_STATUS_NOTIF:
+            log.debug("AAP BatteryStatusNotification (%d bytes)", len(body))
         elif msg_type == MSG_SHUTDOWN_REQ:
             log.info("AAP ShutdownRequest received")
             self.stop_video()
@@ -1046,13 +1167,14 @@ class AASession:
 
     def _parse_service_discovery(self, body: bytes) -> None:
         # ServiceDiscoveryResponse: repeated ChannelDescriptor channels = 1
-        # ChannelDescriptor: channel_id=1, sensor=2, av_sink=3, input=4, av_source=5,
-        #                    nav_status=8, media_playback_status=9
+        # ChannelDescriptor: 1=channel_id, 2=sensor, 3=av_sink, 4=input, 5=av_source,
+        # 6=bluetooth, 8=nav_status, 9=media_playback_status, 10=media_browser, 14=wifi_proj
+        touch_dims_found: tuple[int, int] | None = None
         for fnum, wtype, val in pb_iter_fields(body):
             if fnum != 1 or wtype != 2:
                 continue
             ch_id = None
-            video_codec_type = 3
+            video_codec_type = CODEC_VIDEO_H264_BP
             video_configs: list[tuple[int, int, int, int, int]] = []
             audio_type: int | None = None
             audio_cfg: tuple[int, int, int] | None = None
@@ -1061,22 +1183,22 @@ class AASession:
             keycodes: list[int] = []
             is_mic = False
             sensor_types: list[int] = []
+            bt_mac: str | None = None
             is_nav_status = False
             is_media_status = False
+            is_media_browser = False
+            wifi_bssid: str | None = None
 
             for sf, sw, sv in pb_iter_fields(val):
                 if sf == 1 and sw == 0:
                     ch_id = sv
                 elif sf == 2 and sw == 2:
-                    # SensorChannel: repeated Sensor sensors = 1 -> Sensor { type = 1 }
                     for ssf, ssw, ssv in pb_iter_fields(sv):
                         if ssf == 1 and ssw == 2:
                             for tf, twt, tv in pb_iter_fields(ssv):
                                 if tf == 1 and twt == 0:
                                     sensor_types.append(tv)
                 elif sf == 3 and sw == 2:
-                    # AVChannel: available_type = 1 (1=AUDIO_PCM, 3=VIDEO_H264_BP),
-                    # audio_type = 2 (1=SPEECH, 3=MEDIA), audio_configs = 3, video_configs = 4
                     av_codec = None
                     for mf, mw, mv in pb_iter_fields(sv):
                         if mf == 1 and mw == 0:
@@ -1110,8 +1232,6 @@ class AASession:
                         video_codec_type = av_codec
                 elif sf == 4 and sw == 2:
                     is_input = True
-                    # InputChannel: supported_keycodes = 1 (packed or repeated),
-                    # touch_screen_config = 2 -> TouchConfig { width = 1, height = 2 }
                     for inf, inw, inv in pb_iter_fields(sv):
                         if inf == 1 and inw == 2:
                             keycodes.extend(pb_packed_varints(inv))
@@ -1127,10 +1247,22 @@ class AASession:
                             touch_dims = (tw, th)
                 elif sf == 5 and sw == 2:
                     is_mic = True
+                elif sf == 6 and sw == 2:
+                    bt_mac = ""
+                    for bf, bw, bv in pb_iter_fields(sv):
+                        if bf == 1 and bw == 2:
+                            bt_mac = bv.decode("utf-8", "replace")
                 elif sf == 8 and sw == 2:
                     is_nav_status = True
                 elif sf == 9 and sw == 2:
                     is_media_status = True
+                elif sf == 10 and sw == 2:
+                    is_media_browser = True
+                elif sf == 14 and sw == 2:
+                    wifi_bssid = ""
+                    for wf, ww, wv in pb_iter_fields(sv):
+                        if wf == 1 and ww == 2:
+                            wifi_bssid = wv.decode("utf-8", "replace")
 
             if ch_id is None:
                 continue
@@ -1138,9 +1270,31 @@ class AASession:
             if video_configs and self.video_ch is None:
                 pref_env = os.environ.get("AA_PREFER_RES", "1080p").lower()
                 pref_order = {
+                    "4k": (
+                        (3840, 2160),
+                        (2560, 1440),
+                        (1920, 1080),
+                        (1280, 720),
+                        (800, 480),
+                    ),
+                    "1440p": (
+                        (2560, 1440),
+                        (1920, 1080),
+                        (1280, 720),
+                        (800, 480),
+                    ),
                     "720p": ((1280, 720), (1920, 1080), (800, 480)),
                     "480p": ((800, 480), (1280, 720), (1920, 1080)),
-                }.get(pref_env, ((1920, 1080), (1280, 720), (800, 480)))
+                }.get(
+                    pref_env,
+                    (
+                        (1920, 1080),
+                        (1080, 1920),
+                        (1280, 720),
+                        (720, 1280),
+                        (800, 480),
+                    ),
+                )
                 chosen = video_configs[-1]
                 for preferred in pref_order:
                     match = next(
@@ -1181,6 +1335,7 @@ class AASession:
                 self.input_ch = ch_id
                 self.supported_keycodes = keycodes
                 if touch_dims:
+                    touch_dims_found = touch_dims
                     self.touch.set_extent(*touch_dims)
                 log.info(
                     "Discovered Input Source channel=%d (touch=%s, keycodes=%s); opening",
@@ -1191,7 +1346,7 @@ class AASession:
                 self._open_channel(ch_id)
 
             if audio_cfg is not None and not video_configs:
-                if audio_type == 3 and self.media_audio_ch is None:
+                if audio_type == AUDIO_STREAM_MEDIA and self.media_audio_ch is None:
                     self.media_audio_ch = ch_id
                     (
                         self.media_audio_rate,
@@ -1204,7 +1359,9 @@ class AASession:
                         *audio_cfg,
                     )
                     self._open_channel(ch_id)
-                elif audio_type == 1 and self.speech_audio_ch is None:
+                elif (
+                    audio_type == AUDIO_STREAM_GUIDANCE and self.speech_audio_ch is None
+                ):
                     self.speech_audio_ch = ch_id
                     (
                         self.speech_audio_rate,
@@ -1213,6 +1370,19 @@ class AASession:
                     ) = audio_cfg
                     log.info(
                         "Discovered Speech Audio Sink channel=%d (%dHz %dbit %dch); opening",
+                        ch_id,
+                        *audio_cfg,
+                    )
+                    self._open_channel(ch_id)
+                elif audio_type == AUDIO_STREAM_SYSTEM and self.system_audio_ch is None:
+                    self.system_audio_ch = ch_id
+                    (
+                        self.system_audio_rate,
+                        self.system_audio_bits,
+                        self.system_audio_channels,
+                    ) = audio_cfg
+                    log.info(
+                        "Discovered System Audio Sink channel=%d (%dHz %dbit %dch); opening",
                         ch_id,
                         *audio_cfg,
                     )
@@ -1233,6 +1403,21 @@ class AASession:
                 )
                 self._open_channel(ch_id)
 
+            if bt_mac is not None and self.bt_ch is None:
+                self.bt_ch = ch_id
+                self.car_bt_mac = bt_mac
+                log.info(
+                    "Discovered Bluetooth channel=%d (car_mac=%s); opening",
+                    ch_id,
+                    bt_mac,
+                )
+                self._open_channel(ch_id)
+
+            if is_media_browser and self.media_browser_ch is None:
+                self.media_browser_ch = ch_id
+                log.info("Discovered MediaBrowser channel=%d; opening", ch_id)
+                self._open_channel(ch_id)
+
             if is_media_status and self.media_status_ch is None:
                 self.media_status_ch = ch_id
                 log.info("Discovered MediaPlaybackStatus channel=%d; opening", ch_id)
@@ -1243,6 +1428,34 @@ class AASession:
                 log.info("Discovered NavigationStatus channel=%d; opening", ch_id)
                 self._open_channel(ch_id)
 
+            if wifi_bssid is not None and self.wifi_proj_ch is None:
+                self.wifi_proj_ch = ch_id
+                self.car_wifi_bssid = wifi_bssid
+                log.info(
+                    "Discovered Wi-Fi Projection channel=%d (bssid=%s); opening",
+                    ch_id,
+                    wifi_bssid,
+                )
+                self._open_channel(ch_id)
+
+        # Mirror car head-unit capabilities to PhoneBridge & CarPlayBridge so connected phones
+        # render at the exact native aspect ratio/margins of Subaru Starlink!
+        if self.video_ch is not None:
+            tw, th = touch_dims_found or (self.video_width, self.video_height)
+            if self.phone_bridge is not None:
+                self.phone_bridge.update_profile_from_car(
+                    width=self.video_width,
+                    height=self.video_height,
+                    width_margin=self.video_width_margin,
+                    height_margin=self.video_height_margin,
+                    touch_width=tw,
+                    touch_height=th,
+                )
+            if self.carplay_bridge is not None:
+                active_w = max(480, self.video_width - self.video_width_margin)
+                active_h = max(320, self.video_height - self.video_height_margin)
+                self.carplay_bridge.update_dimensions(active_w, active_h)
+
     def _handle_video(self, msg_type: int, body: bytes) -> None:
         assert self.video_ch is not None
         if msg_type == MSG_CHANNEL_OPEN_RESP:
@@ -1251,7 +1464,6 @@ class AASession:
                 self.video_ch,
                 self.video_codec_type,
             )
-            # AVChannelSetupRequest field 1 is MediaCodecType (3 = VIDEO_H264_BP)
             self.send_message(
                 self.video_ch,
                 MSG_AV_SETUP_REQ,
@@ -1284,10 +1496,50 @@ class AASession:
                 if fnum == 1 and wtype == 0:
                     focus_mode = val
             log.info("VideoFocusIndication focus_mode=%d", focus_mode)
-            if focus_mode == 1:
-                self.start_video()
+            if focus_mode in (1, 4):
+                self._car_video_focused = True
+                if (
+                    self.display_mode == "passthrough"
+                    and self.active_projection_source() is not None
+                ):
+                    self._start_passthrough_video()
+                else:
+                    self.display_mode = "sway"
+                    self.start_video()
             else:
+                self._car_video_focused = False
+                self._passthrough_video_started = False
                 self.stop_video()
+        elif msg_type == MSG_UPDATE_UI_CONFIG_REQ:
+            parsed = parse_update_ui_config_req(body)
+            self.ui_config_updates = parsed
+            log.info("AAP 1.7 UpdateUiConfigRequest: %s", parsed)
+            if "margin_left" in parsed or "margin_right" in parsed:
+                wm = parsed.get("margin_left", 0) + parsed.get("margin_right", 0)
+                hm = parsed.get("margin_top", 0) + parsed.get("margin_bottom", 0)
+                if 0 <= wm < self.video_width and 0 <= hm < self.video_height:
+                    self.video_width_margin = wm
+                    self.video_height_margin = hm
+                    if hasattr(self.touch, "set_margins"):
+                        self.touch.set_margins(
+                            self.video_width,
+                            self.video_height,
+                            self.video_width_margin,
+                            self.video_height_margin,
+                        )
+            if self.phone_bridge and self.phone_bridge.active_session:
+                self.phone_bridge.active_session.send_update_ui_config(
+                    top=parsed.get("margin_top", 0),
+                    bottom=parsed.get("margin_bottom", 0),
+                    left=parsed.get("margin_left", 0),
+                    right=parsed.get("margin_right", 0),
+                )
+            self.send_message(
+                self.video_ch,
+                MSG_UPDATE_UI_CONFIG_REPLY,
+                build_update_ui_config_reply(True),
+                encrypt=True,
+            )
         elif msg_type == MSG_AV_ACK:
             self.unacked = max(0, self.unacked - 1)
             self.ack_event.set()
@@ -1318,8 +1570,228 @@ class AASession:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-        except Exception as e:
+        except (OSError, subprocess.SubprocessError) as e:
             log.debug("swaymsg %s failed: %s", args, e)
+
+    # --- Dual-mode display multiplexer (Sway vs Native Zero-Reencode Passthrough) ---
+    def _start_passthrough_video(self) -> None:
+        src = self.active_projection_source()
+        if self.video_ch is None or src is None:
+            return
+        self.stop_video()
+        if not self._passthrough_video_started:
+            self.send_message(
+                self.video_ch,
+                MSG_AV_START_IND,
+                pb_field_varint(1, 0) + pb_field_varint(2, self.video_config_index),
+                encrypt=True,
+            )
+            self._passthrough_video_started = True
+        if (
+            src == "android_auto"
+            and self.phone_bridge
+            and self.phone_bridge.active_session
+        ):
+            phone = self.phone_bridge.active_session
+            if phone.last_sps_pps:
+                self.send_message(
+                    self.video_ch, MSG_AV_MEDIA, phone.last_sps_pps, encrypt=True
+                )
+            phone.send_video_focus(VIDEO_FOCUS_PROJECTED)
+            self.video_encoder_name = "phone-passthrough"
+            log.info("Switched to native zero-reencode Android Auto passthrough mode")
+        elif (
+            src == "carplay"
+            and self.carplay_bridge
+            and self.carplay_bridge.active_session
+        ):
+            cp = self.carplay_bridge.active_session
+            if cp.last_sps_pps:
+                self.send_message(
+                    self.video_ch, MSG_AV_MEDIA, cp.last_sps_pps, encrypt=True
+                )
+            cp.request_keyframe()
+            self.video_encoder_name = "carplay-passthrough"
+            log.info("Switched to native zero-reencode CarPlay passthrough mode")
+
+    def set_display_mode(self, mode: str) -> dict:
+        """Switch between 'sway' (Waybar + tabs/split) and 'passthrough' (native phone/CarPlay H.264)."""
+        with self.mode_lock:
+            target = mode.lower().strip()
+            if target == "toggle":
+                target = "sway" if self.display_mode == "passthrough" else "passthrough"
+            if target not in ("sway", "passthrough"):
+                return {"ok": False, "error": f"invalid mode: {mode}"}
+            if target == "passthrough":
+                src = self.active_projection_source()
+                if src is None:
+                    return {
+                        "ok": False,
+                        "error": "no Android Auto or CarPlay phone connected",
+                        "mode": self.display_mode,
+                    }
+                self.display_mode = "passthrough"
+                if self._car_video_focused:
+                    self._start_passthrough_video()
+                return {"ok": True, "mode": "passthrough", "source": src}
+
+            # Switch back to Sway custom desktop
+            self.display_mode = "sway"
+            self._passthrough_video_started = False
+            if self._car_video_focused and self.video_ch is not None:
+                self.start_video()
+            log.info("Switched display mode to Sway desktop (tabs/split)")
+            return {"ok": True, "mode": "sway"}
+
+    # --- PhoneBridge & CarPlayBridge callbacks ---
+    def _on_phone_state_change(self, connected: bool) -> None:
+        log.info(
+            "Projection state changed: connected=%s active_source=%s",
+            connected,
+            self.active_projection_source(),
+        )
+        if (
+            not connected
+            and self.active_projection_source() is None
+            and self.display_mode == "passthrough"
+        ):
+            log.info(
+                "All phones disconnected while in passthrough -> auto-falling back to Sway"
+            )
+            self.set_display_mode("sway")
+
+    def _on_carplay_video_config(self, sps_pps: bytes) -> None:
+        if self.phone_bridge is not None:
+            self.phone_bridge.push_external_video(sps_pps)
+        if self.active_projection_source() == "carplay":
+            self._on_phone_video_config(sps_pps)
+
+    def _on_carplay_video_frame(self, ts_us: int, nal: bytes) -> None:
+        if self.phone_bridge is not None:
+            self.phone_bridge.push_external_video(nal)
+        if self.active_projection_source() == "carplay":
+            self._on_phone_video_frame(ts_us, nal)
+
+    def _on_viewer_input(self, ev: dict) -> None:
+        """Route Sway AA/CP viewer touch & key events to CarPlayBridge when CarPlay is active."""
+        if not (
+            self.carplay_bridge
+            and self.carplay_bridge.active_session
+            and self.carplay_bridge.connected
+        ):
+            return
+        cp = self.carplay_bridge.active_session
+        kind = ev.get("type")
+        if kind == "touch":
+            nx = max(0.0, min(1.0, float(ev.get("nx", 0.5))))
+            ny = max(0.0, min(1.0, float(ev.get("ny", 0.5))))
+            act = int(ev.get("action", 2))
+            pid = int(ev.get("pointer_id", 0))
+            cp.send_touch_normalized([(nx, ny, act, pid)])
+        elif kind == "key":
+            cp.send_key(int(ev.get("keycode", 0)), bool(ev.get("down", True)))
+
+    def _on_phone_video_config(self, sps_pps: bytes) -> None:
+        if (
+            self.display_mode != "passthrough"
+            or self.video_ch is None
+            or not self._car_video_focused
+        ):
+            return
+        try:
+            self.send_message(self.video_ch, MSG_AV_MEDIA, sps_pps, encrypt=True)
+        except (OSError, ssl.SSLError) as e:
+            log.debug("Passthrough SPS/PPS forward error: %s", e)
+
+    def _on_phone_video_frame(self, ts_us: int, nal: bytes) -> None:
+        if (
+            self.display_mode != "passthrough"
+            or self.video_ch is None
+            or not self._car_video_focused
+        ):
+            return
+        if self.unacked >= self.max_unacked:
+            self.ack_event.clear()
+            self.ack_event.wait(timeout=0.03)
+        try:
+            self.unacked += 1
+            self.send_message(
+                self.video_ch,
+                MSG_AV_MEDIA_WITH_TS,
+                struct.pack(">Q", ts_us) + nal,
+                encrypt=True,
+            )
+        except (OSError, ssl.SSLError) as e:
+            log.debug("Passthrough video frame forward error: %s", e)
+
+    def _on_phone_audio_focus_req(self, focus_type: int) -> int:
+        if not self.tls_ready:
+            return 1 if focus_type != AUDIO_FOCUS_RELEASE else 3
+        state = self._request_audio_focus(focus_type, timeout=1.0)
+        if focus_type == AUDIO_FOCUS_RELEASE:
+            self._phone_audio_started.clear()
+        return state
+
+    def _on_phone_audio_pcm(self, stream: str, ts_us: int, pcm: bytes) -> None:
+        if not self.tls_ready:
+            return
+        ch_map = {
+            "media": (self.media_audio_ch, self.media_audio_ready),
+            "speech": (self.speech_audio_ch, self.speech_audio_ready),
+            "system": (
+                self.system_audio_ch or self.speech_audio_ch,
+                self.system_audio_ready or self.speech_audio_ready,
+            ),
+        }
+        ch, ready = ch_map.get(stream, (None, False))
+        if ch is None or not ready:
+            return
+        if stream == "media":
+            self.phone_audio_active_until = time.monotonic() + 2.0
+        if stream not in self._phone_audio_started:
+            self.send_message(
+                ch,
+                MSG_AV_START_IND,
+                pb_field_varint(1, 0) + pb_field_varint(2, 0),
+                encrypt=True,
+            )
+            self._phone_audio_started.add(stream)
+        try:
+            self.send_message(
+                ch,
+                MSG_AV_MEDIA_WITH_TS,
+                struct.pack(">Q", ts_us) + pcm,
+                encrypt=True,
+            )
+        except (OSError, ssl.SSLError) as e:
+            log.debug("Phone audio forward error (%s): %s", stream, e)
+
+    def _on_phone_mic_open(self, want_open: bool) -> None:
+        if self.mic_ch is None or not self.mic_ready:
+            return
+        self.mic_forwarded_to_phone = want_open
+        body = (
+            pb_field_varint(1, 1)
+            + pb_field_varint(2, 0)
+            + pb_field_varint(3, 0)
+            + pb_field_varint(4, 1)
+            if want_open
+            else pb_field_varint(1, 0)
+        )
+        self.send_message(self.mic_ch, MSG_AV_INPUT_OPEN_REQ, body, encrypt=True)
+        log.info(
+            "Phone mic bridge %s on car mic channel %d",
+            "OPEN" if want_open else "CLOSE",
+            self.mic_ch,
+        )
+
+    def _on_phone_cluster_nav(self, msg_type: int, body: bytes) -> None:
+        if self.nav_status_ch is not None and self.nav_status_ready:
+            self.send_message(self.nav_status_ch, msg_type, body, encrypt=True)
+
+    def _on_phone_cluster_media(self, msg_type: int, body: bytes) -> None:
+        if self.media_status_ch is not None and self.media_status_ready:
+            self.send_message(self.media_status_ch, msg_type, body, encrypt=True)
 
     def _handle_hardware_key(self, keycode: int, down: bool, longpress: bool) -> None:
         self.last_key_event = {
@@ -1329,22 +1801,59 @@ class AASession:
             "ts": time.time(),
         }
         log.info(
-            "KeyEvent keycode=%d (0x%x) down=%s longpress=%s",
+            "KeyEvent keycode=%d (0x%x) down=%s longpress=%s mode=%s",
             keycode,
             keycode,
             down,
             longpress,
+            self.display_mode,
         )
+        if self.display_mode == "passthrough":
+            # Long-press steering wheel NEXT / PREV / SEARCH escapes passthrough back to Sway
+            if (
+                down
+                and longpress
+                and keycode
+                in (
+                    KEYCODE_MEDIA_NEXT,
+                    KEYCODE_MEDIA_PREVIOUS,
+                    KEYCODE_SEARCH,
+                )
+            ):
+                log.info("Steering wheel long-press -> exiting passthrough to Sway")
+                self.set_display_mode("sway")
+                return
+            # Otherwise forward normal presses straight to the connected phone (AA or CarPlay)
+            src = self.active_projection_source()
+            if (
+                src == "android_auto"
+                and self.phone_bridge
+                and self.phone_bridge.active_session
+            ):
+                self.phone_bridge.active_session.send_key(keycode, down, longpress)
+            elif (
+                src == "carplay"
+                and self.carplay_bridge
+                and self.carplay_bridge.active_session
+            ):
+                self.carplay_bridge.active_session.send_key(keycode, down)
+            return
+
         if not down:
             return
         if keycode in (KEYCODE_MEDIA_NEXT, KEYCODE_MEDIA_PREVIOUS):
+            if longpress and self.active_projection_source() is not None:
+                self.set_display_mode("passthrough")
+                return
             self.current_tab = "web" if self.current_tab == "hud" else "hud"
             ws = "2" if self.current_tab == "web" else "1"
             log.info("Steering wheel button -> switching tab to %s", self.current_tab)
             self._run_swaymsg(f"workspace number {ws}")
         elif keycode == KEYCODE_SEARCH:
             try:
-                Path("/run/nixpilot-aa/voice-trigger").write_text(f"{time.time():.3f}\n")
+                Path("/run/nixpilot-aa/voice-trigger").write_text(
+                    f"{time.time():.3f}\n"
+                )
             except OSError:
                 pass
             subprocess.Popen(
@@ -1352,6 +1861,35 @@ class AASession:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+
+    def _check_passthrough_escape_corner(
+        self, pointers: list[TouchPointer], action: int
+    ) -> bool:
+        """Double-tap top-left 15% x 12% of active viewport exits passthrough back to Sway."""
+        if action != TOUCH_ACTION_DOWN or not pointers:
+            return False
+        p = pointers[0]
+        if hasattr(self.touch, "map_point"):
+            cx, cy, ex, ey = self.touch.map_point(p.x, p.y)
+        else:
+            cx, cy, ex, ey = (
+                p.x,
+                p.y,
+                max(1, self.video_width),
+                max(1, self.video_height),
+            )
+        in_corner = cx <= max(48, int(ex * 0.15)) and cy <= max(40, int(ey * 0.12))
+        if not in_corner:
+            self._escape_tap_ts = 0.0
+            return False
+        now = time.monotonic()
+        if now - self._escape_tap_ts <= 0.8:
+            self._escape_tap_ts = 0.0
+            log.info("Top-left corner double-tap -> exiting passthrough to Sway")
+            self.set_display_mode("sway")
+            return True
+        self._escape_tap_ts = now
+        return False
 
     def _handle_input(self, msg_type: int, body: bytes) -> None:
         assert self.input_ch is not None
@@ -1385,56 +1923,128 @@ class AASession:
                                     longpress = bool(ev)
                             self._handle_hardware_key(kc, down, longpress)
                 elif fnum == 3 and wtype == 2:
-                    x, y, action = 0, 0, 2
-                    for tf, tw, tv in pb_iter_fields(val):
-                        if tf == 1 and tw == 2:
-                            for pf, pw, pv in pb_iter_fields(tv):
-                                if pf == 1 and pw == 0:
-                                    x = pv
-                                elif pf == 2 and pw == 0:
-                                    y = pv
-                        elif tf == 3 and tw == 0:
-                            action = tv
+                    pointers, action_index, action = parse_touch_event(val)
+                    if not pointers:
+                        continue
+                    primary = (
+                        pointers[action_index]
+                        if 0 <= action_index < len(pointers)
+                        else pointers[0]
+                    )
                     self.last_touch_event = {
-                        "x": x,
-                        "y": y,
+                        "x": primary.x,
+                        "y": primary.y,
                         "action": action,
+                        "pointers": len(pointers),
                         "ts": time.time(),
                     }
-                    if action in (0, 1):
-                        log.info("TouchEvent x=%d y=%d action=%d", x, y, action)
+                    if action in (TOUCH_ACTION_DOWN, TOUCH_ACTION_UP):
+                        log.info(
+                            "TouchEvent x=%d y=%d action=%d pointers=%d mode=%s",
+                            primary.x,
+                            primary.y,
+                            action,
+                            len(pointers),
+                            self.display_mode,
+                        )
                     else:
-                        log.debug("TouchEvent x=%d y=%d action=%d", x, y, action)
-                    self.touch.inject_touch(x, y, action)
+                        log.debug(
+                            "TouchEvent x=%d y=%d action=%d pointers=%d",
+                            primary.x,
+                            primary.y,
+                            action,
+                            len(pointers),
+                        )
+
+                    if self.display_mode == "passthrough":
+                        if self._check_passthrough_escape_corner(pointers, action):
+                            continue
+                        src = self.active_projection_source()
+                        if (
+                            src == "android_auto"
+                            and self.phone_bridge
+                            and self.phone_bridge.active_session
+                        ):
+                            self.phone_bridge.active_session.send_touch(
+                                pointers, action, action_index=action_index
+                            )
+                        elif (
+                            src == "carplay"
+                            and self.carplay_bridge
+                            and self.carplay_bridge.active_session
+                        ):
+                            norm_pts = []
+                            for pt in pointers:
+                                if hasattr(self.touch, "map_point"):
+                                    cx, cy, ex, ey = self.touch.map_point(pt.x, pt.y)
+                                else:
+                                    cx, cy, ex, ey = (
+                                        pt.x,
+                                        pt.y,
+                                        max(1, self.video_width),
+                                        max(1, self.video_height),
+                                    )
+                                norm_pts.append(
+                                    (
+                                        cx / max(1, ex),
+                                        cy / max(1, ey),
+                                        action,
+                                        pt.pointer_id,
+                                    )
+                                )
+                            self.carplay_bridge.active_session.send_touch_normalized(
+                                norm_pts
+                            )
+                        continue
+
+                    self.touch.inject_touch(primary.x, primary.y, action)
 
     def _handle_audio_sink(
-        self, ch: int, msg_type: int, body: bytes, is_speech: bool
+        self,
+        ch: int,
+        msg_type: int,
+        body: bytes,
+        is_speech: bool | None = None,
+        stream: str | None = None,
     ) -> None:
-        label = "Speech" if is_speech else "Media"
+        # Backwards-compatible signature: accepts either is_speech=bool or stream="media"|"speech"|"system"
+        if stream is None:
+            stream = "speech" if is_speech else "media"
+        label = stream.capitalize()
         if msg_type == MSG_CHANNEL_OPEN_RESP:
             log.info(
                 "%s Audio channel %d open -> sending AVChannelSetupRequest (codec=1 PCM)",
                 label,
                 ch,
             )
-            self.send_message(ch, MSG_AV_SETUP_REQ, pb_field_varint(1, 1), encrypt=True)
+            self.send_message(
+                ch, MSG_AV_SETUP_REQ, pb_field_varint(1, CODEC_AUDIO_PCM), encrypt=True
+            )
         elif msg_type == MSG_AV_SETUP_RESP:
             max_unacked = 4
             for fnum, wtype, val in pb_iter_fields(body):
                 if fnum == 2 and wtype == 0 and val > 0:
                     max_unacked = val
-            if is_speech:
+            if stream == "speech":
                 self.speech_audio_max_unacked = max_unacked
                 self.speech_audio_ready = True
+            elif stream == "system":
+                self.system_audio_max_unacked = max_unacked
+                self.system_audio_ready = True
             else:
                 self.media_audio_max_unacked = max_unacked
                 self.media_audio_ready = True
                 self.start_media_audio()
-            log.info("%s Audio channel %d setup OK (max_unacked=%d)", label, ch, max_unacked)
+            log.info(
+                "%s Audio channel %d setup OK (max_unacked=%d)", label, ch, max_unacked
+            )
         elif msg_type == MSG_AV_ACK:
-            if is_speech:
+            if stream == "speech":
                 self.speech_audio_unacked = max(0, self.speech_audio_unacked - 1)
                 self.speech_ack_event.set()
+            elif stream == "system":
+                self.system_audio_unacked = max(0, self.system_audio_unacked - 1)
+                self.system_ack_event.set()
             else:
                 self.media_audio_unacked = max(0, self.media_audio_unacked - 1)
                 self.audio_ack_event.set()
@@ -1443,22 +2053,76 @@ class AASession:
         assert self.mic_ch is not None
         if msg_type == MSG_CHANNEL_OPEN_RESP:
             self.mic_ready = True
-            log.info("Microphone channel %d open (ready for AV_INPUT_OPEN_REQ)", self.mic_ch)
+            log.info(
+                "Microphone channel %d open (ready for AV_INPUT_OPEN_REQ)", self.mic_ch
+            )
         elif msg_type == MSG_AV_INPUT_OPEN_RESP:
             log.info("Microphone AV_INPUT_OPEN_RESP received (%d bytes)", len(body))
             self.mic_open_event.set()
         elif msg_type in (MSG_AV_MEDIA_WITH_TS, MSG_AV_MEDIA):
-            pcm = body[8:] if (msg_type == MSG_AV_MEDIA_WITH_TS and len(body) >= 8) else body
+            if msg_type == MSG_AV_MEDIA_WITH_TS and len(body) >= 8:
+                ts_us = struct.unpack_from(">Q", body, 0)[0]
+                pcm = body[8:]
+            else:
+                ts_us = int(time.monotonic() * 1_000_000)
+                pcm = body
             with self.mic_lock:
                 if self.mic_recording:
                     self.mic_buf.extend(pcm)
-            # ACK received mic frame
+            if self.mic_forwarded_to_phone:
+                src = self.active_projection_source()
+                if (
+                    src == "android_auto"
+                    and self.phone_bridge
+                    and self.phone_bridge.active_session
+                ):
+                    self.phone_bridge.active_session.send_mic_pcm(ts_us, pcm)
+                elif (
+                    src == "carplay"
+                    and self.carplay_bridge
+                    and self.carplay_bridge.active_session
+                ):
+                    self.carplay_bridge.active_session.send_mic_pcm(pcm)
             self.send_message(
                 self.mic_ch,
                 MSG_AV_ACK,
                 pb_field_varint(1, 0) + pb_field_varint(2, 1),
                 encrypt=True,
             )
+
+    def _handle_bluetooth(self, msg_type: int, body: bytes) -> None:
+        assert self.bt_ch is not None
+        if msg_type == MSG_CHANNEL_OPEN_RESP:
+            self.bt_ready = True
+            log.info(
+                "Bluetooth channel %d open (car_mac=%s)", self.bt_ch, self.car_bt_mac
+            )
+        elif msg_type == MSG_BT_PAIRING_REQ:
+            log.info("Car BluetoothPairingRequest received -> confirming paired")
+            self.send_message(
+                self.bt_ch,
+                MSG_BT_PAIRING_RESP,
+                pb_field_varint(1, 1) + pb_field_varint(2, 0),
+                encrypt=True,
+            )
+        elif msg_type == MSG_BT_AUTH_DATA:
+            self.send_message(
+                self.bt_ch, MSG_BT_AUTH_RESULT, pb_field_varint(1, 0), encrypt=True
+            )
+
+    def _handle_wifi_projection(self, msg_type: int, body: bytes) -> None:
+        assert self.wifi_proj_ch is not None
+        if msg_type == MSG_CHANNEL_OPEN_RESP:
+            self.wifi_proj_ready = True
+            log.info(
+                "Wi-Fi Projection channel %d open (car_bssid=%s)",
+                self.wifi_proj_ch,
+                self.car_wifi_bssid,
+            )
+        elif msg_type == MSG_WIFI_CRED_REQ:
+            log.debug("Car Wi-Fi CredentialsRequest received (%d bytes)", len(body))
+        elif msg_type == MSG_WIFI_CRED_RESP:
+            log.debug("Car Wi-Fi CredentialsResponse received (%d bytes)", len(body))
 
     def _write_sensors_file(self) -> None:
         try:
@@ -1481,10 +2145,13 @@ class AASession:
                     SENSOR_PARKING_BRAKE,
                     SENSOR_GEAR,
                     SENSOR_SPEED,
+                    SENSOR_LOCATION,
                 )
                 if s in self.supported_sensors
             ]
-            log.info("Sensor channel %d open -> subscribing to %s", self.sensor_ch, wanted)
+            log.info(
+                "Sensor channel %d open -> subscribing to %s", self.sensor_ch, wanted
+            )
             for stype in wanted:
                 self.send_message(
                     self.sensor_ch,
@@ -1495,8 +2162,11 @@ class AASession:
         elif msg_type == MSG_SENSOR_START_RESP:
             log.debug("SensorStartResponse (%d bytes)", len(body))
         elif msg_type == MSG_SENSOR_EVENT_IND:
-            # SensorEventIndication: field numbers match SensorType enum!
-            # 3=speed, 7=parking_brake, 8=gear, 10=night_mode, 13=driving_status
+            # Forward raw SensorEventIndication directly to connected phone so Maps night mode,
+            # driving status, speed, and GPS stay 100% in sync with the car!
+            if self.phone_bridge and self.phone_bridge.active_session:
+                self.phone_bridge.active_session.send_raw_sensor_ind(body)
+
             updated = False
             for fnum, wtype, val in pb_iter_fields(body):
                 if wtype != 2:
@@ -1504,19 +2174,23 @@ class AASession:
                 name = SENSOR_NAMES.get(fnum, f"sensor_{fnum}")
                 inner = list(pb_iter_fields(val))
                 if fnum == SENSOR_NIGHT_MODE and inner:
-                    self.sensors[name] = bool(inner[0][2])
+                    night = bool(inner[0][2])
+                    self.sensors[name] = night
+                    if self.carplay_bridge and self.carplay_bridge.active_session:
+                        self.carplay_bridge.active_session.set_night_mode(night)
                     updated = True
                 elif fnum == SENSOR_PARKING_BRAKE and inner:
                     self.sensors[name] = bool(inner[0][2])
                     updated = True
-                elif fnum == SENSOR_GEAR and inner:
-                    self.sensors[name] = int(inner[0][2])
-                    updated = True
-                elif fnum == SENSOR_DRIVING_STATUS and inner:
+                elif (
+                    fnum == SENSOR_GEAR
+                    and inner
+                    or fnum == SENSOR_DRIVING_STATUS
+                    and inner
+                ):
                     self.sensors[name] = int(inner[0][2])
                     updated = True
                 elif fnum == SENSOR_SPEED and inner:
-                    # SpeedData field 1 = speed_e3 (m/s * 1000)
                     self.sensors[name] = round(int(inner[0][2]) / 1000.0, 2)
                     updated = True
                 else:
@@ -1541,11 +2215,7 @@ class AASession:
     def _build_video_pipeline(
         self,
     ) -> tuple[list[str], list[str] | None, dict[str, str]]:
-        """Return (primary_cmd, optional_pipe_cmd, env).
-
-        When optional_pipe_cmd is set, primary_cmd's stdout feeds optional_pipe_cmd's stdin
-        (used for wf-recorder raw NV12 -> GStreamer nvvidconv + nvv4l2h264enc hardware NVENC).
-        """
+        """Return (primary_cmd, optional_pipe_cmd, env)."""
         env = dict(os.environ)
         custom = os.environ.get("AA_GST_PIPELINE")
         if custom:
@@ -1562,8 +2232,7 @@ class AASession:
                 active_w, active_h = self.video_width, self.video_height
             pad_x = (self.video_width - active_w) // 2
             pad_y = (self.video_height - active_h) // 2
-            # Match headless Sway output resolution to the head unit's visible active area
-            try:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
                 subprocess.run(
                     [
                         "wlr-randr",
@@ -1578,8 +2247,6 @@ class AASession:
                     timeout=2,
                     check=False,
                 )
-            except Exception:
-                pass
 
             wf_base = ["wf-recorder", "-y"]
             if pad_x > 0 or pad_y > 0:
@@ -1589,8 +2256,6 @@ class AASession:
                 ]
 
             if probe_nvenc_available():
-                # Jetson Tegra hardware NVENC via l4t-gstreamer (nvv4l2h264enc):
-                # single-slice Baseline (profile=0), 93+ fps at native 1920x1080, ~0% CPU.
                 self.video_encoder_name = "nvv4l2h264enc"
                 src_cmd = [
                     *wf_base,
@@ -1635,8 +2300,6 @@ class AASession:
                 ]
                 return src_cmd, enc_cmd, env
 
-            # Fallback: single-slice, single-thread libx264 (eliminates multi-slice green
-            # corruption on DENSO/Starlink and multi-frame thread queue lag).
             self.video_encoder_name = "libx264"
             cmd = [
                 *wf_base,
@@ -1728,13 +2391,13 @@ class AASession:
                 self.stop_event.is_set()
                 or proc is not self.video_proc
                 or gen != self.session_gen
+                or self.display_mode != "sway"
             ):
                 break
             if len(nal) < 5:
                 continue
             nal_type = nal[4] & 0x1F
             if nal_type in (7, 8):
-                # SPS / PPS: buffer and send as codec config (MSG_AV_MEDIA)
                 if nal_type == 7:
                     sps_pps = bytearray(nal)
                 else:
@@ -1756,7 +2419,6 @@ class AASession:
             if nal_type in (6, 9):
                 continue
 
-            # Prepend SPS/PPS before IDR keyframes (type 5) for robust decoding
             payload = (bytes(sps_pps) + nal) if (nal_type == 5 and sps_pps) else nal
             if not sent_config and sps_pps:
                 self.send_message(
@@ -1764,7 +2426,6 @@ class AASession:
                 )
                 sent_config = True
 
-            # Respect max_unacked with a short timeout so we never deadlock
             if self.unacked >= self.max_unacked:
                 self.ack_event.clear()
                 self.ack_event.wait(timeout=0.05)
@@ -1773,6 +2434,7 @@ class AASession:
                 self.stop_event.is_set()
                 or proc is not self.video_proc
                 or gen != self.session_gen
+                or self.display_mode != "sway"
             ):
                 break
 
@@ -1800,16 +2462,12 @@ class AASession:
                 try:
                     p.terminate()
                     p.wait(timeout=2)
-                except Exception:
-                    try:
+                except (OSError, subprocess.SubprocessError):
+                    with contextlib.suppress(OSError):
                         p.kill()
-                    except Exception:
-                        pass
                 if p.stdout is not None:
-                    try:
+                    with contextlib.suppress(OSError):
                         p.stdout.close()
-                    except Exception:
-                        pass
         vt = self.video_thread
         self.video_thread = None
         if vt is not None and vt is not threading.current_thread():
@@ -1876,7 +2534,7 @@ class AASession:
     def _pump_media_audio(self, proc: subprocess.Popen, gen: int) -> None:
         assert proc.stdout is not None and self.media_audio_ch is not None
         bytes_per_sample = (self.media_audio_bits // 8) * self.media_audio_channels
-        chunk_bytes = int(self.media_audio_rate * 0.02) * bytes_per_sample  # 20ms
+        chunk_bytes = int(self.media_audio_rate * 0.02) * bytes_per_sample
         streaming = False
         silent_since: float | None = None
         while (
@@ -1887,14 +2545,16 @@ class AASession:
             buf = proc.stdout.read(chunk_bytes)
             if not buf:
                 break
-            # Fast peak check on 16-bit signed PCM (sample every 16 bytes)
+            now = time.monotonic()
+            # Yield cleanly to connected phone's media audio stream to avoid PCM collision
+            if now < self.phone_audio_active_until:
+                streaming = False
+                continue
             peak = 0
             for i in range(0, len(buf) - 1, 16):
                 v = abs(struct.unpack_from("<h", buf, i)[0])
-                if v > peak:
-                    peak = v
+                peak = max(peak, v)
             is_silent = peak < 32
-            now = time.monotonic()
             if not is_silent:
                 silent_since = None
                 if not streaming:
@@ -1908,7 +2568,9 @@ class AASession:
                             gen=gen,
                         )
                         streaming = True
-                        log.info("Media audio streaming started (focus_state=%d)", state)
+                        log.info(
+                            "Media audio streaming started (focus_state=%d)", state
+                        )
             elif streaming:
                 if silent_since is None:
                     silent_since = now
@@ -1949,22 +2611,18 @@ class AASession:
             try:
                 proc.terminate()
                 proc.wait(timeout=1)
-            except Exception:
-                try:
+            except (OSError, subprocess.SubprocessError):
+                with contextlib.suppress(OSError):
                     proc.kill()
-                except Exception:
-                    pass
             if proc.stdout is not None:
-                try:
+                with contextlib.suppress(OSError):
                     proc.stdout.close()
-                except Exception:
-                    pass
         at = self.audio_thread
         self.audio_thread = None
         if at is not None and at is not threading.current_thread():
             at.join(timeout=1.5)
 
-    # --- Control Socket Commands (for nixpilot-aa-car-test & HUD integration) ---
+    # --- Control Socket Commands (for nixpilot-aa-car-test & Waybar/HUD integration) ---
     def play_test_tone(
         self, channel: str = "media", freq: float = 440.0, duration: float = 1.0
     ) -> dict:
@@ -2019,14 +2677,15 @@ class AASession:
             "channels": chans,
         }
 
-    def record_mic_wav(self, duration: float = 3.0, out_path: str = "/tmp/car-mic.wav") -> dict:
+    def record_mic_wav(
+        self, duration: float = 3.0, out_path: str = "/tmp/car-mic.wav"
+    ) -> dict:
         if self.mic_ch is None or not self.mic_ready:
             return {"ok": False, "error": "microphone channel not ready"}
         with self.mic_lock:
             self.mic_buf = bytearray()
             self.mic_recording = True
         self.mic_open_event.clear()
-        # AVInputOpenRequest: open=1 (1), anc=2 (0), ec=3 (0), max_unacked=4 (1)
         self.send_message(
             self.mic_ch,
             MSG_AV_INPUT_OPEN_REQ,
@@ -2065,15 +2724,12 @@ class AASession:
     ) -> dict:
         if self.nav_status_ch is None or not self.nav_status_ready:
             return {"ok": False, "error": "nav status channel not ready"}
-        # NavigationStatus: status = 1 (1 = NAVIGATION_ACTIVE)
         self.send_message(
             self.nav_status_ch,
             MSG_NAV_STATUS,
             pb_field_varint(1, 1),
             encrypt=True,
         )
-        # NavigationTurnEvent: road = 1, maneuver_direction = 2 (1=LEFT,2=RIGHT,3=UNSPEC),
-        # maneuver_type = 3 (1=DEPART, 4=TURN_SLIGHT, 5=TURN_NORMAL, ...)
         turn_body = (
             pb_field_bytes(1, road.encode("utf-8"))
             + pb_field_varint(2, 3)
@@ -2082,7 +2738,6 @@ class AASession:
         self.send_message(
             self.nav_status_ch, MSG_NAV_TURN_EVENT, turn_body, encrypt=True
         )
-        # NavigationDistanceEvent: meters = 1, time_to_turn_seconds = 2, distance_unit = 3 (1=METERS, 4=FEET)
         dist_body = (
             pb_field_varint(1, max(0, int(meters)))
             + pb_field_varint(2, max(1, int(meters // 10)))
@@ -2091,7 +2746,12 @@ class AASession:
         self.send_message(
             self.nav_status_ch, MSG_NAV_DISTANCE_EVENT, dist_body, encrypt=True
         )
-        return {"ok": True, "nav_status_ch": self.nav_status_ch, "road": road, "meters": meters}
+        return {
+            "ok": True,
+            "nav_status_ch": self.nav_status_ch,
+            "road": road,
+            "meters": meters,
+        }
 
     def send_cluster_media(
         self,
@@ -2101,14 +2761,12 @@ class AASession:
     ) -> dict:
         if self.media_status_ch is None or not self.media_status_ready:
             return {"ok": False, "error": "media playback status channel not ready"}
-        # MediaPlaybackStatus: state = 1 (2=PLAYING), source_app = 2
         self.send_message(
             self.media_status_ch,
             MSG_MEDIA_PLAYBACK_STATUS,
             pb_field_varint(1, 2) + pb_field_bytes(2, b"nixpilot"),
             encrypt=True,
         )
-        # MediaPlaybackMetadata: song = 1, artist = 2, album = 3
         meta = (
             pb_field_bytes(1, title.encode("utf-8"))
             + pb_field_bytes(2, artist.encode("utf-8"))
@@ -2122,6 +2780,8 @@ class AASession:
     def get_status_dict(self) -> dict:
         return {
             "ok": True,
+            "aap_version": f"{self.negotiated_version[0]}.{self.negotiated_version[1]}",
+            "display_mode": self.display_mode,
             "tls_ready": self.tls_ready,
             "video": {
                 "ch": self.video_ch,
@@ -2133,7 +2793,9 @@ class AASession:
                 "active_height": self.video_height - self.video_height_margin,
                 "config_index": self.video_config_index,
                 "encoder": self.video_encoder_name,
-                "streaming": self.video_proc is not None,
+                "streaming": self.video_proc is not None
+                or self._passthrough_video_started,
+                "ui_config_updates": self.ui_config_updates,
             },
             "input": {
                 "ch": self.input_ch,
@@ -2148,6 +2810,8 @@ class AASession:
                 "media_rate": self.media_audio_rate,
                 "speech_ch": self.speech_audio_ch,
                 "speech_ready": self.speech_audio_ready,
+                "system_ch": self.system_audio_ch,
+                "system_ready": self.system_audio_ready,
                 "mic_ch": self.mic_ch,
                 "mic_ready": self.mic_ready,
             },
@@ -2156,16 +2820,41 @@ class AASession:
                 "supported": self.supported_sensors,
                 "values": self.sensors,
             },
+            "bluetooth": {
+                "ch": self.bt_ch,
+                "ready": self.bt_ready,
+                "car_mac": self.car_bt_mac,
+            },
+            "wifi_projection": {
+                "ch": self.wifi_proj_ch,
+                "ready": self.wifi_proj_ready,
+                "car_bssid": self.car_wifi_bssid,
+            },
             "cluster": {
+                "media_browser_ch": self.media_browser_ch,
+                "media_browser_ready": self.media_browser_ready,
                 "media_status_ch": self.media_status_ch,
                 "media_status_ready": self.media_status_ready,
                 "nav_status_ch": self.nav_status_ch,
                 "nav_status_ready": self.nav_status_ready,
             },
+            "active_source": self.active_projection_source(),
+            "phone_bridge": (
+                self.phone_bridge.get_status()
+                if self.phone_bridge is not None
+                else None
+            ),
+            "carplay_bridge": (
+                self.carplay_bridge.get_status()
+                if self.carplay_bridge is not None
+                else None
+            ),
         }
 
 
-def run_control_server(session: AASession, sock_path: str = "/run/nixpilot-aa/control.sock") -> None:
+def run_control_server(
+    session: AASession, sock_path: str = "/run/nixpilot-aa/control.sock"
+) -> None:
     """Serve JSON-line control/test commands over a local AF_UNIX socket."""
     p = Path(sock_path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -2194,6 +2883,30 @@ def run_control_server(session: AASession, sock_path: str = "/run/nixpilot-aa/co
                 cmd = req.get("cmd", "status")
                 if cmd == "status":
                     resp = session.get_status_dict()
+                elif cmd == "set_mode":
+                    resp = session.set_display_mode(str(req.get("mode", "toggle")))
+                elif cmd == "phone_status":
+                    resp = {
+                        "ok": True,
+                        "display_mode": session.display_mode,
+                        "active_source": session.active_projection_source(),
+                        "phone": (
+                            session.phone_bridge.get_status()
+                            if session.phone_bridge is not None
+                            else None
+                        ),
+                        "carplay": (
+                            session.carplay_bridge.get_status()
+                            if session.carplay_bridge is not None
+                            else None
+                        ),
+                    }
+                elif cmd == "phone_disconnect":
+                    if session.phone_bridge is not None:
+                        session.phone_bridge.disconnect_phone()
+                    if session.carplay_bridge is not None:
+                        session.carplay_bridge.disconnect_phone()
+                    resp = {"ok": True}
                 elif cmd == "audio_tone":
                     resp = session.play_test_tone(
                         channel=str(req.get("channel", "media")),
@@ -2225,7 +2938,7 @@ def run_control_server(session: AASession, sock_path: str = "/run/nixpilot-aa/co
                         resp = {"ok": False, "error": "UDC rebind unavailable"}
                 else:
                     resp = {"ok": False, "error": f"unknown cmd: {cmd}"}
-            except Exception as e:
+            except (OSError, ValueError, KeyError, TypeError, ssl.SSLError) as e:
                 resp = {"ok": False, "error": str(e)}
             try:
                 conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
@@ -2310,6 +3023,51 @@ def run_ep0_loop(ep0_fd: int, session: AASession) -> None:
                     log.debug("ep0 setup response error: %s", e)
 
 
+def _create_phone_bridge_from_env() -> AAPhoneBridge | None:
+    if os.environ.get("AA_PHONE_BRIDGE_ENABLE", "1") == "0":
+        return None
+    dhu_cert = (
+        Path(os.environ["AA_DHU_TLS_CERT"])
+        if os.environ.get("AA_DHU_TLS_CERT")
+        else None
+    )
+    dhu_key = (
+        Path(os.environ["AA_DHU_TLS_KEY"]) if os.environ.get("AA_DHU_TLS_KEY") else None
+    )
+    ap_cfg = WirelessAPConfig(
+        ip_address=os.environ.get("AA_PHONE_AP_IP", "10.43.0.1"),
+        tcp_port=int(os.environ.get("AA_PHONE_TCP_PORT", "5288")),
+        ssid=os.environ.get("AA_PHONE_AP_SSID", "nixpilot-orin-aa"),
+        psk_file=os.environ.get(
+            "AA_PHONE_AP_PSK_FILE", "/var/lib/nixpilot-aa/wireless-ap-psk"
+        ),
+        ap_interface=os.environ.get("AA_PHONE_AP_IFACE", "aa-ap0"),
+    )
+    profile = PhoneHeadUnitProfile()
+    return AAPhoneBridge(
+        profile=profile,
+        ap_cfg=ap_cfg,
+        dhu_cert=dhu_cert,
+        dhu_key=dhu_key,
+        enable_wireless=os.environ.get("AA_PHONE_WIRELESS", "1") != "0",
+        enable_usb_host=os.environ.get("AA_PHONE_USB_HOST", "1") != "0",
+    )
+
+
+def _create_carplay_bridge_from_env() -> CarPlayBridge | None:
+    if os.environ.get("AA_CARPLAY_ENABLE", "1") == "0":
+        return None
+    cfg = CarPlayConfig(
+        width=int(os.environ.get("AA_CARPLAY_WIDTH", "994")),
+        height=int(os.environ.get("AA_CARPLAY_HEIGHT", "1080")),
+        fps=int(os.environ.get("AA_CARPLAY_FPS", "30")),
+        dpi=int(os.environ.get("AA_CARPLAY_DPI", "160")),
+        wifi_5g=os.environ.get("AA_CARPLAY_WIFI_5G", "1") != "0",
+        box_name=os.environ.get("AA_CARPLAY_NAME", "nixpilot-carplay"),
+    )
+    return CarPlayBridge(cfg=cfg, enable_usb_watcher=True)
+
+
 def main() -> int:
     ffs_dir = Path(os.environ.get("AA_FFS_DIR", "/dev/ffs-aa"))
     udc_file = Path("/run/nixpilot-aa/udc")
@@ -2341,9 +3099,21 @@ def main() -> int:
 
     ep1 = os.open(str(ffs_dir / "ep1"), os.O_WRONLY)
     ep2 = os.open(str(ffs_dir / "ep2"), os.O_RDONLY)
-    log.info("FunctionFS ep0/ep1/ep2 open; waiting for Android Auto head unit")
+    log.info(
+        "FunctionFS ep0/ep1/ep2 open; waiting for Android Auto head unit (AAP 1.7)"
+    )
 
     session = AASession(ep1, ep2, cert, key, touch, wayland_runtime_dir=wayland_dir)
+
+    phone_bridge = _create_phone_bridge_from_env()
+    if phone_bridge is not None:
+        session.attach_phone_bridge(phone_bridge)
+        phone_bridge.start()
+
+    carplay_bridge = _create_carplay_bridge_from_env()
+    if carplay_bridge is not None:
+        session.attach_carplay_bridge(carplay_bridge)
+        carplay_bridge.start()
 
     def _rebind_udc(reason: str) -> None:
         if not udc_name or udc_bind_path is None:
@@ -2366,6 +3136,10 @@ def main() -> int:
 
     def _handle_sig(_signum, _frame):
         session.stop_event.set()
+        if phone_bridge is not None:
+            phone_bridge.stop()
+        if carplay_bridge is not None:
+            carplay_bridge.stop()
         session.stop_video()
         session.stop_media_audio()
         touch.close()
