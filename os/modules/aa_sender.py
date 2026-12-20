@@ -293,6 +293,10 @@ class WaylandVirtualPointer:
                 # opcode 1: motion_absolute(time, x, y, x_extent, y_extent)
                 self._send_msg(self.vp_id, 1, struct.pack("<IIIII", ts_ms, cx, cy, self.touch_width, self.touch_height))
                 if action == 0:
+                    # Commit pointer motion + wl_pointer.enter in its own frame and give the
+                    # target client (GTK3 waybar / wvkbd) a beat to process enter before press.
+                    self._send_msg(self.vp_id, 4)
+                    time.sleep(0.01)
                     # opcode 2: button(time, BTN_LEFT, pressed=1)
                     self._send_msg(self.vp_id, 2, struct.pack("<III", ts_ms, self.BTN_LEFT, 1))
                 elif action == 1:

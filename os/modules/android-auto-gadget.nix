@@ -127,6 +127,294 @@ PY
     rm -f "$G/configs/c.1/ffs.aa" "$G/configs/c.1/ncm.usb0" || true
     rmdir "$G/configs/c.1/strings/0x409" "$G/configs/c.1" "$G/functions/ffs.aa" "$G/functions/ncm.usb0" "$G/strings/0x409" "$G" 2>/dev/null || true
   '';
+
+  primaryHudUrl = "http://${cfg.commaHost}:8082/hud";
+  fallbackHudUrl = "http://${cfg.commaFallbackHost}:8082/hud";
+
+  hudLauncherHtml = pkgs.runCommand "nixpilot-hud-launcher.html" { } ''
+    sed \
+      -e 's|@primaryHudUrl@|${primaryHudUrl}|g' \
+      -e 's|@fallbackHudUrl@|${fallbackHudUrl}|g' \
+      ${./hud-launcher.html} > $out
+  '';
+
+  wvkbdArgs = lib.escapeShellArgs [
+    "-L"
+    "195"
+    "-H"
+    "195"
+    "--landscape-layers"
+    "landscape,landscapespecial,nav"
+    "-l"
+    "landscape,landscapespecial,nav"
+    "--fn"
+    "DejaVu Sans 13"
+    "--bg"
+    "0f172a"
+    "--fg"
+    "1e293b"
+    "--fg-sp"
+    "334155"
+    "--press"
+    "2563eb"
+    "--press-sp"
+    "1d4ed8"
+    "--text"
+    "f8fafc"
+    "--text-sp"
+    "93c5fd"
+    "--wayland-layer"
+    "overlay"
+  ];
+
+  toggleKeyboardScript = pkgs.writeShellScript "aa-toggle-keyboard" ''
+    export PATH="${lib.makeBinPath [ pkgs.procps pkgs.wvkbd ]}:$PATH"
+    if pgrep -x wvkbd-mobintl >/dev/null; then
+      pkill -SIGRTMIN wvkbd-mobintl
+    else
+      wvkbd-mobintl ${wvkbdArgs} >/dev/null 2>&1 &
+    fi
+  '';
+
+  toggleTermScript = pkgs.writeShellScript "aa-toggle-term" ''
+    export PATH="${lib.makeBinPath [ pkgs.sway-unwrapped pkgs.jq pkgs.foot pkgs.coreutils ]}:$PATH"
+    if swaymsg -t get_tree | jq -e '.. | objects | select(.app_id? == "aa-term")' >/dev/null 2>&1; then
+      swaymsg '[app_id="aa-term"] scratchpad show' >/dev/null 2>&1 || true
+    else
+      foot --app-id=aa-term --font="DejaVu Sans Mono:size=11" --window-size-chars=76x10 >/dev/null 2>&1 &
+      for _ in $(seq 1 30); do
+        if swaymsg -t get_tree | jq -e '.. | objects | select(.app_id? == "aa-term")' >/dev/null 2>&1; then
+          swaymsg '[app_id="aa-term"] floating enable, resize set 92 ppt 220 px, move position 32 px 46 px, focus' >/dev/null 2>&1 || true
+          break
+        fi
+        sleep 0.1
+      done
+    fi
+  '';
+
+  layoutScript = pkgs.writeShellScript "aa-layout" ''
+    export PATH="${lib.makeBinPath [ pkgs.sway-unwrapped pkgs.jq ]}:$PATH"
+    action="''${1:-split}"
+    hide_term() {
+      if swaymsg -t get_tree | jq -e '.nodes[]?.nodes[]?.floating_nodes[]? | select(.app_id? == "aa-term")' >/dev/null 2>&1; then
+        swaymsg '[app_id="aa-term"] move scratchpad' >/dev/null 2>&1 || true
+      fi
+    }
+    case "$action" in
+      split)
+        hide_term
+        swaymsg '[con_mark="aa_hud"] fullscreen disable' >/dev/null 2>&1 || true
+        swaymsg '[con_mark="aa_web"] fullscreen disable' >/dev/null 2>&1 || true
+        swaymsg 'workspace number 1; layout splith' >/dev/null 2>&1 || true
+        swaymsg '[con_mark="aa_hud"] resize set width 50 ppt' >/dev/null 2>&1 || true
+        ;;
+      hud)
+        hide_term
+        swaymsg '[con_mark="aa_web"] fullscreen disable' >/dev/null 2>&1 || true
+        swaymsg '[con_mark="aa_hud"] focus' >/dev/null 2>&1 || true
+        ;;
+      web)
+        hide_term
+        swaymsg '[con_mark="aa_hud"] fullscreen disable' >/dev/null 2>&1 || true
+        swaymsg '[con_mark="aa_web"] focus' >/dev/null 2>&1 || true
+        ;;
+      full)
+        hide_term
+        swaymsg 'fullscreen toggle' >/dev/null 2>&1 || true
+        ;;
+    esac
+  '';
+
+  waybarConfig = pkgs.writeText "aa-waybar-config.json" (
+    builtins.toJSON {
+      layer = "top";
+      position = "top";
+      height = 40;
+      spacing = 6;
+      modules-left = [
+        "custom/split"
+        "custom/hud"
+        "custom/web"
+        "custom/full"
+      ];
+      modules-center = [
+        "custom/term"
+        "custom/kbd"
+      ];
+      modules-right = [
+        "clock"
+      ];
+      "custom/split" = {
+        format = "Split";
+        tooltip = false;
+        on-click = "${layoutScript} split";
+      };
+      "custom/hud" = {
+        format = "HUD";
+        tooltip = false;
+        on-click = "${layoutScript} hud";
+      };
+      "custom/web" = {
+        format = "Web";
+        tooltip = false;
+        on-click = "${layoutScript} web";
+      };
+      "custom/full" = {
+        format = "Full";
+        tooltip = false;
+        on-click = "${layoutScript} full";
+      };
+      "custom/term" = {
+        format = ">_ Term";
+        tooltip = false;
+        on-click = "${toggleTermScript}";
+      };
+      "custom/kbd" = {
+        format = "Keys";
+        tooltip = false;
+        on-click = "${toggleKeyboardScript}";
+      };
+      clock = {
+        format = "{:%H:%M}";
+        tooltip = false;
+      };
+    }
+  );
+
+  waybarStyle = pkgs.writeText "aa-waybar-style.css" ''
+    * {
+      font-family: "DejaVu Sans", sans-serif;
+      font-size: 14px;
+      font-weight: 700;
+      min-height: 0;
+    }
+    window#waybar {
+      background: #0b1120;
+      color: #f8fafc;
+      border-bottom: 1px solid #1e293b;
+    }
+    #custom-split,
+    #custom-hud,
+    #custom-web,
+    #custom-full,
+    #custom-term,
+    #custom-kbd,
+    #clock {
+      padding: 4px 12px;
+      margin: 4px 2px;
+      border-radius: 8px;
+      background: #1e293b;
+      color: #f1f5f9;
+      border: 1px solid #334155;
+    }
+    #custom-hud {
+      background: #1d4ed8;
+      border-color: #3b82f6;
+      color: #ffffff;
+    }
+    #custom-term {
+      background: #0f766e;
+      border-color: #14b8a6;
+      color: #f0fdfa;
+    }
+    #custom-kbd {
+      background: #4338ca;
+      border-color: #6366f1;
+      color: #eef2ff;
+    }
+    #clock {
+      background: transparent;
+      border: none;
+      color: #94a3b8;
+      padding: 4px 10px;
+    }
+  '';
+
+  chromiumFlags = lib.escapeShellArgs [
+    "--ozone-platform=wayland"
+    "--disable-gpu"
+    "--disable-gpu-compositing"
+    "--disable-dev-shm-usage"
+    "--no-first-run"
+    "--no-default-browser-check"
+    "--disable-infobars"
+    "--disable-session-crashed-bubble"
+    "--hide-crash-restore-bubble"
+    "--disable-features=Translate"
+  ];
+
+  swaySessionInit = pkgs.writeShellScript "aa-sway-session-init" ''
+    export PATH="${
+      lib.makeBinPath [
+        pkgs.sway-unwrapped
+        pkgs.waybar
+        pkgs.wvkbd
+        pkgs.chromium
+        pkgs.foot
+        pkgs.jq
+        pkgs.coreutils
+      ]
+    }:$PATH"
+
+    mkdir -p /tmp/aa-chrome-hud /tmp/aa-chrome-web
+    sed -i 's/"exit_type":"Crashed"/"exit_type":"Normal"/g' /tmp/aa-chrome-hud/Default/Preferences /tmp/aa-chrome-web/Default/Preferences 2>/dev/null || true
+
+    # 1. Touchscreen control bar + hidden on-screen virtual keyboard
+    waybar -c ${waybarConfig} -s ${waybarStyle} >/dev/null 2>&1 &
+    wvkbd-mobintl --hidden ${wvkbdArgs} >/dev/null 2>&1 &
+
+    # 2. Pre-launch scratchpad terminal so toggling from the touch bar is instant
+    foot --app-id=aa-term --font="DejaVu Sans Mono:size=11" --window-size-chars=76x10 >/dev/null 2>&1 &
+
+    # 3. Left pane: openpilot Companion HUD (auto-reconnecting launcher -> /hud)
+    chromium ${chromiumFlags} \
+      --user-data-dir=/tmp/aa-chrome-hud \
+      --app="file://${hudLauncherHtml}" >/dev/null 2>&1 &
+
+    hud_id=""
+    for _ in $(seq 1 100); do
+      hud_id=$(swaymsg -t get_tree | jq -r '.. | objects | select((.app_id? // "") | test("chrome|chromium"; "i")) | .id' | head -1)
+      if [ -n "$hud_id" ]; then
+        swaymsg "[con_id=$hud_id] mark aa_hud, focus, split h" >/dev/null 2>&1 || true
+        break
+      fi
+      sleep 0.2
+    done
+
+    # 4. Right pane: full Chromium browser for testing any webapp
+    chromium ${chromiumFlags} \
+      --user-data-dir=/tmp/aa-chrome-web \
+      "${cfg.browserUrl}" >/dev/null 2>&1 &
+
+    for _ in $(seq 1 100); do
+      web_id=$(swaymsg -t get_tree | jq -r --arg hid "$hud_id" '.. | objects | select(((.app_id? // "") | test("chrome|chromium"; "i")) and ((.id | tostring) != $hid)) | .id' | head -1)
+      if [ -n "$web_id" ]; then
+        swaymsg "[con_id=$web_id] mark aa_web" >/dev/null 2>&1 || true
+        swaymsg '[con_mark="aa_hud"] resize set width 50 ppt' >/dev/null 2>&1 || true
+        break
+      fi
+      sleep 0.2
+    done
+  '';
+
+  swayConfig = pkgs.writeText "aa-sway-config" ''
+    output HEADLESS-1 resolution 800x480@30Hz bg #0b1120 solid_color
+    default_orientation horizontal
+    workspace_layout default
+    default_border pixel 2
+    default_floating_border pixel 2
+    focus_follows_mouse no
+    mouse_warping none
+
+    # Colors: class border backgr text indicator child_border
+    client.focused          #3b82f6 #1e293b #f8fafc #3b82f6 #3b82f6
+    client.focused_inactive #334155 #0f172a #94a3b8 #334155 #334155
+    client.unfocused        #1e293b #0b1120 #64748b #1e293b #1e293b
+
+    for_window [app_id="aa-term"] floating enable, resize set 92 ppt 220 px, move position 32 px 46 px, move scratchpad
+
+    exec ${swaySessionInit}
+  '';
 in
 {
   options.nixpilot.orinAndroidAuto = {
@@ -153,25 +441,31 @@ in
     commaHost = lib.mkOption {
       type = lib.types.str;
       default = "100.102.238.81";
-      description = "Tailscale or LAN IP/hostname of the comma four running nixpilot-nav-bridge.";
+      description = "Primary Tailscale or LAN IP/hostname of the comma four running nixpilot-nav-bridge.";
+    };
+
+    commaFallbackHost = lib.mkOption {
+      type = lib.types.str;
+      default = "100.102.238.81";
+      description = "Fallback IP/hostname (e.g. Tailscale) for the comma four companion HUD auto-launcher.";
+    };
+
+    browserUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "https://duckduckgo.com";
+      description = "Initial URL opened in the right-hand split-screen browser pane.";
+    };
+
+    desktopUser = lib.mkOption {
+      type = lib.types.str;
+      default = "jhoffer";
+      description = "Unprivileged user that runs the headless Sway + Chromium + terminal + keyboard session.";
     };
 
     waydroid.enable = lib.mkOption {
       type = lib.types.bool;
       default = false;
       description = "Enable Waydroid (LXC Android container) alongside native Linux.";
-    };
-
-    cageCommand = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      default = [
-        "${pkgs.foot}/bin/foot"
-        "--maximized"
-        "--font=monospace:size=14"
-        "${pkgs.python3}/bin/python3"
-        "${./aa_demo_tui.py}"
-      ];
-      description = "Command launched inside the headless cage Wayland compositor streamed over Android Auto.";
     };
   };
 
@@ -192,21 +486,31 @@ in
       AA_FFS_DIR = cfg.ffsMountPoint;
     };
 
+    fonts.packages = with pkgs; [
+      dejavu_fonts
+    ];
+
     environment.systemPackages = with pkgs; [
       cage
+      chromium
       ffmpeg
       foot
+      grim
       gst_all_1.gstreamer
       gst_all_1.gst-plugins-base
       gst_all_1.gst-plugins-good
       gst_all_1.gst-plugins-bad
       gst_all_1.gst-plugins-ugly
       i2c-tools
+      jq
       openssl
+      sway-unwrapped
       usbutils
       v4l-utils
+      waybar
       wf-recorder
       wlr-randr
+      wvkbd
     ];
 
     systemd.services.nixpilot-aa-gadget = {
@@ -228,19 +532,37 @@ in
     };
 
     systemd.services.nixpilot-aa-cage = {
-      description = "Headless cage Wayland desktop for Android Auto projection";
+      description = "Headless Sway split-screen Wayland desktop (openpilot HUD + Browser + Touch Bar + Terminal + OSK)";
       wantedBy = [ "multi-user.target" ];
+      after = [ "network.target" ];
+      path = with pkgs; [
+        bash
+        chromium
+        coreutils
+        foot
+        gnused
+        jq
+        procps
+        sway-unwrapped
+        waybar
+        wvkbd
+      ];
       environment = {
         XDG_RUNTIME_DIR = "/run/nixpilot-aa/wayland";
+        XDG_SESSION_TYPE = "wayland";
         WLR_BACKENDS = "headless";
         WLR_LIBINPUT_NO_DEVICES = "1";
         WLR_RENDERER = "pixman";
+        WLR_NO_HARDWARE_CURSORS = "1";
+        NIXOS_OZONE_WL = "1";
       };
       serviceConfig = {
         Type = "simple";
+        User = cfg.desktopUser;
+        WorkingDirectory = "/home/${cfg.desktopUser}";
         RuntimeDirectory = "nixpilot-aa/wayland";
-        RuntimeDirectoryMode = "0700";
-        ExecStart = "${pkgs.cage}/bin/cage -- ${lib.escapeShellArgs cfg.cageCommand}";
+        RuntimeDirectoryMode = "0755";
+        ExecStart = "${pkgs.sway-unwrapped}/bin/sway --unsupported-gpu -c ${swayConfig}";
         Restart = "always";
         RestartSec = 2;
       };
