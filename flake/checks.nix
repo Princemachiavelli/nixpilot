@@ -540,6 +540,86 @@ in
               "${../tests/host/test_mapd_and_profiles_ui.py}" 2>&1 | tee $out
           '';
 
+      # Host unit & integration tests for standalone DSP V-ASM + Vision Speed/STOP signs
+      dspVisionTest =
+        pkgs.runCommand "dsp-vision-test"
+          {
+            nativeBuildInputs = [ hostTestPython ];
+          }
+          ''
+            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            dsp="${pkgs.nixpilot-dsp-vision-agnos}"
+            export PYTHONPATH="$dsp:$host:$host/opendbc_repo:$host/msgq_repo"
+            export VASM_DAEMON_PATH="${../os/modules/vasm_daemon.py}"
+            export VISION_SIGNS_DAEMON_PATH="${../os/modules/vision_signs_daemon.py}"
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir=/tmp/pytest-cache \
+              "${../tests/host/test_dsp_vision.py}" 2>&1 | tee $out
+          '';
+
+      # NixOS module evaluation + cross-compiled ELF & mainline /dev/fastrpc-cdsp wiring checks
+      dspVisionNixosCheck =
+        let
+          agnosDspSys = osFor.upstream.nixosWith stacks.upstream.openpilot-device [
+            {
+              nixpilot.vasm.enable = true;
+              nixpilot.visionSigns.enable = true;
+            }
+          ];
+          mainlineDspSys = osFor.mainline-pix.nixosWith stacks.mainline-pix.openpilot-device [
+            {
+              nixpilot.vasm.enable = true;
+              nixpilot.visionSigns = {
+                enable = true;
+                slcBlend = true;
+              };
+            }
+          ];
+          mainlineNoDspSys = osFor.mainline-pix.nixosWith stacks.mainline-pix.openpilot-device [ ];
+          agnosCfg = agnosDspSys.config;
+          mainlineCfg = mainlineDspSys.config;
+          noDspCfg = mainlineNoDspSys.config;
+        in
+        assert agnosCfg.nixpilot.dsp.enable;
+        assert agnosCfg.systemd.services ? nixpilot-vasm;
+        assert agnosCfg.systemd.services ? nixpilot-vision-signs;
+        assert !(agnosCfg.systemd.services ? cdsprpcd);
+        assert mainlineCfg.nixpilot.dsp.enable;
+        assert mainlineCfg.systemd.services ? nixpilot-vasm;
+        assert mainlineCfg.systemd.services ? nixpilot-vision-signs;
+        assert mainlineCfg.systemd.services ? cdsprpcd;
+        assert mainlineCfg.systemd.services ? nixpilot-cdsp-init;
+        assert mainlineCfg.nixpilot.extraEnv.NIXPILOT_VISION_SLC == "1";
+        assert mainlineCfg.nixpilot.bootImg.enableCdsp;
+        assert !(lib.hasInfix "fastrpc" mainlineCfg.nixpilot.bootImg.cmdline);
+        assert !noDspCfg.nixpilot.dsp.enable;
+        assert !noDspCfg.nixpilot.bootImg.enableCdsp;
+        assert lib.hasInfix "fastrpc" noDspCfg.nixpilot.bootImg.cmdline;
+        pkgs.runCommand "dsp-vision-nixos-check"
+          {
+            nativeBuildInputs = [ pkgs.binutils ];
+          }
+          ''
+            agnos="${pkgsDevice.nixpilot-dsp-vision-agnos}"
+            mainline="${pkgsDevice.nixpilot-dsp-vision-mainline}"
+
+            # Verify AGNOS 4.9 SNPE runtime preserves /run/opengl-driver/lib RPATH and DSP6 skel ELF
+            readelf -d "$agnos/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -q "/run/opengl-driver/lib"
+            readelf -h "$agnos/starpilot/assets/vision_models/vasm/libsnpe_dsp_v65_domains_v2_skel.so" | grep -q "QUALCOMM DSP6 Processor"
+
+            # Verify mainline SNPE runtime swaps in quic/fastrpc (libyaml + libbsd RPATH intact, no libcutils)
+            readelf -d "$mainline/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -q "libyaml-0.so.2"
+            readelf -d "$mainline/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -q "libbsd.so.0"
+            ! readelf -d "$mainline/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -q "libcutils.so.0"
+            readelf -d "$mainline/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -q "RUNPATH.*libyaml"
+            readelf -h "$mainline/starpilot/assets/vision_models/vasm/libsnpe_dsp_v65_domains_v2_skel.so" | grep -q "QUALCOMM DSP6 Processor"
+
+            # Verify no symlinks in runtime directories (checked_file rejects symlinks)
+            test -z "$(find "$agnos/starpilot/assets/vision_models" "$mainline/starpilot/assets/vision_models" -type l)"
+
+            echo "OK: AGNOS 4.9 + Mainline /dev/fastrpc-cdsp NixOS evaluation and ELF checks passed" | tee $out
+          '';
+
       # Upstream core openpilot host unit tests (state machine, alerts, longcontrol, following distance, leads, cruise speed, navd)
       openpilotCoreTests =
         pkgs.runCommand "openpilot-core-tests"
@@ -638,6 +718,8 @@ in
           ascent-route-replay-test = ascentRouteReplayTest;
           aa-sender-test = aaSenderTest;
           mapd-profiles-test = mapdProfilesTest;
+          dsp-vision-test = dspVisionTest;
+          dsp-vision-nixos-check = dspVisionNixosCheck;
           openpilot-core-tests = openpilotCoreTests;
           panda-fw-determinism = pandaFwDeterminismCheck;
         };

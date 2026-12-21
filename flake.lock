@@ -339,6 +339,7 @@
         "panda": "panda",
         "rednose": "rednose",
         "starpilot": "starpilot",
+        "starpilot-dsp": "starpilot-dsp",
         "sunnypilot": "sunnypilot",
         "sunnypilot-msgq": "sunnypilot-msgq",
         "sunnypilot-nn-data": "sunnypilot-nn-data",
@@ -368,6 +369,25 @@
       "original": {
         "ref": "stable",
         "rev": "3a144892408f48222ade82d74c083ebe53137439",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/StarPilotHQ/StarPilot"
+      }
+    },
+    "starpilot-dsp": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797796236,
+        "narHash": "sha256-GFsDc9Z7SPGZMR8OsigZuYK7I2CtPTdphKUk7CyuPtg=",
+        "ref": "stable",
+        "rev": "fe2b7d289c14d2c12674b3ad40e96f9506caea0e",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/StarPilotHQ/StarPilot"
+      },
+      "original": {
+        "ref": "stable",
+        "rev": "fe2b7d289c14d2c12674b3ad40e96f9506caea0e",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/StarPilotHQ/StarPilot"

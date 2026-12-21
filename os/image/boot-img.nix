@@ -9,6 +9,7 @@
   lib,
   runCommand,
   android-tools,
+  dtc,
   openssl,
   python3,
   kernel,
@@ -16,6 +17,7 @@
   name ? "agnos-boot.img",
   kernelFormat ? "image-dtb",
   dtbs ? [ ],
+  enableCdsp ? false,
   cmdline,
 }:
 assert lib.elem kernelFormat [
@@ -32,17 +34,39 @@ runCommand name
       android-tools
       openssl
     ]
-    ++ lib.optional (kernelFormat == "uncompressed-img") python3;
+    ++ lib.optional (kernelFormat == "uncompressed-img") python3
+    ++ lib.optional (enableCdsp && dtbPaths != [ ]) dtc;
     passthru = {
       inherit
         cmdline
         kernel
         kernelFormat
         dtbs
+        enableCdsp
         ;
     };
   }
   ''
+    dtb_list=()
+    for dtb in ${lib.escapeShellArgs dtbPaths}; do
+      ${
+        if enableCdsp then
+          ''
+            patched="patched-$(basename "$dtb")"
+            cp "$dtb" "$patched"
+            chmod u+w "$patched"
+            fdtput -t s "$patched" /remoteproc-cdsp status okay
+            fdtput -t s "$patched" /remoteproc-cdsp firmware-name cdsp.mdt
+            test "$(fdtget "$patched" /remoteproc-cdsp status)" = "okay"
+            test "$(fdtget "$patched" /remoteproc-cdsp firmware-name)" = "cdsp.mdt"
+            dtb_list+=("$patched")
+          ''
+        else
+          ''
+            dtb_list+=("$dtb")
+          ''
+      }
+    done
     ${
       if kernelFormat == "image-dtb" then
         ''
@@ -51,13 +75,13 @@ runCommand name
       else if kernelFormat == "gzip" then
         ''
           gzip -9n < ${kernel}/Image > Image-dtb
-          ${lib.optionalString (dtbPaths != [ ]) ''
-            cat ${lib.escapeShellArgs dtbPaths} >> Image-dtb
-          ''}
+          if [ "''${#dtb_list[@]}" -gt 0 ]; then
+            cat "''${dtb_list[@]}" >> Image-dtb
+          fi
         ''
       else
         ''
-          python3 - ${kernel}/Image Image-dtb ${lib.escapeShellArgs dtbPaths} <<'PY'
+          python3 - ${kernel}/Image Image-dtb "''${dtb_list[@]}" <<'PY'
           import struct, sys
           from pathlib import Path
           img = Path(sys.argv[1]).read_bytes()

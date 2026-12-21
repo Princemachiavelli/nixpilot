@@ -23,6 +23,7 @@
           nixpkgs-systemd257
           nixpkgs-systemd258
           starpilot
+          starpilot-dsp
           vamos
           vamos-spectra
           vamos-camss

@@ -169,6 +169,13 @@ in
               os = upstreamOs;
               stack = stacks.upstream;
             };
+            # Type 2: x86_64 NixOS VM testing standalone V-ASM (emulated dsp_runner + libvasm_prep)
+            # and Vision Speed/STOP Signs (live VisionIPC + OpenCV ONNX + cereal)
+            nixos-dsp-vision = import ../tests/nixos-vm/dsp-vision.nix {
+              inherit pkgs;
+              os = osFor.example-ascent-2023-mainline-pix-sng;
+              stack = stacks.example-ascent-2023-mainline-pix-sng;
+            };
           };
 
         # Type 3: systemd-nspawn container live simulation on the demo route

@@ -7,6 +7,7 @@
     "${modulesPath}/profiles/minimal.nix"
     ./blendful.nix
     ./comma-system.nix
+    ./dsp.nix
     ./hardware.nix
     ./mapd.nix
     ./nav-bridge.nix
@@ -14,6 +15,8 @@
     ./qcom-builder.nix
     ./systemd-legacy.nix
     ./usb-gadget.nix
+    ./vasm.nix
+    ./vision-signs.nix
     ./wifi-ap.nix
   ];
   system.stateVersion = "26.05";

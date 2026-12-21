@@ -21,6 +21,7 @@ in
     blendful = ../os/modules/blendful.nix;
     boot-rollback = ../os/modules/boot-rollback.nix;
     comma-system = ../os/modules/comma-system.nix;
+    dsp = ../os/modules/dsp.nix;
     hardware = ../os/modules/hardware.nix;
     isolation = ../os/modules/isolation.nix;
     mapd = ../os/modules/mapd.nix;
@@ -30,6 +31,8 @@ in
     systemd-legacy = ../os/modules/systemd-legacy.nix;
     tailscale = ../os/modules/tailscale.nix;
     usb-gadget = ../os/modules/usb-gadget.nix;
+    vasm = ../os/modules/vasm.nix;
+    vision-signs = ../os/modules/vision-signs.nix;
     wifi-ap = ../os/modules/wifi-ap.nix;
   };
 
@@ -80,6 +83,17 @@ in
           agnos-mainline-kernel = pkgsDevice.agnosMainlineKernel;
           agnos-mainline-kernel-camss-pix = pkgsDevice.agnosMainlineKernelFor "camss-pix";
           agnos-mainline-boot-img = osFor.upstream.agnos-mainline-boot-img;
+          agnos-mainline-boot-img-dsp = osFor.upstream.bootImgForSpec {
+            kernel = pkgsDevice.agnosMainlineKernel;
+            kernelType = "agnos-mainline";
+            device = "mici";
+            enableDsp = true;
+          };
+
+          # Standalone Hexagon v65 CDSP runtime & vision models (V-ASM + Speed/STOP signs)
+          inherit (pkgsDevice) qcom-fastrpc;
+          dsp-vision-agnos = pkgsDevice.nixpilot-dsp-vision-agnos;
+          dsp-vision-mainline = pkgsDevice.nixpilot-dsp-vision-mainline;
 
           # Stock AGNOS comparison: comma's release (upstream pin) vs StarPilot's
           agnos-reference-diff = pkgs.callPackage ../os/agnos/reference-diff.nix {

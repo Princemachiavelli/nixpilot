@@ -28,7 +28,7 @@ stdenv.mkDerivation {
     python
   ];
   dontPatchShebangs = true;
-  disallowedReferences = [
+  disallowedReferences = lib.optionals (stdenv.buildPlatform != stdenv.hostPlatform) [
     buildPackages.bash
     buildPackages.bashNonInteractive
   ];
@@ -186,15 +186,17 @@ stdenv.mkDerivation {
         python
       ]
     }" patchShebangs --host --update $out/comma
-    for f in $(find $out/comma -type f -executable); do
-      interp=$(head -n 1 "$f" | sed -n 's/^#![[:space:]]*\([^[:space:]]*\).*/\1/p')
-      if [ -n "$interp" ] && [ -e "$interp" ]; then
-        if ! ${stdenv.cc.bintools.bintools_bin}/bin/${stdenv.cc.targetPrefix}readelf -h "$interp" 2>/dev/null | grep -q 'Machine:.*AArch64'; then
-          echo "ERROR: non-AArch64 shebang in $f: $interp" >&2
-          exit 1
+    ${lib.optionalString stdenv.hostPlatform.isAarch64 ''
+      for f in $(find $out/comma -type f -executable); do
+        interp=$(head -n 1 "$f" | sed -n 's/^#![[:space:]]*\([^[:space:]]*\).*/\1/p')
+        if [ -n "$interp" ] && [ -e "$interp" ]; then
+          if ! ${stdenv.cc.bintools.bintools_bin}/bin/${stdenv.cc.targetPrefix}readelf -h "$interp" 2>/dev/null | grep -q 'Machine:.*AArch64'; then
+            echo "ERROR: non-AArch64 shebang in $f: $interp" >&2
+            exit 1
+          fi
         fi
-      fi
-    done
+      done
+    ''}
   '';
   # agnos-apps (setup, reset, updater) are stripped above; Native NixOS launches openpilot from /nix/store.
 }

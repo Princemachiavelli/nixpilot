@@ -45,6 +45,11 @@
       url = "git+https://github.com/StarPilotHQ/StarPilot?ref=stable&rev=3a144892408f48222ade82d74c083ebe53137439&shallow=1";
       flake = false;
     };
+    # StarPilot `stable` with Hexagon v65 DSP V-ASM + Vision Speed/STOP Sign models & SNPE 1.61 runtime
+    starpilot-dsp = {
+      url = "git+https://github.com/StarPilotHQ/StarPilot?ref=stable&rev=fe2b7d289c14d2c12674b3ad40e96f9506caea0e&shallow=1";
+      flake = false;
+    };
     # sunnypilot: master and its forked submodules (rednose and teleoprtc match the upstream pins above)
     sunnypilot = {
       url = "git+https://github.com/sunnypilot/sunnypilot?rev=a5e55a425449d09d4f977f56d9a513b75b7e183c&shallow=1";
