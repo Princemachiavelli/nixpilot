@@ -441,7 +441,7 @@ def _make_cabin_client():
     from msgq.visionipc import VisionIpcClient
     from openpilot.cereal.visionipc import VisionStreamType
 
-    client = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_CABIN, False)
+    client = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_CABIN, True)
     return client if client.connect(False) else None
 
 

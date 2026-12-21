@@ -74,13 +74,24 @@ buildGoModule (finalAttrs: {
       --replace-fail '	// overwrite default values with custom defaults' $'\tif p := os.Getenv("MAPD_DEFAULTS_PATH"); p != "" {\n\t\tif b, err := os.ReadFile(p); err == nil {\n\t\t\tif err := json.Unmarshal(b, s); err != nil {\n\t\t\t\tslog.Warn("failed to load MAPD_DEFAULTS_PATH", "path", p, "error", err)\n\t\t\t}\n\t\t} else {\n\t\t\tslog.Warn("failed to read MAPD_DEFAULTS_PATH", "path", p, "error", err)\n\t\t}\n\t}\n\t// overwrite default values with custom defaults'
   '';
 
-  # sourceDigest: StarPilot's own function (standard library only), over the source as the tree has it
-  preBuild = lib.optionalString isStarpilot ''
-    digest=$(python3 -c 'import importlib.util as u, sys; s = u.spec_from_file_location("a", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m); print(m.source_digest(__import__("pathlib").Path(sys.argv[2])))' \
-      ${src}/openpilot/starpilot/maps/artifact.py ${src}/mapd_repo)
-    ldflags="$ldflags -X main.sourceDigest=$digest"
-    echo "$digest" > "$NIX_BUILD_TOP/source-digest"
-  '';
+  # sourceDigest: StarPilot's own function (standard library only), over the source as the tree has it.
+  # In standalone mode, `overrideModAttrs` clears `postPatch` so both modes share one vendorHash,
+  # which leaves `vendor/github.com/pfeiferj/gomsgq/msgq.go` at StarPilot's NUM_READERS = 64
+  # (1560-byte header). Patch the vendored copy here before `go build -mod=vendor` compiles it so
+  # standalone mapd matches upstream commaai/msgq (NUM_READERS = 25, 624-byte header).
+  preBuild =
+    if isStarpilot then
+      ''
+        digest=$(python3 -c 'import importlib.util as u, sys; s = u.spec_from_file_location("a", sys.argv[1]); m = u.module_from_spec(s); s.loader.exec_module(m); print(m.source_digest(__import__("pathlib").Path(sys.argv[2])))' \
+          ${src}/openpilot/starpilot/maps/artifact.py ${src}/mapd_repo)
+        ldflags="$ldflags -X main.sourceDigest=$digest"
+        echo "$digest" > "$NIX_BUILD_TOP/source-digest"
+      ''
+    else
+      ''
+        substituteInPlace vendor/github.com/pfeiferj/gomsgq/msgq.go \
+          --replace-fail 'const NUM_READERS = 64' 'const NUM_READERS = 25'
+      '';
 
   doCheck = false;
 

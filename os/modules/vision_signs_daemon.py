@@ -393,7 +393,7 @@ def _make_road_client():
     stream = getattr(VisionStreamType, "VISION_STREAM_NARROW_ROAD", None)
     if stream is None:
         stream = VisionStreamType.VISION_STREAM_ROAD
-    client = VisionIpcClient("camerad", stream, False)
+    client = VisionIpcClient("camerad", stream, True)
     return client if client.connect(False) else None
 
 
