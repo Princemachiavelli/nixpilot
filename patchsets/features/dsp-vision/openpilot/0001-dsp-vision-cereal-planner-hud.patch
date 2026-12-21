@@ -1,0 +1,301 @@
+diff --git a/openpilot/cereal/custom.capnp b/openpilot/cereal/custom.capnp
+index 42804e0..52a7bf6 100644
+--- a/openpilot/cereal/custom.capnp
++++ b/openpilot/cereal/custom.capnp
+@@ -40,10 +40,29 @@ struct CustomReserved8 @0xf416ec09499d9d19 {
+ struct CustomReserved9 @0xa1680744031fdb2d {
+ }
+ 
+-struct CustomReserved10 @0xcb9fd56c7057593a {
+-}
+-
+-struct CustomReserved11 @0xc2243c65e0340384 {
++struct NixpilotVasmState @0xcb9fd56c7057593a {
++  active @0 :Bool;
++  leftWarning @1 :Bool;
++  rightWarning @2 :Bool;
++  leftConfidence @3 :Float32;
++  rightConfidence @4 :Float32;
++  inferenceMs @5 :Float32;
++  frameId @6 :UInt32;
++  status @7 :Text;
++}
++
++struct NixpilotVisionSigns @0xc2243c65e0340384 {
++  active @0 :Bool;
++  usedDsp @1 :Bool;
++  speedLimitValid @2 :Bool;
++  speedLimitMph @3 :UInt16;
++  speedLimitMps @4 :Float32;
++  speedConfidence @5 :Float32;
++  stopSignDetected @6 :Bool;
++  stopConfidence @7 :Float32;
++  inferenceMs @8 :Float32;
++  frameId @9 :UInt32;
++  status @10 :Text;
+ }
+ 
+ struct CustomReserved12 @0x9ccdc8676701b412 {
+diff --git a/openpilot/cereal/log.capnp b/openpilot/cereal/log.capnp
+index 2449c5b..3270355 100644
+--- a/openpilot/cereal/log.capnp
++++ b/openpilot/cereal/log.capnp
+@@ -2664,8 +2664,8 @@ struct Event {
+     customReserved7 @114 :Custom.CustomReserved7;
+     customReserved8 @115 :Custom.CustomReserved8;
+     customReserved9 @116 :Custom.CustomReserved9;
+-    customReserved10 @136 :Custom.CustomReserved10;
+-    customReserved11 @137 :Custom.CustomReserved11;
++    nixpilotVasmState @136 :Custom.NixpilotVasmState;
++    nixpilotVisionSigns @137 :Custom.NixpilotVisionSigns;
+     customReserved12 @138 :Custom.CustomReserved12;
+     customReserved13 @139 :Custom.CustomReserved13;
+     customReserved14 @140 :Custom.CustomReserved14;
+diff --git a/openpilot/cereal/services.py b/openpilot/cereal/services.py
+index 1cb007d..0c213ad 100644
+--- a/openpilot/cereal/services.py
++++ b/openpilot/cereal/services.py
+@@ -68,6 +68,8 @@ _services: dict[str, tuple] = {
+   "cabinCameraState": (True, 20., 20),
+   "cabinEncodeIdx": (False, 20., 1),
+   "driverStateV2": (True, 20., 10),
++  "nixpilotVasmState": (True, 10., 1),
++  "nixpilotVisionSigns": (True, 5., 1),
+   "driverMonitoringState": (True, 20., 10),
+   "wideRoadEncodeIdx": (False, 20., 1),
+   "wideRoadCameraState": (True, 20., 20),
+diff --git a/openpilot/selfdrive/controls/lib/longitudinal_planner.py b/openpilot/selfdrive/controls/lib/longitudinal_planner.py
+index efc68bb..8f041c5 100644
+--- a/openpilot/selfdrive/controls/lib/longitudinal_planner.py
++++ b/openpilot/selfdrive/controls/lib/longitudinal_planner.py
+@@ -1,4 +1,5 @@
+ #!/usr/bin/env python3
++import os
+ import numpy as np
+ 
+ import openpilot.cereal.messaging as messaging
+@@ -48,6 +49,11 @@ class LongitudinalPlanner:
+     self.v_desired_trajectory = np.zeros(CONTROL_N)
+     self.a_desired_trajectory = np.zeros(CONTROL_N)
+     self.j_desired_trajectory = np.zeros(CONTROL_N)
++    self._vision_slc_enabled = os.environ.get("NIXPILOT_VISION_SLC") == "1"
++    self._vision_signs_sm = (
++      messaging.SubMaster(["nixpilotVisionSigns"], ignore_alive=["nixpilotVisionSigns"], ignore_valid=["nixpilotVisionSigns"])
++      if self._vision_slc_enabled else None
++    )
+ 
+   def update(self, sm):
+     v_ego = sm['carState'].vEgo
+@@ -58,6 +64,12 @@ class LongitudinalPlanner:
+     if sm['controlsState'].forceDecel:
+       v_cruise = 0.0
+       a_cruise_min = A_FORCE_DECEL_MIN
++    elif self._vision_signs_sm is not None:
++      self._vision_signs_sm.update(0)
++      if self._vision_signs_sm.alive.get("nixpilotVisionSigns", False):
++        vs = self._vision_signs_sm["nixpilotVisionSigns"]
++        if vs.active and vs.speedLimitValid and vs.speedLimitMps > 0.0:
++          v_cruise = min(v_cruise, float(vs.speedLimitMps))
+ 
+     long_control_off = sm['controlsState'].longControlState == LongCtrlState.off
+ 
+diff --git a/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py b/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py
+index b3d32e5..13c71be 100644
+--- a/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py
++++ b/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py
+@@ -7,6 +7,7 @@ from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA, glow_highlight
+ from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_ALPHA, SHADOW_OFFSET, SHADOW_SIGMA
+ from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
+ from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
++from openpilot.selfdrive.ui.onroad.dsp_vision_hud import DspVisionHud
+ from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus, ChestnutState
+ from openpilot.system.ui.lib.application import gui_app, FontWeight
+ from openpilot.system.ui.lib.multilang import tr
+@@ -107,6 +108,7 @@ class HudRenderer(Widget):
+     self._font_display: rl.Font = gui_app.font(FontWeight.DISPLAY)
+ 
+     self._torque_bar = TorqueBar()
++    self._dsp_vision_hud = DspVisionHud()
+ 
+     self._txt_wheel: rl.Texture = gui_app.texture('icons_mici/wheel.png', WHEEL_SIZE, WHEEL_SIZE)
+     self._txt_wheel_highlight = glow_highlight_texture('icons_mici/wheel.png', WHEEL_SIZE)
+@@ -146,6 +148,7 @@ class HudRenderer(Widget):
+       self._set_speed_changed_time = rl.get_time()
+       self._show_personality = True
+     self._personality = personality
++    self._dsp_vision_hud.update(ui_state)
+     if not ui_state.received_since_started("carState"):
+       self.is_cruise_set = False
+       self.set_speed = SET_SPEED_NA
+@@ -178,6 +181,7 @@ class HudRenderer(Widget):
+     """Render HUD elements to the screen."""
+ 
+     self._torque_bar.render(rect)
++    self._dsp_vision_hud.render_mici(rect, self._font_bold, self._font_semi_bold, self.speed)
+ 
+     if self.is_cruise_set:
+       self._draw_set_speed(rect)
+diff --git a/openpilot/selfdrive/ui/onroad/dsp_vision_hud.py b/openpilot/selfdrive/ui/onroad/dsp_vision_hud.py
+new file mode 100644
+index 0000000..296c04b
+--- /dev/null
++++ b/openpilot/selfdrive/ui/onroad/dsp_vision_hud.py
+@@ -0,0 +1,111 @@
++"""HUD overlay for standalone Hexagon v65 DSP V-ASM blind-spot warnings and Vision Speed/STOP signs."""
++
++from __future__ import annotations
++
++import pyray as rl
++
++from openpilot.common.constants import CV
++from openpilot.system.ui.lib.text_measure import measure_text_cached
++
++
++class DspVisionHud:
++  def __init__(self) -> None:
++    self.vasm_left: bool = False
++    self.vasm_right: bool = False
++    self.speed_limit: float = 0.0
++    self.stop_detected: bool = False
++    self.used_dsp: bool = False
++
++  def update(self, ui_state) -> None:
++    sm = ui_state.sm
++    speed_conversion = CV.MS_TO_KPH if ui_state.is_metric else CV.MS_TO_MPH
++
++    if ui_state.received_since_started("nixpilotVasmState") and sm.alive.get("nixpilotVasmState", False):
++      vasm = sm["nixpilotVasmState"]
++      self.vasm_left = bool(vasm.active and vasm.leftWarning)
++      self.vasm_right = bool(vasm.active and vasm.rightWarning)
++    else:
++      self.vasm_left = False
++      self.vasm_right = False
++
++    if ui_state.received_since_started("nixpilotVisionSigns") and sm.alive.get("nixpilotVisionSigns", False):
++      vs = sm["nixpilotVisionSigns"]
++      self.used_dsp = bool(vs.usedDsp)
++      if vs.active and vs.speedLimitValid and vs.speedLimitMps > 0.0:
++        self.speed_limit = float(vs.speedLimitMps) * speed_conversion
++      else:
++        self.speed_limit = 0.0
++      self.stop_detected = bool(vs.active and vs.stopSignDetected)
++    else:
++      self.speed_limit = 0.0
++      self.stop_detected = False
++      self.used_dsp = False
++
++  def _draw_vasm_bars(self, rect: rl.Rectangle, *, bar_w: float, margin: float) -> None:
++    color = rl.Color(255, 140, 20, 220)
++    bar_h = rect.height * 0.44
++    by = rect.y + (rect.height - bar_h) / 2.0
++    if self.vasm_left:
++      rl.draw_rectangle_rounded(rl.Rectangle(rect.x + margin, by, bar_w, bar_h), 0.5, 6, color)
++    if self.vasm_right:
++      rl.draw_rectangle_rounded(rl.Rectangle(rect.x + rect.width - bar_w - margin, by, bar_w, bar_h), 0.5, 6, color)
++
++  def render_mici(self, rect: rl.Rectangle, font_bold: rl.Font, font_semi_bold: rl.Font, speed: float) -> None:
++    self._draw_vasm_bars(rect, bar_w=8.0, margin=4.0)
++    bx = rect.x + 14
++    by = rect.y + rect.height - 86
++    if self.speed_limit > 0.5:
++      w, h = 62, 72
++      over = speed > self.speed_limit + 5.0
++      bg = rl.Color(255, 238, 205, 235) if over else rl.Color(245, 245, 245, 235)
++      border = rl.Color(235, 90, 20, 255) if over else rl.Color(30, 110, 220, 255)
++      r = rl.Rectangle(bx, by, w, h)
++      rl.draw_rectangle_rounded(r, 0.18, 8, bg)
++      rl.draw_rectangle_rounded_lines_ex(r, 0.18, 8, 3, border)
++      hdr = "CAM"
++      hsz = measure_text_cached(font_semi_bold, hdr, 14)
++      rl.draw_text_ex(font_semi_bold, hdr, rl.Vector2(bx + (w - hsz.x) / 2, by + 6), 14, 0, border)
++      val = str(round(self.speed_limit))
++      vsz = measure_text_cached(font_bold, val, 34)
++      rl.draw_text_ex(font_bold, val, rl.Vector2(bx + (w - vsz.x) / 2, by + 24), 34, 0, rl.Color(15, 15, 15, 255))
++      bx += w + 8
++
++    if self.stop_detected:
++      w, h = 68, 40
++      sy = rect.y + rect.height - h - 14
++      r = rl.Rectangle(bx, sy, w, h)
++      rl.draw_rectangle_rounded(r, 0.25, 8, rl.Color(210, 25, 25, 240))
++      rl.draw_rectangle_rounded_lines_ex(r, 0.25, 8, 3, rl.Color(255, 255, 255, 245))
++      lbl = "STOP"
++      lsz = measure_text_cached(font_bold, lbl, 20)
++      rl.draw_text_ex(font_bold, lbl, rl.Vector2(bx + (w - lsz.x) / 2, sy + (h - lsz.y) / 2), 20, 0, rl.Color(255, 255, 255, 255))
++
++  def render_tizi(self, rect: rl.Rectangle, font_bold: rl.Font, font_semi_bold: rl.Font, speed: float) -> None:
++    self._draw_vasm_bars(rect, bar_w=16.0, margin=8.0)
++    bx = rect.x + 60
++    by = rect.y + rect.height - 190
++    if self.speed_limit > 0.5:
++      w, h = 136, 160
++      over = speed > self.speed_limit + 5.0
++      bg = rl.Color(255, 238, 205, 235) if over else rl.Color(245, 245, 245, 235)
++      border = rl.Color(235, 90, 20, 255) if over else rl.Color(30, 110, 220, 255)
++      r = rl.Rectangle(bx, by, w, h)
++      rl.draw_rectangle_rounded(r, 0.18, 10, bg)
++      rl.draw_rectangle_rounded_lines_ex(r, 0.18, 10, 5, border)
++      hdr = "CAM"
++      hsz = measure_text_cached(font_semi_bold, hdr, 28)
++      rl.draw_text_ex(font_semi_bold, hdr, rl.Vector2(bx + (w - hsz.x) / 2, by + 14), 28, 0, border)
++      val = str(round(self.speed_limit))
++      vsz = measure_text_cached(font_bold, val, 72)
++      rl.draw_text_ex(font_bold, val, rl.Vector2(bx + (w - vsz.x) / 2, by + 56), 72, 0, rl.Color(15, 15, 15, 255))
++      bx += w + 18
++
++    if self.stop_detected:
++      w, h = 148, 86
++      sy = rect.y + rect.height - h - 30
++      r = rl.Rectangle(bx, sy, w, h)
++      rl.draw_rectangle_rounded(r, 0.25, 10, rl.Color(210, 25, 25, 240))
++      rl.draw_rectangle_rounded_lines_ex(r, 0.25, 10, 5, rl.Color(255, 255, 255, 245))
++      lbl = "STOP"
++      lsz = measure_text_cached(font_bold, lbl, 42)
++      rl.draw_text_ex(font_bold, lbl, rl.Vector2(bx + (w - lsz.x) / 2, sy + (h - lsz.y) / 2), 42, 0, rl.Color(255, 255, 255, 255))
+diff --git a/openpilot/selfdrive/ui/onroad/hud_renderer.py b/openpilot/selfdrive/ui/onroad/hud_renderer.py
+index cfbefa1..cd9bf2d 100644
+--- a/openpilot/selfdrive/ui/onroad/hud_renderer.py
++++ b/openpilot/selfdrive/ui/onroad/hud_renderer.py
+@@ -1,6 +1,7 @@
+ import raylib_nb as rl
+ from dataclasses import dataclass
+ from openpilot.common.constants import CV
++from openpilot.selfdrive.ui.onroad.dsp_vision_hud import DspVisionHud
+ from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
+ from openpilot.system.ui.lib.application import gui_app, FontWeight
+ from openpilot.system.ui.lib.multilang import tr
+@@ -62,10 +63,12 @@ class HudRenderer(Widget):
+     self._font_semi_bold: rl.Font = gui_app.font(FontWeight.SEMI_BOLD)
+     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
+     self._font_medium: rl.Font = gui_app.font(FontWeight.MEDIUM)
++    self._dsp_vision_hud = DspVisionHud()
+ 
+   def _update_state(self) -> None:
+     """Update HUD state based on car state and controls state."""
+     sm = ui_state.sm
++    self._dsp_vision_hud.update(ui_state)
+     if not ui_state.received_since_started("carState"):
+       self.is_cruise_set = False
+       self.set_speed = SET_SPEED_NA
+@@ -99,6 +102,8 @@ class HudRenderer(Widget):
+       COLORS.HEADER_GRADIENT_END,
+     )
+ 
++    self._dsp_vision_hud.render_tizi(rect, self._font_bold, self._font_semi_bold, self.speed)
++
+     if self.is_cruise_available:
+       self._draw_set_speed(rect)
+ 
+diff --git a/openpilot/selfdrive/ui/ui_state.py b/openpilot/selfdrive/ui/ui_state.py
+index 682117d..2a79759 100644
+--- a/openpilot/selfdrive/ui/ui_state.py
++++ b/openpilot/selfdrive/ui/ui_state.py
+@@ -71,6 +71,8 @@ class UIState:
+         "gpsLocationExternal",
+         "gpsLocation",
+         "navInstruction",
++        "nixpilotVasmState",
++        "nixpilotVisionSigns",
+         "carOutput",
+         "carControl",
+         "vehicleParameters",

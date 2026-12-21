@@ -27,11 +27,14 @@ Complete reference for flake outputs, NixOS modules, library functions, checks, 
 
 | Module | Purpose |
 |---|---|
-| `default` / `device` | Complete self-contained comma device NixOS module (imports `comma-system`, `hardware`, `systemd-legacy`, `blendful`, `mapd`, `nav-bridge`, `profiles`, `qcom-builder`, `usb-gadget`, `wifi-ap`, and `tribuchet`) |
+| `default` / `device` | Complete self-contained comma device NixOS module (imports `comma-system`, `hardware`, `systemd-legacy`, `blendful`, `dsp`, `mapd`, `nav-bridge`, `profiles`, `qcom-builder`, `usb-gadget`, `vasm`, `vision-signs`, `wifi-ap`, and `tribuchet`) |
 | `comma-system` | Core comma userspace, `/data` wiring, declarative `nixpilot.params`, `sshKeys`, `splashImage`, `remoteLog`, powersave, and `openpilot` launcher |
 | `hardware` | SDM845 kernels (`agnos` / `vamos` / `agnos-mainline`), cameras, Qualcomm blobs / Mesa freedreno, QRTR stack, and `boot-rollback` / `isolation` / `tailscale` |
 | `profiles` | Declarative `nixpilot.profiles.<name>` multi-profile NixOS specialisations builder |
 | `blendful` | Typed Blendful lane-center curvature blending & camera-offset parameters |
+| `dsp` | Qualcomm SDM845 Hexagon v65 Compute DSP runtime & FastRPC wiring (AGNOS 4.9 `/dev/adsprpc-smd` and mainline 7.3 `/dev/fastrpc-cdsp` via `quic/fastrpc` + CDSP DTB/cmdline enablement) |
+| `vasm` | Standalone StarPilot V-ASM (Visual Adjacent-Spot Monitoring) daemon (`nixpilot-vasm.service`) running batch-2 QAT ShuffleNetV2 on Hexagon v65 CDSP at 10 Hz |
+| `vision-signs` | Standalone StarPilot US Speed-Limit & STOP Sign detection/OCR daemon (`nixpilot-vision-signs.service`) on Hexagon v65 CDSP with opt-in `slcBlend` (`NIXPILOT_VISION_SLC=1`) |
 | `mapd` | OSM speed-limit & curve-speed daemon (`pfeiferj/mapd`) with configurable `settings.*` and optional offline `tiles` / `region` / `osmData` |
 | `nav-bridge` | HTTP/WebSocket navigation & HUD telemetry bridge |
 | `tailscale` | Opt-in persistent Tailscale VPN on `/data/tailscale` (`nixpilot.tailscale.enable`) |
@@ -71,7 +74,8 @@ nix build .#os-manifest-with-models-<ps>          # OTA update manifest + QCOM m
 # Shared kernels, blobs, comparisons, and Orin NX examples
 nix build .#agnos-kernel .#agnos-boot-img .#agnos-vendor .#agnos-comma-userspace
 nix build .#vamos-kernel .#vamos-kernel-spectra .#vamos-kernel-camss .#vamos-spectra-camera .#vamos-boot-img
-nix build .#agnos-mainline-kernel .#agnos-mainline-kernel-camss-pix .#agnos-mainline-boot-img
+nix build .#agnos-mainline-kernel .#agnos-mainline-kernel-camss-pix .#agnos-mainline-boot-img .#agnos-mainline-boot-img-dsp
+nix build .#qcom-fastrpc .#dsp-vision-agnos .#dsp-vision-mainline
 nix build .#agnos-reference-diff                  # comma AGNOS vs StarPilot AGNOS comparison report
 nix build .#example-flash-orin-nx-aa              # Example Jetson Orin NX flash script (requires AA certs)
 nix build .#example-orin-nx-aa-installer-iso      # Example Jetson Orin NX offline installer ISO
@@ -95,7 +99,7 @@ nix flake check   # full check suite
 - `boot-img-check-<kernel>-<device>`: Android boot image header, signature, cmdline, format, and DTB checks
 - `camera-backend-<ps>`: verifies compiled `camerad` objects, VisionIPC backend, and required shared libraries
 - `openpilot-core-tests`: upstream openpilot unit tests (`selfdrived`, `controls`, `car`, `navigation`)
-- `gpu-isp-math-test-mainline-pix`, `boot-rollback-test`, `nav-bridge-test`, `aa-sender-test`, `mapd-preflight-starpilot`, `bundles-preflight-starpilot`
+- `gpu-isp-math-test-mainline-pix`, `boot-rollback-test`, `nav-bridge-test`, `aa-sender-test`, `dsp-vision-test`, `dsp-vision-nixos-check`, `mapd-preflight-starpilot`, `bundles-preflight-starpilot`
 - `deploy-method0-{upstream,starpilot,example-ascent-2023-sng}`: offline end-to-end Method (0) `deploy.sh` + `git clone --recurse-submodules` regression checks
 - `deploy-method1-{upstream,starpilot,example-ascent-2023-sng}` & `nix-branch-test-upstream`: Method (1) `/nix/store`-symlink hygiene, `compile_qcom_models.py --dry-run`, `os-branch` wiring, `deploy.sh --tree`, and full Ubuntu 24.04 read-only chroot `launch_openpilot.sh` runtime test
 - Example Ascent 2023 behavioral checks: `blendful-test`, `early-e2e-test`, `lateral-maneuvers-test`, `controlsd-mads-card-test`, `modeld-turn-blend-test`, `ascent-longitudinal-test`, `ascent-route-replay-test`, `mapd-profiles-test`, `panda-fw-determinism`
@@ -105,7 +109,7 @@ nix flake check   # full check suite
 | Type | Location | Outputs |
 |---|---|---|
 | **1. Device QEMU VMs (TCG / KVM)** | `tests/device-vm/` | `legacyPackages.x86_64-linux.vms.device-tcg.<ps>.{boot,stock-install,ab-update}` and `legacyPackages.aarch64-linux.vms.device-kvm.<ps>.{boot,stock-install,ab-update,baseline}` |
-| **1b. OS Compatibility Matrix** | `tests/device-vm/`, `tests/nixos-vm/` | Generated from `os/modules/compat.nix` for every valid `(kernel, camera)` pair plus `systemd-257` and `nixos-systemd-257` |
+| **1b. OS Compatibility Matrix** | `tests/device-vm/`, `tests/nixos-vm/` | Generated from `os/modules/compat.nix` for every valid `(kernel, camera)` pair plus `systemd-257`, `nixos-systemd-257`, and `nixos-dsp-vision` (live VisionIPC + emulated `dsp_runner` + ONNX Vision Signs + cereal) |
 | **2. Container Simulation (`systemd-nspawn`)** | `tests/sim-container/` | `legacyPackages.x86_64-linux.vms.sim.<ps>.{cpu,cuda}` and `nix run .#sim-test-<ps>` |
 | **3. VFIO GPU KVM Guest** | `tests/gpu-vm/` | `nix run .#gpu-vm-test`, `nix run .#gpu-vm-model-test-<ps>`, `nix run .#gpu-driver -- nvidia\|vfio\|status` |
 | **4. Panda STM32H7 Renode Emulator** | `tests/panda-renode/` | `checks.x86_64-linux.panda-renode-test-<ps>` |

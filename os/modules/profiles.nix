@@ -77,6 +77,21 @@ in
             default = null;
             description = "Enable or disable nixpilot.wifiAp in this profile.";
           };
+          dsp = mkOption {
+            type = types.nullOr types.bool;
+            default = null;
+            description = "Enable or disable nixpilot.dsp in this profile.";
+          };
+          vasm = mkOption {
+            type = types.nullOr types.bool;
+            default = null;
+            description = "Enable or disable nixpilot.vasm (DSP blind-spot monitor) in this profile.";
+          };
+          visionSigns = mkOption {
+            type = types.nullOr types.bool;
+            default = null;
+            description = "Enable or disable nixpilot.visionSigns (DSP speed-limit & STOP sign detection) in this profile.";
+          };
           extraConfig = mkOption {
             type = types.attrs;
             default = { };
@@ -107,7 +122,10 @@ in
           // lib.optionalAttrs (p.earlyE2e != null) { earlyE2e = lib.mkForce p.earlyE2e; }
           // lib.optionalAttrs (p.blendful != null) { blendful.enable = lib.mkForce p.blendful; }
           // lib.optionalAttrs (p.navBridge != null) { navBridge.enable = lib.mkForce p.navBridge; }
-          // lib.optionalAttrs (p.wifiAp != null) { wifiAp.enable = lib.mkForce p.wifiAp; };
+          // lib.optionalAttrs (p.wifiAp != null) { wifiAp.enable = lib.mkForce p.wifiAp; }
+          // lib.optionalAttrs (p.dsp != null) { dsp.enable = lib.mkForce p.dsp; }
+          // lib.optionalAttrs (p.vasm != null) { vasm.enable = lib.mkForce p.vasm; }
+          // lib.optionalAttrs (p.visionSigns != null) { visionSigns.enable = lib.mkForce p.visionSigns; };
         }
         p.extraConfig
       ];

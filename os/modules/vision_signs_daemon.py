@@ -1,0 +1,481 @@
+#!/usr/bin/env python3
+"""Standalone NixOS daemon for StarPilot Vision Speed-Limit & STOP Sign detection on Hexagon v65 CDSP.
+
+Consumes `camerad`'s existing road VisionIPC stream (never starts a camera), runs StarPilot's
+quantized US traffic-sign detector, PAN96 proposal network, face verifier, and multi-head digit
+readers on the SDM845 CDSP via SNPE 1.61 (`AcceleratedSignCore`), and publishes confirmed speed-limit
+and STOP-sign observations to:
+  1. cereal `nixpilotVisionSigns` (when present in the active openpilot schema), and
+  2. atomic JSON status at `/run/nixpilot/vision-signs.json` (always).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import signal
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from nixpilot_dsp.starpilot.speed_limits.vision.dsp_signs import AcceleratedSignCore
+
+LOG = logging.getLogger("nixpilot.vision_signs")
+
+MPH_TO_MS = 0.44704
+SOURCE_TTL_NS = 1_500_000_000
+TICK_SECONDS = 0.05
+STATUS_HEARTBEAT_SECONDS = 1.0
+
+
+@dataclass(frozen=True)
+class VisionSignsConfig:
+    speed_limit_enabled: bool = True
+    stop_sign_enabled: bool = True
+    is_metric: bool = False
+    min_speed_confidence: float = 0.70
+    min_stop_confidence: float = 0.65
+    speed_hold_seconds: float = 30.0
+    stop_hold_seconds: float = 3.0
+    interval_seconds: float = 0.20
+    followup_interval_seconds: float = 0.10
+    require_onroad: bool = True
+    require_forward_gear: bool = True
+
+
+def parse_config(doc: dict[str, Any]) -> VisionSignsConfig:
+    return VisionSignsConfig(
+        speed_limit_enabled=bool(doc.get("speedLimitEnabled", True)),
+        stop_sign_enabled=bool(doc.get("stopSignEnabled", True)),
+        is_metric=bool(doc.get("isMetric", False)),
+        min_speed_confidence=float(doc.get("minSpeedConfidence", 0.70)),
+        min_stop_confidence=float(doc.get("minStopConfidence", 0.65)),
+        speed_hold_seconds=max(1.0, float(doc.get("speedHoldSeconds", 30.0))),
+        stop_hold_seconds=max(0.5, float(doc.get("stopHoldSeconds", 3.0))),
+        interval_seconds=max(0.05, float(doc.get("intervalSeconds", 0.20))),
+        followup_interval_seconds=max(
+            0.05, float(doc.get("followupIntervalSeconds", 0.10))
+        ),
+        require_onroad=bool(doc.get("requireOnroad", True)),
+        require_forward_gear=bool(doc.get("requireForwardGear", True)),
+    )
+
+
+def nv12_to_bgr(
+    raw: np.ndarray,
+    *,
+    width: int,
+    height: int,
+    stride: int,
+    uv_offset: int,
+    cv2_module=None,
+) -> np.ndarray:
+    if cv2_module is None:
+        import cv2 as cv2_module  # type: ignore[no-redef]
+    required = uv_offset + stride * (height // 2)
+    if raw.size < required or stride < width or width <= 0 or height <= 0:
+        raise ValueError("Invalid road NV12 VisionBuf geometry")
+    y = raw[: stride * height].reshape((height, stride))[:, :width]
+    uv = raw[uv_offset:required].reshape((height // 2, stride))[:, :width]
+    return cv2_module.cvtColorTwoPlane(
+        y, uv.reshape(height // 2, width // 2, 2), cv2_module.COLOR_YUV2BGR_NV12
+    )
+
+
+def is_forward_gear(car_state: Any) -> bool:
+    gear = getattr(car_state, "gearShifter", None)
+    name = str(gear).lower() if gear is not None else ""
+    return name not in ("park", "reverse")
+
+
+def write_status_json(path: Path | None, payload: dict[str, Any]) -> None:
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".vision-signs.", suffix=".tmp", dir=str(path.parent)
+        )
+        try:
+            with os.fdopen(fd, "w") as fh:
+                json.dump(payload, fh, separators=(",", ":"))
+                fh.write("\n")
+            os.chmod(tmp_name, 0o644)
+            os.replace(tmp_name, path)
+        except Exception:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+            raise
+    except OSError as err:
+        LOG.debug("Failed writing status JSON %s: %s", path, err)
+
+
+class VisionSignsService:
+    """Testable controller encapsulating DSP speed-limit + STOP sign inference and expiry."""
+
+    def __init__(
+        self,
+        *,
+        config: VisionSignsConfig,
+        core_factory,
+        client_factory,
+        submaster,
+        publish_cereal=None,
+        status_path: Path | None = None,
+        frame_converter=nv12_to_bgr,
+        mono_clock=time.monotonic,
+        boot_clock=lambda: time.clock_gettime_ns(time.CLOCK_BOOTTIME),
+    ):
+        self.config = config
+        self._core_factory = core_factory
+        self._client_factory = client_factory
+        self._sm = submaster
+        self._publish_cereal = publish_cereal
+        self._status_path = status_path
+        self._convert_frame = frame_converter
+        self._mono = mono_clock
+        self._boot_ns = boot_clock
+
+        self.core = None
+        self.client = None
+        self._last_infer = 0.0
+        self._last_candidate = 0.0
+        self._last_status_write = 0.0
+
+        self._speed_mph: int = 0
+        self._speed_conf: float = 0.0
+        self._speed_expiry: float = 0.0
+        self._stop_conf: float = 0.0
+        self._stop_bbox: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._stop_expiry: float = 0.0
+        self.last_status: dict[str, Any] = {}
+
+    def _clear_holds(self) -> None:
+        self._speed_mph = 0
+        self._speed_conf = 0.0
+        self._speed_expiry = 0.0
+        self._stop_conf = 0.0
+        self._stop_bbox = (0, 0, 0, 0)
+        self._stop_expiry = 0.0
+
+    def _reset_runtime(self) -> None:
+        self._clear_holds()
+        self.client = None
+        if self.core is not None:
+            close = getattr(self.core, "close", None)
+            if close is not None:
+                close()
+            self.core = None
+
+    def _authority_ready(self) -> tuple[bool, str]:
+        if self._sm is None:
+            return True, "ok"
+        self._sm.update(0)
+        if self.config.require_onroad and (
+            not self._sm.alive.get("deviceState", False)
+            or not bool(self._sm["deviceState"].started)
+        ):
+            return False, "offroad"
+        if (
+            self.config.require_forward_gear
+            and self._sm.alive.get("carState", False)
+            and not is_forward_gear(self._sm["carState"])
+        ):
+            return False, "not_forward_gear"
+        return True, "ok"
+
+    def _emit(
+        self,
+        *,
+        status: str,
+        now: float,
+        used_dsp: bool = False,
+        inference_ms: float = 0.0,
+        frame_id: int = 0,
+        error: str = "",
+    ) -> dict[str, Any]:
+        speed_valid = (
+            self.config.speed_limit_enabled
+            and self._speed_mph > 0
+            and now <= self._speed_expiry
+        )
+        stop_valid = (
+            self.config.stop_sign_enabled
+            and self._stop_conf > 0.0
+            and now <= self._stop_expiry
+        )
+        speed_mph = self._speed_mph if speed_valid else 0
+        speed_mps = round(speed_mph * MPH_TO_MS, 3) if speed_valid else 0.0
+
+        payload = {
+            "status": status,
+            "usedDsp": bool(used_dsp),
+            "speedLimitValid": bool(speed_valid),
+            "speedLimitMph": int(speed_mph),
+            "speedLimitMps": float(speed_mps),
+            "speedConfidence": round(float(self._speed_conf), 4)
+            if speed_valid
+            else 0.0,
+            "stopSignDetected": bool(stop_valid),
+            "stopConfidence": round(float(self._stop_conf), 4) if stop_valid else 0.0,
+            "stopBbox": list(self._stop_bbox) if stop_valid else [0, 0, 0, 0],
+            "inferenceMs": round(float(inference_ms), 2),
+            "frameId": int(frame_id),
+            "monoTimeNs": int(now * 1e9),
+            "error": error,
+        }
+        changed = any(
+            payload[k] != self.last_status.get(k)
+            for k in ("status", "usedDsp", "speedLimitMph", "stopSignDetected", "error")
+        )
+        if self._publish_cereal is not None:
+            self._publish_cereal(payload)
+        if changed or now - self._last_status_write >= STATUS_HEARTBEAT_SECONDS:
+            write_status_json(self._status_path, payload)
+            self._last_status_write = now
+        self.last_status = payload
+        return payload
+
+    def tick(self) -> dict[str, Any]:
+        now = self._mono()
+        if not self.config.speed_limit_enabled and not self.config.stop_sign_enabled:
+            self._reset_runtime()
+            return self._emit(status="disabled", now=now)
+
+        ready, reason = self._authority_ready()
+        if not ready:
+            self._reset_runtime()
+            return self._emit(status=reason, now=now)
+
+        if self.core is None:
+            try:
+                self.core = self._core_factory()
+            except Exception as err:  # noqa: BLE001 - isolate DSP/OpenCV init faults in daemon loop
+                LOG.warning("Failed to initialize vision sign core: %s", err)
+                return self._emit(status="init_error", now=now, error=str(err))
+
+        if self.client is None:
+            self.client = self._client_factory()
+            if self.client is None:
+                return self._emit(status="waiting_camera", now=now)
+
+        interval = (
+            self.config.followup_interval_seconds
+            if (self._last_candidate > 0.0 and (now - self._last_candidate) < 2.0)
+            else self.config.interval_seconds
+        )
+        if now - self._last_infer < interval:
+            return self.last_status or self._emit(status="ready", now=now)
+
+        buf = self.client.recv()
+        if buf is None:
+            return self.last_status or self._emit(status="waiting_frame", now=now)
+
+        eof_boot_ns = int(getattr(self.client, "timestamp_eof", 0) or 0)
+        frame_id = int(getattr(self.client, "frame_id", 0) or 0)
+        if eof_boot_ns > 0 and (self._boot_ns() - eof_boot_ns) > SOURCE_TTL_NS:
+            return self._emit(status="stale_frame", now=now, frame_id=frame_id)
+
+        width = int(getattr(buf, "width", 0))
+        height = int(getattr(buf, "height", 0))
+        stride = int(getattr(buf, "stride", width))
+        uv_offset = int(getattr(buf, "uv_offset", stride * height))
+        raw = np.frombuffer(buf.data, dtype=np.uint8)
+        try:
+            frame_bgr = self._convert_frame(
+                raw, width=width, height=height, stride=stride, uv_offset=uv_offset
+            )
+        except (ValueError, IndexError, TypeError, RuntimeError) as err:
+            return self._emit(
+                status="invalid_frame", now=now, frame_id=frame_id, error=str(err)
+            )
+
+        t0 = self._mono()
+        self._last_infer = t0
+        try:
+            detection = self.core.infer(frame_bgr)
+        except Exception as err:  # noqa: BLE001 - isolate SNPE/OpenCV inference faults in daemon loop
+            LOG.warning("Vision sign inference error: %s", err)
+            return self._emit(
+                status="inference_error",
+                now=self._mono(),
+                frame_id=frame_id,
+                error=str(err),
+            )
+        t1 = self._mono()
+        inference_ms = max(0.0, (t1 - t0) * 1000.0)
+        used_dsp = bool(getattr(self.core, "last_inference_used_dsp", False))
+
+        if self.config.speed_limit_enabled and detection is not None:
+            conf = float(getattr(detection, "confidence", 0.0))
+            strong = bool(getattr(detection, "strong_consensus", False))
+            mph = int(getattr(detection, "speed_limit_mph", 0))
+            if mph > 0 and (conf >= self.config.min_speed_confidence or strong):
+                self._speed_mph = mph
+                self._speed_conf = conf
+                self._speed_expiry = t1 + self.config.speed_hold_seconds
+                self._last_candidate = t1
+
+        if self.config.stop_sign_enabled:
+            stops = getattr(self.core, "stop_detections", None) or ()
+            best = max(
+                stops, key=lambda s: float(getattr(s, "confidence", 0.0)), default=None
+            )
+            if (
+                best is not None
+                and float(best.confidence) >= self.config.min_stop_confidence
+            ):
+                self._stop_conf = float(best.confidence)
+                bbox = getattr(best, "bbox", (0, 0, 0, 0))
+                self._stop_bbox = tuple(int(v) for v in bbox[:4])  # type: ignore[assignment]
+                self._stop_expiry = t1 + self.config.stop_hold_seconds
+                self._last_candidate = t1
+
+        return self._emit(
+            status="valid",
+            now=t1,
+            used_dsp=used_dsp,
+            inference_ms=inference_ms,
+            frame_id=frame_id,
+        )
+
+    def close(self) -> None:
+        self._reset_runtime()
+
+
+def _make_cereal_publisher():
+    try:
+        from openpilot.cereal import messaging
+        from openpilot.cereal.services import SERVICE_LIST
+
+        if "nixpilotVisionSigns" not in SERVICE_LIST:
+            LOG.info(
+                "cereal schema has no nixpilotVisionSigns; publishing JSON status only"
+            )
+            return None
+        pm = messaging.PubMaster(["nixpilotVisionSigns"])
+    except (ImportError, OSError, RuntimeError) as err:
+        LOG.info("cereal unavailable (%s); publishing JSON status only", err)
+        return None
+
+    def publish(payload: dict[str, Any]) -> None:
+        msg = messaging.new_message(
+            "nixpilotVisionSigns", valid=(payload["status"] == "valid")
+        )
+        ev = msg.nixpilotVisionSigns
+        ev.active = payload["status"] == "valid"
+        ev.usedDsp = payload["usedDsp"]
+        ev.speedLimitValid = payload["speedLimitValid"]
+        ev.speedLimitMph = int(payload["speedLimitMph"])
+        ev.speedLimitMps = float(payload["speedLimitMps"])
+        ev.speedConfidence = float(payload["speedConfidence"])
+        ev.stopSignDetected = payload["stopSignDetected"]
+        ev.stopConfidence = float(payload["stopConfidence"])
+        ev.inferenceMs = float(payload["inferenceMs"])
+        ev.frameId = int(payload["frameId"])
+        ev.status = str(payload["status"])
+        pm.send("nixpilotVisionSigns", msg)
+
+    return publish
+
+
+def _make_road_client():
+    from msgq.visionipc import VisionIpcClient
+    from openpilot.cereal.visionipc import VisionStreamType
+
+    stream = getattr(VisionStreamType, "VISION_STREAM_NARROW_ROAD", None)
+    if stream is None:
+        stream = VisionStreamType.VISION_STREAM_ROAD
+    client = VisionIpcClient("camerad", stream, False)
+    return client if client.connect(False) else None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Standalone Hexagon v65 DSP Speed-Limit & STOP Sign daemon"
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Path to vision-signs JSON configuration",
+    )
+    parser.add_argument(
+        "--status-file",
+        type=Path,
+        default=Path("/run/nixpilot/vision-signs.json"),
+        help="Atomic JSON status output path",
+    )
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s"
+    )
+
+    try:
+        os.sched_setaffinity(0, {0, 1})
+    except OSError:
+        pass
+
+    try:
+        import cv2
+
+        cv2.setNumThreads(1)
+    except ImportError:
+        pass
+
+    cfg_doc = (
+        json.loads(args.config.read_text())
+        if (args.config is not None and args.config.is_file())
+        else {}
+    )
+    config = parse_config(cfg_doc)
+
+    from openpilot.cereal import messaging
+
+    sm = messaging.SubMaster(
+        ["deviceState", "carState"],
+        ignore_alive=["carState"],
+        ignore_valid=["carState"],
+    )
+    service = VisionSignsService(
+        config=config,
+        core_factory=lambda: AcceleratedSignCore(
+            is_metric=config.is_metric, speed_enabled=config.speed_limit_enabled
+        ),
+        client_factory=_make_road_client,
+        submaster=sm,
+        publish_cereal=_make_cereal_publisher(),
+        status_path=args.status_file,
+    )
+
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda _s, _f: stop.set())
+
+    LOG.info(
+        "Starting nixpilot-vision-signs daemon (speed=%s, stop=%s, status=%s)",
+        config.speed_limit_enabled,
+        config.stop_sign_enabled,
+        args.status_file,
+    )
+    try:
+        while not stop.is_set():
+            t0 = time.monotonic()
+            service.tick()
+            elapsed = time.monotonic() - t0
+            stop.wait(max(0.005, TICK_SECONDS - elapsed))
+    finally:
+        service.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

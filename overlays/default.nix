@@ -7,6 +7,7 @@
   nixpkgs-systemd257,
   nixpkgs-systemd258,
   starpilot,
+  starpilot-dsp,
   vamos,
   vamos-spectra,
   vamos-camss,
@@ -33,6 +34,15 @@ let
       in
       {
         nixpilot-mapd = f.callPackage ../pkgs/mapd { src = starpilot; };
+        qcom-fastrpc = f.callPackage ../pkgs/fastrpc { };
+        nixpilot-dsp-vision-agnos = f.callPackage ../pkgs/dsp-vision {
+          inherit starpilot-dsp;
+          fastrpcMode = "agnos";
+        };
+        nixpilot-dsp-vision-mainline = f.callPackage ../pkgs/dsp-vision {
+          inherit starpilot-dsp;
+          fastrpcMode = "mainline";
+        };
         nixpilotOsmData = osmLib.forRegion;
         nixpilotOsmTiles = osmLib.mkOsmTiles;
         subarulink = f.callPackage ../pkgs/subarulink.nix { };

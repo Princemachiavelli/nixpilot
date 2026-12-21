@@ -299,6 +299,7 @@ let
   ascentOpenpilotPatches =
     upstreamOpenpilotFixes
     ++ patchesIn ./features/mapd/openpilot
+    ++ patchesIn ./features/dsp-vision/openpilot
     ++ patchesIn ./features/nixos-profiles-ui/openpilot
     ++ patchesIn ./features/subaru-gen2-mads/openpilot
     ++ patchesIn ./features/early-e2e/openpilot
