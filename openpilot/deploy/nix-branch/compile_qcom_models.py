@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Compile missing tinygrad QCOM model artifacts on a comma device.
+"""Compile missing tinygrad QCOM model artifacts on first boot on a comma device.
 
-Mirrors openpilot/selfdrive/modeld/SConscript for comma_arm64. Used both by
-openpilot/qcom-models.nix (for pre-built `*-with-models-*` artifacts) and as a
-first-boot fallback on model-free `nix-branch-*` installs.
+Mirrors openpilot/selfdrive/modeld/SConscript for comma_arm64. This is a temporary
+fallback until QCOM models are pre-built and bundled into openpilot-device (TODO.md).
 """
 
 import argparse

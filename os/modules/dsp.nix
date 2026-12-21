@@ -30,9 +30,68 @@ let
     else
       "agnos";
 
-  # OpenCV4 Python module (core, imgproc, dnn) for V-ASM & Vision Sign pre/post-processing.
-  # Uses stock nixpkgs opencv4 directly so x86_64/aarch64 binary caches hit without rebuilding OpenCV.
-  opencv4Pkg = pkgs.python312Packages.opencv4;
+  # Lean headless OpenCV4 Python module (core, imgproc, imgcodecs, dnn, python3) for V-ASM &
+  # Vision Sign pre/post-processing. Disables GUI/video/contrib/test suites to keep comma device
+  # images small and fast to cross-compile, and passes host Python/target headers explicitly when
+  # cross-compiling so OpenCVDetectPython.cmake does not try to execute the target python3 binary.
+  isCross = pkgs.stdenv.buildPlatform != pkgs.stdenv.hostPlatform;
+  opencv4Pkg =
+    (pkgs.python312Packages.opencv4.override {
+      enableGtk3 = false;
+      enableVtk = false;
+      enableFfmpeg = false;
+      enableGStreamer = false;
+      enableTesseract = false;
+      enableContrib = false;
+      enableJpegXL = false;
+      enableEXR = false;
+      enableJPEG2000 = false;
+      enableTIFF = false;
+      enableWebP = false;
+      enableVA = false;
+      runAccuracyTests = false;
+      enabledModules = [
+        "core"
+        "imgproc"
+        "imgcodecs"
+        "dnn"
+        "python3"
+      ];
+    }).overrideAttrs
+      (old: {
+        pythonImportsCheck = [ "cv2" ];
+        postInstall =
+          if isCross then
+            # On cross builds, `make install` already installs `cv2/` and `cv2.cpython-*.so` into
+            # `$out/${sitePackages}`. Upstream's `postInstall` tries to invoke target `python -m pip`
+            # solely for dist-info metadata, which fails with Exec format error on x86_64 -> aarch64.
+            ''
+              sed -i "s|{exec_prefix}/$out|{exec_prefix}|;s|{prefix}/$out|{prefix}|" \
+                "$out/lib/pkgconfig/opencv4.pc"
+              mkdir -p "$cxxdev/nix-support"
+              echo "''${!outputDev}" >> "$cxxdev/nix-support/propagated-build-inputs"
+              for so in "$out/${pkgs.python312.sitePackages}/cv2/python-3.12/"*.so; do
+                patchelf --add-rpath "$out/lib" "$so"
+              done
+            ''
+          else
+            old.postInstall or "";
+        cmakeFlags =
+          (old.cmakeFlags or [ ])
+          ++ [
+            "-DWITH_KLEIDICV=OFF"
+            "-DBUILD_opencv_python2=OFF"
+            "-DBUILD_opencv_python3=ON"
+          ]
+          ++ lib.optionals isCross [
+            "-DPYTHON3_EXECUTABLE=${pkgs.buildPackages.python312}/bin/python3"
+            "-DPYTHON3_INCLUDE_PATH=${pkgs.python312}/include/${pkgs.python312.libPrefix}"
+            "-DPYTHON3_LIBRARIES=${pkgs.python312}/lib/lib${pkgs.python312.libPrefix}.so"
+            "-DPYTHON3_NUMPY_INCLUDE_DIRS=${pkgs.python312Packages.numpy}/${pkgs.python312.sitePackages}/numpy/_core/include"
+            "-DPYTHON3_PACKAGES_PATH=${pkgs.python312.sitePackages}"
+            "-DPYTHON3_CVPY_SUFFIX=.cpython-312-${pkgs.stdenv.hostPlatform.parsed.cpu.name}-linux-gnu.so"
+          ];
+      });
 
   cdspInitScript = pkgs.writeShellScript "nixpilot-cdsp-init" ''
     set -euo pipefail
