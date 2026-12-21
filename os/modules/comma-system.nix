@@ -1040,10 +1040,16 @@ in
         };
       }
       (lib.mkIf cfg.launchFromStore {
-        comma.serviceConfig.ExecStart = lib.mkForce [
-          ""
-          "${pkgs.tmux}/bin/tmux new-session -s comma -d ${nixpilotLaunch}"
-        ];
+        comma.serviceConfig = {
+          # Clear stale msgq ring buffers on full stack start/restart (all PartOf=comma.service
+          # daemons — mapd, nixpilot-vasm, nixpilot-vision-signs — are stopped with comma.service
+          # and ordered After=comma.service, so no live mmap'd reader/writer is orphaned).
+          ExecStartPre = "${pkgs.bash}/bin/bash -c 'rm -f /dev/shm/msgq_*'";
+          ExecStart = lib.mkForce [
+            ""
+            "${pkgs.tmux}/bin/tmux new-session -s comma -d ${nixpilotLaunch}"
+          ];
+        };
       })
     ];
     systemd.paths.ssh-param-watcher.wantedBy = [ "multi-user.target" ];

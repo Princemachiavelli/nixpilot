@@ -39,7 +39,10 @@ buildGoModule (finalAttrs: {
   version = if isStarpilot then lib.substring 0 8 pin.commit else "2.3.1";
   src = "${src}/mapd_repo";
   vendorHash = "sha256-kD3qf7MEXt2FzhN4uxHJbh1rxWCON1rALcWREmI8S7k=";
-  overrideModAttrs = _: { postPatch = ""; };
+  overrideModAttrs = _: {
+    postPatch = "";
+    preBuild = "";
+  };
 
   subPackages = [ "." ];
   tags = [

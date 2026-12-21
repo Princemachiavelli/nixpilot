@@ -535,6 +535,7 @@ in
           ''
             host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
             export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
+            export MAPD_BIN="${pkgs.nixpilot-mapd}/bin/mapd"
             export HOME="$TMPDIR"
             pytest -v -o cache_dir=/tmp/pytest-cache \
               "${../tests/host/test_mapd_and_profiles_ui.py}" 2>&1 | tee $out

@@ -366,3 +366,87 @@ class TestNixosProfilesUi:
             # Reverting to cross-kernel last-working shows reboot confirmation
             layout._on_revert_last_working()
             assert pushed[-1].title == "reboot: revert sng"
+
+
+def test_mapd_binary_msgq_header_abi(tmp_path):
+    """Verify the compiled standalone mapd binary uses upstream commaai/msgq NUM_READERS=25 (624B header).
+
+    Regression test for b4b6c2e where `overrideModAttrs = _: { postPatch = ""; }` left
+    `vendor/github.com/pfeiferj/gomsgq/msgq.go` at StarPilot's NUM_READERS=64 (1560B header),
+    causing openpilot's C++ msgq_msg_recv() to SIGABRT on `msgq_mapdOut`.
+    """
+    import os
+    import subprocess
+    import time
+
+    from openpilot.cereal import messaging
+
+    mapd_bin = os.environ.get("MAPD_BIN")
+    if not mapd_bin:
+        pytest.skip("MAPD_BIN not set")
+
+    expected_header_bytes = 624  # NUM_READERS=25: 3*8 + 3*25*8 = 624
+    expected_ring_bytes = 2 * 1024 * 1024  # QueueSize.MEDIUM = 2 MiB
+    expected_total = expected_ring_bytes + expected_header_bytes
+
+    shm_dir = Path("/dev/shm") if os.access("/dev/shm", os.W_OK) else Path("/tmp")
+    cli_path = shm_dir / "msgq_mapdCli"
+    out_path = shm_dir / "msgq_mapdOut"
+    for p in (
+        cli_path,
+        out_path,
+        shm_dir / "msgq_mapdExtendedOut",
+        shm_dir / "msgq_mapdIn",
+    ):
+        p.unlink(missing_ok=True)
+
+    env = os.environ.copy()
+    env["USE_MSGQ_PREFIX"] = "true"
+    env["MAPD_BASE_PATH"] = str(tmp_path)
+    env["GOMAXPROCS"] = "2"
+
+    proc = subprocess.Popen(
+        [mapd_bin],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if cli_path.exists() and out_path.exists():
+                break
+            time.sleep(0.05)
+
+        assert cli_path.exists(), f"{cli_path} was not created by mapd"
+        assert out_path.exists(), f"{out_path} was not created by mapd"
+
+        cli_size = cli_path.stat().st_size
+        out_size = out_path.stat().st_size
+        assert cli_size == expected_total, (
+            f"mapdCli ring size {cli_size} != {expected_total} "
+            f"(header={cli_size - expected_ring_bytes}, expected {expected_header_bytes}; "
+            "vendored gomsgq NUM_READERS mismatch!)"
+        )
+        assert out_size == expected_total, (
+            f"mapdOut ring size {out_size} != {expected_total} "
+            f"(header={out_size - expected_ring_bytes}, expected {expected_header_bytes})"
+        )
+
+        # Confirm openpilot's C++ msgq reader can receive from mapdOut without SIGABRT
+        sm = messaging.SubMaster(["mapdOut"])
+        sm.update(200)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=3)
+        for p in (
+            cli_path,
+            out_path,
+            shm_dir / "msgq_mapdExtendedOut",
+            shm_dir / "msgq_mapdIn",
+        ):
+            p.unlink(missing_ok=True)
