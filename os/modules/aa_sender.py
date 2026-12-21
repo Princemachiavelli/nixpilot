@@ -2648,6 +2648,9 @@ class AASession:
             if probe_nvenc_available():
                 # Offload BGRx->NV12 color conversion and margin padding from CPU wf-recorder
                 # onto Jetson hardware VIC (nvvidconv + nvcompositor) for much lower CPU & latency.
+                # Clamp/pad captured frames to exact active_w x active_h because fractional Wayland
+                # scaling (e.g. 994 / 1.5 = 662 -> 992px) makes wf-recorder emit 2px narrower raw
+                # frames, which would otherwise misalign rawvideoparse's row stride.
                 self.video_encoder_name = "nvv4l2h264enc"
                 frame_bytes = active_w * active_h * 4
                 src_cmd = [
@@ -2658,6 +2661,8 @@ class AASession:
                     "bgr0",
                     "-r",
                     "30",
+                    "-F",
+                    f"crop=min(iw\\,{active_w}):min(ih\\,{active_h}),pad={active_w}:{active_h}:(ow-iw)/2:(oh-ih)/2:black",
                     "-m",
                     "rawvideo",
                     "-f",
