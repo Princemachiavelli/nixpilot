@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
 # Push a patchset as an installable openpilot branch.
 #
-# Usage: nix run .#deploy-<patchset> [-- --dry-run]
-#        nix run .#deploy-nix-<patchset> [-- --dry-run]   (the Nix build, openpilot/deploy/nix-branch)
-#        nix run .#deploy-os-<patchset> [-- --dry-run]    (the Nix build and the NixOS image, os/image/manifest.nix)
+# Usage: nix run .#deploy-<patchset> [-- [--fork <owner>] --dry-run]
+#        nix run .#deploy-nix-<patchset> [-- [--fork <owner>] [--cache <url>] --dry-run]
+#        nix run .#deploy-os-<patchset> [-- [--fork <owner>] [--cache <url>] --dry-run]
 #
-# Source branch (default):
-# 1. Each changed submodule: commit the patched tree to <fork>/<repo>, branch nixpilot/<patchset>.
-# 2. openpilot: commit the patched tree, with the submodule gitlinks, to <fork>/openpilot, branch <patchset>.
+# Source branch (Method 0, default):
+# 1. Each changed submodule (for non-vendored patchsets): commit the patched tree to
+#    <fork>/<repo>, branch nixpilot/<patchset>.
+# 2. openpilot: commit the patched tree (with updated .gitmodules and submodule gitlinks)
+#    to <fork>/openpilot, branch <patchset>.
 #
-# --tree DIR --branch NAME: commit DIR (a prebuilt tree, no submodules) as branch NAME instead. With
-# --closure PATH --cache URL: push the runtime closure to the binary cache (cachix for https://<name>.cachix.org,
-# else nix copy). With --release DIR --tag TAG: upload the .img.xz files of DIR to the GitHub release TAG of the
-# fork's openpilot (the URLs of its agnos.json).
+# --tree DIR --branch NAME: commit DIR (a prebuilt tree, no submodules) as branch NAME instead.
+#   With --closure PATH --cache URL: push the runtime closure to the binary cache
+#   (cachix for https://<name>.cachix.org, else nix copy).
+#   With --release DIR --tag TAG: upload the .img.xz files of DIR to the GitHub release TAG of
+#   the fork's openpilot (the URLs of its agnos.json).
+#
+# Testing / offline flags (used by sandboxed Method 0 / Method 1 flake checks):
+#   --fork <owner>                 Override GitHub owner (or local dir prefix with --local-target-dir)
+#   --cache-dir <dir>              Override bare git cache directory
+#   --local-upstream <name>=<path> Fetch base commit from local git repo instead of GitHub
+#   --local-target-dir <dir>       Push branches to bare repos under <dir>/<repo>.git instead of GitHub
 #
 # The commit tree is exactly the Nix output. The parents are the current branch head (so the branch
 # only moves forward, no force push) and the upstream base commit. Install on the device with
@@ -23,9 +32,18 @@ manifest=$1
 shift
 dry_run=0
 tree="" tree_branch="" closure="" closure_cache="" release="" tag=""
+fork_override=""
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/nixpilot"
+local_target_dir=""
+declare -A local_upstreams=()
+
 while [ $# -gt 0 ]; do
   case "$1" in
   --dry-run) dry_run=1 ;;
+  --fork)
+    fork_override=$2
+    shift
+    ;;
   --tree)
     tree=$2
     shift
@@ -50,6 +68,19 @@ while [ $# -gt 0 ]; do
     tag=$2
     shift
     ;;
+  --cache-dir)
+    cache=$2
+    shift
+    ;;
+  --local-upstream)
+    kv=$2
+    local_upstreams["${kv%%=*}"]="${kv#*=}"
+    shift
+    ;;
+  --local-target-dir)
+    local_target_dir=$2
+    shift
+    ;;
   *)
     echo "unknown option $1" >&2
     exit 1
@@ -58,28 +89,69 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-cache="${XDG_CACHE_HOME:-$HOME/.cache}/nixpilot"
 m() { jq -r "$@" "$manifest"; }
 
 patchset=$(m .patchset)
-export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-$(git config --global user.name || echo nixpilot)}"
-export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-$(git config --global user.email || echo nixpilot@localhost)}"
+vendored=$(m '.vendored // false')
+export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-$(git config --global user.name 2>/dev/null || echo nixpilot)}"
+export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-$(git config --global user.email 2>/dev/null || echo nixpilot@localhost)}"
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME"
-export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+export GIT_COMMITTER_EMAIL="$GIT_COMMITTER_EMAIL"
+
+resolve_upstream() {
+  local name=$1 default_url=$2
+  if [ -n "${local_upstreams[$name]+x}" ]; then
+    echo "${local_upstreams[$name]}"
+  else
+    echo "$default_url"
+  fi
+}
+
+push_url_for() {
+  local fork=$1
+  if [ -n "$local_target_dir" ]; then
+    local repo="${fork##*/}"
+    local dest="$local_target_dir/$repo.git"
+    if [ ! -d "$dest" ]; then
+      git init -q --bare "$dest"
+      git --git-dir="$dest" config receive.shallowUpdate true
+    fi
+    echo "$dest"
+  else
+    echo "git@${fork%%/*}:${fork#*/}.git"
+  fi
+}
+
+fetch_head_for() {
+  local fork=$1 branch=$2
+  if [ -n "$local_target_dir" ]; then
+    local repo="${fork##*/}"
+    local dest="$local_target_dir/$repo.git"
+    if [ -d "$dest" ] && git --git-dir="$dest" show-ref --verify --quiet "refs/heads/$branch"; then
+      git fetch -q --depth=2 "file://$dest" "refs/heads/$branch"
+      git rev-parse FETCH_HEAD
+    fi
+  else
+    if git fetch -q --depth=2 "https://$fork.git" "refs/heads/$branch" 2>/dev/null ||
+      git fetch -q --depth=2 "git@${fork%%/*}:${fork#*/}.git" "refs/heads/$branch" 2>/dev/null; then
+      git rev-parse FETCH_HEAD
+    fi
+  fi
+}
 
 # commit_tree <name> <tree-dir> <base-rev> <upstream-url> <fork> <branch> [<gitlink-path> <rev>]...
 # Prints the commit. Reuses the branch head if its tree is already the same.
 commit_tree() {
   local name=$1 tree=$2 base=$3 upstream=$4 fork=$5 branch=$6
   shift 6
+  local fetch_upstream
+  fetch_upstream=$(resolve_upstream "$name" "$upstream")
   export GIT_DIR="$cache/$name.git"
   [ -d "$GIT_DIR" ] || git init -q --bare "$GIT_DIR"
 
-  git fetch -q --depth=1 "$upstream" "$base"
+  git fetch -q --depth=1 "$fetch_upstream" "$base"
   local head=""
-  if git fetch -q --depth=2 "https://$fork.git" "refs/heads/$branch" 2>/dev/null; then
-    head=$(git rev-parse FETCH_HEAD)
-  fi
+  head=$(fetch_head_for "$fork" "$branch" || true)
 
   local index
   index=$(mktemp -u)
@@ -119,8 +191,9 @@ push() {
   if [ "$dry_run" = 1 ]; then
     echo "  dry run: not pushed"
   else
-    # ssh for push, the device fetches with https
-    git push -q "git@${fork%%/*}:${fork#*/}.git" "$commit:refs/heads/$branch"
+    local remote
+    remote=$(push_url_for "$fork")
+    git push -q "$remote" "$commit:refs/heads/$branch"
     echo "  pushed $fork $branch"
   fi
 }
@@ -128,11 +201,15 @@ push() {
 mkdir -p "$cache"
 op_rev=$(m .openpilot.rev)
 op_fork=$(m .openpilot.fork)
+if [ -n "$fork_override" ]; then
+  op_fork="github.com/$fork_override/openpilot"
+fi
 branch=$(m .branch)
-if [ "$op_fork" = "null" ]; then
-  echo "patchset $patchset has no fork set" >&2
+if [ "$op_fork" = "null" ] || [ -z "$op_fork" ]; then
+  echo "error: patchset $patchset has no default fork; pass --fork <github-owner>" >&2
   exit 1
 fi
+fork_owner=$(echo "${op_fork#github.com/}" | cut -d/ -f1)
 
 if [ -n "$tree" ]; then
   op_git="$cache/openpilot.git"
@@ -141,13 +218,16 @@ if [ -n "$tree" ]; then
   commit=$(commit_tree openpilot "$tree" "$op_rev" "$(m .openpilot.upstream)" "$op_fork" "$tree_branch")
   echo "  $commit"
   if [ -n "$closure" ]; then
+    if [ -z "$closure_cache" ]; then
+      closure_cache="https://${fork_owner,,}.cachix.org"
+    fi
     echo "runtime closure $closure -> $closure_cache"
     if [ "$dry_run" = 1 ]; then
       echo "  dry run: not pushed"
     elif [[ $closure_cache =~ ^https://([a-z0-9-]+)\.cachix\.org$ ]]; then
       cachix push "${BASH_REMATCH[1]}" "$closure"
     else
-      nix copy --to "$closure_cache" "$closure"
+      nix --extra-experimental-features nix-command copy --no-check-sigs --to "$closure_cache" "$closure"
     fi
   fi
   if [ -n "$release" ]; then
@@ -163,39 +243,79 @@ if [ -n "$tree" ]; then
   # the closure and the images first: the device must find them when it gets the branch
   push openpilot "$commit" "$op_fork" "$tree_branch"
   echo
-  echo "Install URL: installer.comma.ai/$(echo "${op_fork#github.com/}" | cut -d/ -f1)/$tree_branch"
+  echo "Install URL: installer.comma.ai/$fork_owner/$tree_branch"
   exit 0
 fi
 
-# The submodule pins must be the gitlinks of the openpilot base commit
+# Method (0): source branch.
+# Non-vendored patchsets verify submodule gitlinks against the openpilot base commit and rewrite
+# .gitmodules for modified submodules when --fork overrides the owner (or local targets are used).
 op_git="$cache/openpilot.git"
 [ -d "$op_git" ] || git init -q --bare "$op_git"
-git --git-dir="$op_git" fetch -q --depth=1 "$(m .openpilot.upstream)" "$op_rev"
+op_upstream=$(resolve_upstream openpilot "$(m .openpilot.upstream)")
+git --git-dir="$op_git" fetch -q --depth=1 "$op_upstream" "$op_rev"
+
 gitlinks=()
-while read -r name path rev modified tree upstream fork; do
-  pinned=$(git --git-dir="$op_git" ls-tree "$op_rev" "$path" | awk '{print $3}')
-  if [ "$pinned" != "$rev" ]; then
-    echo "error: input $name is $rev, openpilot $op_rev pins $pinned. Run scripts/sync-pins." >&2
-    exit 1
+op_tree_src=$(m .openpilot.tree)
+work_tree=""
+cleanup() {
+  if [ -n "$work_tree" ]; then
+    rm -rf "$work_tree"
   fi
-  if [ "$modified" = "true" ]; then
-    echo "$name: changed"
-    commit=$(commit_tree "$name" "$tree" "$rev" "$upstream" "$fork" "nixpilot/$patchset")
-    export GIT_DIR="$cache/$name.git"
-    echo "  $commit ($(git diff --shortstat "$rev" "$commit"))"
-    push "$name" "$commit" "$fork" "nixpilot/$patchset"
-    gitlinks+=("$path" "$commit")
-  else
-    gitlinks+=("$path" "$rev")
+}
+trap cleanup EXIT
+
+if [ "$vendored" != "true" ]; then
+  need_gitmodules_rewrite=0
+  if [ -n "$fork_override" ] || [ -n "$local_target_dir" ]; then
+    need_gitmodules_rewrite=1
   fi
-done < <(m '.submodules[] | "\(.name) \(.path) \(.rev) \(.modified) \(.tree) \(.upstream) \(.fork)"')
+  if [ "$need_gitmodules_rewrite" = 1 ] && [ -f "$op_tree_src/.gitmodules" ]; then
+    work_tree=$(mktemp -d)
+    cp -a "$op_tree_src/." "$work_tree/"
+    chmod -R u+w "$work_tree"
+    op_tree_src="$work_tree"
+  fi
+
+  while read -r name submodule path repo_name rev modified sub_tree upstream sub_fork; do
+    pinned=$(git --git-dir="$op_git" ls-tree "$op_rev" "$path" | awk '$2 == "commit" { print $3 }')
+    if [ "$pinned" != "$rev" ]; then
+      echo "error: input $name is $rev, openpilot $op_rev pins ${pinned:-<missing>}. Run scripts/sync-pins." >&2
+      exit 1
+    fi
+    if [ "$modified" = "true" ]; then
+      if [ -n "$fork_override" ] || [ "$sub_fork" = "null" ] || [ -z "$sub_fork" ]; then
+        sub_fork="github.com/$fork_owner/$repo_name"
+      fi
+      echo "$name: changed"
+      commit=$(commit_tree "$name" "$sub_tree" "$rev" "$upstream" "$sub_fork" "nixpilot/$patchset")
+      export GIT_DIR="$cache/$name.git"
+      echo "  $commit ($(git diff --shortstat "$rev" "$commit"))"
+      push "$name" "$commit" "$sub_fork" "nixpilot/$patchset"
+      gitlinks+=("$path" "$commit")
+      if [ -n "$work_tree" ] && [ -f "$work_tree/.gitmodules" ] && [ "$submodule" != "null" ]; then
+        if [ -n "$local_target_dir" ]; then
+          sub_url=$(push_url_for "$sub_fork")
+        else
+          sub_url="https://$sub_fork.git"
+        fi
+        git config -f "$work_tree/.gitmodules" "submodule.$submodule.url" "$sub_url"
+      fi
+    else
+      gitlinks+=("$path" "$rev")
+      if [ -n "$work_tree" ] && [ -f "$work_tree/.gitmodules" ] && [ "$submodule" != "null" ] && [ -n "${local_upstreams[$name]+x}" ]; then
+        git config -f "$work_tree/.gitmodules" "submodule.$submodule.url" "${local_upstreams[$name]}"
+      fi
+    fi
+  done < <(m '.submodules[] | "\(.name) \(.submodule // "null") \(.path) \(.repoName // .name) \(.rev) \(.modified) \(.tree) \(.upstream) \(.fork)"')
+fi
 
 echo "openpilot:"
-commit=$(commit_tree openpilot "$(m .openpilot.tree)" "$op_rev" "$(m .openpilot.upstream)" "$op_fork" "$branch" "${gitlinks[@]}")
+commit=$(commit_tree openpilot "$op_tree_src" "$op_rev" "$(m .openpilot.upstream)" "$op_fork" "$branch" "${gitlinks[@]}")
 export GIT_DIR="$cache/openpilot.git"
 echo "  $commit, changes against upstream $op_rev:"
 git diff --stat "$op_rev" "$commit" | sed 's/^/    /'
 push openpilot "$commit" "$op_fork" "$branch"
 
 echo
-echo "Install URL: installer.comma.ai/${op_fork#github.com/}" | sed "s|/openpilot\$|/$branch|"
+echo "Install URL: installer.comma.ai/$fork_owner/$branch"

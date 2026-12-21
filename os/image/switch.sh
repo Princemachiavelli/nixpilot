@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Fast incremental NixOS update for a running Native NixOS comma device (seconds instead of a full
-# A/B ext4 image flash). Streams only the missing /nix/store paths, updates /sbin/init, and runs
-# switch-to-configuration detached under systemd-run so a network reload can never SIGHUP it mid-switch.
+# Fast incremental NixOS update for a running Native NixOS comma device through nix-daemon
+# (never remounting /nix/store RW or bypassing the Nix SQLite store database).
+#
+# Transfers only missing store paths via `nix copy --to ssh-ng://` (or zstd-compressed
+# `nix-store --export | nix-store --import`), updates `/nix/var/nix/profiles/system`, checks
+# `boot_img` hash (arming `nixpilot-bootctl` whenever kernel/DTB/cmdline changed), and runs
+# `switch-to-configuration` detached under `systemd-run`.
 #
 # Usage: nix run .#switch-with-models-<patchset> -- <ssh destination> [--boot]
-#   --boot   update /sbin/init for next reboot without running switch-to-configuration live
+#   --boot   stage /sbin/init (or boot_img rollback trial) for next reboot without switching live
 set -euo pipefail
 
 toplevel=$1
@@ -23,31 +27,39 @@ fi
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
 
-run_ssh 'ls -1 /nix/store' | sort >"$tmpdir/remote.txt"
-nix-store -qR "$toplevel" | sed 's|^/nix/store/||' | sort >"$tmpdir/local.txt"
-comm -23 "$tmpdir/local.txt" "$tmpdir/remote.txt" >"$tmpdir/delta.txt"
-
-count=$(wc -l <"$tmpdir/delta.txt")
-if [ "$count" -gt 0 ]; then
-  echo "streaming $count new store paths to $device..."
-  run_ssh 'sudo mount -o bind,remount,rw /nix/store'
-  trap 'run_ssh "sudo mount -o bind,remount,ro /nix/store" 2>/dev/null || true; rm -rf "$tmpdir"' EXIT
-  # shellcheck disable=SC2046
-  tar -C /nix/store -cf - $(cat "$tmpdir/delta.txt") | gzip -1 |
-    run_ssh 'sudo tar -xzf - -C /nix/store && sudo mount -o bind,remount,ro /nix/store'
-  trap 'rm -rf "$tmpdir"' EXIT
+if run_ssh "grep -Eq '^trusted-users = .*\bcomma\b' /etc/nix/nix.conf" 2>/dev/null; then
+  echo "copying closure to $device via nix copy --to ssh-ng://$device?compress=true..."
+  NIX_SSHOPTS="${SSH_OPTS:-}" \
+    nix --extra-experimental-features nix-command copy --no-check-sigs --to "ssh-ng://$device?compress=true" "$toplevel"
 else
-  echo "store already up to date (0 new paths)"
+  nix-store -qR "$toplevel" >"$tmpdir/need.txt"
+  run_ssh 'xargs -r nix-store --check-validity --print-invalid' <"$tmpdir/need.txt" >"$tmpdir/delta.txt"
+  count=$(wc -l <"$tmpdir/delta.txt")
+  if [ "$count" -gt 0 ]; then
+    echo "streaming $count missing store paths to $device via nix-daemon..."
+    mapfile -t delta <"$tmpdir/delta.txt"
+    nix-store --export "${delta[@]}" | zstd -T0 -3 |
+      run_ssh 'zstd -d | sudo NIX_REMOTE=daemon nix-store --import >/dev/null'
+  else
+    echo "store already up to date (0 new paths)"
+  fi
 fi
 
-target_kernel=$(sed -n 's/^kernel=//p' "$toplevel/nixpilot-meta" 2>/dev/null | head -n 1 || true)
-remote_kernel=$(run_ssh "sed -n 's/^kernel=//p' /run/current-system/nixpilot-meta /BUILD 2>/dev/null | head -n 1" || true)
+# Register in the standard NixOS system profile so nix-store --gc preserves this closure
+run_ssh "sudo NIX_REMOTE=daemon nix-env -p /nix/var/nix/profiles/system --set '$toplevel'"
 
-if [ -n "$target_kernel" ] && [ -n "$remote_kernel" ] && [ "$target_kernel" != "$remote_kernel" ]; then
-  echo "cross-kernel update ($remote_kernel -> $target_kernel): arming via nixpilot-bootctl..."
+cur_spec=$(run_ssh 'readlink -f /run/current-system')
+cur_boot=$(run_ssh "sed -n 's/^boot_img=//p' '$cur_spec/nixpilot-meta' 2>/dev/null | head -n 1" || true)
+new_boot=$(sed -n 's/^boot_img=//p' "$toplevel/nixpilot-meta" 2>/dev/null | head -n 1 || true)
+target_kernel=$(sed -n 's/^kernel=//p' "$toplevel/nixpilot-meta" 2>/dev/null | head -n 1 || true)
+remote_kernel=$(run_ssh "sed -n 's/^kernel=//p' '$cur_spec/nixpilot-meta' /BUILD 2>/dev/null | head -n 1" || true)
+
+if { [ -n "$cur_boot" ] && [ -n "$new_boot" ] && [ "$cur_boot" != "$new_boot" ]; } ||
+  { [ -n "$target_kernel" ] && [ -n "$remote_kernel" ] && [ "$target_kernel" != "$remote_kernel" ]; }; then
+  echo "boot image/kernel changed ($remote_kernel/$cur_boot -> $target_kernel/$new_boot): arming via nixpilot-bootctl..."
   arm_flag=""
   [ "$mode" = "--boot" ] && arm_flag="--no-reboot"
-  run_ssh "sudo /run/current-system/sw/bin/nixpilot-bootctl arm '$toplevel' /run/current-system $arm_flag"
+  run_ssh "sudo /run/current-system/sw/bin/nixpilot-bootctl arm '$toplevel' '$cur_spec' $arm_flag"
   exit 0
 fi
 

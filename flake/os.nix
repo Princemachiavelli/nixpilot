@@ -43,6 +43,7 @@ in
       manifestFor,
       manifestWithModelsFor,
       osBranchFor,
+      osBranchWithModelsFor,
       flatten,
       ...
     }:
@@ -60,6 +61,7 @@ in
             os-toplevel-with-models = (nixosWithModelsFor b).config.system.build.toplevel;
             os-system-img-with-models = osFor.${b.name}.system-img (nixosWithModelsFor b);
             os-manifest-with-models = manifestWithModelsFor b;
+            os-branch-with-models = osBranchWithModelsFor b;
           }
         )
         // {

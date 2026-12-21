@@ -5,12 +5,12 @@
     {
       pkgs,
       pkgsDevice,
-      patchsets,
       nixosFor,
       nixosWithModelsFor,
       manifestFor,
       manifestWithModelsFor,
       osBranchFor,
+      osBranchWithModelsFor,
       simFor,
       flatten,
       ...
@@ -44,7 +44,6 @@
         flatten (
           b:
           let
-            ps = patchsets.${b.name};
             sim = simFor.${b.name};
             simApp =
               description: args:
@@ -83,8 +82,7 @@
                   name = "switch-${b.name}";
                   runtimeInputs = with pkgs; [
                     openssh
-                    gnutar
-                    gzip
+                    zstd
                     nix
                   ];
                   text = ''exec bash ${../os/image/switch.sh} ${(nixosFor b).config.system.build.toplevel} "$@"'';
@@ -116,8 +114,7 @@
                   name = "switch-with-models-${b.name}";
                   runtimeInputs = with pkgs; [
                     openssh
-                    gnutar
-                    gzip
+                    zstd
                     nix
                   ];
                   text = ''exec bash ${../os/image/switch.sh} ${(nixosWithModelsFor b).config.system.build.toplevel} "$@"'';
@@ -158,8 +155,8 @@
               test = "${b.model-runner}/bin/model-runner-${b.name} bench";
             };
           }
-          # Deploy apps only for patchsets that declare a target GitHub fork owner
-          // lib.optionalAttrs (ps.fork != null) {
+          # Deploy apps (pass `--fork <owner>` for patchsets without a default fork)
+          // {
             # Method (0): push patched source branch (stock AGNOS builds with scons on device)
             deploy = {
               type = "app";
@@ -172,7 +169,7 @@
               meta.description = "Push ${b.name}-nix branch and upload /data/nix closure (Method 1: stock AGNOS)";
               program = "${pkgs.writeShellScript "deploy-nix-${b.name}" ''
                 exec ${b.deploy}/bin/deploy-${b.name} --tree ${b.nix-branch} --branch ${b.name}-nix \
-                  --closure ${b.nix-branch.runtime} --cache ${b.nix-branch.cache} "$@"
+                  --closure ${b.nix-branch.runtime} --cache ${lib.escapeShellArg b.nix-branch.cache} "$@"
               ''}";
             };
             # Method (2): push OS branch (<ps>-os) and publish NixOS image release
@@ -185,7 +182,30 @@
                 meta.description = "Push ${b.name}-os branch and publish NixOS OTA release (Method 2: native NixOS)";
                 program = "${pkgs.writeShellScript "deploy-os-${b.name}" ''
                   exec ${b.deploy}/bin/deploy-${b.name} --tree ${o} --branch ${b.name}-os \
-                    --closure ${b.nix-branch.runtime} --cache ${b.nix-branch.cache} \
+                    --closure ${b.nix-branch.runtime} --cache ${lib.escapeShellArg b.nix-branch.cache} \
+                    --release ${o.manifest} --tag ${o.manifest.version} "$@"
+                ''}";
+              };
+          }
+          // lib.optionalAttrs (b ? openpilot-device-with-models) {
+            deploy-nix-with-models = {
+              type = "app";
+              meta.description = "Push ${b.name}-nix branch with pre-compiled QCOM models and upload closure (Method 1)";
+              program = "${pkgs.writeShellScript "deploy-nix-with-models-${b.name}" ''
+                exec ${b.deploy}/bin/deploy-${b.name} --tree ${b.nix-branch-with-models} --branch ${b.name}-nix \
+                  --closure ${b.nix-branch-with-models.runtime} --cache ${lib.escapeShellArg b.nix-branch-with-models.cache} "$@"
+              ''}";
+            };
+            deploy-os-with-models =
+              let
+                o = osBranchWithModelsFor b;
+              in
+              {
+                type = "app";
+                meta.description = "Push ${b.name}-os branch and publish NixOS OTA release with pre-compiled QCOM models (Method 2)";
+                program = "${pkgs.writeShellScript "deploy-os-with-models-${b.name}" ''
+                  exec ${b.deploy}/bin/deploy-${b.name} --tree ${o} --branch ${b.name}-os \
+                    --closure ${b.nix-branch-with-models.runtime} --cache ${lib.escapeShellArg b.nix-branch-with-models.cache} \
                     --release ${o.manifest} --tag ${o.manifest.version} "$@"
                 ''}";
               };

@@ -36,7 +36,7 @@ jq --arg base "http://127.0.0.1:$port" '
 
 # shellcheck disable=SC2016,SC2086,SC2029
 ssh ${SSH_OPTS:-} -R "127.0.0.1:$port:127.0.0.1:$port" "$device" \
-  'cd /data/openpilot && py=/usr/local/venv/bin/python3; [ -x "$py" ] || py=python3; sudo PYTHONPATH=/data/openpilot "$py" openpilot/common/hardware/comma/agnos.py --swap /tmp/nixpilot-agnos.json'
+  'op=/data/openpilot; [ -f "$op/openpilot/common/hardware/comma/agnos.py" ] || op=/etc/openpilot; cd "$op" && py=$(command -v nixpilot-python || echo /usr/local/venv/bin/python3); [ -x "$py" ] || py=python3; sudo PYTHONPATH="$op" "$py" openpilot/common/hardware/comma/agnos.py --swap /tmp/nixpilot-agnos.json'
 
 # Cap A/B boot retries on the newly activated slot to 3 (instead of stock 7) so rollback is fast.
 target_slot="a"

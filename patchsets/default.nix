@@ -71,6 +71,7 @@ let
       baseDevicePatchset = ps.baseDevicePatchset or null;
     }
     // lib.optionalAttrs (ps ? nixCache) { inherit (ps) nixCache; }
+    // lib.optionalAttrs (ps ? nixCachePublicKey) { inherit (ps) nixCachePublicKey; }
     // lib.mapAttrs (
       name: _:
       let

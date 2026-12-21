@@ -95,6 +95,13 @@ jobs:
             .#checks.x86_64-linux.aa-sender-test
             .#checks.x86_64-linux.mapd-profiles-test
             .#checks.x86_64-linux.openpilot-core-tests
+            .#checks.x86_64-linux.deploy-method0-upstream
+            .#checks.x86_64-linux.deploy-method0-starpilot
+            .#checks.x86_64-linux.deploy-method0-example-ascent-2023-sng
+            .#checks.x86_64-linux.deploy-method1-upstream
+            .#checks.x86_64-linux.deploy-method1-starpilot
+            .#checks.x86_64-linux.deploy-method1-example-ascent-2023-sng
+            .#checks.x86_64-linux.nix-branch-test-upstream
             .#os-toplevel-with-models-example-ascent-2023
           )
           OUTS=$(nix build --eval-store auto --store ssh-ng://nixbuild@oci-hub --no-link --print-out-paths -L "${TARGETS[@]}")

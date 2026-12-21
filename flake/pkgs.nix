@@ -181,11 +181,15 @@
           b: sys:
           let
             owner = patchsets.${b.name}.fork;
-            ownerStr = if owner != null then owner else "commaai";
+            baseUrl =
+              if owner != null then
+                "https://github.com/${owner}/openpilot/releases/download/${sys.config.nixpilot.version}"
+              else
+                "https://example.invalid/nixpilot/releases/download/${sys.config.nixpilot.version}";
           in
           osFor.${b.name}.manifest {
             system = sys;
-            baseUrl = "https://github.com/${ownerStr}/openpilot/releases/download/${sys.config.nixpilot.version}";
+            inherit baseUrl;
           };
 
         # OTA update manifest for a patchset's NixOS image; .img.xz files go to a GitHub release of the fork
@@ -200,6 +204,7 @@
             inherit branch manifest;
           };
         osBranchFor = b: osBranchWith b b.nix-branch (manifestFor b);
+        osBranchWithModelsFor = b: osBranchWith b b.nix-branch-with-models (manifestWithModelsFor b);
 
         # Type 1: aarch64 QEMU/KVM device VM harnesses per patchset
         deviceVmsFor = lib.mapAttrs (
@@ -262,6 +267,7 @@
             manifestWithModelsFor
             osBranchWith
             osBranchFor
+            osBranchWithModelsFor
             deviceVmsFor
             simFor
             pandaRenodeTest

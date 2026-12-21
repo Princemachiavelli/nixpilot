@@ -599,6 +599,256 @@ in
           echo "long:     $(cat "$long/version")"
         } | tee $out
       '';
+
+      # Method (0) regression check: runs the real openpilot/deploy/deploy.sh offline inside the
+      # sandbox against local bare repos, verifies idempotency, gitlink / vendored handling,
+      # .gitmodules rewriting, `git clone --recurse-submodules`, and static AArch64 helper ELFs.
+      mkDeployMethod0Check =
+        psName:
+        let
+          b = stacks.${psName};
+          ps = patchsets.${psName};
+        in
+        pkgs.runCommand "deploy-method0-${psName}"
+          {
+            nativeBuildInputs = with pkgs; [
+              bash
+              binutils
+              coreutils
+              git
+              jq
+              python3
+            ];
+          }
+          ''
+            set -euo pipefail
+            export HOME="$TMPDIR/home"
+            mkdir -p "$HOME" "$TMPDIR/upstreams" "$TMPDIR/pushed" "$TMPDIR/gitcache"
+            export GIT_AUTHOR_NAME="nixpilot-test"
+            export GIT_AUTHOR_EMAIL="test@nixpilot.invalid"
+            export GIT_COMMITTER_NAME="nixpilot-test"
+            export GIT_COMMITTER_EMAIL="test@nixpilot.invalid"
+
+            # Synthesize local bare upstream repos with real commit SHAs matching the manifest structure
+            sub_revs_json="{}"
+            local_args=()
+            while IFS=$'\t' read -r name path; do
+              [ -z "$name" ] && continue
+              repo="$TMPDIR/upstreams/$name.git"
+              git init -q --bare "$repo"
+              wt="$TMPDIR/wt-$name"
+              mkdir -p "$wt"
+              echo "base-$name" > "$wt/README"
+              idx=$(mktemp -u)
+              GIT_DIR="$repo" GIT_INDEX_FILE="$idx" git read-tree --empty
+              GIT_DIR="$repo" GIT_WORK_TREE="$wt" GIT_INDEX_FILE="$idx" git add -A -f .
+              t=$(GIT_DIR="$repo" GIT_INDEX_FILE="$idx" git write-tree)
+              rm -f "$idx"
+              rev=$(GIT_DIR="$repo" git commit-tree "$t" -m "upstream base")
+              git --git-dir="$repo" update-ref refs/heads/master "$rev"
+              sub_revs_json=$(jq --arg n "$name" --arg r "$rev" '. + {($n): $r}' <<<"$sub_revs_json")
+              local_args+=(--local-upstream "$name=$repo")
+            done < <(jq -r '.submodules[] | "\(.name)\t\(.path)"' ${b.deploy-manifest})
+
+            op_repo="$TMPDIR/upstreams/openpilot.git"
+            git init -q --bare "$op_repo"
+            op_wt="$TMPDIR/wt-openpilot"
+            mkdir -p "$op_wt"
+            echo "upstream-base" > "$op_wt/README"
+            op_idx=$(mktemp -u)
+            GIT_DIR="$op_repo" GIT_INDEX_FILE="$op_idx" git read-tree --empty
+            GIT_DIR="$op_repo" GIT_WORK_TREE="$op_wt" GIT_INDEX_FILE="$op_idx" git add -A -f .
+            while IFS=$'\t' read -r name path; do
+              [ -z "$name" ] && continue
+              r=$(jq -r --arg n "$name" '.[$n]' <<<"$sub_revs_json")
+              GIT_DIR="$op_repo" GIT_INDEX_FILE="$op_idx" git update-index --add --cacheinfo "160000,$r,$path"
+            done < <(jq -r '.submodules[] | "\(.name)\t\(.path)"' ${b.deploy-manifest})
+            op_t=$(GIT_DIR="$op_repo" GIT_INDEX_FILE="$op_idx" git write-tree)
+            rm -f "$op_idx"
+            op_rev=$(GIT_DIR="$op_repo" git commit-tree "$op_t" -m "upstream openpilot base")
+            git --git-dir="$op_repo" update-ref refs/heads/master "$op_rev"
+            local_args+=(--local-upstream "openpilot=$op_repo")
+
+            jq --arg op_rev "$op_rev" --argjson sub_revs "$sub_revs_json" '
+              .openpilot.rev = $op_rev |
+              .submodules |= map(.rev = $sub_revs[.name])
+            ' ${b.deploy-manifest} > "$TMPDIR/manifest.json"
+
+            # Run 1: full Method (0) deploy using --fork override
+            bash ${../openpilot/deploy/deploy.sh} "$TMPDIR/manifest.json" \
+              --fork testuser \
+              --cache-dir "$TMPDIR/gitcache" \
+              --local-target-dir "$TMPDIR/pushed" \
+              "''${local_args[@]}"
+
+            head1=$(git --git-dir="$TMPDIR/pushed/openpilot.git" rev-parse "refs/heads/${psName}")
+
+            # Run 2: idempotency check (must reuse identical commit SHA)
+            bash ${../openpilot/deploy/deploy.sh} "$TMPDIR/manifest.json" \
+              --fork testuser \
+              --cache-dir "$TMPDIR/gitcache" \
+              --local-target-dir "$TMPDIR/pushed" \
+              "''${local_args[@]}"
+
+            head2=$(git --git-dir="$TMPDIR/pushed/openpilot.git" rev-parse "refs/heads/${psName}")
+            test "$head1" = "$head2" || { echo "FAIL: deploy.sh not idempotent ($head1 != $head2)" >&2; exit 1; }
+
+            # Verify fresh recursive clone works (exact installer.comma.ai git workflow)
+            git -c protocol.file.allow=always clone -q --recurse-submodules --branch "${psName}" \
+              "$TMPDIR/pushed/openpilot.git" "$TMPDIR/cloned"
+
+            test -x "$TMPDIR/cloned/launch_openpilot.sh"
+            bash -n "$TMPDIR/cloned/launch_openpilot.sh"
+            grep -q "^scons:${psName} " "$TMPDIR/cloned/git_src_commit"
+
+            # Verify bundled static AArch64 tailscaled (and nix if bootstrapNix)
+            readelf -h "$TMPDIR/cloned/.nixpilot/tailscaled" | grep -q 'Machine:.*AArch64'
+            ! readelf -l "$TMPDIR/cloned/.nixpilot/tailscaled" | grep -q 'INTERP'
+            ${lib.optionalString ps.bootstrapNix ''
+              readelf -h "$TMPDIR/cloned/.nixpilot/nix" | grep -q 'Machine:.*AArch64'
+              ! readelf -l "$TMPDIR/cloned/.nixpilot/nix" | grep -q 'INTERP'
+            ''}
+
+            echo "OK deploy-method0-${psName}: commit=$head1 vendored=${lib.boolToString ps.vendored} clone=ok" | tee $out
+          '';
+
+      # Method (1) (+ Method 2 os-branch) regression check:
+      # Verifies nix-branch-<ps> has ZERO /nix/store symlinks (critical for mkDeviceOverlay),
+      # valid launcher/setup scripts, compile_qcom_models.py --dry-run, os-branch.nix agnos.json
+      # & AGNOS_VERSION wiring (using a lightweight synthetic manifest so we don't build a 2.8 GB
+      # ext4 system image), and offline deploy.sh --tree commit, idempotency, and clone.
+      mkDeployMethod1Check =
+        psName:
+        let
+          b = stacks.${psName};
+          nixBranch = b.nix-branch;
+          mockManifest = pkgs.runCommand "mock-agnos-manifest-${psName}" { } ''
+            mkdir -p $out
+            echo "99.99-test" > $out/VERSION
+            echo '[{"name":"system","size":1024,"hash":"deadbeef","url":"https://example.invalid/system.img.xz"}]' > $out/agnos.json
+          '';
+          osBranch = pkgs.callPackage ../openpilot/deploy/os-branch.nix {
+            name = "${psName}-test";
+            branch = nixBranch;
+            manifest = mockManifest;
+          };
+        in
+        pkgs.runCommand "deploy-method1-${psName}"
+          {
+            nativeBuildInputs = with pkgs; [
+              bash
+              binutils
+              coreutils
+              git
+              jq
+              python3
+            ];
+          }
+          ''
+            set -euo pipefail
+            export HOME="$TMPDIR/home"
+            mkdir -p "$HOME" "$TMPDIR/upstreams" "$TMPDIR/pushed" "$TMPDIR/gitcache"
+            export GIT_AUTHOR_NAME="nixpilot-test"
+            export GIT_AUTHOR_EMAIL="test@nixpilot.invalid"
+            export GIT_COMMITTER_NAME="nixpilot-test"
+            export GIT_COMMITTER_EMAIL="test@nixpilot.invalid"
+
+            # 1. Verify ZERO /nix/store symlinks exist in nix-branch or os-branch
+            python3 - ${nixBranch} ${osBranch} <<'PY'
+            import os, sys
+            for root in sys.argv[1:]:
+                bad = []
+                for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+                    for name in dirnames + filenames:
+                        p = os.path.join(dirpath, name)
+                        if os.path.islink(p):
+                            target = os.readlink(p)
+                            if target.startswith("/nix/store"):
+                                bad.append((p, target))
+                if bad:
+                    print(f"FAIL: found {len(bad)} /nix/store symlinks in {root}:", bad[:5], file=sys.stderr)
+                    sys.exit(1)
+            PY
+
+            # 2. Structural & syntax checks on nix-branch
+            test -f ${nixBranch}/prebuilt
+            test -x ${nixBranch}/launch_openpilot.sh
+            test -x ${nixBranch}/.nixpilot/setup.sh
+            test -x ${nixBranch}/.nixpilot/bootstrap-tailscale.sh
+            test -x ${nixBranch}/.nixpilot/compile_qcom_models.py
+            bash -n ${nixBranch}/launch_openpilot.sh
+            bash -n ${nixBranch}/.nixpilot/setup.sh
+            bash -n ${nixBranch}/.nixpilot/bootstrap-tailscale.sh
+            readelf -h ${nixBranch}/.nixpilot/nix | grep -q 'Machine:.*AArch64'
+            ! readelf -l ${nixBranch}/.nixpilot/nix | grep -q 'INTERP'
+            grep -q "^nix-branch:${psName} " ${nixBranch}/git_src_commit
+
+            # 3. Verify compile_qcom_models.py --dry-run works directly on nix-branch (read-only)
+            PYTHONDONTWRITEBYTECODE=1 python3 ${nixBranch}/.nixpilot/compile_qcom_models.py --dry-run ${nixBranch}
+
+            # 4. Verify Method (2) os-branch layered on top of nix-branch
+            jq -e 'type == "array" and length > 0' ${osBranch}/openpilot/common/hardware/comma/agnos.json >/dev/null
+            os_ver=$(< ${osBranch.manifest}/VERSION)
+            grep -qF "AGNOS_VERSION=\"$os_ver\"" ${osBranch}/launch_env.sh
+            if [ -L ${osBranch}/system/hardware/comma/agnos.json ]; then
+              cmp -s ${osBranch}/system/hardware/comma/agnos.json ${osBranch.manifest}/agnos.json
+            fi
+
+            # 5. Exercise deploy.sh --tree (Method 1 branch commit & idempotency) offline
+            op_repo="$TMPDIR/upstreams/openpilot.git"
+            git init -q --bare "$op_repo"
+            op_wt="$TMPDIR/wt-openpilot"
+            mkdir -p "$op_wt"
+            echo "upstream-base" > "$op_wt/README"
+            op_idx=$(mktemp -u)
+            GIT_DIR="$op_repo" GIT_INDEX_FILE="$op_idx" git read-tree --empty
+            GIT_DIR="$op_repo" GIT_WORK_TREE="$op_wt" GIT_INDEX_FILE="$op_idx" git add -A -f .
+            op_t=$(GIT_DIR="$op_repo" GIT_INDEX_FILE="$op_idx" git write-tree)
+            rm -f "$op_idx"
+            op_rev=$(GIT_DIR="$op_repo" git commit-tree "$op_t" -m "upstream base")
+            git --git-dir="$op_repo" update-ref refs/heads/master "$op_rev"
+            jq --arg op_rev "$op_rev" '.openpilot.rev = $op_rev' ${b.deploy-manifest} > "$TMPDIR/manifest.json"
+
+            bash ${../openpilot/deploy/deploy.sh} "$TMPDIR/manifest.json" \
+              --tree ${nixBranch} \
+              --branch "${psName}-nix" \
+              --fork testuser \
+              --cache-dir "$TMPDIR/gitcache" \
+              --local-upstream "openpilot=$op_repo" \
+              --local-target-dir "$TMPDIR/pushed"
+
+            head1=$(git --git-dir="$TMPDIR/pushed/openpilot.git" rev-parse "refs/heads/${psName}-nix")
+
+            # Run 2: idempotency check (must reuse identical commit SHA)
+            bash ${../openpilot/deploy/deploy.sh} "$TMPDIR/manifest.json" \
+              --tree ${nixBranch} \
+              --branch "${psName}-nix" \
+              --fork testuser \
+              --cache-dir "$TMPDIR/gitcache" \
+              --local-upstream "openpilot=$op_repo" \
+              --local-target-dir "$TMPDIR/pushed"
+
+            head2=$(git --git-dir="$TMPDIR/pushed/openpilot.git" rev-parse "refs/heads/${psName}-nix")
+            test "$head1" = "$head2" || { echo "FAIL: deploy.sh --tree not idempotent ($head1 != $head2)" >&2; exit 1; }
+
+            # Free gitcache before shallow clone so /build tmpfs stays lean
+            rm -rf "$TMPDIR/gitcache"
+            git clone -q --depth=1 --branch "${psName}-nix" "file://$TMPDIR/pushed/openpilot.git" "$TMPDIR/cloned-nix"
+            test -f "$TMPDIR/cloned-nix/prebuilt"
+            test -x "$TMPDIR/cloned-nix/launch_openpilot.sh"
+
+            echo "OK deploy-method1-${psName}: commit=$head1 os_ver=$os_ver symlinks=clean" | tee $out
+          '';
+
+      deployRegressionChecks = {
+        deploy-method0-upstream = mkDeployMethod0Check "upstream";
+        deploy-method0-starpilot = mkDeployMethod0Check "starpilot";
+        deploy-method0-example-ascent-2023-sng = mkDeployMethod0Check "example-ascent-2023-sng";
+        deploy-method1-upstream = mkDeployMethod1Check "upstream";
+        deploy-method1-starpilot = mkDeployMethod1Check "starpilot";
+        deploy-method1-example-ascent-2023-sng = mkDeployMethod1Check "example-ascent-2023-sng";
+        nix-branch-test-upstream = stacks.upstream.nix-branch-test;
+      };
     in
     {
       checks =
@@ -625,6 +875,7 @@ in
         // vehicleModuleChecks
         // bootImgChecks
         // cameraBackendChecks
+        // deployRegressionChecks
         // {
           gpu-isp-math-test-mainline-pix = gpuIspMathTest;
           boot-rollback-test = bootRollbackTest;

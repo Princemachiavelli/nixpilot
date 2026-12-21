@@ -61,6 +61,7 @@ nix build .#openpilot-device-python               # aarch64 Python 3.12 runtime 
 nix build .#nix-branch-<ps>                       # Method (1): /data/nix closure branch for stock AGNOS
 nix build .#nix-branch-with-models-<ps>           # Method (1) with pre-compiled QCOM .pkl models bundled
 nix build .#os-branch-<ps>                        # Method (2): nix-branch + NixOS agnos.json/AGNOS_VERSION
+nix build .#os-branch-with-models-<ps>            # Method (2) with pre-compiled QCOM .pkl models bundled
 nix build .#os-toplevel-with-models-<ps>          # Native NixOS system toplevel + pre-compiled QCOM models
 nix build .#os-system-img-<ps>                    # Native NixOS ext4 system partition image
 nix build .#os-system-img-with-models-<ps>        # Native NixOS ext4 system image + QCOM models
@@ -95,6 +96,8 @@ nix flake check   # full check suite
 - `camera-backend-<ps>`: verifies compiled `camerad` objects, VisionIPC backend, and required shared libraries
 - `openpilot-core-tests`: upstream openpilot unit tests (`selfdrived`, `controls`, `car`, `navigation`)
 - `gpu-isp-math-test-mainline-pix`, `boot-rollback-test`, `nav-bridge-test`, `aa-sender-test`, `mapd-preflight-starpilot`, `bundles-preflight-starpilot`
+- `deploy-method0-{upstream,starpilot,example-ascent-2023-sng}`: offline end-to-end Method (0) `deploy.sh` + `git clone --recurse-submodules` regression checks
+- `deploy-method1-{upstream,starpilot,example-ascent-2023-sng}` & `nix-branch-test-upstream`: Method (1) `/nix/store`-symlink hygiene, `compile_qcom_models.py --dry-run`, `os-branch` wiring, `deploy.sh --tree`, and full Ubuntu 24.04 read-only chroot `launch_openpilot.sh` runtime test
 - Example Ascent 2023 behavioral checks: `blendful-test`, `early-e2e-test`, `lateral-maneuvers-test`, `controlsd-mads-card-test`, `modeld-turn-blend-test`, `ascent-longitudinal-test`, `ascent-route-replay-test`, `mapd-profiles-test`, `panda-fw-determinism`
 
 ## VM, Container & Emulator Test Harnesses
@@ -117,9 +120,9 @@ nix flake check   # full check suite
 | `nix run .#sim-test-relaxed-<ps>` / `sim-test-springbok-upstream` | Container simulation with relaxed personality or Springbok 1.0 model |
 | `nix run .#flash-<ps> -- comma@<ip> [--reboot]` | Flash Native NixOS image to the inactive A/B slot over SSH (use `flash-with-models-<ps>` for QCOM models) |
 | `nix run .#switch-<ps> -- comma@<ip> [--boot]` | Incrementally update a running Native NixOS device (use `switch-with-models-<ps>` for QCOM models) |
-| `nix run .#deploy-<ps> [-- --dry-run]` | Method (0): push patched source branch (available when `ps.fork != null`) |
-| `nix run .#deploy-nix-<ps> [-- --dry-run]` | Method (1): push `<ps>-nix` branch and upload `/data/nix` closure |
-| `nix run .#deploy-os-<ps> [-- --dry-run]` | Method (2): push `<ps>-os` branch and publish NixOS OTA release |
+| `nix run .#deploy-<ps> [-- --fork <owner> --dry-run]` | Method (0): push patched source branch (supports `--fork <owner>` on all patchsets) |
+| `nix run .#deploy-nix-<ps> [-- --fork <owner> --dry-run]` | Method (1): push `<ps>-nix` branch and upload `/data/nix` closure (also `deploy-nix-with-models-<ps>`) |
+| `nix run .#deploy-os-<ps> [-- --fork <owner> --dry-run]` | Method (2): push `<ps>-os` branch and publish NixOS OTA release (also `deploy-os-with-models-<ps>`) |
 | `nix run .#bootstrap-nix -- comma@<ip>` | Install persistent static aarch64 Nix (`/data/nix` → `/nix`) on stock AGNOS over SSH |
 | `nix run .#bootstrap-tailscale -- comma@<ip> [--oauth \| --auth-key KEY]` | Install and register Tailscale (`/data/tailscale`) over SSH |
 

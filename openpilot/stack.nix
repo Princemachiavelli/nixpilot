@@ -129,16 +129,18 @@ in
         builtins.toJSON {
           patchset = psName;
           branch = psName;
+          inherit (ps) vendored;
           openpilot = {
             tree = deploy-tree;
             rev = comps.openpilot.src.rev;
             upstream = "https://github.com/${comps.openpilot.repo}.git";
             fork = if fork == null then null else "github.com/${fork}/openpilot";
           };
-          submodules =
+          submodules = lib.optionals (!ps.vendored) (
             lib.mapAttrsToList (n: c: {
               name = n;
-              inherit (components.${n}) path;
+              inherit (components.${n}) submodule path;
+              repoName = repoName n;
               rev = c.src.rev;
               inherit (c) modified;
               tree = if c.modified then srcs.${n} else null;
@@ -147,13 +149,16 @@ in
             }) submodules
             ++ lib.mapAttrsToList (n: s: {
               name = n;
+              submodule = s.path;
+              repoName = lib.last (lib.splitString "/" s.repo);
               inherit (s) path;
               rev = s.src.rev;
               modified = false;
               tree = null;
               upstream = "https://github.com/${s.repo}.git";
               fork = null;
-            }) ps.extraSubmodules;
+            }) ps.extraSubmodules
+          );
         }
       );
 
@@ -622,6 +627,7 @@ in
         cache =
           ps.nixCache
             or (if fork != null then "https://${lib.toLower fork}.cachix.org" else "file:///data/nix-cache");
+        publicKey = ps.nixCachePublicKey or null;
         # tinygrad loads libc with ctypes: the Nix one (the Ubuntu glibc of AGNOS does not fit the Nix programs)
         env = {
           LIBC_PATH = "${pkgsDevice.stdenv.cc.libc}/lib/libc.so.6";
@@ -751,9 +757,12 @@ in
           pkgs.coreutils
           pkgs.cachix
           pkgs.gh
+          pkgs.nix
         ];
         text = ''exec bash ${./deploy/deploy.sh} ${manifest} "$@"'';
       };
+
+      deploy-manifest = manifest;
 
       # Panda safety unit tests for all brands (libsafety is built with -DALLOW_DEBUG).
       # Same gates as opendbc/safety/tests/test.sh: a UBSan run, then a coverage run with 100% line and branch coverage.

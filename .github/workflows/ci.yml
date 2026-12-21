@@ -53,4 +53,8 @@ jobs:
             .#checks.x86_64-linux.opendbc-safety-tests-upstream \
             .#checks.x86_64-linux.opendbc-misra-upstream \
             .#checks.x86_64-linux.opendbc-car-tests-upstream \
-            .#checks.x86_64-linux.panda-fw-upstream
+            .#checks.x86_64-linux.panda-fw-upstream \
+            .#checks.x86_64-linux.deploy-method0-upstream \
+            .#checks.x86_64-linux.deploy-method0-starpilot \
+            .#checks.x86_64-linux.deploy-method0-example-ascent-2023-sng \
+            .#checks.x86_64-linux.nix-branch-test-upstream

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nixpilot on stock AGNOS: make /nix and get the runtime closure (GOAL.md, (1) option b). Runs from
+# nixpilot on stock AGNOS: make /nix and get the runtime closure (docs/architecture.md, Method 1). Runs from
 # launch_openpilot.sh as the comma user (sudo without password, as on AGNOS).
 #
 # The store is in /data/nix (persistent, survives OS updates) and is bind-mounted to /nix, so the store paths stay
@@ -28,9 +28,11 @@ fi
 
 if [ ! -e "$root" ]; then
   echo "nixpilot: copying $root from $cache"
-  sigs=(--no-check-sigs)
   if [ -f "$here/public-key" ]; then
     sigs=(--option trusted-public-keys "$(<"$here/public-key")")
+  else
+    echo "nixpilot: warning: no .nixpilot/public-key configured for $cache; falling back to --no-check-sigs" >&2
+    sigs=(--no-check-sigs)
   fi
   # as root, no builds: no build users (stock AGNOS: a single-user store in /data/nix)
   # the home directory is on the read-only root: the nix cache directory in /tmp
