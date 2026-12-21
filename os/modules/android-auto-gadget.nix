@@ -19,6 +19,7 @@
 }:
 let
   cfg = config.nixpilot.orinAndroidAuto;
+  phoshMode = cfg.uiBackend == "phosh";
   pbCfg = cfg.phoneBridge;
   cpCfg = cfg.carplayBridge;
   apCfg = pbCfg.wireless.ap;
@@ -79,6 +80,7 @@ let
         modprobe usb_f_fs || true
         ${lib.optionalString cfg.enableDebugNcm "modprobe usb_f_ncm || true"}
         modprobe tegra-xudc || true
+        modprobe uinput || true
 
         mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
 
@@ -1065,6 +1067,293 @@ let
 
     exec ${swaySessionInit}
   '';
+
+  phocConfig = pkgs.writeText "aa-phoc.ini" ''
+    [core]
+    xwayland = false
+
+    [output:HEADLESS-1]
+    mode = 994x1080@30Hz
+    scale = ${toString cfg.uiScale}
+  '';
+
+  phoshSchemaDirs = lib.concatStringsSep ":" (
+    map pkgs.glib.getSchemaDataDirPath [
+      pkgs.phosh
+      pkgs.phoc
+      pkgs.stevia
+      pkgs.gnome-settings-daemon
+      pkgs.gsettings-desktop-schemas
+      pkgs.gtk3
+    ]
+  );
+
+  phoshXdgDataDirs = "${phoshSchemaDirs}:${pkgs.phosh}/share:${pkgs.stevia}/share:${pkgs.adwaita-icon-theme}/share:${pkgs.hicolor-icon-theme}/share:/run/current-system/sw/share";
+
+  nixpilotLaunchHud = pkgs.writeShellScriptBin "nixpilot-launch-hud" ''
+    set -euo pipefail
+    mkdir -p /tmp/aa-chrome-hud
+    ${pkgs.gnused}/bin/sed -i 's/"exit_type":"Crashed"/"exit_type":"Normal"/g' /tmp/aa-chrome-hud/Default/Preferences 2>/dev/null || true
+    exec ${pkgs.chromium}/bin/chromium ${chromiumFlags} \
+      --class=nixpilot-hud \
+      --user-data-dir=/tmp/aa-chrome-hud \
+      --app="file://${hudLauncherHtml}"
+  '';
+
+  nixpilotLaunchWeb = pkgs.writeShellScriptBin "nixpilot-launch-web" ''
+    set -euo pipefail
+    mkdir -p /tmp/aa-chrome-web
+    ${pkgs.gnused}/bin/sed -i 's/"exit_type":"Crashed"/"exit_type":"Normal"/g' /tmp/aa-chrome-web/Default/Preferences 2>/dev/null || true
+    exec ${pkgs.chromium}/bin/chromium ${chromiumFlags} \
+      --class=nixpilot-web \
+      --user-data-dir=/tmp/aa-chrome-web \
+      "${cfg.browserUrl}"
+  '';
+
+  nixpilotLaunchAaPhone = pkgs.writeShellScriptBin "nixpilot-launch-aa-phone" ''
+    set -euo pipefail
+    export GI_TYPELIB_PATH=${lib.escapeShellArg giTypelibPath}
+    export GST_PLUGIN_SYSTEM_PATH_1_0=${lib.escapeShellArg gstPluginPath}
+    export LD_LIBRARY_PATH=${lib.escapeShellArg nvidiaLdPath}
+    export GDK_BACKEND=wayland
+    exec ${pythonWithGi}/bin/python3 ${aaScriptsDir}/aa_phone_viewer.py
+  '';
+
+  nixpilotLaunchDashFront = pkgs.writeShellScriptBin "nixpilot-launch-dashcam-front" ''
+    set -euo pipefail
+    export GI_TYPELIB_PATH=${lib.escapeShellArg giTypelibPath}
+    export GST_PLUGIN_SYSTEM_PATH_1_0=${lib.escapeShellArg gstPluginPath}
+    export LD_LIBRARY_PATH=${lib.escapeShellArg nvidiaLdPath}
+    export GDK_BACKEND=wayland
+    /run/current-system/sw/bin/nixpilot-dashcam-tab pause-all >/dev/null 2>&1 || true
+    if [ -S /run/nixpilot-dashcam/front.sock ] && ${pkgs.procps}/bin/pgrep -f "dashcam_viewer.py.*--role front" >/dev/null 2>&1; then
+      /run/current-system/sw/bin/nixpilot-dashcam-tab front >/dev/null 2>&1 || true
+      exit 0
+    fi
+    exec ${pythonWithGi}/bin/python3 ${dashCfg.viewerScript} \
+      --autostart \
+      --role front \
+      --label ${lib.escapeShellArg (dashCfg.forwardLabel or "Front")} \
+      --app-id aa-dash-front \
+      --camera-host ${lib.escapeShellArg dashCfg.cameraHost} \
+      --rtsp-url ${lib.escapeShellArg dashCfg.forwardRtspUrl} \
+      --channel-par ${
+        toString (if (dashCfg.forwardChannelPar or null) != null then dashCfg.forwardChannelPar else -1)
+      } \
+      --pip-par ${toString (dashCfg.pipChannelPar or 2)} \
+      --latency-ms ${toString (dashCfg.latencyMs or 80)} \
+      --recordings-dir ${lib.escapeShellArg dashCfg.recordingsDir} \
+      --control-sock /run/nixpilot-dashcam/front.sock
+  '';
+
+  nixpilotLaunchDashRear = pkgs.writeShellScriptBin "nixpilot-launch-dashcam-rear" ''
+    set -euo pipefail
+    export GI_TYPELIB_PATH=${lib.escapeShellArg giTypelibPath}
+    export GST_PLUGIN_SYSTEM_PATH_1_0=${lib.escapeShellArg gstPluginPath}
+    export LD_LIBRARY_PATH=${lib.escapeShellArg nvidiaLdPath}
+    export GDK_BACKEND=wayland
+    /run/current-system/sw/bin/nixpilot-dashcam-tab pause-all >/dev/null 2>&1 || true
+    if [ -S /run/nixpilot-dashcam/rear.sock ] && ${pkgs.procps}/bin/pgrep -f "dashcam_viewer.py.*--role rear" >/dev/null 2>&1; then
+      /run/current-system/sw/bin/nixpilot-dashcam-tab rear >/dev/null 2>&1 || true
+      exit 0
+    fi
+    exec ${pythonWithGi}/bin/python3 ${dashCfg.viewerScript} \
+      --autostart \
+      --role rear \
+      --label ${lib.escapeShellArg (dashCfg.rearLabel or "Rear")} \
+      --app-id aa-dash-rear \
+      --camera-host ${lib.escapeShellArg dashCfg.cameraHost} \
+      --rtsp-url ${lib.escapeShellArg dashCfg.rearRtspUrl} \
+      --channel-par ${
+        toString (if (dashCfg.rearChannelPar or null) != null then dashCfg.rearChannelPar else -1)
+      } \
+      --pip-par ${toString (dashCfg.pipChannelPar or 2)} \
+      --latency-ms ${toString (dashCfg.latencyMs or 80)} \
+      --recordings-dir ${lib.escapeShellArg dashCfg.recordingsDir} \
+      --control-sock /run/nixpilot-dashcam/rear.sock
+  '';
+
+  phoshAppPackages = [
+    nixpilotLaunchHud
+    nixpilotLaunchWeb
+    (pkgs.makeDesktopItem {
+      name = "nixpilot-hud";
+      desktopName = "openpilot HUD";
+      comment = "openpilot Companion HUD";
+      exec = "${nixpilotLaunchHud}/bin/nixpilot-launch-hud";
+      icon = "utilities-system-monitor";
+      startupWMClass = "nixpilot-hud";
+      categories = [ "Utility" ];
+    })
+    (pkgs.makeDesktopItem {
+      name = "nixpilot-web";
+      desktopName = "Browser";
+      comment = "Chromium Web Browser";
+      exec = "${nixpilotLaunchWeb}/bin/nixpilot-launch-web";
+      icon = "web-browser";
+      startupWMClass = "nixpilot-web";
+      categories = [
+        "Network"
+        "WebBrowser"
+      ];
+    })
+    (pkgs.makeDesktopItem {
+      name = "nixpilot-term";
+      desktopName = "Terminal";
+      comment = "Touchscreen Terminal";
+      exec = "${pkgs.foot}/bin/foot --app-id=nixpilot-term --font=\"DejaVu Sans Mono:size=12\"";
+      icon = "utilities-terminal";
+      startupWMClass = "nixpilot-term";
+      categories = [
+        "System"
+        "TerminalEmulator"
+      ];
+    })
+  ]
+  ++ lib.optionals dashEnabled [
+    nixpilotLaunchDashFront
+    nixpilotLaunchDashRear
+    (pkgs.makeDesktopItem {
+      name = "nixpilot-dashcam-front";
+      desktopName = "${dashCfg.forwardLabel or "Front"} Cam";
+      comment = "Forward Dashcam Live Stream & Recordings";
+      exec = "${nixpilotLaunchDashFront}/bin/nixpilot-launch-dashcam-front";
+      icon = "camera-video";
+      startupWMClass = "aa-dash-front";
+      categories = [ "AudioVideo" ];
+    })
+    (pkgs.makeDesktopItem {
+      name = "nixpilot-dashcam-rear";
+      desktopName = "${dashCfg.rearLabel or "Rear"} Cam";
+      comment = "Rear Dashcam Live Stream & Recordings";
+      exec = "${nixpilotLaunchDashRear}/bin/nixpilot-launch-dashcam-rear";
+      icon = "camera-web";
+      startupWMClass = "aa-dash-rear";
+      categories = [ "AudioVideo" ];
+    })
+  ]
+  ++ lib.optionals (pbCfg.enable || cpCfg.enable) [
+    nixpilotLaunchAaPhone
+    (pkgs.makeDesktopItem {
+      name = "nixpilot-aa-phone";
+      desktopName = "AA / CarPlay";
+      comment = "Android Auto / CarPlay Phone Viewer";
+      exec = "${nixpilotLaunchAaPhone}/bin/nixpilot-launch-aa-phone";
+      icon = "phone";
+      startupWMClass = "aa-phone";
+      categories = [ "Network" ];
+    })
+    (pkgs.makeDesktopItem {
+      name = "nixpilot-passthrough";
+      desktopName = "Passthrough";
+      comment = "Toggle Native Zero-Reencode Phone Passthrough";
+      exec = "${passthroughToggleScript}";
+      icon = "video-display";
+      categories = [ "System" ];
+    })
+  ]
+  ++ lib.optionals cfg.waydroid.enable [
+    (pkgs.makeDesktopItem {
+      name = "nixpilot-waydroid";
+      desktopName = "Android Apps";
+      comment = "Waydroid Local Android Container";
+      exec = "${waydroidLaunchScript}/bin/nixpilot-waydroid-launch";
+      icon = "applications-games";
+      startupWMClass = "Waydroid";
+      categories = [ "System" ];
+    })
+  ];
+
+  phoshFavorites = [
+    "nixpilot-hud.desktop"
+  ]
+  ++ lib.optionals dashEnabled [
+    "nixpilot-dashcam-front.desktop"
+    "nixpilot-dashcam-rear.desktop"
+  ]
+  ++ lib.optionals (pbCfg.enable || cpCfg.enable) [
+    "nixpilot-aa-phone.desktop"
+    "nixpilot-passthrough.desktop"
+  ]
+  ++ [
+    "nixpilot-web.desktop"
+    "nixpilot-term.desktop"
+  ]
+  ++ lib.optionals cfg.waydroid.enable [
+    "nixpilot-waydroid.desktop"
+  ];
+
+  phoshFavoritesGVariant = "[" + lib.concatStringsSep ", " (map (f: "'${f}'") phoshFavorites) + "]";
+
+  phoshSessionStart = pkgs.writeShellScript "aa-phosh-session-start" ''
+    export PATH="${
+      lib.makeBinPath [
+        pkgs.phosh
+        pkgs.stevia
+        pkgs.glib
+        pkgs.dconf
+        pkgs.dbus
+        pkgs.chromium
+        pkgs.foot
+        pkgs.coreutils
+        pkgs.pipewire
+        pkgs.wireplumber
+        pkgs.procps
+        pythonWithGi
+      ]
+    }:/run/current-system/sw/bin:$PATH"
+    export XDG_DATA_DIRS=${lib.escapeShellArg phoshXdgDataDirs}
+    export GIO_EXTRA_MODULES="${pkgs.dconf.lib}/lib/gio/modules"
+    export GI_TYPELIB_PATH=${lib.escapeShellArg giTypelibPath}
+    export GST_PLUGIN_SYSTEM_PATH_1_0=${lib.escapeShellArg gstPluginPath}
+    export LD_LIBRARY_PATH=${lib.escapeShellArg nvidiaLdPath}
+    export GDK_BACKEND=wayland
+    export NIXOS_OZONE_WL=1
+
+    # Bridge PAM's $XDG_RUNTIME_DIR (/run/user/<uid>) sockets into /run/nixpilot-aa/wayland
+    # so aa_sender.py (wf-recorder, wlr-randr, PipeWire audio capture) connects seamlessly.
+    mkdir -p /run/nixpilot-aa/wayland/pulse
+    if [ -n "''${XDG_RUNTIME_DIR:-}" ] && [ -S "$XDG_RUNTIME_DIR/wayland-0" ]; then
+      ln -sfn "$XDG_RUNTIME_DIR/wayland-0" /run/nixpilot-aa/wayland/wayland-0
+    fi
+
+    # Self-contained PipeWire + WirePlumber + PulseAudio compat with aa-car-audio sink
+    PIPEWIRE_CONFIG_DIR=${pipewireConfigDir} pipewire >/dev/null 2>&1 &
+    sleep 0.4
+    wireplumber >/dev/null 2>&1 &
+    sleep 0.3
+    PIPEWIRE_CONFIG_DIR=${pipewireConfigDir} pipewire-pulse >/dev/null 2>&1 &
+    sleep 0.3
+    if [ -n "''${XDG_RUNTIME_DIR:-}" ]; then
+      [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && ln -sfn "$XDG_RUNTIME_DIR/pipewire-0" /run/nixpilot-aa/wayland/pipewire-0
+      [ -S "$XDG_RUNTIME_DIR/pulse/native" ] && ln -sfn "$XDG_RUNTIME_DIR/pulse/native" /run/nixpilot-aa/wayland/pulse/native
+      export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"
+    fi
+
+    # Configure car-friendly Phosh defaults (dark theme, never lock/suspend, OSK enabled, car app favorites)
+    gsettings set org.gnome.desktop.screensaver lock-enabled false || true
+    gsettings set org.gnome.desktop.screensaver idle-activation-enabled false || true
+    gsettings set org.gnome.desktop.session idle-delay 0 || true
+    gsettings set org.gnome.desktop.interface color-scheme 'prefer-dark' || true
+    gsettings set org.gnome.desktop.interface gtk-theme 'Adwaita-dark' || true
+    gsettings set org.gnome.desktop.interface icon-theme 'Adwaita' || true
+    gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true || true
+    gsettings set sm.puri.phosh enable-suspend false || true
+    gsettings set sm.puri.phosh.lockscreen require-unlock false || true
+    gsettings set sm.puri.phosh.emergency-calls enabled false || true
+    gsettings set sm.puri.phosh favorites ${lib.escapeShellArg phoshFavoritesGVariant} || true
+
+    # Native Phosh on-screen keyboard (auto-pops on text inputs and via Phosh bottom bar)
+    ${pkgs.stevia}/bin/phosh-osk-stevia --allow-replacement >/dev/null 2>&1 &
+
+    # Auto-launch openpilot HUD once Phosh shell initializes
+    (
+      sleep 1.5
+      exec ${nixpilotLaunchHud}/bin/nixpilot-launch-hud >/dev/null 2>&1
+    ) &
+
+    exec ${pkgs.phosh}/libexec/phosh --unlocked
+  '';
 in
 {
   options.nixpilot.orinAndroidAuto = {
@@ -1109,7 +1398,22 @@ in
     desktopUser = lib.mkOption {
       type = lib.types.str;
       default = "jhoffer";
-      description = "Unprivileged user that runs the headless Sway + Chromium + AA Viewer + Waydroid session.";
+      description = "Unprivileged user that runs the headless Sway/Phosh + Chromium + AA Viewer + Waydroid session.";
+    };
+
+    uiBackend = lib.mkOption {
+      type = lib.types.enum [
+        "sway"
+        "phosh"
+      ];
+      default = "sway";
+      description = "Touchscreen Wayland UI shell: 'phosh' (phoc + Phosh mobile shell + Stevia OSK + multi-touch gestures) or 'sway' (Sway + Waybar tabs).";
+    };
+
+    uiScale = lib.mkOption {
+      type = lib.types.number;
+      default = 1.5;
+      description = "Display scale factor for Phosh/phoc on the headless Android Auto output (e.g. 1.5 on 994x1080 portrait Starlink).";
     };
 
     tlsCertFile = lib.mkOption {
@@ -1331,6 +1635,16 @@ in
     ++ lib.optionals cfg.enableDebugNcm [ "usb_f_ncm" ];
 
     virtualisation.waydroid.enable = cfg.waydroid.enable;
+    programs.dconf.enable = lib.mkIf phoshMode true;
+
+    # Tag the virtual /dev/uinput multi-touch device as a direct touchscreen accessible to the seat user.
+    services.udev.extraRules = ''
+      SUBSYSTEM=="input", ATTRS{name}=="nixpilot-aa-touch", ENV{ID_INPUT}="1", ENV{ID_INPUT_TOUCHSCREEN}="1", MODE="0660", GROUP="input", TAG+="uaccess"
+    '';
+
+    systemd.tmpfiles.rules = lib.optionals phoshMode [
+      "d /run/nixpilot-aa/wayland 0755 ${cfg.desktopUser} users -"
+    ];
 
     # Open Wireless AA TCP port when phone bridge wireless mode is enabled
     networking.firewall.allowedTCPPorts = lib.optionals (pbCfg.enable && pbCfg.wireless.enable) [
@@ -1381,6 +1695,21 @@ in
         wlr-randr
         wvkbd
       ])
+      ++ lib.optionals phoshMode (
+        (with pkgs; [
+          adwaita-icon-theme
+          dbus
+          dconf
+          glib
+          gnome-settings-daemon
+          gsettings-desktop-schemas
+          hicolor-icon-theme
+          phoc
+          phosh
+          stevia
+        ])
+        ++ phoshAppPackages
+      )
       ++ lib.optionals cfg.waydroid.enable [
         waydroidInitScript
         waydroidLaunchScript
@@ -1434,54 +1763,124 @@ in
           };
         };
 
-    systemd.services.nixpilot-aa-cage = {
-      description = "Headless Sway desktop (AA Phone Viewer + openpilot HUD + Split + Browser + Waydroid Apps + Terminal + OSK)";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "network.target" ];
-      path =
-        (with pkgs; [
-          bash
-          chromium
-          coreutils
-          foot
-          gnused
-          jq
-          pipewire
-          procps
-          pythonWithGi
-          sway-unwrapped
-          waybar
-          wireplumber
-          wvkbd
-        ])
-        ++ lib.optionals cfg.waydroid.enable [
-          pkgs.waydroid
-          waydroidLaunchScript
-        ];
-      environment = {
-        XDG_RUNTIME_DIR = "/run/nixpilot-aa/wayland";
-        PULSE_SERVER = "unix:/run/nixpilot-aa/wayland/pulse/native";
-        XDG_SESSION_TYPE = "wayland";
-        WLR_BACKENDS = "headless";
-        WLR_LIBINPUT_NO_DEVICES = "1";
-        WLR_RENDERER = "pixman";
-        WLR_NO_HARDWARE_CURSORS = "1";
-        NIXOS_OZONE_WL = "1";
-        GI_TYPELIB_PATH = giTypelibPath;
-        GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginPath;
-        LD_LIBRARY_PATH = nvidiaLdPath;
-      };
-      serviceConfig = {
-        Type = "simple";
-        User = cfg.desktopUser;
-        WorkingDirectory = "/home/${cfg.desktopUser}";
-        RuntimeDirectory = "nixpilot-aa/wayland";
-        RuntimeDirectoryMode = "0755";
-        ExecStart = "${pkgs.sway-unwrapped}/bin/sway --unsupported-gpu -c ${swayConfig}";
-        Restart = "always";
-        RestartSec = 2;
-      };
-    };
+    systemd.services.nixpilot-aa-cage =
+      if phoshMode then
+        {
+          description = "Headless Phosh touchscreen car shell (phoc + Phosh + Stevia OSK + openpilot HUD + Dashcams + AA/CarPlay)";
+          wantedBy = [ "multi-user.target" ];
+          conflicts = [ "getty@tty1.service" ];
+          after = [
+            "network.target"
+            "systemd-user-sessions.service"
+            "systemd-logind.service"
+          ];
+          path =
+            (with pkgs; [
+              bash
+              chromium
+              coreutils
+              dbus
+              dconf
+              foot
+              glib
+              gnused
+              jq
+              phoc
+              phosh
+              pipewire
+              procps
+              pythonWithGi
+              stevia
+              wireplumber
+            ])
+            ++ phoshAppPackages
+            ++ lib.optionals cfg.waydroid.enable [
+              pkgs.waydroid
+              waydroidLaunchScript
+            ];
+          environment = {
+            XDG_SESSION_TYPE = "wayland";
+            XDG_CURRENT_DESKTOP = "Phosh:GNOME";
+            XDG_DATA_DIRS = phoshXdgDataDirs;
+            GIO_EXTRA_MODULES = "${pkgs.dconf.lib}/lib/gio/modules";
+            WLR_BACKENDS = "headless,libinput";
+            WLR_LIBINPUT_NO_DEVICES = "1";
+            WLR_RENDERER = "pixman";
+            WLR_NO_HARDWARE_CURSORS = "1";
+            NIXOS_OZONE_WL = "1";
+            GI_TYPELIB_PATH = giTypelibPath;
+            GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginPath;
+            LD_LIBRARY_PATH = nvidiaLdPath;
+          };
+          serviceConfig = {
+            Type = "simple";
+            User = cfg.desktopUser;
+            WorkingDirectory = "/home/${cfg.desktopUser}";
+            PAMName = "login";
+            TTYPath = "/dev/tty1";
+            TTYReset = "yes";
+            TTYVHangup = "yes";
+            TTYVTDisallocate = "yes";
+            UtmpIdentifier = "tty1";
+            UtmpMode = "user";
+            StandardInput = "tty";
+            StandardOutput = "journal";
+            StandardError = "journal";
+            ExecStartPre = "+-${pkgs.kbd}/bin/chvt 1";
+            ExecStart = "${pkgs.dbus}/bin/dbus-run-session -- ${pkgs.phoc}/bin/phoc -S -C ${phocConfig} --socket wayland-0 -E ${phoshSessionStart}";
+            Restart = "always";
+            RestartSec = 2;
+          };
+        }
+      else
+        {
+          description = "Headless Sway desktop (AA Phone Viewer + openpilot HUD + Split + Browser + Waydroid Apps + Terminal + OSK)";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+          path =
+            (with pkgs; [
+              bash
+              chromium
+              coreutils
+              foot
+              gnused
+              jq
+              pipewire
+              procps
+              pythonWithGi
+              sway-unwrapped
+              waybar
+              wireplumber
+              wvkbd
+            ])
+            ++ lib.optionals cfg.waydroid.enable [
+              pkgs.waydroid
+              waydroidLaunchScript
+            ];
+          environment = {
+            XDG_RUNTIME_DIR = "/run/nixpilot-aa/wayland";
+            PULSE_SERVER = "unix:/run/nixpilot-aa/wayland/pulse/native";
+            XDG_SESSION_TYPE = "wayland";
+            WLR_BACKENDS = "headless";
+            WLR_LIBINPUT_NO_DEVICES = "1";
+            WLR_RENDERER = "pixman";
+            WLR_NO_HARDWARE_CURSORS = "1";
+            NIXOS_OZONE_WL = "1";
+            GI_TYPELIB_PATH = giTypelibPath;
+            GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginPath;
+            LD_LIBRARY_PATH = nvidiaLdPath;
+          };
+          serviceConfig = {
+            Type = "simple";
+            User = cfg.desktopUser;
+            WorkingDirectory = "/home/${cfg.desktopUser}";
+            RuntimeDirectory = "nixpilot-aa/wayland";
+            RuntimeDirectoryMode = "0755";
+            ExecStart = "${pkgs.sway-unwrapped}/bin/sway --unsupported-gpu -c ${swayConfig}";
+            Restart = "always";
+            RestartSec = 2;
+          };
+        };
 
     systemd.services.nixpilot-aa-sender = {
       description = "Android Auto 1.7 FunctionFS/AAP sender + Phone Bridge (Sway NVENC + Zero-Reencode Passthrough)";
@@ -1515,6 +1914,7 @@ in
       environment = {
         AA_FFS_DIR = cfg.ffsMountPoint;
         AA_WAYLAND_DIR = "/run/nixpilot-aa/wayland";
+        AA_TOUCH_BACKEND = if phoshMode then "uinput" else "wayland";
         LD_LIBRARY_PATH = nvidiaLdPath;
         GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginPath;
         GI_TYPELIB_PATH = giTypelibPath;

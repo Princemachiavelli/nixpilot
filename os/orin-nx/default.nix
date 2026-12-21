@@ -301,6 +301,8 @@
             ATH9K_HW = module;
             ATH9K_COMMON = module;
             ATH9K_HTC = module;
+            # Virtual multi-touch input device (/dev/uinput) for native Wayland/libinput touch & gestures
+            INPUT_UINPUT = module;
             # Bluetooth Classic RFCOMM (Wireless Android Auto WPP bootstrap)
             BT = module;
             BT_RFCOMM = module;
@@ -411,6 +413,7 @@
     in
     {
       enable = true;
+      uiBackend = "phosh";
       commaHost = "10.42.0.1";
       enableDebugNcm = false;
       tlsCertFile = cert;
@@ -478,6 +481,7 @@
       "wheel"
       "video"
       "render"
+      "input"
       "dialout"
       "networkmanager"
     ];

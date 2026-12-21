@@ -1420,5 +1420,87 @@ def main() -> int:
     return 0
 
 
+def test_uinput_multitouch_type_b() -> None:
+    """Verify Linux Type-B multi-touch state machine (2-finger pinch/gesture lifecycle)."""
+    mt = aa.UInputTouch(open_device=False)
+    vp = aa.WaylandVirtualPointer("/tmp/nonexistent")
+    vp.set_extent(800, 450)
+    vp.set_margins(1920, 1080, 926, 0)  # Subaru Starlink 994x1080 active space
+
+    # 1. Finger 0 DOWN at center (497, 540)
+    evs = mt.build_multitouch_events(
+        [aap.TouchPointer(x=497, y=540, pointer_id=10)],
+        aap.TOUCH_ACTION_DOWN,
+        action_index=0,
+        map_fn=vp.map_point,
+    )
+    assert (mt.EV_ABS, mt.ABS_MT_SLOT, 0) in evs, evs
+    assert (mt.EV_ABS, mt.ABS_MT_TRACKING_ID, 1) in evs, evs
+    assert (mt.EV_KEY, mt.BTN_TOUCH, 1) in evs, evs
+    assert evs[-1] == (mt.EV_SYN, mt.SYN_REPORT, 0)
+    pos_x = next(v for t, c, v in evs if (t, c) == (mt.EV_ABS, mt.ABS_MT_POSITION_X))
+    pos_y = next(v for t, c, v in evs if (t, c) == (mt.EV_ABS, mt.ABS_MT_POSITION_Y))
+    assert abs(pos_x - 16384) <= 20, pos_x
+    assert abs(pos_y - 16384) <= 20, pos_y
+
+    # 2. Finger 1 POINTER_DOWN at bottom-right (994, 1080)
+    evs = mt.build_multitouch_events(
+        [
+            aap.TouchPointer(x=497, y=540, pointer_id=10),
+            aap.TouchPointer(x=994, y=1080, pointer_id=20),
+        ],
+        aap.TOUCH_ACTION_POINTER_DOWN,
+        action_index=1,
+        map_fn=vp.map_point,
+    )
+    assert (mt.EV_ABS, mt.ABS_MT_SLOT, 1) in evs, evs
+    assert (mt.EV_ABS, mt.ABS_MT_TRACKING_ID, 2) in evs, evs
+    assert (mt.EV_ABS, mt.ABS_MT_POSITION_X, mt.ABS_MAX) in evs, evs
+    assert (mt.EV_ABS, mt.ABS_MT_POSITION_Y, mt.ABS_MAX) in evs, evs
+    # BTN_TOUCH must NOT re-emit 1 since finger 0 is already down
+    assert (mt.EV_KEY, mt.BTN_TOUCH, 1) not in evs, evs
+
+    # 3. Both fingers MOVED
+    evs = mt.build_multitouch_events(
+        [
+            aap.TouchPointer(x=200, y=300, pointer_id=10),
+            aap.TouchPointer(x=800, y=900, pointer_id=20),
+        ],
+        aap.TOUCH_ACTION_MOVED,
+        action_index=0,
+        map_fn=vp.map_point,
+    )
+    assert not any(c == mt.ABS_MT_TRACKING_ID for _, c, _ in evs), evs
+    assert sum(1 for _, c, _ in evs if c == mt.ABS_MT_SLOT) == 2
+
+    # 4. Finger 1 POINTER_UP (finger 0 remains down)
+    evs = mt.build_multitouch_events(
+        [
+            aap.TouchPointer(x=200, y=300, pointer_id=10),
+            aap.TouchPointer(x=800, y=900, pointer_id=20),
+        ],
+        aap.TOUCH_ACTION_POINTER_UP,
+        action_index=1,
+        map_fn=vp.map_point,
+    )
+    assert (mt.EV_ABS, mt.ABS_MT_SLOT, 1) in evs, evs
+    assert (mt.EV_ABS, mt.ABS_MT_TRACKING_ID, -1) in evs, evs
+    assert (mt.EV_KEY, mt.BTN_TOUCH, 0) not in evs, evs
+
+    # 5. Last finger UP
+    evs = mt.build_multitouch_events(
+        [aap.TouchPointer(x=200, y=300, pointer_id=10)],
+        aap.TOUCH_ACTION_UP,
+        action_index=0,
+        map_fn=vp.map_point,
+    )
+    assert (mt.EV_ABS, mt.ABS_MT_SLOT, 0) in evs, evs
+    assert (mt.EV_ABS, mt.ABS_MT_TRACKING_ID, -1) in evs, evs
+    assert (mt.EV_KEY, mt.BTN_TOUCH, 0) in evs, evs
+    assert evs[-1] == (mt.EV_SYN, mt.SYN_REPORT, 0)
+    print("OK: Linux Type-B /dev/uinput multi-touch state machine verified")
+
+
 if __name__ == "__main__":
+    test_uinput_multitouch_type_b()
     raise SystemExit(main())

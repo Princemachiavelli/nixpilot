@@ -141,6 +141,9 @@ from aap_proto import (
     SENSOR_PARKING_BRAKE,
     SENSOR_SPEED,
     TOUCH_ACTION_DOWN,
+    TOUCH_ACTION_MOVED,
+    TOUCH_ACTION_POINTER_DOWN,
+    TOUCH_ACTION_POINTER_UP,
     TOUCH_ACTION_UP,
     VIDEO_FOCUS_PROJECTED,
     VIDEO_RES_MAP,
@@ -564,46 +567,117 @@ class WaylandVirtualPointer:
         self.vp_id = None
 
 
-# --- Optional Linux /dev/uinput virtual touchscreen fallback ---
+# --- Linux /dev/uinput Type-B multi-touch virtual touchscreen ---
 class UInputTouch:
     UI_SET_EVBIT = 0x40045564
     UI_SET_KEYBIT = 0x40045565
     UI_SET_ABSBIT = 0x40045567
+    UI_SET_PROPBIT = 0x4004556E
     UI_DEV_CREATE = 0x5501
     UI_DEV_DESTROY = 0x5502
     UI_DEV_SETUP = 0x405C5503
     UI_ABS_SETUP = 0x401C5504
+
+    INPUT_PROP_DIRECT = 0x01
 
     EV_SYN = 0x00
     EV_KEY = 0x01
     EV_ABS = 0x03
     SYN_REPORT = 0x00
     BTN_TOUCH = 0x14A
+
     ABS_X = 0x00
     ABS_Y = 0x01
+    ABS_MT_SLOT = 0x2F
+    ABS_MT_POSITION_X = 0x35
+    ABS_MT_POSITION_Y = 0x36
+    ABS_MT_TRACKING_ID = 0x39
 
-    def __init__(self, width: int = 800, height: int = 480) -> None:
+    ABS_MAX = 32767
+    # ~220 units/mm matches the 11.6" Starlink active portrait area (~145mm wide)
+    # so libinput swipe/pinch/tap thresholds match real finger travel in mm.
+    ABS_RES = 220
+    MAX_SLOTS = 10
+
+    def __init__(
+        self,
+        width: int = 800,
+        height: int = 480,
+        open_device: bool = True,
+    ) -> None:
         self.width = width
         self.height = height
         self.fd: int | None = None
-        if not os.path.exists("/dev/uinput"):
+        self.lock = threading.Lock()
+        self._active_slots: dict[int, int] = {}
+        self._slot_coords: dict[int, tuple[int, int]] = {}
+        self._next_tracking_id = 1
+        if not open_device or not os.path.exists("/dev/uinput"):
             return
+        fd: int | None = None
         try:
             fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
             fcntl.ioctl(fd, self.UI_SET_EVBIT, self.EV_KEY)
             fcntl.ioctl(fd, self.UI_SET_KEYBIT, self.BTN_TOUCH)
             fcntl.ioctl(fd, self.UI_SET_EVBIT, self.EV_ABS)
-            fcntl.ioctl(fd, self.UI_SET_ABSBIT, self.ABS_X)
-            fcntl.ioctl(fd, self.UI_SET_ABSBIT, self.ABS_Y)
+            fcntl.ioctl(fd, self.UI_SET_PROPBIT, self.INPUT_PROP_DIRECT)
+            for abs_code in (
+                self.ABS_X,
+                self.ABS_Y,
+                self.ABS_MT_SLOT,
+                self.ABS_MT_POSITION_X,
+                self.ABS_MT_POSITION_Y,
+                self.ABS_MT_TRACKING_ID,
+            ):
+                fcntl.ioctl(fd, self.UI_SET_ABSBIT, abs_code)
+
+            for abs_code in (
+                self.ABS_X,
+                self.ABS_Y,
+                self.ABS_MT_POSITION_X,
+                self.ABS_MT_POSITION_Y,
+            ):
+                fcntl.ioctl(
+                    fd,
+                    self.UI_ABS_SETUP,
+                    struct.pack(
+                        "<Hxxiiiiii",
+                        abs_code,
+                        0,
+                        0,
+                        self.ABS_MAX,
+                        0,
+                        0,
+                        self.ABS_RES,
+                    ),
+                )
             fcntl.ioctl(
                 fd,
                 self.UI_ABS_SETUP,
-                struct.pack("<Hxxiiiiii", self.ABS_X, 0, 0, width, 0, 0, 0),
+                struct.pack(
+                    "<Hxxiiiiii",
+                    self.ABS_MT_SLOT,
+                    0,
+                    0,
+                    self.MAX_SLOTS - 1,
+                    0,
+                    0,
+                    0,
+                ),
             )
             fcntl.ioctl(
                 fd,
                 self.UI_ABS_SETUP,
-                struct.pack("<Hxxiiiiii", self.ABS_Y, 0, 0, height, 0, 0, 0),
+                struct.pack(
+                    "<Hxxiiiiii",
+                    self.ABS_MT_TRACKING_ID,
+                    0,
+                    0,
+                    65535,
+                    0,
+                    0,
+                    0,
+                ),
             )
             name = b"nixpilot-aa-touch".ljust(80, b"\x00")
             setup = (
@@ -614,39 +688,227 @@ class UInputTouch:
             fcntl.ioctl(fd, self.UI_DEV_SETUP, setup)
             fcntl.ioctl(fd, self.UI_DEV_CREATE)
             self.fd = fd
-            log.info("Created /dev/uinput fallback touchscreen (%dx%d)", width, height)
+            log.info(
+                "Created /dev/uinput Type-B multi-touch device (0..%d, %d slots)",
+                self.ABS_MAX,
+                self.MAX_SLOTS,
+            )
         except OSError as e:
-            log.debug("No /dev/uinput fallback available: %s", e)
+            if fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+            log.warning("Could not open /dev/uinput multi-touch device: %s", e)
 
-    def inject_touch(self, x: int, y: int, action: int) -> None:
-        if self.fd is None:
-            return
-        for ev_type, code, value in [
-            (self.EV_ABS, self.ABS_X, max(0, min(self.width, x))),
-            (self.EV_ABS, self.ABS_Y, max(0, min(self.height, y))),
-            *(
-                [(self.EV_KEY, self.BTN_TOUCH, 1 if action == 0 else 0)]
-                if action in (0, 1)
-                else []
-            ),
-            (self.EV_SYN, self.SYN_REPORT, 0),
-        ]:
-            os.write(self.fd, struct.pack("<qqHHi", 0, 0, ev_type, code, value))
+    def _scale_coord(self, c: int, extent: int) -> int:
+        return max(0, min(self.ABS_MAX, round(c * self.ABS_MAX / max(1, extent))))
+
+    def _alloc_slot(self) -> int | None:
+        used = set(self._active_slots.values())
+        for slot in range(self.MAX_SLOTS):
+            if slot not in used:
+                return slot
+        return None
+
+    def _alloc_tracking_id(self) -> int:
+        tid = self._next_tracking_id
+        self._next_tracking_id = (tid % 65535) + 1
+        return tid
+
+    def build_multitouch_events(
+        self,
+        pointers: list[TouchPointer],
+        action: int,
+        action_index: int = 0,
+        map_fn=None,
+    ) -> list[tuple[int, int, int]]:
+        """Translate an AAP TouchEvent into Linux Type-B multi-touch input_event tuples."""
+        events: list[tuple[int, int, int]] = []
+        if not pointers and not self._active_slots:
+            return events
+
+        def _map(pt: TouchPointer) -> tuple[int, int]:
+            if map_fn is not None:
+                cx, cy, ex, ey = map_fn(pt.x, pt.y)
+                return self._scale_coord(cx, ex), self._scale_coord(cy, ey)
+            return (
+                self._scale_coord(pt.x, self.width),
+                self._scale_coord(pt.y, self.height),
+            )
+
+        if action == TOUCH_ACTION_UP:
+            for pid, slot in list(self._active_slots.items()):
+                events.append((self.EV_ABS, self.ABS_MT_SLOT, slot))
+                events.append((self.EV_ABS, self.ABS_MT_TRACKING_ID, -1))
+                self._active_slots.pop(pid, None)
+                self._slot_coords.pop(slot, None)
+            events.append((self.EV_KEY, self.BTN_TOUCH, 0))
+            events.append((self.EV_SYN, self.SYN_REPORT, 0))
+            return events
+
+        if action == TOUCH_ACTION_POINTER_UP:
+            lifting_pid: int | None = None
+            if pointers:
+                idx = (
+                    action_index
+                    if 0 <= action_index < len(pointers)
+                    else len(pointers) - 1
+                )
+                lifting_pid = pointers[idx].pointer_id
+            incoming_pids = {pt.pointer_id for pt in pointers}
+            for pt in pointers:
+                if pt.pointer_id == lifting_pid:
+                    continue
+                ux, uy = _map(pt)
+                slot = self._active_slots.get(pt.pointer_id)
+                if slot is None:
+                    slot = self._alloc_slot()
+                    if slot is None:
+                        continue
+                    self._active_slots[pt.pointer_id] = slot
+                    events.append((self.EV_ABS, self.ABS_MT_SLOT, slot))
+                    events.append(
+                        (
+                            self.EV_ABS,
+                            self.ABS_MT_TRACKING_ID,
+                            self._alloc_tracking_id(),
+                        )
+                    )
+                else:
+                    events.append((self.EV_ABS, self.ABS_MT_SLOT, slot))
+                events.append((self.EV_ABS, self.ABS_MT_POSITION_X, ux))
+                events.append((self.EV_ABS, self.ABS_MT_POSITION_Y, uy))
+                self._slot_coords[slot] = (ux, uy)
+
+            to_release = [
+                pid
+                for pid in list(self._active_slots)
+                if pid == lifting_pid or pid not in incoming_pids
+            ]
+            for pid in to_release:
+                slot = self._active_slots.pop(pid)
+                self._slot_coords.pop(slot, None)
+                events.append((self.EV_ABS, self.ABS_MT_SLOT, slot))
+                events.append((self.EV_ABS, self.ABS_MT_TRACKING_ID, -1))
+
+            if not self._active_slots:
+                events.append((self.EV_KEY, self.BTN_TOUCH, 0))
+            else:
+                first_slot = next(iter(self._active_slots.values()))
+                px, py = self._slot_coords.get(first_slot, (0, 0))
+                events.append((self.EV_ABS, self.ABS_X, px))
+                events.append((self.EV_ABS, self.ABS_Y, py))
+            events.append((self.EV_SYN, self.SYN_REPORT, 0))
+            return events
+
+        # TOUCH_ACTION_DOWN, TOUCH_ACTION_POINTER_DOWN, TOUCH_ACTION_MOVED
+        was_empty = len(self._active_slots) == 0
+        incoming_pids = {pt.pointer_id for pt in pointers}
+        for pid in list(self._active_slots):
+            if pid not in incoming_pids:
+                slot = self._active_slots.pop(pid)
+                self._slot_coords.pop(slot, None)
+                events.append((self.EV_ABS, self.ABS_MT_SLOT, slot))
+                events.append((self.EV_ABS, self.ABS_MT_TRACKING_ID, -1))
+
+        primary_xy: tuple[int, int] | None = None
+        for pt in pointers:
+            ux, uy = _map(pt)
+            slot = self._active_slots.get(pt.pointer_id)
+            if slot is None:
+                slot = self._alloc_slot()
+                if slot is None:
+                    continue
+                self._active_slots[pt.pointer_id] = slot
+                events.append((self.EV_ABS, self.ABS_MT_SLOT, slot))
+                events.append(
+                    (self.EV_ABS, self.ABS_MT_TRACKING_ID, self._alloc_tracking_id())
+                )
+            else:
+                events.append((self.EV_ABS, self.ABS_MT_SLOT, slot))
+            events.append((self.EV_ABS, self.ABS_MT_POSITION_X, ux))
+            events.append((self.EV_ABS, self.ABS_MT_POSITION_Y, uy))
+            self._slot_coords[slot] = (ux, uy)
+            if primary_xy is None:
+                primary_xy = (ux, uy)
+
+        if self._active_slots and primary_xy is not None:
+            if was_empty:
+                events.append((self.EV_KEY, self.BTN_TOUCH, 1))
+            events.append((self.EV_ABS, self.ABS_X, primary_xy[0]))
+            events.append((self.EV_ABS, self.ABS_Y, primary_xy[1]))
+        elif not was_empty and not self._active_slots:
+            events.append((self.EV_KEY, self.BTN_TOUCH, 0))
+
+        if events:
+            events.append((self.EV_SYN, self.SYN_REPORT, 0))
+        return events
+
+    def inject_multitouch(
+        self,
+        pointers: list[TouchPointer],
+        action: int,
+        action_index: int = 0,
+        map_fn=None,
+    ) -> None:
+        with self.lock:
+            if self.fd is None:
+                return
+            events = self.build_multitouch_events(
+                pointers, action, action_index=action_index, map_fn=map_fn
+            )
+            if not events:
+                return
+            payload = b"".join(
+                struct.pack("<qqHHi", 0, 0, ev_type, code, value)
+                for ev_type, code, value in events
+            )
+            try:
+                os.write(self.fd, payload)
+            except OSError as e:
+                log.warning("/dev/uinput write error: %s", e)
+
+    def inject_touch(self, x: int, y: int, action: int, map_fn=None) -> None:
+        self.inject_multitouch(
+            [TouchPointer(x=x, y=y, pointer_id=0)],
+            action,
+            action_index=0,
+            map_fn=map_fn,
+        )
 
     def close(self) -> None:
-        if self.fd is not None:
-            try:
-                fcntl.ioctl(self.fd, self.UI_DEV_DESTROY)
-                os.close(self.fd)
-            except OSError:
-                pass
-            self.fd = None
+        with self.lock:
+            if self.fd is not None:
+                try:
+                    fcntl.ioctl(self.fd, self.UI_DEV_DESTROY)
+                    os.close(self.fd)
+                except OSError:
+                    pass
+                self.fd = None
+            self._active_slots.clear()
+            self._slot_coords.clear()
 
 
 class TouchDispatcher:
-    def __init__(self, runtime_dir: str) -> None:
+    def __init__(self, runtime_dir: str, backend: str | None = None) -> None:
         self.wl = WaylandVirtualPointer(runtime_dir)
         self.uinput = UInputTouch()
+        self.backend = (
+            (
+                backend
+                if backend is not None
+                else os.environ.get("AA_TOUCH_BACKEND", "auto")
+            )
+            .strip()
+            .lower()
+        )
+        log.info(
+            "TouchDispatcher initialized (backend=%s, uinput_ready=%s)",
+            self.backend,
+            self.uinput.fd is not None,
+        )
+
+    def _prefer_uinput(self) -> bool:
+        return self.backend in ("auto", "uinput") and self.uinput.fd is not None
 
     def set_extent(self, width: int, height: int) -> None:
         self.wl.set_extent(width, height)
@@ -659,10 +921,48 @@ class TouchDispatcher:
     def map_point(self, x: int, y: int) -> tuple[int, int, int, int]:
         return self.wl.map_point(x, y)
 
+    def inject_multitouch(
+        self,
+        pointers: list[TouchPointer],
+        action: int,
+        action_index: int = 0,
+    ) -> None:
+        if not pointers:
+            return
+        if self._prefer_uinput():
+            self.uinput.inject_multitouch(
+                pointers,
+                action,
+                action_index=action_index,
+                map_fn=self.wl.map_point,
+            )
+            return
+        idx = action_index if 0 <= action_index < len(pointers) else 0
+        primary = (
+            pointers[idx]
+            if action in (TOUCH_ACTION_DOWN, TOUCH_ACTION_UP)
+            else pointers[0]
+        )
+        wl_action = (
+            TOUCH_ACTION_DOWN
+            if action in (TOUCH_ACTION_DOWN, TOUCH_ACTION_POINTER_DOWN)
+            else TOUCH_ACTION_UP
+            if action == TOUCH_ACTION_UP
+            else TOUCH_ACTION_MOVED
+        )
+        self.wl.inject_touch(primary.x, primary.y, wl_action)
+        if self.wl.vp_id is None and self.uinput.fd is not None:
+            self.uinput.inject_multitouch(
+                pointers,
+                action,
+                action_index=action_index,
+                map_fn=self.wl.map_point,
+            )
+
     def inject_touch(self, x: int, y: int, action: int) -> None:
-        self.wl.inject_touch(x, y, action)
-        if self.wl.vp_id is None:
-            self.uinput.inject_touch(x, y, action)
+        self.inject_multitouch(
+            [TouchPointer(x=x, y=y, pointer_id=0)], action, action_index=0
+        )
 
     def close(self) -> None:
         self.wl.close()
@@ -2074,7 +2374,12 @@ class AASession:
                             )
                         continue
 
-                    self.touch.inject_touch(primary.x, primary.y, action)
+                    if hasattr(self.touch, "inject_multitouch"):
+                        self.touch.inject_multitouch(
+                            pointers, action, action_index=action_index
+                        )
+                    else:
+                        self.touch.inject_touch(primary.x, primary.y, action)
 
     def _handle_audio_sink(
         self,
