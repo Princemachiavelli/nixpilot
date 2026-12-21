@@ -229,6 +229,8 @@ in
           requires = [ "nixpilot-cdsp-init.service" ];
           wantedBy = [ "multi-user.target" ];
           environment = {
+            # cdsprpcd loads libcdsp_default_listener.so.1 dynamically via dlopen()
+            LD_LIBRARY_PATH = "${pkgs.qcom-fastrpc}/lib";
             ADSP_LIBRARY_PATH = "${cfg.package}/starpilot/assets/vision_models;${cfg.package}/starpilot/assets/vision_models/vasm;/dsp/cdsp;/usr/lib/dsp";
             DSP_LIBRARY_PATH = "${cfg.package}/starpilot/assets/vision_models;${cfg.package}/starpilot/assets/vision_models/vasm;/dsp/cdsp;/usr/lib/dsp";
           };
