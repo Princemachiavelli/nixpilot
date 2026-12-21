@@ -448,6 +448,20 @@ in
             pytest -v -o cache_dir=/tmp/pytest-cache "${../tests/host/test_sim_viewer.py}" 2>&1 | tee $out
           '';
 
+      # Host tests for tools/drive-index (segment classifier & catalog query/stats CLI)
+      driveIndexTest =
+        pkgs.runCommand "drive-index-test"
+          {
+            nativeBuildInputs = [
+              (pkgs.python312.withPackages (ps: [ ps.pytest ]))
+            ];
+          }
+          ''
+            export NIXPILOT_DRIVE_INDEX_DIR="${../tools/drive-index}"
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir=/tmp/pytest-cache "${../tests/host/test_drive_index.py}" 2>&1 | tee $out
+          '';
+
       # Host tests for controlsd MADS pause/resume/EPS-stall guards and card.py cold-boot POST wait
       controlsdMadsCardTest =
         pkgs.runCommand "controlsd-mads-card-test"
@@ -985,6 +999,7 @@ in
           early-e2e-test = earlyE2ETest;
           lateral-maneuvers-test = lateralManeuversTest;
           sim-viewer-test = simViewerTest;
+          drive-index-test = driveIndexTest;
           controlsd-mads-card-test = controlsdMadsCardTest;
           modeld-turn-blend-test = modeldTurnBlendTest;
           ascent-longitudinal-test = ascentLongitudinalTest;

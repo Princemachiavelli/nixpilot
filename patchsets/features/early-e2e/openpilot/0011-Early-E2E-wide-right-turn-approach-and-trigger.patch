@@ -1,0 +1,293 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Mon, 21 Dec 2026 09:50:00 -0800
+Subject: [PATCH] Early E2E: earlier blinker-confirmed right-turn trigger & wide approach bias
+
+Fixes right-turn hesitation observed in route 00000056 seg 29 (Harbor Blvd ->
+South Coast Dr), where the Mapbox maneuver pin sits at the center of a wide
+6-lane intersection (19 m past the crosswalk):
+1. desire_helper.py: expand right-turn nav trigger from 15 m -> 20 m (2.0 s)
+   when rightBlinker is active and v_ego >= 1.5 m/s (~3.4 mph), keeping stop-bar
+   creep (< 1.5 m/s) and unconfirmed approaches at 15 m.
+2. modeld.py: evaluate right road-edge curb opening using both x=5 m and x=9 m
+   lookahead (still damping solid curbs at Walnut/Richmond while ramping smoothly
+   as wide intersection corners open ahead of the crosswalk).
+3. modeld.py: add bounded within-lane left pre-positioning bias (up to 0.40 m,
+   <= 0.006 m^-1, strictly gated on left clearance & no left blindspot) during
+   confirmed right-turn approach (55..15 m) to open turn arc radius closer to EPS limits.
+---
+--- a/openpilot/selfdrive/controls/lib/desire_helper.py
++++ b/openpilot/selfdrive/controls/lib/desire_helper.py
+@@ -25,10 +25,16 @@
+ NAV_TURN_DIST_MIN = 15.0
+ NAV_LEFT_TURN_DIST_MIN = 18.0
+ NAV_RIGHT_TURN_DIST_MIN = 15.0
++NAV_RIGHT_TURN_BLINKER_DIST_MIN = 20.0
++NAV_RIGHT_TURN_BLINKER_DIST_TIME = 2.0
++NAV_RIGHT_TURN_BLINKER_MIN_SPEED = 1.5
+ NAV_TURN_DIST_MAX = 32.0
+ NAV_TURN_DIST_TIME = 1.6
+ NAV_LEFT_TURN_DIST_TIME = 2.0
+ NAV_RIGHT_TURN_DIST_TIME = 1.6
++RIGHT_APPROACH_DIST_MIN = 15.0
++RIGHT_APPROACH_DIST_MAX = 55.0
++RIGHT_APPROACH_MIN_SPEED = 2.2
+ NAV_TURN_PRELANE_SUPPRESS_DIST = 35.0
+ NAV_DIST_EXTRAP_MAX_S = 1.1
+ NAV_KEEP_DIST_MIN = 60.0
+@@ -68,7 +74,7 @@
+ 
+ 
+ def classify_nav_maneuver(maneuver_type: str, maneuver_modifier: str, maneuver_distance: float,
+-                          v_ego: float) -> tuple[int, bool]:
++                          v_ego: float, right_blinker: bool = False) -> tuple[int, bool]:
+   """Map Mapbox navInstruction fields + ego speed into (log.Desire, is_90deg_turn).
+ 
+   Returns (Desire.none, False) when out of range, straight/uturn, too fast for a 90-deg turn,
+@@ -88,8 +94,15 @@
+     return log.Desire.none, False
+ 
+   if mtype in NAV_TURN_TYPES and mmod in NAV_TURN_MODS:
+-    dist_min = NAV_LEFT_TURN_DIST_MIN if is_left else NAV_RIGHT_TURN_DIST_MIN
+-    dist_time = NAV_LEFT_TURN_DIST_TIME if is_left else NAV_RIGHT_TURN_DIST_TIME
++    if is_left:
++      dist_min = NAV_LEFT_TURN_DIST_MIN
++      dist_time = NAV_LEFT_TURN_DIST_TIME
++    elif right_blinker and v_ego >= NAV_RIGHT_TURN_BLINKER_MIN_SPEED:
++      dist_min = NAV_RIGHT_TURN_BLINKER_DIST_MIN
++      dist_time = NAV_RIGHT_TURN_BLINKER_DIST_TIME
++    else:
++      dist_min = NAV_RIGHT_TURN_DIST_MIN
++      dist_time = NAV_RIGHT_TURN_DIST_TIME
+     turn_window = max(dist_min, min(NAV_TURN_DIST_MAX, v_ego * dist_time))
+     if maneuver_distance <= turn_window and v_ego <= NAV_TURN_MAX_SPEED:
+       return (log.Desire.turnLeft if is_left else log.Desire.turnRight), True
+@@ -101,6 +114,36 @@
+       return (log.Desire.keepLeft if is_left else log.Desire.keepRight), False
+ 
+   return log.Desire.none, False
++
++
++def right_turn_approach_distance(nav_instruction, carstate, desire: int, lane_change_state: int,
++                                 lat_active: bool, early_e2e_nav: bool) -> float | None:
++  """Return remaining distance (m) when approaching a blinker-confirmed nav right turn before turn-in.
++
++  Used by modeld to apply a gentle, bounded left-of-lane pre-positioning bias on wide intersections
++  so tighter right turns open their arc radius closer to the vehicle EPS limit.
++  """
++  if not early_e2e_nav or not lat_active:
++    return None
++  if desire != log.Desire.none or lane_change_state != LaneChangeState.off:
++    return None
++  if not has_active_nav_route(nav_instruction):
++    return None
++  if not bool(getattr(carstate, "rightBlinker", False)) or bool(getattr(carstate, "leftBlinker", False)):
++    return None
++  if bool(getattr(carstate, "leftBlindspot", False)) or bool(getattr(carstate, "steeringPressed", False)):
++    return None
++  v_ego = float(getattr(carstate, "vEgo", 0.0))
++  if v_ego < RIGHT_APPROACH_MIN_SPEED or v_ego > NAV_TURN_MAX_SPEED:
++    return None
++  mtype = (str(getattr(nav_instruction, "maneuverType", "") or "")).strip().lower()
++  mmod = (str(getattr(nav_instruction, "maneuverModifier", "") or "")).strip().lower()
++  if mtype not in NAV_TURN_TYPES or mmod not in ("right", "sharp right"):
++    return None
++  dist = float(getattr(nav_instruction, "maneuverDistance", float("nan")))
++  if not math.isfinite(dist) or not (RIGHT_APPROACH_DIST_MIN <= dist <= RIGHT_APPROACH_DIST_MAX):
++    return None
++  return dist
+ 
+ 
+ def _active_edge_lanes(lanes, side: str) -> int | None:
+@@ -386,7 +429,9 @@
+     if not lateral_active:
+       # If the driver completes the upcoming 90-deg turn manually while lateral is paused,
+       # mark the step executed so resuming latActive never emits a stale 1-frame re-pulse.
+-      target_paused, is_turn_paused = classify_nav_maneuver(mtype, mmod, dist, carstate.vEgo)
++      target_paused, is_turn_paused = classify_nav_maneuver(
++        mtype, mmod, dist, carstate.vEgo, right_blinker=bool(getattr(carstate, "rightBlinker", False))
++      )
+       if is_turn_paused:
+         steer_deg = float(getattr(carstate, "steeringAngleDeg", 0.0))
+         matched_manual_turn = (
+@@ -399,7 +444,9 @@
+       self.nav_opposing_timer = 0.0
+       return log.Desire.none
+ 
+-    target, is_turn = classify_nav_maneuver(mtype, mmod, dist, carstate.vEgo)
++    target, is_turn = classify_nav_maneuver(
++      mtype, mmod, dist, carstate.vEgo, right_blinker=bool(getattr(carstate, "rightBlinker", False))
++    )
+     if target == log.Desire.none:
+       if self.nav_turn_executed:
+         self.nav_turn_done = True
+--- a/openpilot/selfdrive/controls/tests/test_desire_helper.py
++++ b/openpilot/selfdrive/controls/tests/test_desire_helper.py
+@@ -657,3 +657,15 @@
+               nav_instruction=_nav("turn", "right", -6.5, "Richmond Street"), desire_state=_ds(turnRight=0.0))
+     assert dh.desire == log.Desire.none
+     assert dh.nav_turn_done is True
++
++  def test_blinker_confirmed_moving_right_turn_triggers_at_20m(self):
++    """Route 00000056 seg 29 (Harbor -> South Coast Dr): moving right turn with blinker triggers at 19m."""
++    # Unconfirmed right turn stays at 15m base window
++    assert classify_nav_maneuver("turn", "right", 19.0, 5.0 * CV.MPH_TO_MS) == (log.Desire.none, False)
++    # Slow stop-bar creep (<1.5 m/s) stays at 15m even with blinker
++    assert classify_nav_maneuver("turn", "right", 19.0, 1.8 * CV.MPH_TO_MS, right_blinker=True) == (log.Desire.none, False)
++    # Moving (>=1.5 m/s) with right blinker confirmed triggers up to 20m for wide multi-lane intersections
++    assert classify_nav_maneuver("turn", "right", 19.0, 5.0 * CV.MPH_TO_MS, right_blinker=True) == (log.Desire.turnRight, True)
++    dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
++    dh.update(_cs(v_mph=5.0, right=True), True, 0.0, nav_instruction=_nav("turn", "right", 19.0, "South Coast Drive"))
++    assert dh.desire == log.Desire.turnRight
+--- a/openpilot/selfdrive/modeld/modeld.py
++++ b/openpilot/selfdrive/modeld/modeld.py
+@@ -38,7 +38,11 @@
+ from openpilot.common.transformations.camera import DEVICE_CAMERAS
+ from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
+ from openpilot.common.transformations.model import get_warp_matrix
+-from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, NAV_TURN_MAX_SPEED
++from openpilot.selfdrive.controls.lib.desire_helper import (
++  DesireHelper,
++  NAV_TURN_MAX_SPEED,
++  right_turn_approach_distance,
++)
+ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
+ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
+ from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
+@@ -54,9 +58,13 @@
+ RIGHT_TURN_PLAN_WEIGHT_MAX = 0.65
+ TURN_PLAN_SPEED_MIN = 1.2
+ TURN_PLAN_SPEED_FULL = 3.0
+-RIGHT_TURN_CURB_EDGE_MIN = 3.3
+-RIGHT_TURN_CURB_EDGE_OPEN = 4.8
++RIGHT_TURN_CURB_EDGE_MIN = 3.2
++RIGHT_TURN_CURB_EDGE_OPEN = 4.5
+ RIGHT_TURN_CURB_FLOOR = 0.15
++RIGHT_APPROACH_OFFSET_M = 0.40
++RIGHT_APPROACH_LEFT_EDGE_MIN = 2.4
++RIGHT_APPROACH_LEFT_LINE_MIN = 1.45
++RIGHT_APPROACH_MAX_CURV = 0.006
+ 
+ 
+ def compute_turn_plan_weight(model_output: dict[str, np.ndarray], desire: int, v_ego: float,
+@@ -87,8 +95,10 @@
+     if 'road_edges' in model_output:
+       re_right_y = model_output['road_edges'][0, 1, :, 0]
+       re_right_5m = float(np.interp(5.0, ModelConstants.X_IDXS, re_right_y))
++      re_right_9m = float(np.interp(9.0, ModelConstants.X_IDXS, re_right_y))
++      re_right_eff = max(re_right_5m, 0.90 * re_right_9m)
+       curb_scale = float(np.clip(
+-        (re_right_5m - RIGHT_TURN_CURB_EDGE_MIN) / (RIGHT_TURN_CURB_EDGE_OPEN - RIGHT_TURN_CURB_EDGE_MIN),
++        (re_right_eff - RIGHT_TURN_CURB_EDGE_MIN) / (RIGHT_TURN_CURB_EDGE_OPEN - RIGHT_TURN_CURB_EDGE_MIN),
+         RIGHT_TURN_CURB_FLOOR,
+         1.0,
+       ))
+@@ -97,9 +107,73 @@
+   return float(weight)
+ 
+ 
++def compute_right_turn_approach_curvature(model_output: dict[str, np.ndarray], nav_dist: float | None,
++                                          v_ego: float) -> float:
++  """Compute a gentle, bounded left-of-lane curvature bias before a confirmed right turn.
++
++  Convention (openpilot modelV2): y < 0 is left, desiredCurvature < 0 steers left.
++  Hugs up to 0.40 m left inside the current lane when left road-edge & lane-line clearance
++  are verified, widening the turning arc before turn-in without crossing out of the lane.
++  """
++  if nav_dist is None or v_ego < 2.2 or v_ego > NAV_TURN_MAX_SPEED:
++    return 0.0
++  if 'road_edges' not in model_output:
++    return 0.0
++
++  re_left_y = model_output['road_edges'][0, 0, :, 0]
++  re_right_y = model_output['road_edges'][0, 1, :, 0]
++  left_edge_5m = float(np.interp(5.0, ModelConstants.X_IDXS, re_left_y))
++  right_edge_5m = float(np.interp(5.0, ModelConstants.X_IDXS, re_right_y))
++  if left_edge_5m > -RIGHT_APPROACH_LEFT_EDGE_MIN:
++    return 0.0
++
++  # Determine lane center and safe left boundary inside the current lane
++  lane_center_y = 0.0
++  left_bound_y = -RIGHT_APPROACH_LEFT_LINE_MIN
++  if 'lane_lines' in model_output and 'lane_lines_prob' in model_output:
++    probs = model_output['lane_lines_prob'][0, 1::2]
++    l_prob = float(probs[1]) if len(probs) > 2 else 0.0
++    r_prob = float(probs[2]) if len(probs) > 2 else 0.0
++    lines = model_output['lane_lines'][0, :, :, 0]
++    l_y = float(np.interp(5.0, ModelConstants.X_IDXS, lines[1]))
++    r_y = float(np.interp(5.0, ModelConstants.X_IDXS, lines[2]))
++    if l_prob >= 0.30:
++      if l_y > -RIGHT_APPROACH_LEFT_LINE_MIN:
++        return 0.0
++      left_bound_y = l_y
++    if l_prob >= 0.30 and r_prob >= 0.30:
++      lane_center_y = 0.5 * (l_y + r_y)
++    elif r_prob >= 0.30:
++      lane_center_y = r_y - 1.75
++    elif l_prob >= 0.30:
++      lane_center_y = l_y + 1.75
++    else:
++      lane_center_y = min(0.0, right_edge_5m - 1.85)
++  else:
++    lane_center_y = min(0.0, right_edge_5m - 1.85)
++
++  # Ramp smoothly in over 55..35m, hold 35..20m, fade out over 20..15m as turnRight takes over
++  if nav_dist > 35.0:
++    dist_scale = float(np.clip((55.0 - nav_dist) / 20.0, 0.0, 1.0))
++  elif nav_dist < 20.0:
++    dist_scale = float(np.clip((nav_dist - 15.0) / 5.0, 0.0, 1.0))
++  else:
++    dist_scale = 1.0
++
++  target_y = max(lane_center_y - RIGHT_APPROACH_OFFSET_M * dist_scale, left_bound_y + 1.15)
++  # Only nudge left (target_y < 0); if already left of target, hold neutrally (0.0)
++  if target_y >= -0.04:
++    return 0.0
++
++  lookahead_m = max(10.0, v_ego * 1.5)
++  dk = (2.0 * target_y) / (lookahead_m ** 2)
++  return float(np.clip(dk, -RIGHT_APPROACH_MAX_CURV, 0.0))
++
++
+ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
+                           lat_action_t: float, long_action_t: float, v_ego: float,
+-                          turn_plan_weight: float = 0.0) -> log.ModelDataV2.Action:
++                          turn_plan_weight: float = 0.0,
++                          approach_curvature_bias: float = 0.0) -> log.ModelDataV2.Action:
+   if 'action' not in model_output:
+     plan = model_output['plan'][0]
+     desired_accel = get_accel_from_plan(plan[:,Plan.VELOCITY][:,0],
+@@ -122,6 +196,8 @@
+                                                v_ego,
+                                                lat_action_t)
+       desired_curvature = (1.0 - turn_plan_weight) * desired_curvature + turn_plan_weight * plan_curvature
++  if abs(approach_curvature_bias) > 1e-6:
++    desired_curvature += approach_curvature_bias
+   stop = should_stop(v_ego, desired_accel)
+   desired_accel = smooth_value(desired_accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)
+   if v_ego > MIN_LAT_CONTROL_SPEED:
+@@ -528,9 +604,15 @@
+         raw_desire_state[log.Desire.turnLeft]
+         + raw_desire_state[log.Desire.turnRight]
+       )
++      nav_instruction = sm['navInstruction'] if (sm.valid['navInstruction'] and sm.alive['navInstruction']) else None
+       turn_plan_weight = compute_turn_plan_weight(model_output, desire, v_ego, DH.early_e2e_nav)
++      approach_dist = right_turn_approach_distance(
++        nav_instruction, sm['carState'], desire, DH.lane_change_state, sm['carControl'].latActive, DH.early_e2e_nav
++      )
++      approach_curvature_bias = compute_right_turn_approach_curvature(model_output, approach_dist, v_ego)
+       action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
+-                                     turn_plan_weight=turn_plan_weight)
++                                     turn_plan_weight=turn_plan_weight,
++                                     approach_curvature_bias=approach_curvature_bias)
+       prev_action = action
+       fill_model_msg(modelv2_send, model_output, action,
+                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
+@@ -543,7 +625,6 @@
+       lane_change_prob = l_lane_change_prob + r_lane_change_prob
+       turn_prob = desire_state[log.Desire.turnLeft] + desire_state[log.Desire.turnRight]
+       keep_prob = desire_state[log.Desire.keepLeft] + desire_state[log.Desire.keepRight]
+-      nav_instruction = sm['navInstruction'] if (sm.valid['navInstruction'] and sm.alive['navInstruction']) else None
+       DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, turn_prob, keep_prob, nav_instruction, desire_state)
+       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
+       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction

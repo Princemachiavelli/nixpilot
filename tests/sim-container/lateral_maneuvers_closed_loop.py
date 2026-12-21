@@ -80,14 +80,20 @@ from opendbc.car.vehicle_model import VehicleModel
 from openpilot.cereal import log
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_CTRL
-from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+from openpilot.selfdrive.controls.lib.desire_helper import (
+    DesireHelper,
+    right_turn_approach_distance,
+)
 from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.latcontrol_angle import (
     STEER_ANGLE_SATURATION_THRESHOLD,
     LatControlAngle,
 )
 from openpilot.selfdrive.modeld.constants import ModelConstants
-from openpilot.selfdrive.modeld.modeld import compute_turn_plan_weight
+from openpilot.selfdrive.modeld.modeld import (
+    compute_right_turn_approach_curvature,
+    compute_turn_plan_weight,
+)
 
 EPS_HARD_TRAVEL_DEG = 200.0
 EPS_MOVING_FAULT_DEG = 223.0
@@ -1761,3 +1767,99 @@ def test_scenario_9_right_vs_left_turn_path_and_steer_angle_profile():
     )
     # Left turn still engages cleanly and completes a 90-deg left turn
     assert left_after.yaw_deg >= 78.0
+
+
+def test_scenario_10_harbor_south_coast_wide_approach_and_early_trigger():
+    """Route 00000056 seg 29 (Harbor -> South Coast Dr): blinker-confirmed 20m trigger + wide left-of-lane approach."""
+    h = AscentClosedLoopHarness(confirm_nav_turns=True)
+    res = SimResult()
+    dist = 46.0
+    max_left_shift_m = 0.0
+    for f in range(1150):  # 11.5 s
+        t = f * DT_CTRL
+        v_mph = (
+            max(6.0, 18.0 - 2.4 * t) if t < 5.0 else min(13.0, 6.0 + (t - 5.0) * 1.8)
+        )
+        v_ms = v_mph * CV.MPH_TO_MS
+        dist -= v_ms * DT_CTRL
+        # Solid right curb until x=26m, then wide arterial intersection opens onto South Coast Dr
+        re_right = 2.6 if h.x < 26.0 else min(5.5, 2.6 + (h.x - 26.0) * 0.6)
+        # Apply real compute_right_turn_approach_curvature before turnRight engages
+        cs_app = SimpleNamespace(
+            vEgo=v_ms,
+            rightBlinker=True,
+            leftBlinker=False,
+            leftBlindspot=False,
+            steeringPressed=False,
+        )
+        nav_obj = SimpleNamespace(
+            maneuverType="turn",
+            maneuverModifier="right",
+            maneuverDistance=dist,
+        )
+        app_dist = right_turn_approach_distance(
+            nav_obj,
+            cs_app,
+            h.dh.desire,
+            h.dh.lane_change_state,
+            not h.mads_paused,
+            h.dh.early_e2e_nav,
+        )
+        # Road/lane model shifted by current car lateral position h.y (+left -> lane center shifts right = +h.y)
+        model_out = _make_turn_blend_model_output(
+            0.0, 0.0, right_road_edge_y=re_right + h.y
+        )
+        lane_lines = np.zeros((1, 4, ModelConstants.IDX_N, 2), dtype=np.float32)
+        lane_lines[0, 1, :, 0] = -1.75 + h.y
+        lane_lines[0, 2, :, 0] = +1.75 + h.y
+        ll_prob = np.zeros((1, 8), dtype=np.float32)
+        ll_prob[0, 3] = 0.9
+        ll_prob[0, 5] = 0.9
+        model_out["lane_lines"] = lane_lines
+        model_out["lane_lines_prob"] = ll_prob
+        app_dk = compute_right_turn_approach_curvature(model_out, app_dist, v_ms)
+
+        if h.dh.desire == log.Desire.turnRight and res.yaw_deg > -85.0:
+            action_k = 0.025
+            plan_k = 0.088
+        else:
+            # Driving model lane-centering (pulls y->0, yaw->0) plus bounded left approach bias
+            lane_center_k = 0.014 * h.y + 0.09 * math.radians(res.yaw_deg)
+            action_k = lane_center_k + app_dk
+            plan_k = action_k
+        h.step(
+            f,
+            v_mph,
+            0.0,
+            right_blinker=True,
+            nav_spec=("turn", "right", dist, "South Coast Drive"),
+            action_curvature=action_k,
+            plan_curvature=plan_k,
+            right_road_edge_y=re_right,
+            res=res,
+        )
+        if dist > 15.0:
+            max_left_shift_m = max(max_left_shift_m, h.y)
+
+    _maybe_dump_trajectory(
+        "scenario_10_harbor_south_coast",
+        res,
+        {
+            "title": "Scenario 10: Harbor -> South Coast Dr (Wide Approach + 20m Trigger)",
+            "subtitle": "Blinker-confirmed right turn fires at ~20m with gentle within-lane left shift",
+            "curb": [0.0, 26.0, -2.0],
+        },
+    )
+    assert not res.eps_fault, res.eps_fault_reason
+    # Triggers around 19-20m (sooner than old 15m window)
+    assert (
+        res.first_turn_dist_m is not None and 17.5 <= res.first_turn_dist_m <= 21.0
+    ), (
+        f"expected earlier blinker-confirmed right-turn trigger (~19-20m), got {res.first_turn_dist_m}"
+    )
+    # Gentle left pre-positioning inside the source lane (0.15..0.55m left, never crosses left lane line)
+    assert 0.15 <= max_left_shift_m <= 0.60, (
+        f"unexpected approach left shift: {max_left_shift_m:.2f}m"
+    )
+    assert res.max_abs_lkas_active <= MAX_ACTIVE_ANGLE_DEG + 0.05
+    assert res.yaw_deg <= -75.0, f"incomplete right turn: yaw={res.yaw_deg:.1f} deg"

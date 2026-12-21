@@ -99,7 +99,7 @@ nix flake check   # full check suite
 - `boot-img-check-<kernel>-<device>`: Android boot image header, signature, cmdline, format, and DTB checks
 - `camera-backend-<ps>`: verifies compiled `camerad` objects, VisionIPC backend, and required shared libraries
 - `openpilot-core-tests`: upstream openpilot unit tests (`selfdrived`, `controls`, `car`, `navigation`)
-- `gpu-isp-math-test-mainline-pix`, `boot-rollback-test`, `nav-bridge-test`, `aa-sender-test`, `dsp-vision-test`, `dsp-vision-nixos-check`, `sim-viewer-test`, `mapd-preflight-starpilot`, `bundles-preflight-starpilot`
+- `gpu-isp-math-test-mainline-pix`, `boot-rollback-test`, `nav-bridge-test`, `aa-sender-test`, `dsp-vision-test`, `dsp-vision-nixos-check`, `sim-viewer-test`, `drive-index-test`, `mapd-preflight-starpilot`, `bundles-preflight-starpilot`
 - `deploy-method0-{upstream,starpilot,example-ascent-2023-sng}`: offline end-to-end Method (0) `deploy.sh` + `git clone --recurse-submodules` regression checks
 - `deploy-method1-{upstream,starpilot,example-ascent-2023-sng}` & `nix-branch-test-upstream`: Method (1) `/nix/store`-symlink hygiene, `compile_qcom_models.py --dry-run`, `os-branch` wiring, `deploy.sh --tree`, and full Ubuntu 24.04 read-only chroot `launch_openpilot.sh` runtime test
 - Example Ascent 2023 behavioral checks: `blendful-test`, `early-e2e-test`, `lateral-maneuvers-test`, `controlsd-mads-card-test`, `modeld-turn-blend-test`, `ascent-longitudinal-test`, `ascent-route-replay-test`, `mapd-profiles-test`, `panda-fw-determinism`
@@ -121,6 +121,7 @@ nix flake check   # full check suite
 | `nix run .#model-runner-<ps> -- bench\|replay\|process-test` | Compile and evaluate models on CUDA:PTX vs CPU reference, or run process replay |
 | `nix run .#ui-replay-<ps> -- [--web] [--live]` | Replay a route in the openpilot UI |
 | `nix run .#sim-viewer -- serve\|render-turn-gif\|render-hil-gif` | Interactive browser viewer and GIF exporter for closed-loop trajectory JSONs and QEMU/Renode HIL logs |
+| `nix run .#drive-index -- scan\|scan-ssh\|query\|stats` | Deterministic telemetry segment classifier and searchable drive catalog (drive types, GPS, maneuvers, git commit, params) |
 | `nix run .#sim-test-<ps> -- OUT_DIR` | Run `systemd-nspawn` drive simulation with host CUDA |
 | `nix run .#sim-test-relaxed-<ps>` / `sim-test-springbok-upstream` | Container simulation with relaxed personality or Springbok 1.0 model |
 | `nix run .#flash-<ps> -- comma@<ip> [--reboot]` | Flash Native NixOS image to the inactive A/B slot over SSH (use `flash-with-models-<ps>` for QCOM models) |

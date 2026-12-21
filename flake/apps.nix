@@ -299,6 +299,24 @@
                 }
               }/bin/sim-viewer";
             };
+
+          # Deterministic drive segment classifier & searchable route catalog (local realdata/ or SSH comma device)
+          drive-index = {
+            type = "app";
+            meta.description = "Classify and index openpilot drive segments by drive type, location, maneuvers, software commit, and params";
+            program = "${
+              pkgs.writeShellApplication {
+                name = "drive-index";
+                runtimeInputs = with pkgs; [
+                  openssh
+                  python312
+                ];
+                text = ''
+                  exec python3 ${../tools/drive-index}/drive_index.py "$@"
+                '';
+              }
+            }/bin/drive-index";
+          };
         };
     };
 }

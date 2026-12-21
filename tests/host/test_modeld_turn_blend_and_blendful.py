@@ -63,8 +63,10 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_curvature_from_pl
 from openpilot.selfdrive.modeld.blendful import Blendful, BlendfulConfig
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.modeld import (
+    RIGHT_APPROACH_MAX_CURV,
     RIGHT_TURN_CURB_FLOOR,
     RIGHT_TURN_PLAN_WEIGHT_MAX,
+    compute_right_turn_approach_curvature,
     compute_turn_plan_weight,
     get_action_from_model,
 )
@@ -477,3 +479,53 @@ class TestModeldTurnAndBlendfulInteraction:
             lc_state=log.LaneChangeState.laneChangeStarting,
         )
         assert w_lc == 0.0 and bf_lc is False
+
+
+class TestRightTurnWideApproachAndLookahead:
+    def test_9m_lookahead_ramps_weight_when_corner_opens_ahead_of_crosswalk(self):
+        """Corner still narrow at x=5m (3.0m) but opening at x=9m (4.6m) ramps turn_plan_weight smoothly."""
+        out = _make_model_output(
+            v_ego=4.0,
+            action_curv=0.01,
+            plan_curv=0.08,
+            turn_right_prob=0.80,
+            right_road_edge_y=3.0,
+        )
+        # Solid curb everywhere -> floor
+        w_closed = compute_turn_plan_weight(out, log.Desire.turnRight, 4.0, True)
+        assert w_closed == pytest.approx(
+            RIGHT_TURN_PLAN_WEIGHT_MAX * RIGHT_TURN_CURB_FLOOR, rel=0.05
+        )
+        # Open past x >= 8m -> 9m lookahead ramps significantly above floor
+        out["road_edges"][0, 1, X >= 8.0, 0] = 4.6
+        w_opening = compute_turn_plan_weight(out, log.Desire.turnRight, 4.0, True)
+        assert w_opening > w_closed * 3.0
+
+    def test_right_turn_approach_bias_nudges_left_within_lane_and_respects_bounds(self):
+        out = _make_model_output(
+            v_ego=6.0,
+            action_curv=0.0,
+            plan_curv=0.0,
+            lane_offset=0.0,
+            right_road_edge_y=2.3,
+        )
+        # Confirmed approach at 30m -> gentle negative curvature (left bias), strictly bounded
+        dk = compute_right_turn_approach_curvature(out, nav_dist=30.0, v_ego=6.0)
+        assert -RIGHT_APPROACH_MAX_CURV <= dk < -1e-4
+
+        # Too close to left road edge -> disabled (0.0)
+        out_tight = _make_model_output(
+            v_ego=6.0, action_curv=0.0, plan_curv=0.0, right_road_edge_y=2.3
+        )
+        out_tight["road_edges"][0, 0, :, 0] = -1.8
+        assert compute_right_turn_approach_curvature(out_tight, 30.0, 6.0) == 0.0
+
+        # Already shifted left inside the lane -> holds neutrally (0.0)
+        out_already_left = _make_model_output(
+            v_ego=6.0,
+            action_curv=0.0,
+            plan_curv=0.0,
+            lane_offset=0.5,
+            right_road_edge_y=2.8,
+        )
+        assert compute_right_turn_approach_curvature(out_already_left, 30.0, 6.0) == 0.0
