@@ -1,0 +1,126 @@
+diff -ruN a/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py b/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py
+--- a/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py	2026-12-21 08:42:40.698424151 -0800
++++ b/openpilot/selfdrive/ui/mici/onroad/hud_renderer.py	2026-12-21 08:42:40.719779956 -0800
+@@ -32,6 +32,7 @@
+ CRUISE_DISABLED_CHAR = '–'
+ 
+ SET_SPEED_PERSISTENCE = 2.5  # seconds
++WHEEL_PERSISTENCE = 3.0  # seconds
+ WHEEL_SIZE = 52
+ WHEEL_WHITE = rl.Color(255, 255, 255, 255)
+ WHEEL_GREEN = rl.Color(0, 255, 64, 255)
+@@ -123,6 +124,9 @@
+ 
+     self._can_draw_top_icons = True
+     self._show_wheel_critical = False
++    self._wheel_changed_time: float = 0.0
++    self._wheel_state_key: tuple | None = None
++    self._right_bottom_y: float = 0.0
+ 
+     self._font_bold: rl.Font = gui_app.font(FontWeight.BOLD)
+     self._font_medium: rl.Font = gui_app.font(FontWeight.MEDIUM)
+@@ -141,6 +145,7 @@
+     self._status = StatusFade(0.1)
+     self._wheel_critical_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
+     self._wheel_angle_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
++    self._wheel_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
+ 
+     self._set_speed_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
+     self._set_speed_alpha = 0.0
+@@ -229,6 +234,7 @@
+     if self.is_cruise_set:
+       self._draw_set_speed(rect)
+ 
++    self._right_bottom_y = rect.y + rect.height - 12
+     self._draw_mapd_hud(rect)
+     self._draw_mads_badge(rect)
+     self._draw_e2e_badge(rect)
+@@ -264,6 +270,17 @@
+     rl.draw_texture_ex(icon, pos, 0.0, 1.0, rl.Color(255, 255, 255, int(255 * opacity * alpha)))
+ 
+   def _draw_steering_wheel(self, rect: rl.Rectangle) -> None:
++    lat_active = ui_state.received_since_started('carControl') and bool(ui_state.sm['carControl'].latActive)
++    state_key = (ui_state.status, lat_active, self._show_wheel_critical)
++    if state_key != self._wheel_state_key:
++      self._wheel_state_key = state_key
++      self._wheel_changed_time = rl.get_time()
++
++    visible = self._show_wheel_critical or (0 < rl.get_time() - self._wheel_changed_time < WHEEL_PERSISTENCE)
++    fade = self._wheel_alpha_filter.update(1.0 if visible else 0.0)
++    if fade < 1e-2:
++      return
++
+     engaged = self._status.weight(UIStatus.ENGAGED)
+     critical = self._wheel_critical_filter.update(self._show_wheel_critical) * engaged
+     status_color = self._status.color({UIStatus.ENGAGED: WHEEL_GREEN, UIStatus.OVERRIDE: WHEEL_WHITE, UIStatus.DISENGAGED: WHEEL_WHITE})
+@@ -276,7 +293,7 @@
+     # ease between the live angle and rest on ignition changes; carState keeps its last angle once stopped
+     rotation = -ui_state.sm['carState'].steeringAngleDeg * self._wheel_angle_filter.update(ui_state.started and ui_state.received_since_started('carState'))
+ 
+-    alpha = 255 * (1 - (1 - DIMMED_ICON_ALPHA) * self._status.weight(UIStatus.DISENGAGED))
++    alpha = 255 * (1 - (1 - DIMMED_ICON_ALPHA) * self._status.weight(UIStatus.DISENGAGED)) * fade
+     rl.draw_texture_pro(wheel_txt, rl.Rectangle(0, 0, wheel_txt.width, wheel_txt.height),
+                         rl.Rectangle(pos_x, pos_y, wheel_txt.width, wheel_txt.height),
+                         rl.Vector2(wheel_txt.width / 2, wheel_txt.height / 2), rotation, rl.Color(wheel_color.r, wheel_color.g, wheel_color.b, int(alpha)))
+@@ -356,9 +373,9 @@
+         nval_sz = measure_text_cached(self._font_bold, nval, 28)
+         rl.draw_text_ex(self._font_bold, nval, rl.Vector2(nx + (nw - nval_sz.x) / 2, ny + 22), 28, 0, rl.Color(255, 255, 255, 240))
+ 
+-    # Upcoming curve speed advisory badge below the LIMIT sign
++    # Upcoming curve speed advisory badge below the LIMIT sign (only when openpilot controls longitudinal)
+     ref_speed = self._mapd_speed_limit if self._mapd_speed_limit > 0.5 else self.speed
+-    if self._mapd_curve_speed > 0.5 and self._mapd_curve_speed < ref_speed - 4.0:
++    if ui_state.has_longitudinal_control and self._mapd_curve_speed > 0.5 and self._mapd_curve_speed < ref_speed - 4.0:
+       clabel = f"CRV {round(self._mapd_curve_speed)}"
+       csz = measure_text_cached(self._font_bold, clabel, 16)
+       cw, ch = max(sign_w, csz.x + 14), 28
+@@ -372,7 +389,8 @@
+       sz = measure_text_cached(self._font_semi_bold, label, 20)
+       pw, ph = sz.x + 18, 28
+       px = rect.x + rect.width - pw - 12
+-      py = rect.y + rect.height - ph - 12
++      py = self._right_bottom_y - ph
++      self._right_bottom_y = py - 6
+       rl.draw_rectangle_rounded(rl.Rectangle(px, py, pw, ph), 0.45, 8, rl.Color(0, 0, 0, 150))
+       rl.draw_text_ex(self._font_semi_bold, label, rl.Vector2(px + 9, py + 4), 20, 0, rl.Color(255, 255, 255, 225))
+ 
+@@ -392,8 +410,9 @@
+     fg = rl.Color(255, 255, 255, 240) if lat_active else rl.Color(210, 210, 210, 220)
+     sz = measure_text_cached(self._font_semi_bold, label, 16)
+     pw, ph = sz.x + 16, 26
+-    px = rect.x + 14
+-    py = rect.y + rect.height - ph - 12
++    px = rect.x + rect.width - pw - 12
++    py = self._right_bottom_y - ph
++    self._right_bottom_y = py - 6
+     rl.draw_rectangle_rounded(rl.Rectangle(px, py, pw, ph), 0.45, 8, bg)
+     rl.draw_text_ex(self._font_semi_bold, label, rl.Vector2(px + 8, py + 5), 16, 0, fg)
+ 
+@@ -495,7 +514,8 @@
+           self._lane_prep_cand = ""
+     sz = measure_text_cached(self._font_semi_bold, label, 16)
+     pw, ph = sz.x + 16, 26
+-    px = rect.x + 14
+-    py = rect.y + rect.height - (ph * 2) - 18
++    px = rect.x + rect.width - pw - 12
++    py = self._right_bottom_y - ph
++    self._right_bottom_y = py - 6
+     rl.draw_rectangle_rounded(rl.Rectangle(px, py, pw, ph), 0.45, 8, bg)
+     rl.draw_text_ex(self._font_semi_bold, label, rl.Vector2(px + 8, py + 5), 16, 0, fg)
+diff -ruN a/openpilot/selfdrive/ui/mici/onroad/long_indicator.py b/openpilot/selfdrive/ui/mici/onroad/long_indicator.py
+--- a/openpilot/selfdrive/ui/mici/onroad/long_indicator.py	2026-12-21 08:42:40.695983587 -0800
++++ b/openpilot/selfdrive/ui/mici/onroad/long_indicator.py	2026-12-21 08:42:40.719584084 -0800
+@@ -31,10 +31,10 @@
+ 
+   def _render(self, rect: rl.Rectangle) -> None:
+     long = ui_state.has_longitudinal_control
+-    dial_alpha, icons_alpha = self._alpha_filter.update(np.array([not long, long]) * self._should_draw).tolist()
++    _, icons_alpha = self._alpha_filter.update(np.array([not long, long]) * self._should_draw).tolist()
++    if icons_alpha < 1e-2:
++      return
+     disengaged = self._status.weight(UIStatus.DISENGAGED)
+-    dial_rect = rl.Rectangle(rect.x - 2, rect.y, rect.width, rect.height)
+-    self._draw_centered(self._txt_speed_dial, dial_rect, 120, (0.9 - (0.9 - DIMMED_ICON_ALPHA) * disengaged) * dial_alpha)
+ 
+     live = ui_state.started and ui_state.received_since_started('selfdriveState')
+     personality = ui_state.sm['selfdriveState'].personality.raw if live else ui_state.personality_param
