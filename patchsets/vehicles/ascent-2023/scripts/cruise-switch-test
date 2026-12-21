@@ -1,0 +1,560 @@
+#!/usr/bin/env python3
+"""Host test harness and controller library for the Subaru Gen2 EyeSight cruise-switch interposer.
+
+Communicates with the ATmega328P + Omron G3VM-61A1 PhotoMOS board over USB serial
+using pure Python stdlib (no pyserial dependency — runs directly on comma 4 NixOS/AGNOS
+or any Linux/macOS host).
+
+Subcommands:
+  ping          Verify firmware link and version.
+  status        Read live relay state, sense mode, and optional CR+ ADC voltage.
+  pulse         Trigger 1..N safe pulses on a channel (RES, SET, DIST_UP, DIST_DN, MAIN, LKAS).
+  stop          Immediately release all PhotoMOS relays.
+  bench         Interactive multimeter verification wizard (resistance & IG-ON voltage checks).
+  sng-resume    Send one safe RES/+ pulse to test EyeSight standstill HOLD release.
+  step-speed    Plan (and with --execute, send) SET/RES pulses to move EyeSight set speed.
+  monitor-adc   Stream live CR+ voltage and decoded Subaru button state (requires A0 wired).
+
+Examples:
+  # Auto-detect serial port and check board health:
+  ./cruise-switch-test ping
+  ./cruise-switch-test status
+
+  # Interactive multimeter bench check with a 4.02 kOhm dummy load across CR+/CRG:
+  ./cruise-switch-test bench
+
+  # Send a single 120 ms SET/- tap (5 mph step on 2023 Ascent):
+  ./cruise-switch-test pulse SET --ms 120
+
+  # Dry-run speed change from 65 mph -> 45 mph (add --execute to actually pulse):
+  ./cruise-switch-test step-speed --current-mph 65 --target-mph 45
+
+  # Run offline against built-in mock firmware:
+  ./cruise-switch-test --mock status
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import os
+import select
+import signal
+import sys
+import termios
+import time
+from dataclasses import dataclass
+from typing import Protocol
+
+
+VALID_BUTTONS = ("RES", "SET", "DIST_UP", "DIST_DN", "MAIN", "LKAS")
+MIN_PULSE_MS = 40
+MAX_PULSE_MS = 1200
+DEFAULT_TAP_MS = 120
+DEFAULT_HOLD_1MPH_MS = 650
+MIN_EYESIGHT_SET_MPH = 20
+MAX_EYESIGHT_SET_MPH = 90
+
+# Expected values from 2022 Subaru FSM (s936497a10 & s036524a08) for Rf21 Pin 19 CR+ <-> Pin 7 CRG
+BENCH_SPECS: dict[str, tuple[str, str, str]] = {
+  "IDLE":    ("~4,020 ohm", "2.2 - 2.4 V", "No relay energized (wheel idle resistor)"),
+  "RES":     ("~1,470 ohm", "1.6 - 1.8 V", "D2 + 2.32 kOhm (or 2.2 kOhm -> ~1,422 ohm)"),
+  "SET":     ("~250 ohm",   "0.5 - 0.6 V", "D3 + 267 ohm (or 270 ohm -> ~253 ohm)"),
+  "DIST_UP": ("~680 ohm",   "1.1 - 1.2 V", "D4 + 820 ohm"),
+  "DIST_DN": ("~1 ohm",     "0.0 - 0.1 V", "D5 direct G3VM-61A1 Ron"),
+}
+
+
+@dataclass(frozen=True)
+class BoardStatus:
+  active: str
+  rem_ms: int
+  sense: bool
+  adc: int
+  mv: int
+  human: bool
+  uptime_ms: int
+
+
+@dataclass(frozen=True)
+class PulseStep:
+  button: str
+  duration_ms: int
+  gap_after_ms: int
+  expected_delta_mph: int
+
+
+class LineTransport(Protocol):
+  def send_command(self, cmd: str, timeout: float = 1.0) -> str: ...
+  def close(self) -> None: ...
+
+
+def decode_cr_plus_mv(mv: int) -> str:
+  """Decode Rf21 Pin 19 (CR+) <-> Pin 7 (CRG) voltage into Subaru button state."""
+  if mv < 200:
+    return "DIST_DN"
+  if 350 <= mv <= 800:
+    return "SET"
+  if 950 <= mv <= 1350:
+    return "DIST_UP"
+  if 1450 <= mv <= 1950:
+    return "RES"
+  if 2050 <= mv <= 2650:
+    return "IDLE"
+  if mv > 3000:
+    return "OPEN_CIRCUIT_FAULT"
+  return "UNKNOWN"
+
+
+def plan_speed_steps(
+  current_mph: int,
+  target_mph: int,
+  *,
+  tap_ms: int = DEFAULT_TAP_MS,
+  tap_step_mph: int = 5,
+  hold_1mph_ms: int = DEFAULT_HOLD_1MPH_MS,
+  gap_ms: int = 200,
+) -> tuple[int, list[PulseStep]]:
+  """Compute safe EyeSight SET/RES pulse sequence to move from current_mph to clamped target_mph.
+
+  On 2023 Subaru Ascent (Gen2 EyeSight):
+    - Hard set-speed floor is 20 mph (cannot be set lower via buttons).
+    - Short tap (~120 ms) steps by 5 mph (snapping/stepping in 5 mph increments).
+    - Hold (~650 ms) steps by 1 mph.
+  """
+  if tap_step_mph <= 0:
+    raise ValueError("tap_step_mph must be > 0")
+  clamped_target = max(MIN_EYESIGHT_SET_MPH, min(MAX_EYESIGHT_SET_MPH, int(target_mph)))
+  delta = clamped_target - int(current_mph)
+  if delta == 0:
+    return clamped_target, []
+
+  button = "RES" if delta > 0 else "SET"
+  sign = 1 if delta > 0 else -1
+  remaining = abs(delta)
+
+  steps: list[PulseStep] = []
+  n_taps = remaining // tap_step_mph
+  n_ones = remaining % tap_step_mph
+
+  for _ in range(n_taps):
+    steps.append(PulseStep(button=button, duration_ms=tap_ms, gap_after_ms=gap_ms,
+                           expected_delta_mph=sign * tap_step_mph))
+  for _ in range(n_ones):
+    steps.append(PulseStep(button=button, duration_ms=hold_1mph_ms, gap_after_ms=gap_ms,
+                           expected_delta_mph=sign * 1))
+  return clamped_target, steps
+
+
+def parse_status_line(line: str) -> BoardStatus:
+  if not line.startswith("OK STATUS "):
+    raise ValueError(f"unexpected status response: {line!r}")
+  kv: dict[str, str] = {}
+  for part in line.split()[2:]:
+    if "=" in part:
+      k, v = part.split("=", 1)
+      kv[k] = v
+  return BoardStatus(
+    active=kv["active"],
+    rem_ms=int(kv["rem_ms"]),
+    sense=kv["sense"] == "1",
+    adc=int(kv["adc"]),
+    mv=int(kv["mv"]),
+    human=kv["human"] == "1",
+    uptime_ms=int(kv["uptime_ms"]),
+  )
+
+
+def discover_serial_ports() -> list[str]:
+  patterns = [
+    "/dev/serial/by-id/*",
+    "/dev/ttyACM*",
+    "/dev/ttyUSB*",
+    "/dev/cu.usbmodem*",
+    "/dev/cu.usbserial*",
+  ]
+  found: list[str] = []
+  for pat in patterns:
+    for path in sorted(glob.glob(pat)):
+      if path not in found:
+        found.append(path)
+  return found
+
+
+class PosixSerialTransport:
+  """Stdlib-only 115200 8N1 POSIX serial client with HUPCL cleared to minimize DTR resets."""
+
+  def __init__(self, port: str, baud: int = 115200, boot_wait_s: float = 2.5):
+    self.port = port
+    self.fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    self._configure(baud)
+    self._rx_buf = bytearray()
+    self._wait_for_ready(boot_wait_s)
+
+  def _configure(self, baud: int) -> None:
+    attrs = termios.tcgetattr(self.fd)
+    # Raw 8N1, no flow control, clear HUPCL so closing/reopening avoids unnecessary DTR reset
+    attrs[0] = 0  # iflag
+    attrs[1] = 0  # oflag
+    attrs[2] = (attrs[2] & ~(termios.CSIZE | termios.PARENB | termios.CSTOPB | termios.CRTSCTS | termios.HUPCL))
+    attrs[2] |= termios.CS8 | termios.CREAD | termios.CLOCAL
+    attrs[3] = 0  # lflag
+    attrs[6][termios.VMIN] = 0
+    attrs[6][termios.VTIME] = 0
+    baud_const = getattr(termios, f"B{baud}")
+    attrs[4] = baud_const
+    attrs[5] = baud_const
+    termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
+    termios.tcflush(self.fd, termios.TCIOFLUSH)
+
+  def _wait_for_ready(self, boot_wait_s: float) -> None:
+    # Arduino Uno/Nano may reset on first open; probe PING until firmware responds
+    deadline = time.monotonic() + boot_wait_s
+    while time.monotonic() < deadline:
+      try:
+        resp = self.send_command("PING", timeout=0.35)
+        if resp.startswith("OK PONG"):
+          return
+      except TimeoutError:
+        time.sleep(0.1)
+    raise TimeoutError(f"No PING response from {self.port} within {boot_wait_s:.1f}s")
+
+  def send_command(self, cmd: str, timeout: float = 1.0) -> str:
+    payload = (cmd.strip() + "\n").encode("ascii")
+    os.write(self.fd, payload)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+      rem = max(0.0, deadline - time.monotonic())
+      rlist, _, _ = select.select([self.fd], [], [], rem)
+      if not rlist:
+        break
+      chunk = os.read(self.fd, 256)
+      if not chunk:
+        continue
+      self._rx_buf.extend(chunk)
+      if b"\n" in self._rx_buf:
+        line, _, rest = self._rx_buf.partition(b"\n")
+        self._rx_buf = bytearray(rest)
+        decoded = line.decode("ascii", errors="replace").strip()
+        if decoded:
+          return decoded
+    raise TimeoutError(f"Timed out waiting for response to {cmd!r}")
+
+  def close(self) -> None:
+    if self.fd >= 0:
+      try:
+        os.close(self.fd)
+      finally:
+        self.fd = -1
+
+
+class MockFirmwareTransport:
+  """In-memory behavioral replica of cruise_switch_avr.ino for offline testing & CI."""
+
+  def __init__(self, initial_mv: int = 2310):
+    self.t0 = time.monotonic()
+    self.active = "NONE"
+    self.pulse_end = 0.0
+    self.last_release = 0.0
+    self.has_released = False
+    self.sense = False
+    self.vref_mv = 5000
+    self.idle_low_mv = 1950
+    self.human_holdoff_until = 0.0
+    self.sim_mv = initial_mv
+    self.history: list[str] = []
+
+  def _tick(self, now: float) -> None:
+    if self.active != "NONE" and now >= self.pulse_end:
+      self.active = "NONE"
+      self.last_release = self.pulse_end
+      self.has_released = True
+
+  def _check_human(self, now: float) -> bool:
+    if not self.sense:
+      return False
+    if self.active == "NONE" and self.sim_mv < self.idle_low_mv:
+      self.human_holdoff_until = now + 1.5
+      return True
+    return now < self.human_holdoff_until
+
+  def send_command(self, cmd: str, timeout: float = 1.0) -> str:
+    del timeout
+    now = time.monotonic()
+    self._tick(now)
+    line = cmd.strip().upper()
+    self.history.append(line)
+    parts = line.split()
+    if not parts:
+      return "ERR UNKNOWN_CMD"
+
+    op = parts[0]
+    if op == "PING":
+      return "OK PONG v1"
+    if op == "STOP":
+      if self.active != "NONE":
+        self.active = "NONE"
+        self.last_release = now
+        self.has_released = True
+      return "OK STOP"
+    if op == "STATUS":
+      human = self._check_human(now)
+      rem_ms = int(max(0.0, (self.pulse_end - now) * 1000.0)) if self.active != "NONE" else 0
+      adc = int(round(self.sim_mv * 1023 / self.vref_mv))
+      up_ms = int((now - self.t0) * 1000.0)
+      return (f"OK STATUS active={self.active} rem_ms={rem_ms} sense={1 if self.sense else 0} "
+              f"adc={adc} mv={self.sim_mv} human={1 if human else 0} uptime_ms={up_ms}")
+    if op == "SENSE":
+      if len(parts) < 2 or parts[1] not in ("0", "1"):
+        return "ERR BAD_ARGS"
+      if len(parts) >= 3:
+        vr = int(parts[2])
+        if not (1800 <= vr <= 5500):
+          return "ERR BAD_VREF"
+        self.vref_mv = vr
+      if len(parts) >= 4:
+        th = int(parts[3])
+        if not (500 <= th <= 3000):
+          return "ERR BAD_THRESH"
+        self.idle_low_mv = th
+      self.sense = parts[1] == "1"
+      self.human_holdoff_until = 0.0
+      return f"OK SENSE {1 if self.sense else 0} {self.vref_mv} {self.idle_low_mv}"
+    if op == "PULSE":
+      if len(parts) < 2 or parts[1] not in VALID_BUTTONS:
+        return "ERR BAD_BTN"
+      dur_ms = DEFAULT_TAP_MS
+      if len(parts) >= 3:
+        dur_ms = int(parts[2])
+        if not (MIN_PULSE_MS <= dur_ms <= MAX_PULSE_MS):
+          return "ERR BAD_MS"
+      if self.active != "NONE":
+        return "ERR BUSY"
+      if self.has_released and (now - self.last_release) * 1000.0 < 80.0:
+        return "ERR COOLDOWN"
+      if self._check_human(now):
+        return "ERR HUMAN_OVERRIDE"
+      self.active = parts[1]
+      self.pulse_end = now + dur_ms / 1000.0
+      return f"OK PULSE {self.active} {dur_ms}"
+    return "ERR UNKNOWN_CMD"
+
+  def close(self) -> None:
+    pass
+
+
+class CruiseSwitchController:
+  """High-level safe wrapper around the ATmega328P cruise-switch firmware."""
+
+  def __init__(self, transport: LineTransport):
+    self.transport = transport
+
+  def ping(self) -> str:
+    resp = self.transport.send_command("PING")
+    if not resp.startswith("OK PONG"):
+      raise RuntimeError(f"PING failed: {resp}")
+    return resp
+
+  def stop(self) -> str:
+    return self.transport.send_command("STOP")
+
+  def status(self) -> BoardStatus:
+    return parse_status_line(self.transport.send_command("STATUS"))
+
+  def configure_sense(self, enabled: bool, vref_mv: int = 5000, idle_low_mv: int = 1950) -> str:
+    resp = self.transport.send_command(f"SENSE {1 if enabled else 0} {vref_mv} {idle_low_mv}")
+    if not resp.startswith("OK SENSE"):
+      raise RuntimeError(f"SENSE failed: {resp}")
+    return resp
+
+  def pulse(self, button: str, duration_ms: int = DEFAULT_TAP_MS, wait_complete: bool = True) -> str:
+    btn = button.upper()
+    if btn not in VALID_BUTTONS:
+      raise ValueError(f"Invalid button {button!r}; expected one of {VALID_BUTTONS}")
+    if not (MIN_PULSE_MS <= duration_ms <= MAX_PULSE_MS):
+      raise ValueError(f"duration_ms={duration_ms} out of [{MIN_PULSE_MS}, {MAX_PULSE_MS}]")
+    resp = self.transport.send_command(f"PULSE {btn} {duration_ms}")
+    if not resp.startswith("OK PULSE"):
+      raise RuntimeError(f"PULSE failed: {resp}")
+    if wait_complete:
+      time.sleep((duration_ms / 1000.0) + 0.02)
+    return resp
+
+  def execute_steps(self, steps: list[PulseStep]) -> list[str]:
+    results: list[str] = []
+    try:
+      for i, step in enumerate(steps):
+        results.append(self.pulse(step.button, step.duration_ms, wait_complete=True))
+        if i + 1 < len(steps) and step.gap_after_ms > 0:
+          time.sleep(step.gap_after_ms / 1000.0)
+    finally:
+      # Always leave every relay guaranteed OPEN on exit or Ctrl-C
+      try:
+        self.stop()
+      except Exception:
+        pass
+    return results
+
+  def close(self) -> None:
+    try:
+      self.stop()
+    except Exception:
+      pass
+    self.transport.close()
+
+
+def run_bench_wizard(ctrl: CruiseSwitchController, hold_ms: int = 1000) -> int:
+  print("=== Subaru Gen2 Cruise Switch Bench Verification ===")
+  print("Connect a 4.02 kOhm dummy resistor (or unplugged car switch) across CR+ and CRG,")
+  print("and clip a multimeter across CR+ (Pin 19) and CRG (Pin 7).\n")
+  print(f"Board: {ctrl.ping()}")
+  ctrl.stop()
+
+  r_exp, v_exp, note = BENCH_SPECS["IDLE"]
+  print(f"\n[IDLE] Expected: {r_exp} (IG-OFF) | {v_exp} (IG-ON)  [{note}]")
+  input("Press Enter once IDLE reading is confirmed (Ctrl-C to abort)...")
+
+  for btn in ("RES", "SET", "DIST_UP", "DIST_DN"):
+    r_exp, v_exp, note = BENCH_SPECS[btn]
+    print(f"\n[{btn}] Expected: {r_exp} (IG-OFF) | {v_exp} (IG-ON)  [{note}]")
+    ans = input(f"Press Enter to hold {btn} for {hold_ms} ms ('s' to skip, 'q' to quit): ").strip().lower()
+    if ans == "q":
+      break
+    if ans == "s":
+      continue
+    resp = ctrl.pulse(btn, duration_ms=hold_ms, wait_complete=True)
+    print(f"  -> {resp} (released)")
+  ctrl.stop()
+  print("\nBench test complete. All PhotoMOS relays released.")
+  return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+  ap = argparse.ArgumentParser(description="Test harness for Subaru Gen2 ATmega328P cruise-switch interposer")
+  ap.add_argument("--port", help="Serial device path (auto-detected if omitted)")
+  ap.add_argument("--mock", action="store_true", help="Use in-memory mock firmware (no hardware needed)")
+  ap.add_argument("--sense", choices=("0", "1"), help="Optionally enable/disable A0 CR+ human-press sense before command")
+  ap.add_argument("--vref-mv", type=int, default=5000, help="MCU analog reference mV (5000 for 5V Uno/Nano, 3300 for 3.3V)")
+  ap.add_argument("--idle-low-mv", type=int, default=1950, help="CR+ mV below which human press is detected")
+
+  sub = ap.add_subparsers(dest="cmd", required=True)
+  sub.add_parser("ping", help="Check firmware link")
+  sub.add_parser("status", help="Query board status")
+  sub.add_parser("stop", help="Release all relays immediately")
+
+  p_pulse = sub.add_parser("pulse", help="Send 1..N safe button pulses")
+  p_pulse.add_argument("button", choices=VALID_BUTTONS)
+  p_pulse.add_argument("--ms", type=int, default=DEFAULT_TAP_MS, help=f"Pulse width in ms [{MIN_PULSE_MS}..{MAX_PULSE_MS}]")
+  p_pulse.add_argument("--count", type=int, default=1, help="Number of pulses")
+  p_pulse.add_argument("--gap-ms", type=int, default=200, help="Gap between pulses in ms (>= 80)")
+
+  p_bench = sub.add_parser("bench", help="Interactive multimeter verification wizard")
+  p_bench.add_argument("--hold-ms", type=int, default=1000, help="Hold width per channel during meter check (<= 1200)")
+
+  p_sng = sub.add_parser("sng-resume", help="Send a single safe RES/+ pulse to release EyeSight HOLD")
+  p_sng.add_argument("--ms", type=int, default=140)
+
+  p_step = sub.add_parser("step-speed", help="Plan or execute SET/RES pulses between cruise set speeds")
+  p_step.add_argument("--current-mph", type=int, required=True)
+  p_step.add_argument("--target-mph", type=int, required=True)
+  p_step.add_argument("--tap-ms", type=int, default=DEFAULT_TAP_MS)
+  p_step.add_argument("--hold-ms", type=int, default=DEFAULT_HOLD_1MPH_MS)
+  p_step.add_argument("--gap-ms", type=int, default=220)
+  p_step.add_argument("--execute", action="store_true", help="Actually send pulses (default is dry-run)")
+
+  p_mon = sub.add_parser("monitor-adc", help="Live readout of CR+ voltage and decoded button")
+  p_mon.add_argument("--hz", type=float, default=10.0)
+  p_mon.add_argument("--duration", type=float, default=10.0, help="Seconds to monitor (0 = until Ctrl-C)")
+  return ap
+
+
+def open_controller(args: argparse.Namespace) -> CruiseSwitchController:
+  if args.mock:
+    return CruiseSwitchController(MockFirmwareTransport())
+  port = args.port
+  if not port:
+    ports = discover_serial_ports()
+    if not ports:
+      raise SystemExit("No USB serial ports found. Pass --port /dev/ttyACM0 (or --mock for offline testing).")
+    port = ports[0]
+    print(f"Auto-selected port: {port}", file=sys.stderr)
+  return CruiseSwitchController(PosixSerialTransport(port))
+
+
+def main(argv: list[str] | None = None) -> int:
+  args = build_parser().parse_args(argv)
+  ctrl = open_controller(args)
+
+  def _sig_handler(signum, _frame):
+    ctrl.close()
+    raise SystemExit(128 + signum)
+
+  signal.signal(signal.SIGINT, _sig_handler)
+  signal.signal(signal.SIGTERM, _sig_handler)
+
+  try:
+    if args.sense is not None:
+      print(ctrl.configure_sense(args.sense == "1", vref_mv=args.vref_mv, idle_low_mv=args.idle_low_mv))
+
+    if args.cmd == "ping":
+      print(ctrl.ping())
+      return 0
+    if args.cmd == "stop":
+      print(ctrl.stop())
+      return 0
+    if args.cmd == "status":
+      st = ctrl.status()
+      decoded = decode_cr_plus_mv(st.mv) if st.sense else "SENSE_OFF"
+      print(f"active={st.active} rem_ms={st.rem_ms} sense={st.sense} adc={st.adc} mv={st.mv} "
+            f"({decoded}) human={st.human} uptime_ms={st.uptime_ms}")
+      return 0
+    if args.cmd == "pulse":
+      if args.count < 1:
+        raise SystemExit("--count must be >= 1")
+      if args.gap_ms < 80:
+        raise SystemExit("--gap-ms must be >= 80 ms to satisfy firmware cooldown")
+      steps = [PulseStep(button=args.button, duration_ms=args.ms, gap_after_ms=args.gap_ms, expected_delta_mph=0)
+               for _ in range(args.count)]
+      for r in ctrl.execute_steps(steps):
+        print(r)
+      return 0
+    if args.cmd == "sng-resume":
+      print(ctrl.pulse("RES", duration_ms=args.ms, wait_complete=True))
+      return 0
+    if args.cmd == "bench":
+      return run_bench_wizard(ctrl, hold_ms=args.hold_ms)
+    if args.cmd == "step-speed":
+      clamped, steps = plan_speed_steps(
+        args.current_mph,
+        args.target_mph,
+        tap_ms=args.tap_ms,
+        hold_1mph_ms=args.hold_ms,
+        gap_ms=args.gap_ms,
+      )
+      print(f"Plan: {args.current_mph} mph -> {clamped} mph (requested {args.target_mph} mph), {len(steps)} pulse(s):")
+      for i, s in enumerate(steps, 1):
+        print(f"  {i}. {s.button:7s} {s.duration_ms:4d} ms  ({s.expected_delta_mph:+d} mph)")
+      if not steps:
+        return 0
+      if not args.execute:
+        print("Dry-run only. Re-run with --execute to transmit pulses.")
+        return 0
+      for r in ctrl.execute_steps(steps):
+        print(f"  -> {r}")
+      return 0
+    if args.cmd == "monitor-adc":
+      period = 1.0 / max(0.5, args.hz)
+      t_end = time.monotonic() + args.duration if args.duration > 0 else float("inf")
+      while time.monotonic() < t_end:
+        st = ctrl.status()
+        print(f"t={st.uptime_ms/1000.0:7.2f}s  adc={st.adc:4d}  V={st.mv/1000.0:.3f}V  "
+              f"btn={decode_cr_plus_mv(st.mv):18s}  human={int(st.human)}  active={st.active}")
+        time.sleep(period)
+      return 0
+    return 1
+  finally:
+    ctrl.close()
+
+
+if __name__ == "__main__":
+  raise SystemExit(main())
