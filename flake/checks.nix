@@ -154,9 +154,15 @@ in
                     assert k[:16] == b"UNCOMPRESSED_IMG", "agnos-mainline kernel missing UNCOMPRESSED_IMG header"
                     img_len = struct.unpack_from("<I", k, 16)[0]
                     assert k[20 + 56:20 + 60] == b"ARM\x64", "agnos-mainline kernel missing ARM64 magic"
-                    models = extract_fdt_models(k[20 + img_len:])
+                    dtb_blob = k[20 + img_len:]
+                    models = extract_fdt_models(dtb_blob)
                     assert len(models) == 1, f"expected exactly 1 DTB for agnos-mainline/{device}, got {models}"
                     assert device in models[0].lower(), f"expected {device} in DTB model, got {models[0]!r}"
+                    # Verify Nix-managed PMI8998 Type-C dual-role OTG DTS fragment compiled into the DTB
+                    dts = subprocess.run(["dtc", "-I", "dtb", "-O", "dts"], input=dtb_blob, capture_output=True, check=True).stdout.decode("utf-8", errors="replace")
+                    assert 'dr_mode = "otg";' in dts, "agnos-mainline DTB missing dr_mode = otg"
+                    assert 'role-switch-default-mode = "peripheral";' in dts, "agnos-mainline DTB missing role-switch-default-mode = peripheral"
+                    assert 'compatible = "usb-c-connector";' in dts, "agnos-mainline DTB missing usb-c-connector"
                   else:
                     raise AssertionError(f"unknown kernel_type {kernel_type}")
 

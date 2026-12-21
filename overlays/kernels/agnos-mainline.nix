@@ -1,11 +1,108 @@
 # The suburbazine Linux 7.3 mainline kernel (commaai/agnos-builder#779) for comma four (mici)
-# on nixpkgs Linux 7.3, with selectable camera paths: "none" and "camss-pix" (VFE170 PIX + cam-comma-sensor).
+# on nixpkgs Linux 7.3, with selectable camera paths: "none" and "camss-pix" (VFE170 PIX + cam-comma-sensor),
+# plus PMI8998 Type-C dual-role OTG support from suburbazine/agnos-builder#1.
 {
   agnos-builder-mainline,
 }:
 final: prev:
 let
   inherit (prev) lib;
+
+  # suburbazine/agnos-builder#1 (PMI8998 SMB2 Type-C dual-role OTG + 1500 mA boost soft-start).
+  # Fetched by exact commit SHA so we keep agnos-builder-mainline on #779 HEAD (with CAMSS PIX + RDI0).
+  otgRev = "f258c8d5e191b0d85e9ff9562abe91aef4c6962c";
+  fetchOtgPatch =
+    name: hash:
+    final.fetchurl {
+      inherit name hash;
+      url = "https://raw.githubusercontent.com/suburbazine/agnos-builder/${otgRev}/kernel/patches/${name}";
+    };
+
+  otgPatches = [
+    (fetchOtgPatch "0009-power-supply-qcom-smbx-add-typec-role-switch.patch" "sha256-ngShTryDMk6aieBfcDF9SVpIjMnTDlbepBTdM1mOLrU=")
+    (fetchOtgPatch "0010-power-supply-qcom-smbx-respect-sink-power-role.patch" "sha256-fPnCxeUoIfjVXrcfdTWdOrXcw5UwVqf1/OOS0y2/iXg=")
+    (fetchOtgPatch "0011-power-supply-qcom-smbx-otg-1000ma-softstart.patch" "sha256-OCcq5FpAjiFuDSrzPklX/BCOwrn7T9kYc3thk8SDYGI=")
+  ];
+
+  # Nix-managed DTS fragment (appended via #include to sdm845-comma-mici.dts) enabling PMI8998
+  # Type-C dual-role switching on the external USB-C port (a600000.usb), defaulting to peripheral.
+  miciUsbOtgDtsi = final.writeText "sdm845-comma-mici-usb-otg.dtsi" ''
+    &pmi8998_charger {
+      interrupts = <0x2 0x13 0x4 IRQ_TYPE_EDGE_BOTH>,
+                   <0x2 0x12 0x2 IRQ_TYPE_EDGE_BOTH>,
+                   <0x2 0x16 0x1 IRQ_TYPE_EDGE_RISING>,
+                   <0x2 0x13 0x6 IRQ_TYPE_EDGE_RISING>,
+                   <0x2 0x13 0x7 IRQ_TYPE_EDGE_BOTH>;
+      interrupt-names = "usb-plugin",
+                        "bat-ov",
+                        "wdog-bark",
+                        "usbin-icl-change",
+                        "type-c-change";
+
+      connector {
+        compatible = "usb-c-connector";
+        power-role = "dual";
+        data-role = "dual";
+        try-power-role = "source";
+
+        ports {
+          #address-cells = <1>;
+          #size-cells = <0>;
+
+          port@0 {
+            reg = <0>;
+
+            pmi8998_typec_hs_in: endpoint {
+              remote-endpoint = <&usb_1_dwc3_hs>;
+            };
+          };
+
+          port@1 {
+            reg = <1>;
+
+            pmi8998_typec_ss_in: endpoint {
+              remote-endpoint = <&usb_1_qmpphy_out>;
+            };
+          };
+        };
+      };
+    };
+
+    &usb_1_dwc3 {
+      dr_mode = "otg";
+      usb-role-switch;
+      role-switch-default-mode = "peripheral";
+    };
+
+    &usb_1_dwc3_hs {
+      remote-endpoint = <&pmi8998_typec_hs_in>;
+    };
+
+    &usb_1_qmpphy_out {
+      remote-endpoint = <&pmi8998_typec_ss_in>;
+    };
+  '';
+
+  # Nix-managed kernel config additions on top of mici_defconfig.fragment:
+  # - NixOS / QEMU device VM drivers (autofs, virtio, PL011)
+  # - OpenWrt ath_user_regd (5 GHz VHT80 AP on WCN3990)
+  # - Dual-role USB-C OTG, host USB tethering/Ethernet/storage, and WireGuard (suburbazine/agnos-builder#1)
+  extraKernelConfig = [
+    "AUTOFS_FS"
+    "HW_RANDOM_VIRTIO"
+    "VIRTIO_MMIO"
+    "VIRTIO_BLK"
+    "SERIAL_AMBA_PL011"
+    "SERIAL_AMBA_PL011_CONSOLE"
+    "ATH_USER_REGD"
+    "USB_ROLE_SWITCH"
+    "USB_STORAGE"
+    "USB_NET_CDC_NCM"
+    "USB_NET_RNDIS_HOST"
+    "USB_RTL8152"
+    "USB_NET_AX88179_178A"
+    "WIREGUARD"
+  ];
 in
 {
   agnosMainlineKernelSrc = final.applyPatches {
@@ -19,10 +116,15 @@ in
           )
         )
       ))
+      ++ otgPatches
       ++ [ ./patches/ath-user-regd-linux73.patch ];
-    # Board DTS and out-of-tree drivers from agnos-builder#779 (matches build_kernel.sh)
+    # Board DTS and out-of-tree drivers from agnos-builder#779 (matches build_kernel.sh),
+    # plus Nix-managed USB-C dual-role OTG DTS fragment.
     postPatch = ''
       cp ${agnos-builder-mainline}/kernel/dts/sdm845-comma-mici.dts arch/arm64/boot/dts/qcom/
+      cp ${miciUsbOtgDtsi} arch/arm64/boot/dts/qcom/sdm845-comma-mici-usb-otg.dtsi
+      chmod u+w arch/arm64/boot/dts/qcom/sdm845-comma-mici.dts
+      echo '#include "sdm845-comma-mici-usb-otg.dtsi"' >> arch/arm64/boot/dts/qcom/sdm845-comma-mici.dts
       cp ${agnos-builder-mainline}/kernel/drivers/panel-*.c drivers/gpu/drm/panel/
       cp ${agnos-builder-mainline}/kernel/drivers/cam-*.c ${agnos-builder-mainline}/kernel/drivers/cam-*.h drivers/media/i2c/
       cp ${agnos-builder-mainline}/kernel/drivers/qcom-pmi8998-fg.c drivers/power/supply/
@@ -63,9 +165,7 @@ in
           make ARCH=arm64 defconfig
           KCONFIG_CONFIG=.config bash scripts/kconfig/merge_config.sh -m -y .config \
             ${agnos-builder-mainline}/kernel/configs/mici_defconfig.fragment
-          # NixOS (autofs for systemd automounts), QEMU device VM drivers (virtio + PL011 console),
-          # and OpenWrt ath_user_regd so iw reg set US unlocks 5 GHz VHT80 AP mode on WCN3990.
-          for o in AUTOFS_FS HW_RANDOM_VIRTIO VIRTIO_MMIO VIRTIO_BLK SERIAL_AMBA_PL011 SERIAL_AMBA_PL011_CONSOLE ATH_USER_REGD; do
+          for o in ${lib.concatStringsSep " " extraKernelConfig}; do
             bash scripts/config --enable $o
           done
         ''
@@ -78,6 +178,9 @@ in
           make ARCH=arm64 olddefconfig
           for o in DRM_MSM=y DRM_PANEL_DWO_240X536=y BATTERY_QCOM_PMI8998_FG=y SCSI_UFS_QCOM=y \
               ATH10K_SNOC=m ATH_USER_REGD=y VIDEO_QCOM_VENUS=m DMABUF_HEAPS_SYSTEM=y EXT4_FS=y \
+              TYPEC=y USB_ROLE_SWITCH=y USB_DWC3_DUAL_ROLE=y USB_STORAGE=y \
+              USB_CONFIGFS_ECM=y USB_CONFIGFS_NCM=y USB_NET_CDC_NCM=y USB_NET_RNDIS_HOST=y \
+              USB_RTL8152=y USB_NET_AX88179_178A=y CHARGER_QCOM_SMB2=y WIREGUARD=y \
               VIRTIO_MMIO=y VIRTIO_BLK=y SERIAL_AMBA_PL011_CONSOLE=y \
               HW_RANDOM_VIRTIO=y AUTOFS_FS=y DEVTMPFS=y CGROUPS=y \
               ${lib.concatStringsSep " " cameraRequired}; do

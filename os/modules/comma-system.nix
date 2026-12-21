@@ -958,11 +958,15 @@ in
         "ipv4.required-timeout" = 0;
         "ipv6.required-timeout" = 0;
       };
-      # openpilot's modem.py owns cellular addressing, routes and DNS (including Quectel usb0)
+      # openpilot's modem.py owns cellular addressing, routes and DNS (including Quectel usb0),
+      # and nixpilot-usb-gadget owns our ConfigFS ECM/NCM gadget interface, while host-mode USB
+      # tethering drivers (rndis_host, cdc_ncm) remain managed by NetworkManager for auto-DHCP.
       unmanaged = [
         "interface-name:ppp*"
         "interface-name:wwan*"
         "interface-name:usb*"
+        "except:driver:rndis_host"
+        "except:driver:cdc_ncm"
       ];
     };
     networking.firewall.enable = false;
