@@ -199,6 +199,7 @@ See [`examples/`](examples/README.md) for complete real-world personal configura
 ## Documentation & Governance
 
 - [Full Build, Module, Check & App Reference](docs/reference.md)
+- [Drive Catalog, Cloudflare R2 Storage & Drive Explorer](docs/drive-catalog.md)
 - [Working Examples (`ascent-2023`, `orin-nx-starlink`)](examples/README.md)
 - [AGNOS-to-NixOS Architecture Notes](docs/architecture.md)
 - [Upstream Workarounds & PR Tracker](UPSTREAM.md) · [Engineering TODO](TODO.md)
