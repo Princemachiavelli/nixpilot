@@ -1,32 +1,75 @@
 #!/usr/bin/env bash
-# Deploy a built NixOS OS toplevel to the comma four through nix-daemon using
+# Deploy a built NixOS OS toplevel to a comma device through nix-daemon using
 # standard NixOS profile/GC tooling (never remounting /nix/store RW globally or
 # writing/deleting store paths directly).
 #
 # Transfer tiers:
-#   1. R2 binary cache fast path (if TOPLEVEL is cached on http://oci-hub:5751)
+#   1. Binary cache fast path (if NIXPILOT_CACHE_URL is set and TOPLEVEL is cached there)
 #   2. Standard `nix copy --to ssh-ng://comma@<host>?compress=true` (when `comma`
-#      is in comma four's trusted-users), or single-stream zstd-compressed
-#      `nix-store --export | nix-store --import` (override via NIXPILOT_COPY_MODE=ssh-ng|zstd-export)
+#      is in trusted-users), or single-stream zstd-compressed `nix-store --export | --import`
+#      (override via NIXPILOT_COPY_MODE=ssh-ng|zstd-export)
 #   3. Standard `nix-env -p /nix/var/nix/profiles/system --set`, `switch-to-configuration`,
 #      `--delete-generations old`, and `nix-store --gc` (preserving booted-system,
 #      current-system, profiles/system, and nixpilot-last-working)
 #
-# Usage: scripts/deploy-device [--copy-only] <toplevel-store-path> [profile=mainline-pix-sng]
+# Usage:
+#   NIXPILOT_HOSTS="comma.local" scripts/deploy-device [--copy-only] <toplevel-store-path> [profile=base]
+#   scripts/deploy-device [--copy-only] [--host <ip-or-host>] <toplevel-store-path> [profile=base]
+#
+# Environment variables:
+#   NIXPILOT_HOSTS       Space-separated candidate hostnames/IPs (or pass --host)
+#   NIXPILOT_SSH_KEY     Optional path to SSH private key
+#   NIXPILOT_CACHE_URL   Optional HTTP binary cache URL for Tier 1 substitution
+#   NIXPILOT_COPY_MODE   auto | ssh-ng | zstd-export (default: auto)
+#   NIXPILOT_KEEP_AP     Set to 1 to avoid pausing nixpilot-wifi-ap during transfer
 set -euo pipefail
 
 COPY_ONLY=0
-if [ "${1:-}" = "--copy-only" ]; then
-  COPY_ONLY=1
-  shift
+CLI_HOST=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --copy-only)
+      COPY_ONLY=1
+      shift
+      ;;
+    --host)
+      CLI_HOST=${2:?--host requires a hostname or IP}
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "error: unknown flag '$1'" >&2
+      exit 2
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+TOPLEVEL=${1:?usage: scripts/deploy-device [--copy-only] [--host <host>] <toplevel-store-path> [profile=base]}
+PROFILE=${2:-base}
+SSH_KEY=${NIXPILOT_SSH_KEY:-}
+CACHE_URL=${NIXPILOT_CACHE_URL:-}
+COPY_MODE=${NIXPILOT_COPY_MODE:-auto}
+
+HOSTS=()
+if [ -n "$CLI_HOST" ]; then
+  HOSTS=("$CLI_HOST")
+elif [ -n "${NIXPILOT_HOSTS:-}" ]; then
+  read -r -a HOSTS <<< "$NIXPILOT_HOSTS"
+else
+  echo "error: pass --host <host> or set NIXPILOT_HOSTS" >&2
+  exit 2
 fi
 
-TOPLEVEL=${1:?usage: scripts/deploy-device [--copy-only] <toplevel-store-path> [profile]}
-PROFILE=${2:-mainline-pix-sng}
-SSH_KEY=${NIXPILOT_SSH_KEY:-$HOME/.ssh/personal}
-HOSTS=(${NIXPILOT_HOSTS:-192.168.4.26 100.102.238.81})
-CACHE_URL=${NIXPILOT_CACHE_URL:-http://oci-hub:5751}
-COPY_MODE=${NIXPILOT_COPY_MODE:-auto}
+SSH_KEY_ARGS=()
+if [ -n "$SSH_KEY" ]; then
+  SSH_KEY_ARGS=(-i "$SSH_KEY")
+fi
 
 if [ "$PROFILE" = "base" ]; then
   TARGET_SPEC=$(readlink -f "$TOPLEVEL")
@@ -37,21 +80,23 @@ test -x "$TARGET_SPEC/bin/switch-to-configuration"
 
 HOST=""
 for h in "${HOSTS[@]}"; do
-  if ssh -i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=3 "comma@$h" 'echo ok' >/dev/null 2>&1; then
-    HOST=$h
+  target="$h"
+  [[ "$target" == *@* ]] || target="comma@$target"
+  if ssh "${SSH_KEY_ARGS[@]}" -o ControlPath=none -o ConnectTimeout=3 "$target" 'echo ok' >/dev/null 2>&1; then
+    HOST=$target
     break
   fi
 done
 if [ -z "$HOST" ]; then
-  echo "error: comma four unreachable on ${HOSTS[*]}" >&2
+  echo "error: comma device unreachable on ${HOSTS[*]}" >&2
   exit 1
 fi
-SSH="ssh -i $SSH_KEY -o ControlPath=none -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 comma@$HOST"
+SSH_CMD=(ssh "${SSH_KEY_ARGS[@]}" -o ControlPath=none -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$HOST")
 echo "HOST=$HOST TOPLEVEL=$TOPLEVEL PROFILE=$PROFILE"
 
 wait_ssh() {
   for _ in $(seq 1 20); do
-    if $SSH true >/dev/null 2>&1; then
+    if "${SSH_CMD[@]}" true >/dev/null 2>&1; then
       return 0
     fi
     sleep 2
@@ -62,7 +107,7 @@ wait_ssh() {
 
 # Safety check: never switch while vehicle is moving (skip for --copy-only pre-staging)
 check_parked() {
-  $SSH 'nixpilot-python -c "from openpilot.cereal import messaging; sm=messaging.SubMaster([\"carState\"]); sm.update(500); v=sm[\"carState\"].vEgo if sm.updated[\"carState\"] else 0.0; print(f\"vEgo={v:.2f}\"); assert v < 0.1, \"CAR MOVING\""'
+  "${SSH_CMD[@]}" 'nixpilot-python -c "from openpilot.cereal import messaging; sm=messaging.SubMaster([\"carState\"]); sm.update(500); v=sm[\"carState\"].vEgo if sm.updated[\"carState\"] else 0.0; print(f\"vEgo={v:.2f}\"); assert v < 0.1, \"CAR MOVING\""'
 }
 if [ "$COPY_ONLY" -eq 0 ]; then
   check_parked
@@ -73,7 +118,7 @@ AP_PAUSED=0
 resume_wifi_ap() {
   if [ "$AP_PAUSED" -eq 1 ]; then
     echo "Resuming nixpilot-wifi-ap..."
-    $SSH 'sudo systemctl start --no-block nixpilot-wifi-ap.service nixpilot-wifi-ap-dhcp.service' >/dev/null 2>&1 || true
+    "${SSH_CMD[@]}" 'sudo systemctl start --no-block nixpilot-wifi-ap.service nixpilot-wifi-ap-dhcp.service' >/dev/null 2>&1 || true
     AP_PAUSED=0
   fi
 }
@@ -84,7 +129,7 @@ cleanup() {
 trap cleanup EXIT
 
 if [ "$COPY_MODE" = "auto" ]; then
-  if $SSH "grep -Eq '^trusted-users = .*\bcomma\b' /etc/nix/nix.conf" 2>/dev/null; then
+  if "${SSH_CMD[@]}" "grep -Eq '^trusted-users = .*\bcomma\b' /etc/nix/nix.conf" 2>/dev/null; then
     COPY_MODE="ssh-ng"
   else
     COPY_MODE="zstd-export"
@@ -93,23 +138,20 @@ fi
 
 # Pause local 5 GHz AP (ap0) during transfer so single-radio WCN3990 avoids
 # cross-band MCC time-slicing (~3x faster wlan0 transfers, no beacon-loss drops).
-# Use --no-block + wait_ssh since tearing down ap0 briefly renegotiates wlan0.
-# Skip pausing AP during --copy-only so an active drive/phone connection isn't disrupted.
-if [ "$COPY_ONLY" -eq 0 ] && [ "${NIXPILOT_KEEP_AP:-0}" -eq 0 ] && $SSH 'systemctl is-active --quiet nixpilot-wifi-ap.service' 2>/dev/null; then
+if [ "$COPY_ONLY" -eq 0 ] && [ "${NIXPILOT_KEEP_AP:-0}" -eq 0 ] && "${SSH_CMD[@]}" 'systemctl is-active --quiet nixpilot-wifi-ap.service' 2>/dev/null; then
   echo "Pausing nixpilot-wifi-ap for transfer..."
-  $SSH 'sudo systemctl stop --no-block nixpilot-wifi-ap.service' || true
+  "${SSH_CMD[@]}" 'sudo systemctl stop --no-block nixpilot-wifi-ap.service' || true
   AP_PAUSED=1
   sleep 2
   wait_ssh
 fi
 
-# Tier 1: if TOPLEVEL is already in the private R2 cache, let comma4's nix-daemon
-# pull compressed NARs directly over HTTP/2 (zero workstation upload).
+# Tier 1: optional HTTP binary cache fast path
 HASH=$(basename "$TOPLEVEL" | cut -d- -f1)
 SUBSTITUTED=0
-if [ "${NIXPILOT_SKIP_CACHE:-0}" -eq 0 ] && curl -sfI --max-time 2 "$CACHE_URL/$HASH.narinfo" >/dev/null 2>&1; then
+if [ -n "$CACHE_URL" ] && [ "${NIXPILOT_SKIP_CACHE:-0}" -eq 0 ] && curl -sfI --max-time 2 "$CACHE_URL/$HASH.narinfo" >/dev/null 2>&1; then
   echo "Cache hit on $CACHE_URL ($HASH.narinfo) — substituting directly via nix-daemon..."
-  if $SSH "sudo NIX_REMOTE=daemon nix-store -r '$TOPLEVEL' >/dev/null"; then
+  if "${SSH_CMD[@]}" "sudo NIX_REMOTE=daemon nix-store -r '$TOPLEVEL' >/dev/null"; then
     SUBSTITUTED=1
   else
     echo "warning: direct cache substitution failed; falling back to $COPY_MODE" >&2
@@ -119,21 +161,19 @@ fi
 # Tier 2: direct daemon-mediated transfer from workstation
 if [ "$SUBSTITUTED" -eq 0 ]; then
   if [ "$COPY_MODE" = "ssh-ng" ]; then
-    echo "Copying closure via nix copy --to ssh-ng://comma@$HOST?compress=true..."
-    NIX_SSHOPTS="-i $SSH_KEY -o ControlPath=none" \
-      nix copy --no-check-sigs --to "ssh-ng://comma@$HOST?compress=true" "$TOPLEVEL"
+    echo "Copying closure via nix copy --to ssh-ng://$HOST?compress=true..."
+    NIX_SSHOPTS="${SSH_KEY:+-i $SSH_KEY }-o ControlPath=none" \
+      nix copy --no-check-sigs --to "ssh-ng://$HOST?compress=true" "$TOPLEVEL"
   else
-    # Topological closure (dependencies first, TOPLEVEL last), filtered against
-    # comma4's Nix DB so only missing/unregistered paths are transferred.
     echo "Streaming delta via zstd nix-store --export | nix-store --import..."
     nix-store -qR "$TOPLEVEL" > "$tmpdir/need.txt"
-    $SSH 'xargs -r nix-store --check-validity --print-invalid' < "$tmpdir/need.txt" > "$tmpdir/delta.txt"
+    "${SSH_CMD[@]}" 'xargs -r nix-store --check-validity --print-invalid' < "$tmpdir/need.txt" > "$tmpdir/delta.txt"
     echo "Delta paths: $(wc -l < "$tmpdir/delta.txt")"
     if [ -s "$tmpdir/delta.txt" ]; then
       mapfile -t delta < "$tmpdir/delta.txt"
       nix-store --export "${delta[@]}" \
         | zstd -T0 -3 \
-        | $SSH 'zstd -d | sudo NIX_REMOTE=daemon nix-store --import >/dev/null'
+        | "${SSH_CMD[@]}" 'zstd -d | sudo NIX_REMOTE=daemon nix-store --import >/dev/null'
     fi
   fi
 fi
@@ -147,48 +187,45 @@ fi
 check_parked
 
 # Update standard NixOS system profile GC root (covers TOPLEVEL and all its specialisations)
-$SSH "sudo NIX_REMOTE=daemon nix-env -p /nix/var/nix/profiles/system --set '$TOPLEVEL' && sudo rm -f /nix/var/nix/gcroots/nixpilot-base"
+"${SSH_CMD[@]}" "sudo NIX_REMOTE=daemon nix-env -p /nix/var/nix/profiles/system --set '$TOPLEVEL' && sudo rm -f /nix/var/nix/gcroots/nixpilot-base"
 
 # Check whether boot.img changed (requires 2-try nixpilot-bootctl arm + reboot instead of live switch)
-CUR_SPEC=$($SSH 'readlink -f /run/current-system')
-CUR_BOOT=$($SSH "sed -n 's/^boot_img=//p' '$CUR_SPEC/nixpilot-meta' 2>/dev/null | head -n 1" || true)
+CUR_SPEC=$("${SSH_CMD[@]}" 'readlink -f /run/current-system')
+CUR_BOOT=$("${SSH_CMD[@]}" "sed -n 's/^boot_img=//p' '$CUR_SPEC/nixpilot-meta' 2>/dev/null | head -n 1" || true)
 NEW_BOOT=$(sed -n 's/^boot_img=//p' "$TARGET_SPEC/nixpilot-meta" 2>/dev/null | head -n 1 || true)
 
 # Keep /etc/nixpilot-base-system synced for older specialisations' nixpilot-profile
-$SSH "echo '$TOPLEVEL' | sudo tee /etc/nixpilot-base-system >/dev/null"
+"${SSH_CMD[@]}" "echo '$TOPLEVEL' | sudo tee /etc/nixpilot-base-system >/dev/null"
 
 if [ -n "$CUR_BOOT" ] && [ -n "$NEW_BOOT" ] && [ "$CUR_BOOT" != "$NEW_BOOT" ]; then
   echo "Kernel/boot.img changed ($CUR_BOOT -> $NEW_BOOT): arming 2-try rollback reboot (deferring GC until post-boot confirm)..."
   AP_PAUSED=0
-  $SSH "sudo nixpilot-bootctl arm '$TARGET_SPEC' '$CUR_SPEC'"
-  echo "Reboot armed. Once back online, verify with scripts/check-ig-on and run: sudo nixpilot-bootctl confirm"
+  "${SSH_CMD[@]}" "sudo nixpilot-bootctl arm '$TARGET_SPEC' '$CUR_SPEC'"
+  echo "Reboot armed. Once back online, verify health and run: sudo nixpilot-bootctl confirm"
   exit 0
 fi
 
 # Same kernel: standard switch-to-configuration + generation prune + native nix-store --gc
-$SSH "sudo ln -sfn '$TARGET_SPEC/init' /sbin/init && sudo '$TARGET_SPEC/bin/switch-to-configuration' switch"
-# If target profile does not enable wifi-ap, do not restart it on exit
-if ! $SSH 'systemctl is-enabled --quiet nixpilot-wifi-ap.service' 2>/dev/null; then
+"${SSH_CMD[@]}" "sudo ln -sfn '$TARGET_SPEC/init' /sbin/init && sudo '$TARGET_SPEC/bin/switch-to-configuration' switch"
+if ! "${SSH_CMD[@]}" 'systemctl is-enabled --quiet nixpilot-wifi-ap.service' 2>/dev/null; then
   AP_PAUSED=0
 fi
 
-# Guard: only run native nix-store --gc when last-working (if present) is registered
-# in comma4's Nix DB so an unregistered legacy tar-deployed root can never be swept.
-LW_TARGET=$($SSH 'if [ -L /nix/var/nix/gcroots/nixpilot-last-working ]; then readlink -f /nix/var/nix/gcroots/nixpilot-last-working; fi' || true)
+# Guard: only run native nix-store --gc when last-working (if present) is registered in the Nix DB
+LW_TARGET=$("${SSH_CMD[@]}" 'if [ -L /nix/var/nix/gcroots/nixpilot-last-working ]; then readlink -f /nix/var/nix/gcroots/nixpilot-last-working; fi' || true)
 SKIP_GC=0
 if [ -n "$LW_TARGET" ]; then
   echo "Preserving last-working GC root: $LW_TARGET"
-  if ! $SSH "nix-store --check-validity '$LW_TARGET' >/dev/null 2>&1"; then
-    echo "warning: last-working root $LW_TARGET is not yet registered in Nix DB; run scripts/sync-device-nix-db before GC (skipping GC)" >&2
+  if ! "${SSH_CMD[@]}" "nix-store --check-validity '$LW_TARGET' >/dev/null 2>&1"; then
+    echo "warning: last-working root $LW_TARGET is not registered in Nix DB (skipping GC)" >&2
     SKIP_GC=1
   fi
 fi
 
 if [ "$SKIP_GC" -eq 0 ]; then
   echo "Pruning old system generations and running native nix-store --gc..."
-  $SSH 'sudo NIX_REMOTE=daemon nix-env -p /nix/var/nix/profiles/system --delete-generations old && sudo NIX_REMOTE=daemon nix-store --gc'
+  "${SSH_CMD[@]}" 'sudo NIX_REMOTE=daemon nix-env -p /nix/var/nix/profiles/system --delete-generations old && sudo NIX_REMOTE=daemon nix-store --gc'
 fi
 
-# Verify imports, last-working service, disk space, and live health
-$SSH 'nixpilot-python -c "from openpilot.selfdrive.controls.controlsd import Controls; from openpilot.selfdrive.car.car_events import Events; from opendbc.car.subaru.carcontroller import CarController; from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer; from openpilot.selfdrive.ui.mici.layouts.settings.profiles import ProfilesLayoutMici; from openpilot.selfdrive.car.card import Car; print(\"ALL IMPORTS OK\")"; nixpilot-last-working status; systemctl is-active nixpilot-last-working.service; df -h / /nix/store'
-"$(dirname "$0")/check-ig-on"
+# Verify core openpilot imports, rollback watcher, and disk usage
+"${SSH_CMD[@]}" 'nixpilot-python -c "from openpilot.selfdrive.controls.controlsd import Controls; from openpilot.selfdrive.car.car_events import Events; from openpilot.selfdrive.car.card import Car; print(\"CORE IMPORTS OK\")"; nixpilot-last-working status || true; df -h / /nix/store'

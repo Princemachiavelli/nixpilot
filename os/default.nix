@@ -30,8 +30,7 @@
   osCamera ? (import ./modules/compat.nix).${osKernel}.default,
   osDevice ? "mici",
   osMapd ? false,
-  osMapdRegion ? "southern-california",
-  osSubarulink ? false,
+  osMapdRegion ? null,
   osQcomBuilder ? false,
   nixpilotRev ? "unknown",
 }:
@@ -46,11 +45,21 @@ let
   };
   vendor = pkgsDevice.callPackage ./agnos/vendor.nix { inherit reference; };
   python = pkgsDevice.python312.withPackages opPackages.run;
-  commaUserspace = pkgsDevice.callPackage ./agnos/comma-userspace.nix { inherit reference python; };
-  commaUserspaceMainline = pkgsDevice.callPackage ./agnos/comma-userspace.nix {
-    inherit reference python agnos-builder-mainline;
-    mainline = true;
-  };
+  commaUserspaceFor =
+    {
+      mainline ? false,
+      splashImage ? null,
+    }:
+    pkgsDevice.callPackage ./agnos/comma-userspace.nix {
+      inherit
+        reference
+        python
+        mainline
+        splashImage
+        ;
+      agnos-builder-mainline = if mainline then agnos-builder-mainline else null;
+    };
+  commaUserspace = commaUserspaceFor { };
 
   # Kernel command lines (ABL adds the root partition of the active slot).
   cmdlineFor =
@@ -161,9 +170,10 @@ let
                 openpilot
                 nixpilotRev
                 ;
-              commaUserspace = lib.mkDefault (
-                if config.nixpilot.kernel == "agnos-mainline" then commaUserspaceMainline else commaUserspace
-              );
+              commaUserspace = lib.mkDefault (commaUserspaceFor {
+                mainline = config.nixpilot.kernel == "agnos-mainline";
+                inherit (config.nixpilot) splashImage;
+              });
               kernel = lib.mkDefault osKernel;
               # Only apply the patchset's camera default when the kernel wasn't overridden by an extra module
               # (so e.g. os-matrix overriding nixpilot.kernel falls back to compat.<kernel>.default).
@@ -184,7 +194,6 @@ let
                 enable = lib.mkDefault osMapd;
                 region = lib.mkDefault osMapdRegion;
               };
-              subarulink.enable = lib.mkDefault osSubarulink;
               qcomBuilder = {
                 enable = lib.mkDefault osQcomBuilder;
                 package = lib.mkDefault tribuchet.packages.aarch64-linux.default;
@@ -288,14 +297,8 @@ let
             ]
           ];
           unverified = [
-            "**Boot.** systemd ${cfg.systemd.package.version} requires Linux 5.10 or newer (258 removed cgroup v1 and required 5.4). The AGNOS kernel is 4.9: this system needs systemd 257 or older, patched 258, or a newer kernel (GOAL.md)."
-            "ABL accepts the boot.img signature and finds /sbin/init (no init= or root= in the boot.img command line; ABL adds them)."
-            "The Qualcomm blobs (autoPatchelf to the Nix glibc) work: GL through /run/opengl-driver, the modem and DSP daemons."
-            "Firmware loading: the NixOS firmware path for the a630/IPA/ICP files, /lib/firmware -> /firmware/image for the modem partition."
-            "comma's scripts (boot.sh, magic.py, modem.py, lte.sh, wifi.sh) with NixOS paths and the Nix Python."
-            "agnos-apps (setup, reset, updater): prebuilt Ubuntu programs, not patched."
-            "openpilot started from the Nix tree (here only in the image; comma.sh still starts /data/openpilot)."
-            "The AGNOS iptables rules, apt and the read-only root are not ported."
+            "The AGNOS iptables rules (`netfilter-persistent`), `apt`, and the read-only root overlay are intentionally not ported (NixOS manages packages via `/nix/store` and runs a read-write ext4 root)."
+            "comma 3X (`tizi`) hardware bring-up on mainline kernels (`agnos-mainline` currently targets comma four `mici` only)."
           ];
         }
       );

@@ -1,16 +1,35 @@
 # Native NixOS OS layer: exported NixOS modules, shared kernel/blob artifacts, and per-patchset OS images.
+{ inputs, ... }:
+let
+  deviceModule = {
+    imports = [
+      inputs.tribuchet.nixosModules.default
+      ../os/modules/device.nix
+    ];
+  };
+  qcomBuilderModule = {
+    imports = [
+      inputs.tribuchet.nixosModules.default
+      ../os/modules/qcom-builder.nix
+    ];
+  };
+in
 {
   flake.nixosModules = {
+    default = deviceModule;
+    device = deviceModule;
     blendful = ../os/modules/blendful.nix;
     boot-rollback = ../os/modules/boot-rollback.nix;
-    device = ../os/modules/device.nix;
     comma-system = ../os/modules/comma-system.nix;
     hardware = ../os/modules/hardware.nix;
     isolation = ../os/modules/isolation.nix;
     mapd = ../os/modules/mapd.nix;
     nav-bridge = ../os/modules/nav-bridge.nix;
+    profiles = ../os/modules/profiles.nix;
+    qcom-builder = qcomBuilderModule;
     systemd-legacy = ../os/modules/systemd-legacy.nix;
     tailscale = ../os/modules/tailscale.nix;
+    usb-gadget = ../os/modules/usb-gadget.nix;
     wifi-ap = ../os/modules/wifi-ap.nix;
   };
 

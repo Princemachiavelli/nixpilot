@@ -108,9 +108,10 @@ def get_comma_pid() -> str:
             capture_output=True,
             text=True,
             timeout=3,
+            check=False,
         )
         return r.stdout.strip()
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return ""
 
 
@@ -119,9 +120,10 @@ def is_comma_active() -> bool:
         r = subprocess.run(
             [SYSTEMCTL_BIN, "is-active", "--quiet", "comma.service"],
             timeout=3,
+            check=False,
         )
         return r.returncode == 0
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -241,8 +243,8 @@ def cmd_status(_args: argparse.Namespace) -> int:
     meta = {}
     try:
         meta = json.loads(META_JSON_PATH.read_text())
-    except Exception:
-        pass
+    except (OSError, json.JSONDecodeError):
+        meta = {}
     cur = os.path.realpath(str(CURRENT_SYSTEM)) if CURRENT_SYSTEM.exists() else ""
     active_tag = " [ACTIVE]" if cur == target else ""
     missing_tag = " [MISSING FROM STORE!]" if not exists else ""
@@ -333,9 +335,8 @@ def watch_drive() -> None:
                     elif cs.accFaulted:
                         disqualified = "accFaulted"
 
-            if sm.updated["carControl"]:
-                if sm["carControl"].latActive:
-                    lat_active_s += dt
+            if sm.updated["carControl"] and sm["carControl"].latActive:
+                lat_active_s += dt
 
             if sm.updated["pandaStates"] and disqualified is None:
                 for ps in sm["pandaStates"]:
@@ -421,7 +422,7 @@ def cmd_watch(_args: argparse.Namespace) -> int:
         try:
             if read_param("IsOnroad") == "1":
                 watch_drive()
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             log(f"watcher error: {e}")
         time.sleep(2.0)
 

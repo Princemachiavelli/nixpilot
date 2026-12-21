@@ -19,7 +19,6 @@
           pkgs.cppcheck
           pkgs.gcovr
           pkgs.ruff
-          pkgs.codespell
           pkgs.git-lfs
           pkgs.uv
         ];

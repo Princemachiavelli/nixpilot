@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Comprehensive offroad/onroad health check for a comma device (Native NixOS or stock AGNOS).
 #
-# Usage: [SSH_OPTS="-i ~/.ssh/personal"] scripts/device-health-check comma@<ip> [duration-seconds]
+# Usage: [SSH_OPTS="-i ~/.ssh/id_ed25519"] scripts/device-health-check comma@<ip> [duration-seconds]
 #
 # Checks system version/profile/bootctl, failed systemd units, disk usage, LTE/eSIM modem state,
 # openpilot processes, live cereal telemetry (cameras, modelV2, driverStateV2, deviceState,

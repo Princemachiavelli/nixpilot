@@ -3,6 +3,7 @@
 > **Question investigated:** On our 2023 Subaru Ascent, active angle steering (`ES_LKAS_ANGLE`, `0x124`) hard-clamps wheel travel at `±200.00°` and latches permanent `Steer_Error_1` past `200°` (`223–232°` moving / `280°` stationary), whereas upstream `commaai/opendbc#3946` (`elkoled`) claims `450 deg, EPS follows up to 450 with no faults in fleet data`. Do other Subaru models genuinely allow `450°`, are we missing a CAN control bit in `0x124`, or is upstream's `450°` overstated?
 >
 > **Short answer:**
+>
 > 1. **Other Subaru `LKAS_ANGLE` models have the exact same `~200°` EPS ceiling** (independently hit on **2025 Crosstrek** and **2025 Legacy**).
 > 2. **Upstream PR `#3946`'s `450°` is almost certainly a fleet-data artifact** (`ES_LKAS_ANGLE` mirrors wheel angle to full lock while `LKAS_Request=0`, or while the driver manually turns the wheel past `200°`).
 > 3. **A 15,000-frame raw-byte audit across 5 public comma connect / CI `rlog.zst` routes** (4 Subaru models, including 281 frames of active stock EyeSight `LKAS_Request=1` on a 2023 Ascent) proves **there are zero hidden mode/gain/unlock bits in `0x124`, `0x122`, or `0x121`**.
@@ -54,12 +55,14 @@ In `_subaru_global.dbc`, `BO_ 292 ES_LKAS_ANGLE` (`0x124`, 8 bytes, 50 Hz) leave
 | `7fd1e4f3a33c1673/2022-12-04--15-09-53/4` | **SUBARU FORESTER 2022** | `3,000` (`Req=0`) | `[-4.44°, +4.94°]` | `0` (100%) | **`000000`** (100%) | `0x30` (100%) | `0020000000000000` (100%) | *(not present)* |
 
 ### Representative Active Stock EyeSight `0x124` Frames (2023 Ascent CI Route, `src = 2`, `LKAS_Req = 1`)
+
 - `-3.36°`: `bf 19 00 00 00 50 01 30`
 - `-3.53°`: `d1 1a 00 00 00 61 01 30`
 - `-3.72°`: `e5 1b 00 00 00 74 01 30`
 - `-3.90°`: `f8 1c 00 00 00 86 01 30`
 
 ### Findings
+
 - Across **15,000 / 15,000** stock EyeSight frames on all 4 models—including all **281 active stock steering frames** on a 2023 Ascent—**bits `13..39` are 100.00% zero**, and **Byte 7 top bits are 100.00% `0x30` (`SET_3 = 3`)** whenever `LKAS_Request = 1` (`0x20` / `SET_3 = 2` only appears while `LKAS_Request = 0`, likely standby/unavailable).
 - **`0x122` (`ES_LKAS`)** is 100% static neutral (`00 20 00 00 00 00 00 00` minus checksum/counter) even while stock EyeSight is actively steering on `0x124`.
 - **`create_steering_control_angle` matches factory EyeSight bit-for-bit.** There is no hidden CAN flag in `0x124`, `0x122`, or `0x121` gating the `200.00°` ceiling.
@@ -69,6 +72,7 @@ In `_subaru_global.dbc`, `BO_ 292 ES_LKAS_ANGLE` (`0x124`, 8 bytes, 50 Hz) leave
 ## 4. Speed Dependence & 90° Turn Geometry on Ascent 2023
 
 ### 4.1 Moving vs. Stationary EPS Behavior
+
 - **At `0 mph` (stationary sweep):** EPS hard-clamped wheel travel at `±200.00°` and faulted (`Steer_Error_1`) at **`280°`** commanded.
 - **While rolling (`00000039 seg 41`, `00000042 seg 6`):** EPS faulted **sooner** — at **`223–232°`** — with the same `~200°` travel ceiling.
 - Higher vehicle speed does **not** unlock `>200°`.
@@ -91,8 +95,9 @@ Using `get_max_angle_vm(v, VM, CarControllerParams)` (`ISO_LATERAL_ACCEL + 0.06g
 | **65 mph** | `29.06` | **`17.3°`** | *(exceeds ISO)* | — | **Panda ISO VM limit** |
 
 ### 4.3 Practical Urban 90° Turn Envelope
+
 - **Above `~16 mph`:** Panda's ISO lateral-acceleration limit is already below `198°`, so the `±200°` EPS ceiling is never reached.
 - **Below `~16 mph`:** `198°` yields a minimum turning radius of **`~13.8–14.2 m` (`45–47 ft`)**:
   - **Fits comfortably inside `198°`:** Multi-lane arterial left turns (`R ≈ 16–22 m`, `~130–160°`), wide right turns with large curb aprons / slip lanes, and sweeping freeway ramps (`~150–185°`).
   - **Physically exceeds `200°`:** Tight curb-radius 90° residential/commercial right turns (`R ≈ 7–9 m`, requiring **`330–410°`** on a `16.5:1` / `2.89 m` wheelbase Ascent) and U-turns (`~450–485°`). Those physically require driver steering assist past `198°`.
-- **Optional future verification:** To map whether the Ascent EPS tapers its internal angle/torque cap *below* `200°` between `10–20 mph`, run [`scripts/test-eps-speed-sweep`](scripts/test-eps-speed-sweep) in an empty parking lot (road drives to date have recorded zero EPS faults inside Panda's ISO envelope).
+- **Optional future verification:** To map whether the Ascent EPS tapers its internal angle/torque cap *below* `200°` between `10–20 mph`, run [`examples/ascent-2023/scripts/test-eps-speed-sweep`](../../../examples/ascent-2023/scripts/test-eps-speed-sweep) in an empty parking lot (road drives to date have recorded zero EPS faults inside Panda's ISO envelope).

@@ -4,7 +4,7 @@
 
 Works on macOS (aarch64-darwin / CoreBluetooth) and Linux (BlueZ) via `nix shell`
 providing `python3` with `bleak` (same BLE FFF0/FFF1/FFF2 adapter setup as
-`scripts/read-subaru-fw`).
+`patchsets/vehicles/ascent-2023/scripts/read-subaru-fw`).
 Strictly read-only: never transmits control frames or clears DTCs.
 
 What it tests:

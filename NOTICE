@@ -1,0 +1,20 @@
+# Third-Party Notices & Unfree Blobs
+
+`nixpilot` itself is licensed under the MIT License (see `LICENSE`).
+
+## Upstream Open-Source Projects
+
+This flake pins and builds several upstream open-source projects, each remaining under its own license:
+
+- `commaai/openpilot`, `commaai/opendbc`, `commaai/panda`, `commaai/msgq`, `commaai/rednose`, `commaai/teleoprtc` (MIT)
+- `tinygrad/tinygrad` (MIT)
+- `sunnypilot/sunnypilot` and `StarPilotHQ/StarPilot` (MIT)
+- `pfeiferj/mapd` (MIT)
+- `commaai/vamOS` and `commaai/agnos-builder`
+- NixOS / `nixpkgs` packages and the Linux kernel (GPL-2.0-only, MIT, BSD, Apache-2.0, etc.)
+
+## Unfree Vendor Firmware & Blobs
+
+No proprietary or unfree vendor binaries (such as Qualcomm Adreno KGSL/EGL libraries, QCOM modem/DSP userspace daemons, or signed `a630_zap.*` / AGNOS system blobs) are stored in this Git repository or redistributed in any public binary cache.
+
+When building device images that require AGNOS vendor blobs (`os/agnos/vendor.nix`), Nix fetches the official AGNOS release artifacts directly from comma.ai's servers by content hash at build time under `config.allowUnfreePredicate = p: lib.getName p == "agnos-vendor"`.

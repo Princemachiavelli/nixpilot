@@ -1,0 +1,116 @@
+# Declarative multi-profile NixOS specialisations builder for comma devices.
+#
+# Each entry in `nixpilot.profiles.<name>` compiles into a NixOS `specialisation.<name>`
+# bundled inside one immutable closure, switchable via `sudo nixpilot-profile <name> [--boot]`
+# or the on-device `nixos-profiles-ui` menu.
+{
+  config,
+  lib,
+  ...
+}:
+let
+  inherit (lib) mkOption types;
+  cfg = config.nixpilot.profiles;
+in
+{
+  options.nixpilot.profiles = mkOption {
+    default = { };
+    description = "Declarative switchable NixOS driving profiles (generated as NixOS specialisations).";
+    type = types.attrsOf (
+      types.submodule {
+        options = {
+          openpilot = mkOption {
+            type = types.nullOr types.package;
+            default = null;
+            description = "Optional openpilot package override for this profile.";
+          };
+          kernel = mkOption {
+            type = types.nullOr (
+              types.enum [
+                "agnos"
+                "vamos"
+                "agnos-mainline"
+              ]
+            );
+            default = null;
+            description = "Optional kernel override for this profile (triggers cross-kernel boot-rollback switch).";
+          };
+          camera = mkOption {
+            type = types.nullOr (
+              types.enum [
+                "none"
+                "spectra"
+                "camss"
+                "camss-pix"
+              ]
+            );
+            default = null;
+            description = "Optional camera driver override matching `kernel`.";
+          };
+          experimentalLongitudinal = mkOption {
+            type = types.nullOr types.bool;
+            default = null;
+            description = "Override AlphaLongitudinalEnabled for this profile.";
+          };
+          navigationEnabled = mkOption {
+            type = types.nullOr types.bool;
+            default = null;
+            description = "Override NavigationEnabled for this profile.";
+          };
+          earlyE2e = mkOption {
+            type = types.nullOr types.bool;
+            default = null;
+            description = "Override EarlyE2ENavEnabled for this profile.";
+          };
+          blendful = mkOption {
+            type = types.nullOr types.bool;
+            default = null;
+            description = "Enable or disable nixpilot.blendful in this profile.";
+          };
+          navBridge = mkOption {
+            type = types.nullOr types.bool;
+            default = null;
+            description = "Enable or disable nixpilot.navBridge in this profile.";
+          };
+          wifiAp = mkOption {
+            type = types.nullOr types.bool;
+            default = null;
+            description = "Enable or disable nixpilot.wifiAp in this profile.";
+          };
+          extraConfig = mkOption {
+            type = types.attrs;
+            default = { };
+            description = "Arbitrary extra NixOS configuration merged into this specialisation.";
+          };
+        };
+      }
+    );
+  };
+
+  config = lib.mkIf (cfg != { }) {
+    specialisation = lib.mapAttrs (name: p: {
+      configuration = lib.mkMerge [
+        {
+          nixpilot = {
+            profile = lib.mkForce name;
+            isSpecialisation = lib.mkForce true;
+          }
+          // lib.optionalAttrs (p.openpilot != null) { openpilot = lib.mkForce p.openpilot; }
+          // lib.optionalAttrs (p.kernel != null) { kernel = lib.mkForce p.kernel; }
+          // lib.optionalAttrs (p.camera != null) { camera = lib.mkForce p.camera; }
+          // lib.optionalAttrs (p.experimentalLongitudinal != null) {
+            experimentalLongitudinal = lib.mkForce p.experimentalLongitudinal;
+          }
+          // lib.optionalAttrs (p.navigationEnabled != null) {
+            navigationEnabled = lib.mkForce p.navigationEnabled;
+          }
+          // lib.optionalAttrs (p.earlyE2e != null) { earlyE2e = lib.mkForce p.earlyE2e; }
+          // lib.optionalAttrs (p.blendful != null) { blendful.enable = lib.mkForce p.blendful; }
+          // lib.optionalAttrs (p.navBridge != null) { navBridge.enable = lib.mkForce p.navBridge; }
+          // lib.optionalAttrs (p.wifiAp != null) { wifiAp.enable = lib.mkForce p.wifiAp; };
+        }
+        p.extraConfig
+      ];
+    }) cfg;
+  };
+}

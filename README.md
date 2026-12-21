@@ -2,149 +2,187 @@
 
 ![nixpilot — One flake to rule them all](assets/nixpilot-banner.svg)
 
-Nix flake that packages openpilot and its forks (`upstream`, `starpilot`, `sunnypilot`, `mainline`, `mainline-camss`, `mainline-pix`, plus optional vehicle and feature patchsets) and builds a native NixOS replacement for AGNOS on comma devices.
+**One Nix flake to build, compose, verify, and ship openpilot, its forks, and a native NixOS OS for comma devices.**
 
-> **New here?** See [`README-ONE-FLAKE.md`](README-ONE-FLAKE.md) for the **"One Flake to Rule Them All"** architecture, live QEMU/Renode & closed-loop simulation demos, system diagrams, and how monolithic openpilot forks decompose into composable NixOS modules and patchsets.
+> [!WARNING]
+> **Experimental ADAS Software — Use at Your Own Risk.** `nixpilot` is an independent, community project unaffiliated with comma.ai. Modified `opendbc/safety/` code, debug-signed STM32H7 Panda firmware (`-DALLOW_DEBUG`), MADS, Early-E2E maneuvers, and experimental longitudinal control (including `subaru-gen2-long`, which has no hydraulic braking) can cause unexpected vehicle behavior, crashes, injury, or death. Always keep your hands ready to take over immediately and verify every safety/MISRA/Renode gate before touching a vehicle.
 
-## Layout
+[Quickstart](#quickstart) · [Hardware & Kernel Matrix](#hardware--kernel-support-matrix) · [Live Demos](#live-verification-demos) · [Architecture](#architecture) · [Examples](examples/README.md) · [Full Reference](docs/reference.md)
+
+---
+
+## Why nixpilot?
+
+The openpilot ecosystem is packed with great forks (**sunnypilot**, **StarPilot**, **FrogPilot**, **carrotpilot**, **dragonpilot**, **vamOS** / **agnos-mainline**), yet every monolithic fork falls into the same git trap:
+
+- **All-or-nothing lock-in:** Mixing features across forks means manually cherry-picking across six submodules (`openpilot`, `opendbc`, `panda`, `msgq`, `tinygrad`, `rednose`).
+- **Safety C / Python drift:** Vehicle geometry (`wheelbase`, `steerRatio`, `slip_factor`) gets duplicated across Python and STM32H7 C headers.
+- **Unreproducible blobs & OS tangling:** Forks ship prebuilt binaries or patch openpilot just to add Tailscale, Wi-Fi hotspots, offline `mapd`, or companion displays.
+
+**nixpilot** replaces monolithic fork maintenance with **composable NixOS modules, typed multi-brand vehicle definitions, and auditable patchsets**—built, cross-compiled, and verified in one flake. Out of the box, `upstream`, `sunnypilot`, and `starpilot` support **all 300+ vehicles** in `opendbc`.
+
+---
+
+## Hardware & Kernel Support Matrix
+
+| Target | `agnos` (Linux 4.9) | `vamos` (Linux 7.3) | `agnos-mainline` (Linux 7.3) | Notes |
+|---|---|---|---|---|
+| **comma four (`mici`)** | Supported (`spectra`) | Supported (`none`, `spectra`, `camss`) | Supported (`none`, `camss-pix` GPU/NEON ISP + open QRTR) | Hardware-verified on Native NixOS + A/B rollback |
+| **comma 3X (`tizi`)** | Supported (`spectra`) | Supported (`none`, `spectra`, `camss`) | Not supported (no upstream `tizi` DTS yet) | Enforced at eval time by `os/modules/compat.nix` |
+| **comma three (`tici`)** | Not supported | Not supported | Not supported | No `tici` hardware config |
+| **Jetson Orin NX** | — | — | JetPack 7 BYOK Linux 6.18 (`os/orin-nx/`) | Optional companion Android Auto / CarPlay / Waydroid / dashcam sidecar |
+
+---
+
+## Quickstart
+
+### 1. Start Your Own Flake (No Forking Required)
+
+```bash
+mkdir my-comma && cd my-comma
+nix flake init -t github:Princemachiavelli/nixpilot
+```
+
+Edit `flake.nix` to pick your `patchset` (`upstream`, `sunnypilot`, `starpilot`, `mainline-pix`), `device` (`mici` or `tizi`), SSH keys, declarative openpilot `params`, and optional services (`mapd`, `tailscale`, `blendful`, `profiles`), then build:
+
+```bash
+nix build .#toplevel
+```
+
+### 2. Build & Verify Directly From This Flake
+
+All 300+ upstream cars work immediately with `upstream`, `sunnypilot`, `starpilot`, or `mainline-pix`:
+
+```bash
+# Run host formatting, safety (UBSan 100% coverage), MISRA C:2012, car tests, and STM32H7 Renode emulation
+nix build --no-link \
+  .#checks.x86_64-linux.treefmt \
+  .#checks.x86_64-linux.opendbc-safety-tests-upstream \
+  .#checks.x86_64-linux.opendbc-misra-upstream \
+  .#checks.x86_64-linux.panda-fw-upstream \
+  .#checks.x86_64-linux.panda-renode-test-upstream
+
+# Build PC tools (UI, replay, cabana, jotpluggler) or cross-compiled aarch64 device openpilot
+nix build .#openpilot-host-upstream
+nix build .#openpilot-device-upstream
+
+# Test any upstream opendbc PR against the full safety + MISRA + Renode gate
+nix build .#checks.x86_64-linux.opendbc-safety-tests-upstream \
+  --override-input opendbc github:<owner>/opendbc/<rev>
+```
+
+> [!NOTE]
+> **Build times & QCOM GPU models:** Building all toolchains, kernels, and cross-compiled dependencies from scratch without a binary cache takes significant time. Pre-compiled Adreno GPU models (`*-with-models-*`, `openpilot/qcom-models.nix`) require an `aarch64-linux` builder advertising `system-features = qcom-gpu` (a comma device) or a pre-populated binary cache.
+
+### 3. Rolling Back to Stock AGNOS
+
+Native NixOS installs to the **inactive A/B slot** while leaving `/data/openpilot` untouched for the stock AGNOS slot. Cross-kernel switches arm a 2-boot automatic rollback counter (`nixpilot-bootctl`). To return to stock AGNOS manually, swap back to the stock slot via `abctl` / fastboot or flash stock AGNOS via [flash.comma.ai](https://flash.comma.ai).
+
+---
+
+## Live Verification Demos
+
+Every composed stack is verified automatically in Nix before touching a car—from emulated STM32H7 Panda silicon and QEMU `aarch64` A/B OTA VMs down to 100 Hz closed-loop CAN safety simulations.
+
+### 1. QEMU `aarch64` Device VM (Linux 7.3 + A/B UFS) & Renode STM32H725 Panda Emulation
+
+Real sandbox logs from `tests/device-vm/` (Trusted Firmware EL3 → Linux 7.3 `agnos-mainline` → NixOS systemd + 6-LUN UFS A/B slot swap) alongside `tests/panda-renode/` (booting the signed STM32H725 Cuatro bootstub + `panda_h7.bin.signed` in Renode, connecting via USB/IP, verifying the RSA signature, and looping 9/9 frames across all 3 emulated FDCAN buses with `bus_off=0`):
+
+![QEMU aarch64 Device VM and Renode STM32H725 Panda Emulation](assets/demo-vm-panda-emulation.gif)
+
+### 2. 100 Hz Closed-Loop E2E Lateral Maneuver & EPS Safety Simulator
+
+Real 100 Hz telemetry from `tests/sim-container/lateral_maneuvers_closed_loop.py` coupling `DesireHelper`, `LatControlAngle`, `CarController`, and `opendbc` `CANParser` against a 2D kinematic bicycle + empirical EPS rack model:
+
+![100 Hz Closed-Loop E2E Lateral Maneuver and Subaru EPS Safety Simulator](assets/demo-closed-loop-turn-sim.gif)
+
+---
+
+## Architecture
+
+### Five-Layer One-Flake Composition
+
+```mermaid
+flowchart TB
+  subgraph L1["1. Pinned Upstream & Reference Forks (flake.nix)"]
+    UP["commaai/openpilot + opendbc / panda / msgq / tinygrad"]
+    REF["Reference Forks Built From Source: sunnypilot · StarPilot · upstream PRs"]
+  end
+
+  subgraph L2["2. Platform, Kernel & Camera Matrix (os/modules/compat.nix)"]
+    KERN["deviceKernel: agnos 4.9 · vamos 7.3 · agnos-mainline 7.3"]
+    CAM["osCamera × osDevice: spectra · camss · camss-pix × mici · tizi"]
+  end
+
+  subgraph L3["3. Typed Multi-Brand Vehicle Schema (patchsets/vehicles/module.nix)"]
+    VEH["lib.evalModules: CarSpecs geometry · lateral · longitudinal · fingerprint · MADS · features"]
+  end
+
+  subgraph L4["4. Composable Feature Patchsets (patchsets/features/)"]
+    F1["Lateral: blendful · subaru-gen2-mads"]
+    F2["Longitudinal: subaru-gen2-sng · subaru-gen2-long"]
+    F3["Planning & UI: early-e2e · mapd · nixos-profiles-ui"]
+  end
+
+  subgraph L5["5. Native NixOS Modules & Profiles (os/modules/)"]
+    SVC["params · mapd · nav-bridge · wifi-ap · tailscale · usb-gadget · boot-rollback · profiles · orin-nx"]
+  end
+
+  L1 --> L3
+  L2 --> L5
+  L3 --> L4
+  L4 --> L5
+  L5 --> GATE["Verification Gate (nix flake check): UBSan 100% safety · MISRA C:2012 · STM32H7 Renode · Route Replay · Closed-Loop Sim · QEMU/KVM OS Matrix"]
+```
+
+### Safety Boundaries
+
+| Trust Boundary | Location | Verification Gate |
+|---|---|---|
+| **1. Safety-Critical C & Firmware** | `opendbc/safety/`, `panda/` | UBSan + **100% line & branch coverage**, MISRA C:2012 (`cppcheck`), STM32H7 Renode USB/IP test, real-route CAN replay |
+| **2. Control & Planning Python** | `patchsets/features/*/openpilot/` | Host unit & closed-loop tests (`openpilot-core-tests`, `blendful-test`, `early-e2e-test`, `lateral-maneuvers-test`, `controlsd-mads-card-test`) |
+| **3. OS, Daemons & Companion Hardware** | `os/modules/*.nix` | Eval-time `compat-invalid-*` checks, `boot-img-check-*`, `camera-backend-*`, `aa-sender-test`, QEMU/KVM OS matrix |
+
+### Multi-Profile NixOS Specialisations & Two-Boot Rollback
+
+Use `nixpilot.profiles.<name>` (`os/modules/profiles.nix`) to bundle multiple driving profiles into one immutable closure. Same-kernel profiles live-switch in seconds; cross-kernel profiles flash `boot_<slot>` and arm a 2-boot rollback counter (`os/modules/boot-rollback.nix`):
+
+```nix
+nixpilot.profiles = {
+  relaxed.extraConfig.nixpilot.params.force.LongitudinalPersonality = 2;
+  mainline-pix = {
+    kernel = "agnos-mainline";
+    camera = "camss-pix";
+    blendful = true;
+  };
+};
+```
+
+See [`examples/`](examples/README.md) for complete real-world personal configurations (`examples/ascent-2023/` with 7 profiles and `examples/orin-nx-starlink/` for Jetson Orin NX Android Auto / CarPlay / dashcam).
+
+---
+
+## Repository Layout
 
 | Path | Content |
 |---|---|
-| `flake.nix` | Minimal flake entry point: pinned inputs + `flake-parts` module imports |
-| `flake/` | `flake-parts` modules: `pkgs`, `stacks`, `os`, `vms`, `apps`, `checks`, `devshell`, `formatting` |
-| `treefmt.nix` | Repo-wide formatters and linters (`nix fmt`, `checks.treefmt`) |
-| `overlays/` | Composed nixpkgs overlay split by reason: `kernels/` (AGNOS 4.9, vamOS 7.3, & agnos-mainline 7.3), `systemd/` (4.9 fallbacks), `packages.nix`, `python.nix` |
-| `pkgs/` | Standalone derivations (`acados`, `casadi`, `imgui`, `json11`, `pd-mapper`, `raylib`, `comma-deps`, `python/`, `starpilot/`) |
-| `openpilot/` | Fork- and vehicle-agnostic openpilot build engine (`build.nix`, `stack.nix`, `python-env.nix`, `components.nix`), device delivery (`deploy/`), and PC tools (`tools/`) |
-| `os/` | Native NixOS OS for comma devices: exported NixOS `modules/` (with `compat.nix`), stock AGNOS reference/blobs (`agnos/`), and boot/system images + OTA manifests (`image/`) |
-| `tests/` | All virtualized, containerized, and emulated test harnesses grouped by type (see below) |
-| `patchsets/` | Selectable forks, kernel/camera platform patchsets, and isolated vehicle patchsets (`vehicles/`) |
-| `scripts/` | Generic flake maintenance and benchmarking: `sync-pins`, `sync-lfs`, `export-patchset`, `device-camera-bench` |
-| `GOAL.md` | AGNOS-to-NixOS replacement findings, install paths, and test results |
-| `UPSTREAM.md` | Upstream nixpkgs / systemd / tinygrad / vamOS / Renode issues and local workarounds |
-| `TODO.md` | Generic build, device, and fork engineering items |
+| `flake.nix`, `flake/` | Minimal flake entry point + `flake-parts` modules (`pkgs`, `stacks`, `os`, `orin`, `vms`, `apps`, `checks`, `devshell`, `formatting`) |
+| `os/` | Native NixOS modules (`os/modules/`), stock AGNOS blobs/userspace (`os/agnos/`), boot/system image builders (`os/image/`), and generic Jetson Orin NX base module (`os/orin-nx/`) |
+| `openpilot/` | Fork- and vehicle-agnostic build engine (`build.nix`, `stack.nix`, `qcom-models.nix`), deploy tooling (`deploy/`), and PC tools (`tools/`) |
+| `patchsets/` | Reference forks, mainline platform patchsets, orthogonal feature patchsets (`features/`), and typed multi-brand vehicle modules (`vehicles/`) |
+| `examples/` | Complete real-world personal setups (`ascent-2023`, `orin-nx-starlink`) kept as working examples |
+| `templates/default/` | Starter downstream flake (`nix flake init -t ...`) |
+| `overlays/`, `pkgs/` | Composed nixpkgs overlays (kernels, Linux 4.9 systemd fallbacks, Mesa freedreno, Renode) and standalone derivations (`acados`, `casadi`, `mapd`, `raylib`, `pd-mapper`, etc.) |
+| `tests/` | Virtualized, containerized, emulated, and host unit/closed-loop test harnesses |
+| `scripts/` | Generic maintenance and device scripts (`sync-pins`, `sync-lfs`, `export-patchset`, `deploy-device`, `device-health-check`, `device-camera-bench`, `comma-usb-gadget`) |
+| `docs/` | Technical reference ([`docs/reference.md`](docs/reference.md)), OS architecture ([`docs/architecture.md`](docs/architecture.md)), and E2E maneuvers survey ([`docs/e2e-maneuvers-sota.md`](docs/e2e-maneuvers-sota.md)) |
 
-## Patchsets
+---
 
-| Name | Kind | Content |
-|---|---|---|
-| `upstream` | reference | Unmodified `commaai/openpilot` + submodule pins. Reference for builds, tests, and the OS matrix. |
-| `starpilot` | fork | StarPilot `stable` monorepo rebuilt from source (committed `.so` files stripped; `mapd` and `bundles` built by Nix). |
-| `sunnypilot` | fork | sunnypilot `master` + forked submodules (`opendbc`, `panda`, `msgq`, `tinygrad`, `neural_network_data`) with `pyzmq`. |
-| `mainline` | platform | vamOS mainline kernel (Linux 7.3) with DMA-BUF VisionIPC and the Spectra camera path. |
-| `mainline-camss` | platform | vamOS mainline kernel (Linux 7.3) with DMA-BUF VisionIPC and the mainline CAMSS V4L2 camera path. |
-| `mainline-pix` | platform | agnos-mainline Linux 7.3 kernel (`commaai/agnos-builder#779`, `mici` only) with CAMSS VFE170 PIX + GLES 3.1 GPU / NEON ISP (`camss-pix`), Venus V4L2, DMA-BUF VisionIPC, and open-source QRTR userspace. |
-| `ascent-2023` | vehicle | Isolated under `patchsets/vehicles/ascent-2023/`: Subaru angle LKAS stack (`commaai/opendbc` #3945-#3949) + local fixes and checklist. |
+## Documentation & Governance
 
-## Build Types & Outputs
-
-### Primary packages (`packages.x86_64-linux`)
-
-No `default` package is set; choose the build type and patchset explicitly:
-
-```bash
-# Openpilot & fork builds
-nix build .#panda-fw-<ps>                   # STM32H7 panda firmware (signed debug build + test_build.py)
-nix build .#openpilot-host-<ps>             # PC build: daemons, UI, cabana, replay, jotpluggler, CPU models
-nix build .#openpilot-host-minimal-<ps>     # PC build: runtime only (scons --minimal)
-nix build .#openpilot-device-<ps>           # comma device (aarch64), cross-compiled
-nix build .#openpilot-device-with-models-<ps> # comma device + shared pre-compiled QCOM .pkl models
-nix build .#packages.aarch64-linux.qcom-models-<ps> # shared QCOM tinygrad models (needs qcom-gpu / cache)
-nix build .#openpilot-device-python         # aarch64 Python 3.12 runtime environment
-
-# Device delivery & native NixOS OS
-nix build .#nix-branch-<ps>                 # Method (1): /data/nix closure branch for stock AGNOS
-nix build .#nix-branch-with-models-<ps>     # Method (1) with pre-compiled QCOM .pkl models bundled
-nix build .#os-branch-<ps>                  # Method (2): nix-branch + NixOS agnos.json/AGNOS_VERSION
-nix build .#os-system-img-<ps>              # Native NixOS ext4 system partition image (matched kernel/camera)
-nix build .#os-manifest-<ps>                # OTA update manifest (agnos.json + sparse .img.xz images)
-
-# Shared kernels, blobs, and comparisons
-nix build .#agnos-kernel .#agnos-boot-img .#agnos-vendor .#agnos-comma-userspace
-nix build .#vamos-kernel .#vamos-kernel-spectra .#vamos-kernel-camss .#vamos-spectra-camera .#vamos-boot-img
-nix build .#agnos-mainline-kernel .#agnos-mainline-kernel-camss-pix .#agnos-mainline-boot-img
-nix build .#agnos-reference-diff            # comma AGNOS vs StarPilot AGNOS comparison report
-```
-
-Structured per-patchset trees (including source trees, `nix-branch-test`, and reports) are also exposed under `legacyPackages.x86_64-linux.stacks.<ps>.*` and `legacyPackages.x86_64-linux.reports.<ps>.*`.
-
-### Checks & formatting (`checks.x86_64-linux`)
-
-```bash
-nix fmt                                     # format and lint Nix, Shell, Python, and Markdown (treefmt)
-nix flake check                             # treefmt + safety, MISRA, car tests, panda-fw, Renode, preflights
-```
-
-Checks per patchset:
-
-- `opendbc-safety-tests-<ps>`: panda safety unit tests (UBSan + 100% coverage gate)
-- `opendbc-misra-<ps>`: MISRA C:2012 check with `cppcheck`
-- `opendbc-car-tests-<ps>`: offline brand-agnostic car interface, fingerprint, platform, lateral limit, and per-brand tests
-- `panda-fw-<ps>`: STM32H7 firmware compile + `tests/test_build.py`
-- `panda-renode-test-<ps>`: STM32H7 firmware booted in Renode and tested over USB/IP
-- `mapd-preflight-starpilot` / `bundles-preflight-starpilot`: StarPilot runtime launch/ABI checks
-- `compat-invalid-*`: negative evaluation checks enforcing `os/modules/compat.nix` kernel/camera/device constraints
-- `boot-img-check-<kernel>-<device>`: Android boot image header, signature, cmdline, format, and appended DTB checks for every valid `(kernel, device)` pair
-- `camera-backend-<ps>`: verifies compiled `camerad` objects, VisionIPC buffer backend, and required shared libraries for every reference/platform patchset
-- `gpu-isp-math-test-mainline-pix`: host-side mathematical and shader invariant tests for the `camss-pix` GLES 3.1 GPU ISP
-
-### VM, container, and emulator test types (`tests/` & `legacyPackages.<system>.vms`)
-
-| Type | Location | Outputs |
-|---|---|---|
-| **1. Device QEMU VMs (TCG / KVM)** | `tests/device-vm/` | `legacyPackages.x86_64-linux.vms.device-tcg.<ps>.{boot,stock-install,ab-update}` and `legacyPackages.aarch64-linux.vms.device-kvm.<ps>.{boot,stock-install,ab-update,baseline}` (only combinations valid for each patchset's kernel; `aarch64-linux` runs KVM over the cross-compiled images) |
-| **1b. OS Compatibility Matrix** | `tests/device-vm/`, `tests/nixos-vm/` | Generated from `os/modules/compat.nix` for every valid `(kernel, camera)` pair (`agnos-spectra`, `vamos-{none,spectra,camss}`, `agnos-mainline-{none,camss-pix}`) on both TCG and KVM, plus `systemd-257`, `systemd-current`, and `nixos-systemd-257` |
-| **2. NixOS x86_64 VM** | `tests/nixos-vm/` | `legacyPackages.x86_64-linux.vms.os-matrix.nixos-systemd-257` (`comma-system` + `systemd-legacy` + `isolation` on Linux 6.1) |
-| **3. Container Simulation (`systemd-nspawn`)** | `tests/sim-container/` | `legacyPackages.x86_64-linux.vms.sim.<ps>.{cpu,cuda}` and `nix run .#sim-test-<ps>` (host CUDA:PTX) |
-| **4. VFIO GPU KVM Guest** | `tests/gpu-vm/` | `nix run .#gpu-vm-test`, `nix run .#gpu-vm-model-test-<ps>`, `nix run .#gpu-driver -- nvidia\|vfio\|status` |
-| **5. Panda STM32H7 Renode Emulator** | `tests/panda-renode/` | `checks.x86_64-linux.panda-renode-test-<ps>` |
-
-### Host interactive, deploy, and flash apps (`apps.x86_64-linux`)
-
-| Command | Purpose |
-|---|---|
-| `nix run .#model-runner-<ps> -- bench\|replay\|process-test` | Compile and run models on CUDA:PTX vs CPU reference, or run upstream process replay |
-| `nix run .#ui-replay-<ps> -- [--web] [--live]` | Replay a route in the openpilot UI (optionally via noVNC with live decisions) |
-| `nix run .#sim-test-<ps> -- OUT_DIR` | Run the `systemd-nspawn` drive simulation outside the sandbox with host CUDA |
-| `nix run .#sim-test-relaxed-<ps>` / `sim-test-springbok-upstream` | Container simulation with relaxed personality or the Springbok 1.0 model |
-| `nix run .#deploy-<ps> [-- --dry-run]` | Method (0): push patched source branch (stock AGNOS builds with scons) |
-| `nix run .#deploy-nix-<ps> [-- --dry-run]` | Method (1): push `<ps>-nix` branch and upload `/data/nix` closure to binary cache |
-| `nix run .#deploy-os-<ps> [-- --dry-run]` | Method (2): push `<ps>-os` branch and publish NixOS OTA release images |
-| `nix run .#flash-<ps> -- comma@<ip> [--reboot]` | Development flash of the NixOS image to the inactive A/B slot over SSH |
-| `nix run .#bootstrap-nix -- comma@<ip>` | Install persistent static aarch64 Nix (`/data/nix` → `/nix`) on stock AGNOS over SSH |
-| `nix run .#bootstrap-tailscale -- comma@<ip> [--oauth \| --auth-key KEY]` | Install and register Tailscale (`/data/tailscale`) on stock AGNOS or NixOS over SSH |
-
-## Openpilot Host & Device Builds
-
-- **Host build (`openpilot-host-<ps>`)**: built with `clangStdenv`, nixpkgs `scons`, and source-built `comma-deps-*` / `uv.lock` Python packages (`pkgs/comma-deps.nix`, `pkgs/python/`). Models are compiled with tinygrad for `CPU:LLVM` from fixed-output LFS fetches (`openpilot/lfs.json`, updated via `scripts/sync-lfs`).
-- **Device build (`openpilot-device-<ps>`)**: cross-compiled for `comma_arm64` from `x86_64-linux` using the same `openpilot/build.nix` function (`pkgsCross.aarch64-multiplatform.callPackage`). Uses AGNOS 4.9 or vamOS 7.3 uapi headers depending on the patchset's `deviceKernel`, removes build-time references, and enforces `disallowedReferences`.
-- **Native NixOS modules (`nixosModules`)**: exported as `device`, `comma-system`, `hardware`, `isolation`, and `systemd-legacy`, configured under the `nixpilot.*` option namespace.
-
-## Working with Patchsets & Forks
-
-To try a different fork temporarily for one build:
-
-```bash
-nix build .#panda-fw-upstream --override-input opendbc github:<owner>/opendbc/<ref>
-```
-
-To export local commits into a patchset directory:
-
-```bash
-scripts/export-patchset <patchset-dir> <component> <repo-dir> <base>..<branch>
-```
-
-To update the upstream `openpilot` and submodule pins together:
-
-```bash
-scripts/sync-pins [<openpilot-rev>]
-scripts/sync-lfs
-```
-
-## Development Shell
-
-```bash
-nix develop
-```
-
-Provides the Python 3.12 test environment, `treefmt`, `scons`, `arm-none-eabi-gcc`, `cppcheck`, `gcovr`, `ruff`, `codespell`, `git-lfs`, and `uv`.
+- [Full Build, Module, Check & App Reference](docs/reference.md)
+- [Working Examples (`ascent-2023`, `orin-nx-starlink`)](examples/README.md)
+- [AGNOS-to-NixOS Architecture Notes](docs/architecture.md)
+- [Upstream Workarounds & PR Tracker](UPSTREAM.md) · [Engineering TODO](TODO.md)
+- [Contributing](CONTRIBUTING.md) · [Security & Safety Policy](SECURITY.md) · [License (MIT)](LICENSE) · [Third-Party & Blob Notices](NOTICE)

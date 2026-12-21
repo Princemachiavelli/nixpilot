@@ -151,7 +151,7 @@ When `visualAlert == VisualAlert.steerRequired` (e.g., `turn exceeds limit`), `0
 
 ## EPS Angle Limit (`±200.00°`) & Stock `0x124` Raw-Byte Verification
 
-Full cross-model analysis, comma connect raw-byte tables, and speed-vs-angle math live in [`SUBARU_EPS_ANGLE_LIMIT.md`](../../../SUBARU_EPS_ANGLE_LIMIT.md). Summary:
+Full cross-model analysis, comma connect raw-byte tables, and speed-vs-angle math live in [`EPS_ANGLE_LIMIT.md`](EPS_ANGLE_LIMIT.md). Summary:
 
 - **Hardwired EPS firmware ceiling (`±200.00°`):** Stationary 50 Hz CAN sweep (`eps_test_stationary_sweep_20261220_085354`) proved active LKAS wheel travel hard-clamps at **exactly `±200.00°`** (`20,000` raw `0.01°` ticks), while commanding past `200°` trips permanent `Steer_Error_1` + EyeSight `Cruise_Fault` at **`223–232°` moving** (`00000039 seg 41`, `00000042 seg 6`) or **`280°` stationary**.
 - **Shared across Subaru `LKAS_ANGLE` models:** Independently hit on **2025 Crosstrek** (`commaai/opendbc#2864` / `jacobwaller`: `190, # deg, EPS faults above ~200`) and **2025 Legacy** (`StarPilot` commit `cb3ebdd0`: `200°` active clip / `210°` cutout). Upstream PR `#3946`'s `450°` claim is almost certainly confounded by `ES_LKAS_ANGLE` mirroring wheel angle to full lock while `LKAS_Request=0` or during manual driver steering.

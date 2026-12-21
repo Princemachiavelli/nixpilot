@@ -12,6 +12,7 @@
   reference,
   mainline ? false,
   agnos-builder-mainline ? null,
+  splashImage ? null,
 }:
 assert mainline -> agnos-builder-mainline != null;
 let
@@ -103,9 +104,10 @@ stdenv.mkDerivation {
         # Use POSIX uname -n instead of hostname (avoids extra inetutils dependency)
         sed -i 's|$(hostname)|$(uname -n)|g' $out/comma/avahi-publish-service.sh
 
-        # Replace stock AGNOS comma splash with DuckPilot splash for NixOS boots (1480x740 2:1 RGBA PNG,
-        # framed to clear the "NixOS  slot _a" status label on both comma 4 536x240 and comma 3/3X 2160x1080).
-        install -Dm644 ${./duckpilot-splash.png} $out/comma/bg.png
+        ${lib.optionalString (splashImage != null) ''
+          # Optional custom boot splash image (overrides stock AGNOS /usr/comma/bg.png).
+          install -Dm644 ${splashImage} $out/comma/bg.png
+        ''}
 
         # Show "NixOS  slot _a" (or _b) on the boot splash screen drawn by magic.py so the active OS and
         # A/B slot are immediately visible on boot (stock AGNOS shows only the plain comma logo).
@@ -194,5 +196,5 @@ stdenv.mkDerivation {
       fi
     done
   '';
-  # agnos-apps (setup, reset, updater) are prebuilt Ubuntu programs: not changed, see the comparison report.
+  # agnos-apps (setup, reset, updater) are stripped above; Native NixOS launches openpilot from /nix/store.
 }

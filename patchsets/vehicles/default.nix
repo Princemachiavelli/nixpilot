@@ -21,4 +21,6 @@ in
   inherit evalVehicle evalVehicleRaw;
 
   ascent-2023 = evalVehicle ./ascent-2023;
+  toyota-rav4-2023 = evalVehicle ./toyota-rav4-2023;
+  hyundai-ioniq5 = evalVehicle ./hyundai-ioniq5;
 }

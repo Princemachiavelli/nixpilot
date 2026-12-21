@@ -2,7 +2,7 @@
 # Install static aarch64 Nix onto a comma device running stock AGNOS over SSH.
 #
 # Usage: nix run .#bootstrap-nix -- <ssh-destination> [extra ssh args...]
-#   e.g. nix run .#bootstrap-nix -- comma@192.168.4.26
+#   e.g. nix run .#bootstrap-nix -- comma@<device-ip>
 set -euo pipefail
 
 nix_bin=$1

@@ -322,8 +322,8 @@ in
 
     desktopUser = lib.mkOption {
       type = lib.types.str;
-      default = config.nixpilot.orinAndroidAuto.desktopUser or "jhoffer";
-      description = "Unprivileged user running the Sway dashcam viewer windows.";
+      default = config.nixpilot.orinAndroidAuto.desktopUser or "nixpilot";
+      description = "Unprivileged user running the dashcam viewer windows.";
     };
 
     wifi = {
@@ -341,8 +341,8 @@ in
 
       ssid = lib.mkOption {
         type = lib.types.str;
-        default = "5G_VIOFO_A229S_4A27";
-        description = "Dashcam Wi-Fi SSID (e.g. 5G_VIOFO_A229S_4A27 or custom SSID such as dashcam).";
+        default = "";
+        description = "Dashcam Wi-Fi SSID (required when nixpilot.dashcam.wifi.enable = true).";
       };
 
       pskFile = lib.mkOption {
@@ -383,6 +383,13 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = !cfg.wifi.enable || cfg.wifi.ssid != "";
+        message = "nixpilot.dashcam.wifi.ssid must be set when nixpilot.dashcam.wifi.enable is true";
+      }
+    ];
+
     systemd.tmpfiles.rules = [
       "d /var/lib/nixpilot-dashcam 0755 root root -"
       "d ${cfg.recordingsDir} 0755 ${cfg.desktopUser} users -"

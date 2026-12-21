@@ -2,7 +2,7 @@
 # 0.2.2): the commit of build.sh with the commits of its submodules (BLASFEO, HPIPM, qpOASES_e), qpOASES on, the
 # BLASFEO target of comma's builds (the x86 wheel: X64_INTEL_HASWELL, which X64_AUTOMATIC selected on comma's
 # builder; on aarch64 ARMV8A_ARM_CORTEX_A57); the Python template (acados_template) and the template renderer
-# (t_renderer, Rust; the repository has no Cargo.lock, acados-t_renderer-Cargo.lock: cargo generate-lockfile).
+# (t_renderer, Rust; the repository has no Cargo.lock, pkgs/acados/t_renderer-Cargo.lock: cargo generate-lockfile).
 # Not in nixpkgs (UPSTREAM.md); its blasfeo and hpipm are newer than the ones acados builds with.
 {
   lib,

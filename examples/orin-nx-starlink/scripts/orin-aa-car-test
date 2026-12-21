@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 # Run interactive Subaru Starlink feature tests on orin-nx-aa via comma4 USB gadget IPv6 link-local.
 #
-# Usage: scripts/orin-aa-car-test [status|audio-tone|speech-tone|mic-record|cluster-nav|cluster-media|rebind|watch|all]
+# Usage: examples/orin-nx-starlink/scripts/orin-aa-car-test [status|audio-tone|speech-tone|mic-record|cluster-nav|cluster-media|rebind|watch|all]
 set -euo pipefail
 
 SSH_KEY=${NIXPILOT_SSH_KEY:-$HOME/.ssh/personal}
+ORIN_USER=${NIXPILOT_ORIN_USER:-jhoffer}
+export NIXPILOT_HOSTS=${NIXPILOT_HOSTS:-"192.168.4.26 100.102.238.81"}
+export NIXPILOT_SSH_KEY="$SSH_KEY"
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+REPO_ROOT=$(cd "$SCRIPT_DIR/../../.." && pwd)
 
-OUT=$("$SCRIPT_DIR/comma-usb-gadget" up)
+OUT=$("$REPO_ROOT/scripts/comma-usb-gadget" up)
 echo "$OUT"
 COMMA_HOST=$(printf '%s\n' "$OUT" | awk -F= '/^COMMA_HOST=/{print $2; exit}')
 IFACE=$(printf '%s\n' "$OUT" | sed -n 's/.*iface=\([^ ]*\).*/\1/p' | head -n1)
@@ -20,6 +24,6 @@ fi
 
 echo "ORIN_PEER=${PEER}%${IFACE}"
 ssh -i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=10 \
-  -o "ProxyCommand=ssh -i $SSH_KEY -o ControlPath=none -o ConnectTimeout=10 -W '[%h]:%p' comma@$COMMA_HOST" \
-  "jhoffer@${PEER}%${IFACE}" \
+  -o "ProxyCommand=ssh -i $SSH_KEY -o ControlPath=none -o ConnectTimeout=10 -W '[%h]:%p' $COMMA_HOST" \
+  "${ORIN_USER}@${PEER}%${IFACE}" \
   nixpilot-aa-car-test "$@"

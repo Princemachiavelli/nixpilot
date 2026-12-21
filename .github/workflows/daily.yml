@@ -98,8 +98,9 @@ jobs:
             sed -i -E "s|github:suburbazine/agnos-builder/[0-9a-f]{40}|github:suburbazine/agnos-builder/$AGNOS_HEAD|" flake.nix
           fi
 
-          # 2. Sync openpilot + submodule pins (opendbc, panda, msgq, tinygrad, etc.)
+          # 2. Sync openpilot + submodule pins (opendbc, panda, msgq, tinygrad, etc.) and LFS hashes
           ./scripts/sync-pins
+          ./scripts/sync-lfs
 
           # 3. Update flake.lock (nixpkgs, flake-parts, treefmt-nix, agnos-builder-mainline)
           nix flake update
@@ -117,13 +118,13 @@ jobs:
         run: |
           set -euo pipefail
           TARGETS=(
-            .#checks.x86_64-linux.opendbc-safety-tests-ascent-2023-mainline-pix-sng
-            .#checks.x86_64-linux.opendbc-car-tests-ascent-2023-mainline-pix-sng
-            .#checks.x86_64-linux.opendbc-misra-ascent-2023-mainline-pix-sng
-            .#checks.x86_64-linux.opendbc-safety-tests-ascent-2023-mainline-pix-long
-            .#checks.x86_64-linux.opendbc-car-tests-ascent-2023-mainline-pix-long
-            .#checks.x86_64-linux.opendbc-misra-ascent-2023-mainline-pix-long
-            .#checks.x86_64-linux.panda-renode-test-ascent-2023-mainline-pix-sng
+            .#checks.x86_64-linux.opendbc-safety-tests-example-ascent-2023-mainline-pix-sng
+            .#checks.x86_64-linux.opendbc-car-tests-example-ascent-2023-mainline-pix-sng
+            .#checks.x86_64-linux.opendbc-misra-example-ascent-2023-mainline-pix-sng
+            .#checks.x86_64-linux.opendbc-safety-tests-example-ascent-2023-mainline-pix-long
+            .#checks.x86_64-linux.opendbc-car-tests-example-ascent-2023-mainline-pix-long
+            .#checks.x86_64-linux.opendbc-misra-example-ascent-2023-mainline-pix-long
+            .#checks.x86_64-linux.panda-renode-test-example-ascent-2023-mainline-pix-sng
             .#checks.x86_64-linux.panda-fw-determinism
             .#checks.x86_64-linux.gpu-isp-math-test-mainline-pix
             .#checks.x86_64-linux.boot-rollback-test
@@ -138,7 +139,7 @@ jobs:
             .#checks.x86_64-linux.aa-sender-test
             .#checks.x86_64-linux.mapd-profiles-test
             .#checks.x86_64-linux.openpilot-core-tests
-            .#os-toplevel-with-models-ascent-2023
+            .#os-toplevel-with-models-example-ascent-2023
           )
           OUTS=$(nix build --eval-store auto --store ssh-ng://nixbuild@oci-hub --no-link --print-out-paths -L "${TARGETS[@]}")
           echo "$OUTS"
@@ -166,7 +167,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -B "$BRANCH"
-          git add flake.nix flake.lock
+          git add flake.nix flake.lock openpilot/lfs.json
           git commit -m "chore(ci): daily flake input & openpilot pin bump"
           git push --force origin "$BRANCH"
 

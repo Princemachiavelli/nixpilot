@@ -121,7 +121,7 @@ A Red Panda has **no internal relay** — it only has `SBU1`/`SBU2` relay-driver
    - **1× short OBD-C cable (USB-C to USB-C, openpilot-rated)** → Konik Harness Box #2 ↔ Red Panda OBD-C port.
    - **1× short standard USB-A (male) to USB-C (male) data cable (1–2 ft)** → Red Panda USB-A host port ↔ comma four Port 2 (USB 3.1 Gen 2).
 
-## Software Implementation Plan (in `openpilot-nix`)
+## Software Implementation Plan (in `nixpilot`)
 
 1. Restore 2-panda support in `openpilot/selfdrive/pandad/pandad.cc` (or run a lightweight dedicated Panda #2 service) mapping Panda #1 (internal SPI) to buses `0–2` and Panda #2 (external USB Red Panda) to buses `4–6`.
 2. Add a `SUBARU_BUS1` safety mode in `opendbc/safety/modes/subaru.h`:

@@ -26,11 +26,18 @@ let
     })
     (import ./packages.nix)
     (import ./python.nix)
-    (f: _: {
-      nixpilot-mapd = f.callPackage ../pkgs/mapd { src = starpilot; };
-      nixpilotOsmData = region: f.callPackage ../pkgs/mapd/osm-data.nix { inherit region; };
-      subarulink = f.callPackage ../pkgs/subarulink.nix { };
-    })
+    (
+      f: _:
+      let
+        osmLib = f.callPackage ../pkgs/mapd/osm-data.nix { };
+      in
+      {
+        nixpilot-mapd = f.callPackage ../pkgs/mapd { src = starpilot; };
+        nixpilotOsmData = osmLib.forRegion;
+        nixpilotOsmTiles = osmLib.mkOsmTiles;
+        subarulink = f.callPackage ../pkgs/subarulink.nix { };
+      }
+    )
   ];
 in
 prev.lib.composeManyExtensions overlays final prev

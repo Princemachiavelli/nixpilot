@@ -183,7 +183,12 @@ let
   fastfetchDeviceCmd = pkgs.writeShellScript "nixpilot-fastfetch-device" ''
     ver=$(cat /VERSION 2>/dev/null | tr -d '\n' || echo "sim")
     dev=$(sed -n 's/^device=//p' /run/current-system/nixpilot-meta 2>/dev/null || echo "${cfg.device or "sim"}")
-    printf 'comma four (%s) / %s\n' "$dev" "$ver"
+    case "$dev" in
+      mici) label="comma four" ;;
+      tizi) label="comma 3X" ;;
+      *) label="comma device" ;;
+    esac
+    printf '%s (%s) / %s\n' "$label" "$dev" "$ver"
   '';
 
   fastfetchConfig = pkgs.writeText "fastfetch-config.jsonc" (
@@ -644,12 +649,44 @@ let
       fi
     ''}
 
-    if [ -r /data/nixpilot/mapbox-token ]; then
-      mb_token=$(sed -n '1s/^MAPBOX_TOKEN=//; 1p' /data/nixpilot/mapbox-token | tr -d '[:space:]')
-      if [ -n "$mb_token" ]; then
-        export MAPBOX_TOKEN="$mb_token"
+    ${lib.optionalString (cfg.params.defaults != { }) (
+      lib.concatStrings (
+        lib.mapAttrsToList (
+          k: v:
+          let
+            val = if lib.isBool v then (if v then "1" else "0") else toString v;
+          in
+          ''
+            if [ -d /data/params/d ] && [ ! -e /data/params/d/${lib.escapeShellArg k} ]; then
+              printf '%s' ${lib.escapeShellArg val} > /data/params/d/${lib.escapeShellArg k} || true
+            fi
+          ''
+        ) cfg.params.defaults
+      )
+    )}
+    ${lib.optionalString (cfg.params.force != { }) (
+      lib.concatStrings (
+        lib.mapAttrsToList (
+          k: v:
+          let
+            val = if lib.isBool v then (if v then "1" else "0") else toString v;
+          in
+          ''
+            if [ -d /data/params/d ]; then
+              printf '%s' ${lib.escapeShellArg val} > /data/params/d/${lib.escapeShellArg k} || true
+            fi
+          ''
+        ) cfg.params.force
+      )
+    )}
+    ${lib.optionalString (cfg.mapboxTokenFile != null) ''
+      if [ -r ${lib.escapeShellArg cfg.mapboxTokenFile} ]; then
+        mb_token=$(sed -n '1s/^MAPBOX_TOKEN=//; 1p' ${lib.escapeShellArg cfg.mapboxTokenFile} | tr -d '[:space:]')
+        if [ -n "$mb_token" ]; then
+          export MAPBOX_TOKEN="$mb_token"
+        fi
       fi
-    fi
+    ''}
 
     DIR=${cfg.openpilot}
     if [ -f "$DIR/launch_env.sh" ]; then
@@ -739,7 +776,58 @@ in
       default = { };
       description = "comma units to enable: unit name -> target";
     };
-    subarulink.enable = lib.mkEnableOption "MySubaru STARLINK CLI client (subarulink)";
+    sshKeys = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = "Declarative SSH public keys authorized for the `comma` user (in addition to /data/params/d/GithubSshKeys).";
+    };
+    splashImage = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "Optional custom PNG splash image replacing stock AGNOS /usr/comma/bg.png.";
+    };
+    mapboxTokenFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = "/data/nixpilot/mapbox-token";
+      description = "Optional persistent file on /data containing a Mapbox API token exported as MAPBOX_TOKEN.";
+    };
+    remoteLog = {
+      enable = lib.mkEnableOption "streaming systemd journal live over UDP to a remote collector";
+      target = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "10.42.0.2:5514";
+        description = "UDP host:port target (falls back to reading /data/nixpilot-remote-log when null).";
+      };
+    };
+    params = {
+      defaults = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.oneOf [
+            lib.types.str
+            lib.types.int
+            lib.types.bool
+          ]
+        );
+        default = { };
+        example = {
+          IsMetric = true;
+          LongitudinalPersonality = 1;
+        };
+        description = "Declarative openpilot /data/params/d/<name> defaults written on launch only when unset.";
+      };
+      force = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.oneOf [
+            lib.types.str
+            lib.types.int
+            lib.types.bool
+          ]
+        );
+        default = { };
+        description = "Declarative openpilot /data/params/d/<name> values enforced on every launch.";
+      };
+    };
   };
 
   config = {
@@ -798,6 +886,7 @@ in
         "networkmanager"
       ];
       initialPassword = "comma";
+      openssh.authorizedKeys.keys = cfg.sshKeys;
     };
     security.sudo.wheelNeedsPassword = false;
     security.pam.loginLimits = [
@@ -905,21 +994,28 @@ in
             ExecStart = "${nixpilotPowersave}/bin/nixpilot-powersave _enforce";
           };
         };
-        nixpilot-remote-log = {
-          description = "Stream systemd journal live over UDP when /data/nixpilot-remote-log (<host>:<port>) exists";
+        nixpilot-remote-log = lib.mkIf cfg.remoteLog.enable {
+          description = "Stream systemd journal live over UDP to a remote collector";
           after = [
             "boot.service"
             "network.target"
           ];
           wantedBy = [ "multi-user.target" ];
-          unitConfig.ConditionPathExists = "/data/nixpilot-remote-log";
+          unitConfig = lib.optionalAttrs (cfg.remoteLog.target == null) {
+            ConditionPathExists = "/data/nixpilot-remote-log";
+          };
           serviceConfig = {
             Restart = "always";
             RestartSec = 3;
             ExecStart = pkgs.writeScript "nixpilot-remote-log" ''
               #!${cfg.python}/bin/python3
               import pathlib, socket, subprocess, sys
-              target = pathlib.Path("/data/nixpilot-remote-log").read_text().strip()
+              target = ${builtins.toJSON (if cfg.remoteLog.target != null then cfg.remoteLog.target else "")}
+              if not target:
+                p = pathlib.Path("/data/nixpilot-remote-log")
+                if not p.exists():
+                  sys.exit(0)
+                target = p.read_text().strip()
               if ":" not in target:
                 sys.exit(0)
               host, port_s = target.rsplit(":", 1)
@@ -1089,10 +1185,8 @@ in
         nixpilotPython
         nixpilotPowersave
         fastfetchWrapped
-      ]
-      ++ lib.optional cfg.subarulink.enable pkgs.subarulink;
-    # openpilot built by Nix. AGNOS installs openpilot to /data/openpilot at setup; the Nix tree is here for
-    # the size comparison and for a later deploy that uses it directly.
+      ];
+    # Read-only reference copy of the active Nix-built openpilot tree.
     environment.etc."openpilot".source = cfg.openpilot;
 
     # Don't pin the 211 MiB nixpkgs source tree into /etc/nix/registry.json or legacy channels on device

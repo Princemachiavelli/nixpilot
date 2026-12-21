@@ -72,101 +72,103 @@ let
   '';
 
   setupScript = pkgs.writeShellScript "nixpilot-aa-gadget-setup" ''
-        set -euo pipefail
-        G=/sys/kernel/config/usb_gadget/${cfg.gadgetName}
-        FFS_DIR=${cfg.ffsMountPoint}
+    set -euo pipefail
+    G=/sys/kernel/config/usb_gadget/${cfg.gadgetName}
+    FFS_DIR=${cfg.ffsMountPoint}
 
-        modprobe libcomposite || true
-        modprobe usb_f_fs || true
-        ${lib.optionalString cfg.enableDebugNcm "modprobe usb_f_ncm || true"}
-        modprobe tegra-xudc || true
-        modprobe uinput || true
+    modprobe libcomposite || true
+    modprobe usb_f_fs || true
+    ${lib.optionalString cfg.enableDebugNcm "modprobe usb_f_ncm || true"}
+    modprobe tegra-xudc || true
+    modprobe uinput || true
 
-        mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
+    mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
 
-        mkdir -p "$G"
-        cd "$G"
+    mkdir -p "$G"
+    cd "$G"
 
-        echo 0x18d1 > idVendor
-        echo 0x2d00 > idProduct
-        echo 0x0100 > bcdDevice
-        echo 0x0200 > bcdUSB
-        echo 0x00 > bDeviceClass
-        echo 0x00 > bDeviceSubClass
-        echo 0x00 > bDeviceProtocol
+    echo 0x18d1 > idVendor
+    echo 0x2d00 > idProduct
+    echo 0x0100 > bcdDevice
+    echo 0x0200 > bcdUSB
+    echo 0x00 > bDeviceClass
+    echo 0x00 > bDeviceSubClass
+    echo 0x00 > bDeviceProtocol
 
-        mkdir -p strings/0x409
-        echo "nixpilot-orin-nx" > strings/0x409/serialnumber
-        echo "nixpilot" > strings/0x409/manufacturer
-        echo "Orin NX Android Auto Bridge" > strings/0x409/product
+    mkdir -p strings/0x409
+    echo "nixpilot-orin-nx" > strings/0x409/serialnumber
+    echo "nixpilot" > strings/0x409/manufacturer
+    echo "Orin NX Android Auto Bridge" > strings/0x409/product
 
-        mkdir -p configs/c.1/strings/0x409
-        echo "Android Auto FunctionFS" > configs/c.1/strings/0x409/configuration
-        echo 500 > configs/c.1/MaxPower
+    mkdir -p configs/c.1/strings/0x409
+    echo "Android Auto FunctionFS" > configs/c.1/strings/0x409/configuration
+    echo 500 > configs/c.1/MaxPower
 
-        mkdir -p functions/ffs.aa
-        ln -sfn "$G/functions/ffs.aa" "$G/configs/c.1/ffs.aa"
+    mkdir -p functions/ffs.aa
+    ln -sfn "$G/functions/ffs.aa" "$G/configs/c.1/ffs.aa"
 
-        ${lib.optionalString cfg.enableDebugNcm ''
-          mkdir -p functions/ncm.usb0
-          ln -sfn "$G/functions/ncm.usb0" "$G/configs/c.1/ncm.usb0"
-        ''}
+    ${lib.optionalString cfg.enableDebugNcm ''
+      mkdir -p functions/ncm.usb0
+      ln -sfn "$G/functions/ncm.usb0" "$G/configs/c.1/ncm.usb0"
+    ''}
 
-        mkdir -p "$FFS_DIR"
-        mountpoint -q "$FFS_DIR" || mount -t functionfs aa "$FFS_DIR"
+    mkdir -p "$FFS_DIR"
+    mountpoint -q "$FFS_DIR" || mount -t functionfs aa "$FFS_DIR"
 
-        # On Seeed reComputer Robotics J4012, J19 (USB-C ALT Mode, usb2-2) has an ANX7447
-        # TCPCI controller at i2c-0 0x2c strapped for DFP by default. Switch it to UFP (Rd/Rd)
-        # and disable VBUS sourcing so both USB-A-to-C and USB-C-to-C head units detect us as
-        # a standard USB peripheral without back-powering VBUS.
-        python3 - <<'PY' || true
-    import ctypes, fcntl, os
-    I2C_SLAVE_FORCE, I2C_SMBUS = 0x0706, 0x0720
-    class smbus_data(ctypes.Union):
-        _fields_ = [("byte", ctypes.c_uint8), ("word", ctypes.c_uint16), ("block", ctypes.c_uint8 * 34)]
-    class smbus_ioctl(ctypes.Structure):
-        _fields_ = [("read_write", ctypes.c_uint8), ("command", ctypes.c_uint8), ("size", ctypes.c_uint32), ("data", ctypes.POINTER(smbus_data))]
-    if os.path.exists("/dev/i2c-0"):
-        fd = os.open("/dev/i2c-0", os.O_RDWR)
-        try:
-            fcntl.ioctl(fd, I2C_SLAVE_FORCE, 0x2c)
-            def rb(r):
-                d = smbus_data()
-                fcntl.ioctl(fd, I2C_SMBUS, smbus_ioctl(1, r, 2, ctypes.pointer(d)))
-                return d.byte
-            def wb(r, v):
-                d = smbus_data(); d.byte = v
-                fcntl.ioctl(fd, I2C_SMBUS, smbus_ioctl(0, r, 2, ctypes.pointer(d)))
-            pid = rb(0x02) | (rb(0x03) << 8)
-            if pid == 0x7447:
-                wb(0x23, 0x66) # DISABLE_SRC_VBUS
-                wb(0x1a, 0x0a) # ROLE_CTRL: CC1=Rd, CC2=Rd (UFP)
-                wb(0x23, 0x99) # LOOK4CONNECTION
-        except OSError:
-            pass
-        finally:
-            os.close(fd)
-    PY
+    ${lib.optionalString cfg.enableSeeedJ4012TcpciWorkaround ''
+      # On Seeed reComputer Robotics J4012, J19 (USB-C ALT Mode, usb2-2) has an ANX7447
+      # TCPCI controller at i2c-0 0x2c strapped for DFP by default. Switch it to UFP (Rd/Rd)
+      # and disable VBUS sourcing so both USB-A-to-C and USB-C-to-C head units detect us as
+      # a standard USB peripheral without back-powering VBUS.
+      python3 - <<'PY' || true
+      import ctypes, fcntl, os
+      I2C_SLAVE_FORCE, I2C_SMBUS = 0x0706, 0x0720
+      class smbus_data(ctypes.Union):
+          _fields_ = [("byte", ctypes.c_uint8), ("word", ctypes.c_uint16), ("block", ctypes.c_uint8 * 34)]
+      class smbus_ioctl(ctypes.Structure):
+          _fields_ = [("read_write", ctypes.c_uint8), ("command", ctypes.c_uint8), ("size", ctypes.c_uint32), ("data", ctypes.POINTER(smbus_data))]
+      if os.path.exists("/dev/i2c-0"):
+          fd = os.open("/dev/i2c-0", os.O_RDWR)
+          try:
+              fcntl.ioctl(fd, I2C_SLAVE_FORCE, 0x2c)
+              def rb(r):
+                  d = smbus_data()
+                  fcntl.ioctl(fd, I2C_SMBUS, smbus_ioctl(1, r, 2, ctypes.pointer(d)))
+                  return d.byte
+              def wb(r, v):
+                  d = smbus_data(); d.byte = v
+                  fcntl.ioctl(fd, I2C_SMBUS, smbus_ioctl(0, r, 2, ctypes.pointer(d)))
+              pid = rb(0x02) | (rb(0x03) << 8)
+              if pid == 0x7447:
+                  wb(0x23, 0x66) # DISABLE_SRC_VBUS
+                  wb(0x1a, 0x0a) # ROLE_CTRL: CC1=Rd, CC2=Rd (UFP)
+                  wb(0x23, 0x99) # LOOK4CONNECTION
+          except OSError:
+              pass
+          finally:
+              os.close(fd)
+      PY
+    ''}
 
-        # Explicitly switch the peripheral USB2 role-switch (usb2-2 on Robotics J4012,
-        # usb2-0 on devkit) into device mode.
-        for role_file in /sys/class/usb_role/usb2-*-role-switch/role; do
-          if [ -w "$role_file" ]; then
-            echo device > "$role_file" || true
-          fi
-        done
+    # Explicitly switch the peripheral USB2 role-switch (usb2-2 on Robotics J4012,
+    # usb2-0 on devkit) into device mode.
+    for role_file in /sys/class/usb_role/usb2-*-role-switch/role; do
+      if [ -w "$role_file" ]; then
+        echo device > "$role_file" || true
+      fi
+    done
 
-        # FunctionFS requires aa_sender.py to write descriptors/strings to ep0 BEFORE UDC bind.
-        UDC=""
-        for candidate in /sys/class/udc/*xudc* /sys/class/udc/*; do
-          if [ -e "$candidate" ]; then
-            UDC=$(basename "$candidate")
-            break
-          fi
-        done
-        mkdir -p /run/nixpilot-aa
-        echo "$UDC" > /run/nixpilot-aa/udc
-        echo "$G/UDC" > /run/nixpilot-aa/udc_bind_path
+    # FunctionFS requires aa_sender.py to write descriptors/strings to ep0 BEFORE UDC bind.
+    UDC=""
+    for candidate in /sys/class/udc/*xudc* /sys/class/udc/*; do
+      if [ -e "$candidate" ]; then
+        UDC=$(basename "$candidate")
+        break
+      fi
+    done
+    mkdir -p /run/nixpilot-aa
+    echo "$UDC" > /run/nixpilot-aa/udc
+    echo "$G/UDC" > /run/nixpilot-aa/udc_bind_path
   '';
 
   teardownScript = pkgs.writeShellScript "nixpilot-aa-gadget-teardown" ''
@@ -211,7 +213,7 @@ let
           exit 1
         fi
 
-        ${pkgs.iw}/bin/iw reg set US || true
+        ${pkgs.iw}/bin/iw reg set ${lib.escapeShellArg cfg.countryCode} || true
         BASE_MAC=$(tr '[:upper:]' '[:lower:]' < "/sys/class/net/$BASE/address")
         FIRST_OCTET=$(( (0x''${BASE_MAC%%:*} | 0x02) & 0xfe ))
         AP_MAC=$(printf '%02x:%s' "$FIRST_OCTET" "''${BASE_MAC#*:}")
@@ -307,7 +309,12 @@ let
   '';
 
   primaryHudUrl = "http://${cfg.commaHost}:8082/hud";
-  fallbackHudUrl = "http://${cfg.commaFallbackHost}:8082/hud";
+  fallbackHudUrl =
+    if cfg.commaFallbackHost != null then "http://${cfg.commaFallbackHost}:8082/hud" else primaryHudUrl;
+  displayMode = "${toString cfg.display.width}x${toString cfg.display.height}@${toString cfg.display.fps}Hz";
+  waydroidHeight = if cfg.display.height > 54 then cfg.display.height - 54 else cfg.display.height;
+  swaySplitLayout = if cfg.display.orientation == "portrait" then "splitv" else "splith";
+  swayDefaultOrientation = if cfg.display.orientation == "portrait" then "vertical" else "horizontal";
 
   hudLauncherHtml = pkgs.runCommand "nixpilot-hud-launcher.html" { } ''
     sed \
@@ -330,7 +337,7 @@ let
     ''}
     sudo ${pkgs.waydroid}/bin/waydroid init "''${INIT_ARGS[@]}"
     # Configure headless pixman Sway compatibility (SwiftShader software EGL fallback)
-    # and Starlink portrait active dimensions (994x1026 below Waybar).
+    # and active display dimensions below Waybar.
     if [ -f /var/lib/waydroid/waydroid_base.prop ]; then
       sudo sed -i '/^ro\.hardware\.gralloc=/d;/^ro\.hardware\.egl=/d' /var/lib/waydroid/waydroid_base.prop
       {
@@ -340,8 +347,8 @@ let
     fi
     sudo systemctl enable --now waydroid-container.service || true
     ${pkgs.waydroid}/bin/waydroid prop set persist.waydroid.multi_windows false || true
-    ${pkgs.waydroid}/bin/waydroid prop set persist.waydroid.width 994 || true
-    ${pkgs.waydroid}/bin/waydroid prop set persist.waydroid.height 1026 || true
+    ${pkgs.waydroid}/bin/waydroid prop set persist.waydroid.width ${toString cfg.display.width} || true
+    ${pkgs.waydroid}/bin/waydroid prop set persist.waydroid.height ${toString waydroidHeight} || true
     echo "Waydroid initialized! Start from the 'Apps' tab in Waybar or run: nixpilot-waydroid-launch"
     echo "If using GAPPS, register your Google Play device ID with:"
     echo "  sudo waydroid shell -- sh -c 'sqlite3 /data/data/com.google.android.gsf/databases/gservices.db \"select value from main where name=\\\"android_id\\\";\"'"
@@ -519,12 +526,12 @@ let
       split)
         hide_term
         pause_dashcam
-        # Vertical stack on portrait 994x1080 Starlink display: top=openpilot HUD, bottom=AA Phone
+        # Split view (vertical stack on portrait displays, side-by-side on landscape)
         swaymsg 'workspace number 4' >/dev/null 2>&1 || true
-        swaymsg 'layout splitv' >/dev/null 2>&1 || true
+        swaymsg 'layout ${swaySplitLayout}' >/dev/null 2>&1 || true
         swaymsg '[con_mark="aa_hud"] move container to workspace number 4' >/dev/null 2>&1 || true
         swaymsg '[con_mark="aa_phone"] move container to workspace number 4' >/dev/null 2>&1 || true
-        swaymsg 'workspace number 4; layout splitv' >/dev/null 2>&1 || true
+        swaymsg 'workspace number 4; layout ${swaySplitLayout}' >/dev/null 2>&1 || true
         ;;
       apps)
         hide_term
@@ -1048,8 +1055,8 @@ let
   '';
 
   swayConfig = pkgs.writeText "aa-sway-config" ''
-    output HEADLESS-1 resolution 994x1080@30Hz bg #0b1120 solid_color
-    default_orientation vertical
+    output HEADLESS-1 resolution ${displayMode} bg #0b1120 solid_color
+    default_orientation ${swayDefaultOrientation}
     workspace_layout default
     default_border none
     default_floating_border pixel 2
@@ -1073,7 +1080,7 @@ let
     xwayland = false
 
     [output:HEADLESS-1]
-    mode = 994x1080@30Hz
+    mode = ${displayMode}
     scale = ${toString cfg.uiScale}
   '';
 
@@ -1381,14 +1388,14 @@ in
 
     commaHost = lib.mkOption {
       type = lib.types.str;
-      default = "100.102.238.81";
-      description = "Primary Tailscale or LAN IP/hostname of the comma four running nixpilot-nav-bridge.";
+      default = "10.42.0.1";
+      description = "Primary IP/hostname of the comma device running nixpilot-nav-bridge.";
     };
 
     commaFallbackHost = lib.mkOption {
-      type = lib.types.str;
-      default = "100.102.238.81";
-      description = "Fallback IP/hostname (e.g. Tailscale) for the comma four companion HUD auto-launcher.";
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Optional fallback IP/hostname (e.g. Tailscale) for the comma companion HUD auto-launcher.";
     };
 
     browserUrl = lib.mkOption {
@@ -1399,8 +1406,46 @@ in
 
     desktopUser = lib.mkOption {
       type = lib.types.str;
-      default = "jhoffer";
+      default = "nixpilot";
       description = "Unprivileged user that runs the headless Sway/Phosh + Chromium + AA Viewer + Waydroid session.";
+    };
+
+    display = {
+      width = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 1280;
+        description = "Active headless Wayland output width in pixels (e.g. 1280 for 720p landscape or 994 for portrait Starlink).";
+      };
+      height = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 720;
+        description = "Active headless Wayland output height in pixels (e.g. 720 for 720p landscape or 1080 for portrait Starlink).";
+      };
+      fps = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 30;
+        description = "Headless Wayland output refresh rate in Hz.";
+      };
+      orientation = lib.mkOption {
+        type = lib.types.enum [
+          "landscape"
+          "portrait"
+        ];
+        default = "landscape";
+        description = "Head-unit display orientation for split-screen layout.";
+      };
+    };
+
+    countryCode = lib.mkOption {
+      type = lib.types.str;
+      default = "US";
+      description = "ISO 3166-1 alpha-2 Wi-Fi regulatory domain passed to `iw reg set` for the Wireless AA AP.";
+    };
+
+    enableSeeedJ4012TcpciWorkaround = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Switch the Seeed reComputer Robotics J4012 ANX7447 TCPCI controller (i2c-0 0x2c) to UFP mode before UDC bind.";
     };
 
     uiBackend = lib.mkOption {
@@ -1415,7 +1460,7 @@ in
     uiScale = lib.mkOption {
       type = lib.types.number;
       default = 1.5;
-      description = "Display scale factor for Phosh/phoc on the headless Android Auto output (e.g. 1.5 on 994x1080 portrait Starlink).";
+      description = "Display scale factor for Phosh/phoc on the headless Android Auto output.";
     };
 
     tlsCertFile = lib.mkOption {
@@ -1670,7 +1715,6 @@ in
     environment.systemPackages =
       (with pkgs; [
         bluez
-        cage
         carTestScript
         chromium
         ffmpeg

@@ -166,7 +166,6 @@ in
     '';
   });
 
-  # Standalone static tailscaled (with ts_include_cli) for stock AGNOS where /nix/store glibc does not exist.
   # Headless fastfetch for comma device terminals: disables X11, Wayland, Vulkan, ImageMagick,
   # ZFS, RPM, EFL, and Python completion scripts so it adds ~1.5 MiB with zero desktop/Python bloat.
   fastfetch-headless = prev.fastfetch-unwrapped.overrideAttrs (_o: {

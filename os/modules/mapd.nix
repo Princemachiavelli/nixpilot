@@ -1,8 +1,13 @@
-# Offline OpenStreetMap speed-limit & curve-speed daemon (pfeiferj/mapd v2) for Native NixOS.
+# OpenStreetMap speed-limit & curve-speed daemon (pfeiferj/mapd v2) for Native NixOS.
 #
 # Runs as a lightweight Linux 4.9-compatible systemd service as user `comma`, publishing
-# `mapdOut` (20 Hz) and `mapdExtendedOut` (1 Hz) over openpilot's msgq/cereal ring buffers
-# using Nix-bundled offline OSM tiles (zero runtime downloads).
+# `mapdOut` (20 Hz) and `mapdExtendedOut` (1 Hz) over openpilot's msgq/cereal ring buffers.
+#
+# Offline OSM data is completely configurable:
+#   - Set `nixpilot.mapd.tiles = { "<lat>/<lon>" = "sha256-..."; }` for any 2-degree tiles worldwide
+#   - Set `nixpilot.mapd.region = "southern-california"` for a built-in example region
+#   - Set `nixpilot.mapd.osmData = <drv>` for a custom pre-built offline tile derivation
+#   - Leave all three null to let mapd manage runtime OSM tiles under /data/media/0/osm
 {
   config,
   lib,
@@ -11,24 +16,104 @@
 }:
 let
   cfg = config.nixpilot.mapd;
+  s = cfg.settings;
+
+  resolvedOsmData =
+    if cfg.osmData != null then
+      cfg.osmData
+    else if cfg.tiles != null then
+      pkgs.buildPackages.nixpilotOsmTiles {
+        name = if cfg.region != null then cfg.region else "custom";
+        inherit (cfg) tiles;
+      }
+    else if cfg.region != null then
+      pkgs.buildPackages.nixpilotOsmData cfg.region
+    else
+      null;
 in
 {
   options.nixpilot.mapd = {
-    enable = lib.mkEnableOption "offline OSM speed-limit and curve-speed service (mapd)";
+    enable = lib.mkEnableOption "OSM speed-limit and curve-speed service (mapd)";
+
     package = lib.mkOption {
       type = lib.types.package;
       default = pkgs.pkgsStatic.nixpilot-mapd;
-      description = "Static aarch64 mapd binary built for upstream commaai/msgq (NUM_READERS=25)";
+      description = "Static aarch64 mapd binary built for upstream commaai/msgq (NUM_READERS=25).";
     };
+
     region = lib.mkOption {
-      type = lib.types.enum [ "southern-california" ];
-      default = "southern-california";
-      description = "Pre-fetched offline OSM region bundled into /nix/store";
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "southern-california";
+      description = "Optional named offline OSM region bundled into /nix/store (null uses runtime /data storage unless `tiles` or `osmData` is set).";
     };
+
+    tiles = lib.mkOption {
+      type = lib.types.nullOr (lib.types.attrsOf lib.types.str);
+      default = null;
+      example = {
+        "36/-124" = "sha256-...";
+      };
+      description = "Optional attrset mapping 2-degree `<lat>/<lon>` tile coordinates to SRI hashes from map-data.pfeifer.dev.";
+    };
+
     osmData = lib.mkOption {
-      type = lib.types.package;
-      default = pkgs.buildPackages.nixpilotOsmData cfg.region;
-      description = "Offline OSM tile directory containing offline/<lat>/<lon>/<cell>";
+      type = lib.types.nullOr lib.types.package;
+      default = null;
+      description = "Optional custom offline OSM tile directory containing offline/<lat>/<lon>/<cell>.";
+    };
+
+    settings = {
+      visionCurveSpeedControl = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Enable vision-based curve speed control (V-TSC).";
+      };
+      mapCurveSpeedControl = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Enable OSM map-based curve speed control (M-TSC).";
+      };
+      speedLimitControl = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Enable OSM speed-limit control (SLC).";
+      };
+      externalSpeedLimitControl = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Enable external speed-limit input.";
+      };
+      conditionalSpeedLimitControl = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Enable conditional OSM speed limits.";
+      };
+      speedLimitPriority = lib.mkOption {
+        type = lib.types.enum [
+          "map"
+          "dashboard"
+          "highest"
+          "lowest"
+        ];
+        default = "map";
+        description = "Speed-limit source priority.";
+      };
+      speedLimitChangeRequiresAccept = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Require driver confirmation before adopting a new speed limit.";
+      };
+      holdSpeedLimitWhileChangingSetSpeed = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Hold active speed-limit cap while adjusting cruise set speed.";
+      };
+      speedLimitOffset = lib.mkOption {
+        type = lib.types.number;
+        default = 0;
+        description = "Speed-limit offset in m/s.";
+      };
     };
   };
 
@@ -41,22 +126,22 @@ in
         defaultSettings = pkgs.writeText "mapd-default-settings.json" (
           builtins.toJSON {
             settings_version = 2;
-            vision_curve_speed_control_enabled = false;
-            map_curve_speed_control_enabled = true;
-            speed_limit_control_enabled = true;
-            external_speed_limit_control_enabled = false;
-            conditional_speed_limit_control_enabled = false;
+            vision_curve_speed_control_enabled = s.visionCurveSpeedControl;
+            map_curve_speed_control_enabled = s.mapCurveSpeedControl;
+            speed_limit_control_enabled = s.speedLimitControl;
+            external_speed_limit_control_enabled = s.externalSpeedLimitControl;
+            conditional_speed_limit_control_enabled = s.conditionalSpeedLimitControl;
             speed_limit = {
-              speed_limit_priority = "map";
-              speed_limit_change_requires_accept = false;
-              hold_speed_limit_while_changing_set_speed = true;
-              speed_limit_offset = 0;
+              speed_limit_priority = s.speedLimitPriority;
+              speed_limit_change_requires_accept = s.speedLimitChangeRequiresAccept;
+              hold_speed_limit_while_changing_set_speed = s.holdSpeedLimitWhileChangingSetSpeed;
+              speed_limit_offset = s.speedLimitOffset;
             };
           }
         );
       in
       {
-        description = "Offline OSM speed-limit and curve-speed daemon (mapd)";
+        description = "OSM speed-limit and curve-speed daemon (mapd)";
         after = [
           "boot.service"
           "comma.service"
@@ -65,10 +150,12 @@ in
         wantedBy = [ "multi-user.target" ];
         environment = {
           USE_MSGQ_PREFIX = "true";
-          MAPD_BASE_PATH = "${cfg.osmData}";
           MAPD_DEFAULTS_PATH = "${defaultSettings}";
           GOMAXPROCS = "2";
           GOMEMLIMIT = "64MiB";
+        }
+        // lib.optionalAttrs (resolvedOsmData != null) {
+          MAPD_BASE_PATH = "${resolvedOsmData}";
         };
         serviceConfig = {
           User = "comma";

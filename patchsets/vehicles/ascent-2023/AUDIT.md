@@ -6,7 +6,7 @@ This audit compares the two Subaru Gen2 Angle-LKAS implementations in this repo 
 
 ## 1. Empirical Vehicle Facts (2023 Subaru Ascent — OBD-II Verified)
 
-Measured via [`scripts/probe-subaru-obd`](scripts/probe-subaru-obd) (logs stored locally outside git):
+Measured via [`examples/ascent-2023/scripts/probe-subaru-obd`](../../../examples/ascent-2023/scripts/probe-subaru-obd) (logs stored locally outside git):
 
 | Item | Verified Value | Implication |
 |---|---|---|
@@ -16,7 +16,7 @@ Measured via [`scripts/probe-subaru-obd`](scripts/probe-subaru-obd) (logs stored
 | **Engine (`0x7A2`) FW** | `b'\xe5,\xa0p\x07'` | Present in `ascent-2023`; **missing** in `StarPilotHQ/StarPilot` `stable` (added in `3d78edd`). |
 | **Transmission (`0x7A3`) FW** | `b'\x04\xfe\xf6\x00\x00'` | Present in `ascent-2023`; **missing** in `StarPilotHQ/StarPilot` `stable` (added in `3d78edd`). |
 | **3rd EyeSight Camera (`0x785`)** | `Monocular Camera` (`XCS30`, `GSP3-XCS30-M0000`) | Present as a separate UDS ECU; check in Cabana whether it adds or modifies bus 2 frames vs 2-camera Outback 2023. |
-| **SRVD Blindspot Radars** | `0x742` `RADAR ASSY B&S LH` (Master) & `0x743` `RADAR ASSY B&S RH` (Slave), `sw='040100'` | LH radar trips `B2328-00` misalignment under motion (EyeSight logs `B28BC-00`); see [`BSD_RADAR_DEBUG.md`](BSD_RADAR_DEBUG.md) and [`BSM_UNAVAILABLE_NEXT_STEPS.md`](BSM_UNAVAILABLE_NEXT_STEPS.md). |
+| **SRVD Blindspot Radars** | `0x742` `RADAR ASSY B&S LH` (Master) & `0x743` `RADAR ASSY B&S RH` (Slave), `sw='040100'` | LH radar trips `B2328-00` misalignment under motion (EyeSight logs `B28BC-00`); see [`CAN_FINDINGS.md`](CAN_FINDINGS.md). |
 | **Head Unit (`0x7D0`)** | `Cockpit Control`, `sw='1WMM203670'` (`F61WMM203-670`) | Infotainment version only (not used for fingerprinting). |
 | **Central Gateway (`0x763`)** | Blocks all passive broadcast CAN frames at OBD-II | Requires comma 4 + Subaru D harness (inline at EyeSight) to observe `0x11A`, `0x124`, `0x222`, `0x228`, `0x3C4`. |
 | **Physical Steering Lock** | Symmetric **`~±485°–490°`** (`~2.7` turns): ABS `0x1029` = `481°–483°`, EPS `0x1041` = `493.4°` on both left & right stops | **Directly validates `450°` max angle** in `ascent-2023`. Both StarPilot (`545°`) and bravochar (`650°`) exceed the physical rack stops. |
@@ -46,7 +46,7 @@ Measured via [`scripts/probe-subaru-obd`](scripts/probe-subaru-obd) (logs stored
 | **Dash Alert Filtering (`0x3C4`)** | Does not touch `0x3C4`. | Detects `0x3C4` (len 8) on bus 2 (`ASCENT_LKAS_ALERT`), strips duplicate EyeSight hands-on alert payload (`dat[2:] == 00 01 04 00 00 00`) while lateral is active, and recomputes checksum. | Very useful quality-of-life feature on Ascent 2023; verify in Cabana on first dashcam drive whether `0x3C4` appears on bus 2. |
 | **Always-On Lateral (Stock AOL / MADS)** | Not supported (upstream openpilot). | Supported (`alternative_experience == 32` allowed for Ascent params `177` and `2225` in `subaru.h:509`). | Available out of the box in StarPilot once verified. |
 | **Owner's 2023 Ascent FW Versions** | All 5 ECUs (`abs`, `eps`, `fwdCamera`, `engine`, `transmission`) included. | **Upstream `StarPilotHQ/StarPilot` `stable` was missing 4 of 5 ECUs** (`abs`, `fwdCamera`, `engine`, `transmission`). **Fixed in `Princemachiavelli/StarPilot` `bsm-unavailable` (`3d78edd`).** | Must use `Princemachiavelli/StarPilot` `bsm-unavailable` (or cherry-pick `3d78edd`) so the car fingerprints without forcing. |
-| **Degraded/Disabled BSM Handling** | Added in `Princemachiavelli/opendbc` + `Princemachiavelli/openpilot` `bsm-unavailable` (`CarState.bsmUnavailable` + `EventName.bsmUnavailable` alert). | Added in `Princemachiavelli/StarPilot` `bsm-unavailable` (same alert + inhibits nudgeless Auto Lane Change in `DesireHelper`). | Ready for bus-level `0x228` fault bit confirmation on comma 4 (see [`BSM_UNAVAILABLE_NEXT_STEPS.md`](BSM_UNAVAILABLE_NEXT_STEPS.md)). |
+| **Degraded/Disabled BSM Handling** | Added in `Princemachiavelli/opendbc` + `Princemachiavelli/openpilot` `bsm-unavailable` (`CarState.bsmUnavailable` + `EventName.bsmUnavailable` alert). | Added in `Princemachiavelli/StarPilot` `bsm-unavailable` (same alert + inhibits nudgeless Auto Lane Change in `DesireHelper`). | Bus-level `0x228` fault bit 21 confirmed (see [`CAN_FINDINGS.md`](CAN_FINDINGS.md)). |
 
 ---
 

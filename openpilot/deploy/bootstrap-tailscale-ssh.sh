@@ -9,7 +9,7 @@
 #   --auth-key-file <path>        File containing the pre-auth key
 #   --oauth                       Mint a single-use preauthorized key via Tailscale OAuth API
 #                                 (uses TAILSCALE_OAUTH_CLIENT_ID & TAILSCALE_OAUTH_CLIENT_SECRET)
-#   --tag <tag:...>               Tag for --oauth minted key (default: tag:tribuchet-worker)
+#   --tag <tag:...>               Optional Tailscale ACL tag for --oauth minted key (e.g. tag:comma)
 #   --ephemeral                   Make --oauth minted key ephemeral (default: persistent)
 #   --keep-authkey                Keep /data/tailscale/authkey after join (for reusable keys)
 #
@@ -31,7 +31,7 @@ shift
 
 auth_key="${TS_AUTHKEY:-}"
 use_oauth=0
-tag="tag:tribuchet-worker"
+tag=""
 ephemeral=false
 keep_authkey=0
 ssh_opts=()
@@ -81,12 +81,11 @@ if [ "$use_oauth" = 1 ]; then
   payload=$(jq -nc --arg tag "$tag" --argjson ephemeral "$ephemeral" '{
     capabilities: {
       devices: {
-        create: {
+        create: ({
           reusable: false,
           ephemeral: $ephemeral,
-          preauthorized: true,
-          tags: [$tag]
-        }
+          preauthorized: true
+        } + (if $tag != "" then { tags: [$tag] } else {} end))
       }
     },
     expirySeconds: 300,

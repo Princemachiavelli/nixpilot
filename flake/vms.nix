@@ -163,9 +163,6 @@ in
           }
           // {
             systemd-257 = upstreamTcg.boot (upstreamOs.nixosWith upstreamDev [ { nixpilot.systemd = "257"; } ]);
-            systemd-current = upstreamTcg.boot (
-              upstreamOs.nixosWith upstreamDev [ { nixpilot.systemd = "current"; } ]
-            );
             # Type 2: x86_64 NixOS VM on Linux 6.1 testing comma-system + systemd-legacy + isolation
             nixos-systemd-257 = import ../tests/nixos-vm/systemd-legacy.nix {
               inherit pkgs;

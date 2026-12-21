@@ -1073,7 +1073,10 @@ def _try_switch_phone_to_aoa(devnode: str) -> bool:
             b"Android Auto\x00",  # model
             b"nixpilot Orin NX Head Unit\x00",  # description
             b"1.7\x00",  # version
-            b"https://github.com/Princemachiavelli/openpilot-nix\x00",  # uri
+            os.environ.get(
+                "AA_AOA_URI", "https://github.com/commaai/openpilot"
+            ).encode()
+            + b"\x00",  # uri
             b"nixpilot-orin-nx-hu\x00",  # serial
         ]
         for idx, s in enumerate(aoa_strings):

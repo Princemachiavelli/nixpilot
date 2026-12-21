@@ -303,7 +303,7 @@ in
               };
             }
           ];
-          basePs = patchsets.ascent-2023-sng;
+          basePs = patchsets.example-ascent-2023-sng;
           opendbcOverridden = pkgs.applyPatches {
             name = "opendbc-vehicle-override-check";
             inherit (basePs.opendbc) src patches;
@@ -323,6 +323,23 @@ in
           echo "OK: vehicle module constants propagated in lockstep to values.py, subaru.h, and controlsd.py" | tee $out
         '';
 
+      vehicleMultiBrandCheck =
+        let
+          rav4 = vehicles.toyota-rav4-2023;
+          ioniq5 = vehicles.hyundai-ioniq5;
+          ascent = vehicles.ascent-2023;
+        in
+        pkgs.runCommand "vehicle-multi-brand-eval" { } ''
+          cat <<'EOF' > $out
+          toyota:  ${rav4.name} (${rav4.platform})
+          hyundai: ${ioniq5.name} (${ioniq5.platform})
+          subaru:  ${ascent.name} (${ascent.platform})
+          EOF
+          grep -qF 'TOYOTA_RAV4_TSS2_2023' $out
+          grep -qF 'HYUNDAI_IONIQ_5' $out
+          grep -qF 'SUBARU_ASCENT_2023' $out
+        '';
+
       vehicleModuleChecks = {
         vehicle-invalid-steer-ratio = mkInvalidVehicleCheck "steer-ratio" {
           geometry.steerRatio = lib.mkForce (-1.0);
@@ -334,6 +351,7 @@ in
           mads.overrideBlinkerAngleDeg = lib.mkForce 5.0;
         } "overrideBlinkerAngleDeg must be >= overrideAngleDeg";
         vehicle-override-propagation = vehicleOverridePropagationCheck;
+        vehicle-multi-brand-eval = vehicleMultiBrandCheck;
       };
 
       # Host unit tests for NixOS cross-kernel boot counter & two-layer rollback (os/image/bootctl.py)
@@ -360,7 +378,7 @@ in
             ];
           }
           ''
-            src="${stacks.ascent-2023-mainline-pix-sng.openpilot-src}"
+            src="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-src}"
             export PYTHONPATH="$src:$src/opendbc_repo"
             python3 -m unittest discover -s "$src/openpilot/selfdrive/modeld/tests" -p "test_blendful.py" -v 2>&1 | tee $out
           '';
@@ -381,7 +399,7 @@ in
             ];
           }
           ''
-            src="${stacks.ascent-2023-mainline-pix-sng.openpilot-src}"
+            src="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-src}"
             export PYTHONPATH="$src:$src/opendbc_repo"
             pytest -v -o cache_dir=/tmp/pytest-cache "$src/openpilot/selfdrive/controls/tests/test_desire_helper.py" 2>&1 | tee $out
           '';
@@ -402,7 +420,7 @@ in
             nativeBuildInputs = [ hostTestPython ];
           }
           ''
-            host="${stacks.ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
             export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
             export HOME="$TMPDIR"
             pytest -v -o cache_dir=/tmp/pytest-cache \
@@ -417,7 +435,7 @@ in
             nativeBuildInputs = [ hostTestPython ];
           }
           ''
-            host="${stacks.ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
             export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
             export HOME="$TMPDIR"
             pytest -v -o cache_dir=/tmp/pytest-cache \
@@ -431,7 +449,7 @@ in
             nativeBuildInputs = [ hostTestPython ];
           }
           ''
-            host="${stacks.ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
             export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
             export HOME="$TMPDIR"
             pytest -v -o cache_dir=/tmp/pytest-cache \
@@ -445,7 +463,7 @@ in
             nativeBuildInputs = [ hostTestPython ];
           }
           ''
-            host="${stacks.ascent-2023-mainline-pix-long.openpilot-host { }}"
+            host="${stacks.example-ascent-2023-mainline-pix-long.openpilot-host { }}"
             export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
             export HOME="$TMPDIR"
             pytest -v -o cache_dir=/tmp/pytest-cache \
@@ -470,7 +488,7 @@ in
             hardeningDisable = [ "fortify" ];
           }
           ''
-            host="${stacks.ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
             cp -r --no-preserve=mode "$host/opendbc_repo" "$TMPDIR/opendbc_repo"
             export PYTHONPATH="$TMPDIR/opendbc_repo:$host:$host/msgq_repo"
             export ASCENT_CI_RLOG="${ascent2023CiRlog}"
@@ -515,7 +533,7 @@ in
             nativeBuildInputs = [ hostTestPython ];
           }
           ''
-            host="${stacks.ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
             export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
             export HOME="$TMPDIR"
             pytest -v -o cache_dir=/tmp/pytest-cache \
@@ -529,7 +547,7 @@ in
             nativeBuildInputs = [ hostTestPython ];
           }
           ''
-            host="${stacks.ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            host="${stacks.upstream.openpilot-host { }}"
             export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
             export HOME="$TMPDIR"
             pytest -v -o cache_dir=/tmp/pytest-cache \
@@ -544,19 +562,19 @@ in
           '';
 
       # Verify content-addressed panda-fw determinism:
-      # - Patchsets with identical panda + opendbc/safety C code (ascent-2023 vs ascent-2023-mainline-pix)
+      # - Patchsets with identical panda + opendbc/safety C code (example-ascent-2023 vs example-ascent-2023-mainline-pix)
       #   must produce bit-for-bit identical panda_h7.bin.signed, bootstub.panda_h7.bin, and version.
       # - Patchsets with different opendbc/safety C code (base vs sng vs long) must produce distinct
       #   versions and signatures so pandad.py's live Panda.up_to_date() check always triggers a reflash.
       pandaFwDeterminismCheck = pkgs.runCommand "panda-fw-determinism" { } ''
-        base=${stacks.ascent-2023.panda-fw}
-        pix=${stacks.ascent-2023-mainline-pix.panda-fw}
-        sng=${stacks.ascent-2023-sng.panda-fw}
-        long=${stacks.ascent-2023-long.panda-fw}
+        base=${stacks.example-ascent-2023.panda-fw}
+        pix=${stacks.example-ascent-2023-mainline-pix.panda-fw}
+        sng=${stacks.example-ascent-2023-sng.panda-fw}
+        long=${stacks.example-ascent-2023-long.panda-fw}
 
         for f in panda_h7.bin.signed bootstub.panda_h7.bin version; do
           cmp -s "$base/$f" "$pix/$f" || {
-            echo "FAIL: ascent-2023 and ascent-2023-mainline-pix differ in $f" >&2
+            echo "FAIL: example-ascent-2023 and example-ascent-2023-mainline-pix differ in $f" >&2
             exit 1
           }
         done

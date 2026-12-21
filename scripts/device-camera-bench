@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Measure standardized camera pipeline metrics on a comma device over SSH and print a Markdown row for GOAL.md.
 #
-# Usage: [SSH_OPTS="-i ~/.ssh/personal"] scripts/device-camera-bench comma@<ip> [duration-seconds]
+# Usage: [SSH_OPTS="-i ~/.ssh/id_ed25519"] scripts/device-camera-bench comma@<ip> [duration-seconds]
 #
 # Flash the desired patchset first with `nix run .#flash-<ps> -- comma@<ip> --reboot`.
 # For camss-pix, override CAMSS_MODE (pix, gpu, cpu) via nixpilot.cameraMode or in the device environment.

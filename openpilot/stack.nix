@@ -39,16 +39,13 @@ in
       submodules = lib.filterAttrs (n: _: components.${n}.path != null) comps;
       forked = lib.attrNames (lib.filterAttrs (_: c: c.modified) submodules);
       repoName = n: lib.last (lib.splitString "/" components.${n}.repo);
-      fork =
-        assert lib.assertMsg (
-          forked == [ ] || ps.fork != null
-        ) "patchset ${psName} changes ${toString forked}, set `fork` to the GitHub owner of the forks";
-        ps.fork;
+      inherit (ps) fork;
       forkUrl = n: "https://github.com/${fork}/${repoName n}.git";
 
       # StarPilot's map service from the tree's mapd_repo (static linux-arm64, cgo)
-      mapd = pkgsDevice.pkgsStatic.callPackage ../pkgs/starpilot/mapd.nix {
+      mapd = pkgsDevice.pkgsStatic.callPackage ../pkgs/mapd {
         src = srcs.openpilot;
+        mode = "starpilot";
         inherit (comps.openpilot.src) rev;
       };
       # StarPilot's vendored runtime programs (frpc, hev-socks5-tunnel, hostapd, BlueALSA, PulseAudio) for the device
@@ -80,9 +77,11 @@ in
             substituteInPlace $out/openpilot/starpilot/maps/$f.py --replace-fail "'go1.25.1'" "'${mapd.goVersion}'"
           done
         ''}
-        ${lib.concatMapStrings (n: ''
-          git config -f $out/.gitmodules submodule.${components.${n}.submodule}.url ${forkUrl n}
-        '') forked}
+        ${lib.optionalString (fork != null) (
+          lib.concatMapStrings (n: ''
+            git config -f $out/.gitmodules submodule.${components.${n}.submodule}.url ${forkUrl n}
+          '') forked
+        )}
       '';
 
       # openpilot with all submodules, the input for builds (passthru.src: unpatched flake input for eval-time reads)
@@ -144,7 +143,7 @@ in
               inherit (c) modified;
               tree = if c.modified then srcs.${n} else null;
               upstream = "https://github.com/${c.repo}.git";
-              fork = if c.modified then "github.com/${fork}/${repoName n}" else null;
+              fork = if c.modified && fork != null then "github.com/${fork}/${repoName n}" else null;
             }) submodules
             ++ lib.mapAttrsToList (n: s: {
               name = n;

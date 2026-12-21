@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Export the commits of a git branch as the patch list of one patchset component.
 #
-# Usage: scripts/export-patchset <patchset> <component> <repo-dir> <base>..<branch>
-# Example: scripts/export-patchset ascent-2023 opendbc/local ../opendbc a3126da5..ascent-2023
+# Usage: scripts/export-patchset <patchset-subpath> <component> <repo-dir> <base>..<branch>
+# Examples:
+#   scripts/export-patchset mainline-pix openpilot ../openpilot 5df3948e..mainline-pix
+#   scripts/export-patchset vehicles/ascent-2023 opendbc/local ../opendbc a3126da5..ascent-2023
 set -euo pipefail
 
 if [ $# -ne 4 ]; then
@@ -16,7 +18,11 @@ repo=$3
 range=$4
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-out="$root/patchsets/$patchset/$component"
+if [ -d "$root/patchsets/vehicles/$patchset" ] && [ ! -d "$root/patchsets/$patchset" ]; then
+  out="$root/patchsets/vehicles/$patchset/$component"
+else
+  out="$root/patchsets/$patchset/$component"
+fi
 
 mkdir -p "$out"
 rm -f "$out"/*.patch

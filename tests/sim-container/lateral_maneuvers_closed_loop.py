@@ -1265,7 +1265,7 @@ def test_scenario_4_tight_340deg_right_turn_caps_198_alerts_and_recovers():
             v_mph,
             target_curv,
             right_blinker=True,
-            nav_spec=("turn", "right", max(-10.0, dist), "Santa Fe Avenue"),
+            nav_spec=("turn", "right", max(-10.0, dist), "Main Street"),
             res=res,
         )
     assert not res.eps_fault, res.eps_fault_reason

@@ -13,13 +13,12 @@
   ...
 }:
 {
-  # other versions to test on the 4.9 kernel: vms.os-matrix.systemd-257, vms.os-matrix.systemd-current
-  # "nixpkgs": the systemd of nixpkgs without the 4.9 patches, for a mainline kernel (nixpilot.kernel = "vamos")
+  # other versions to test on the 4.9 kernel: vms.os-matrix.systemd-257
+  # "nixpkgs": the systemd of nixpkgs without the 4.9 patches, for a mainline kernel (nixpilot.kernel = "vamos" / "agnos-mainline")
   options.nixpilot.systemd = lib.mkOption {
     type = lib.types.enum [
       "257"
       "258"
-      "current"
       "nixpkgs"
     ];
     default = "258";
@@ -29,37 +28,28 @@
   config = lib.mkMerge [
     (lib.mkIf (config.nixpilot.systemd == "257") { systemd.package = pkgs.systemd257; })
     (lib.mkIf (config.nixpilot.systemd == "258") { systemd.package = pkgs.systemd258; })
-    (lib.mkIf (config.nixpilot.systemd == "current") { systemd.package = pkgs.systemdCurrent; })
     # units of 259 and newer
-    (lib.mkIf
-      (
-        !lib.elem config.nixpilot.systemd [
-          "current"
-          "nixpkgs"
-        ]
-      )
-      {
-        systemd.suppressedSystemUnits = [
-          "systemd-mute-console@.service"
-          "systemd-mute-console.socket"
-          "systemd-quotacheck.service"
-          "systemd-repart@.service"
-          "systemd-repart.socket"
-          "systemd-journalctl@.service"
-          "systemd-journalctl.socket"
-          "dbus-org.freedesktop.resolve1.service"
-          "dbus-org.freedesktop.timesync1.service"
-          "systemd-pcrlogin@.service"
-          "systemd-pcrosseparator.service"
-          "sysinit-reactivation.target"
-          "dbus-org.freedesktop.network1.service"
-          "systemd-networkd-resolve-hook.socket"
-          "systemd-networkd-varlink-metrics.socket"
-          "systemd-sysupdate-update.service"
-          "systemd-sysupdate-update.timer"
-        ];
-      }
-    )
+    (lib.mkIf (config.nixpilot.systemd != "nixpkgs") {
+      systemd.suppressedSystemUnits = [
+        "systemd-mute-console@.service"
+        "systemd-mute-console.socket"
+        "systemd-quotacheck.service"
+        "systemd-repart@.service"
+        "systemd-repart.socket"
+        "systemd-journalctl@.service"
+        "systemd-journalctl.socket"
+        "dbus-org.freedesktop.resolve1.service"
+        "dbus-org.freedesktop.timesync1.service"
+        "systemd-pcrlogin@.service"
+        "systemd-pcrosseparator.service"
+        "sysinit-reactivation.target"
+        "dbus-org.freedesktop.network1.service"
+        "systemd-networkd-resolve-hook.socket"
+        "systemd-networkd-varlink-metrics.socket"
+        "systemd-sysupdate-update.service"
+        "systemd-sysupdate-update.timer"
+      ];
+    })
     # units of 258
     (lib.mkIf (config.nixpilot.systemd == "257") {
       systemd.suppressedSystemUnits = [

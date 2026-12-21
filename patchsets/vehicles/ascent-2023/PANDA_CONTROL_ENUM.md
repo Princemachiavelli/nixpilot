@@ -17,7 +17,7 @@ No custom panda firmware flash is required for enumeration: stock panda firmware
 - comma 4 reachable over SSH (`comma@<ip>`).
 - Tools live in:
   - Device script: [panda-enum-control](scripts/panda-enum-control)
-  - Host SSH wrapper: [device-panda-enum](../../../scripts/device-panda-enum)
+  - Host SSH wrapper: [device-panda-enum](../../../examples/ascent-2023/scripts/device-panda-enum)
 
 ## Step 1: Passive check while openpilot is running (zero disruption)
 

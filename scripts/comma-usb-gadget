@@ -1,34 +1,53 @@
 #!/usr/bin/env bash
-# Ensure comma four's USB-C ECM Ethernet gadget is up and print the connected
-# peer's IPv6 link-local address (e.g. for SSHing to orin-nx-aa over usb1).
+# Ensure a comma device's USB-C ECM/NCM Ethernet gadget is up and print the
+# connected peer's IPv6 link-local address (e.g. for SSHing to a companion computer over usb1).
 #
-# Usage: scripts/comma-usb-gadget [up|down|status]
+# Usage:
+#   NIXPILOT_HOSTS="comma.local" scripts/comma-usb-gadget [up|down|status]
+#   scripts/comma-usb-gadget [up|down|status] [comma@<host>]
 set -euo pipefail
 
 ACTION=${1:-up}
-SSH_KEY=${NIXPILOT_SSH_KEY:-$HOME/.ssh/personal}
-HOSTS=(${NIXPILOT_HOSTS:-192.168.4.26 100.102.238.81})
+CLI_HOST=${2:-}
+SSH_KEY=${NIXPILOT_SSH_KEY:-}
+
+HOSTS=()
+if [ -n "$CLI_HOST" ]; then
+  HOSTS=("$CLI_HOST")
+elif [ -n "${NIXPILOT_HOSTS:-}" ]; then
+  read -r -a HOSTS <<< "$NIXPILOT_HOSTS"
+else
+  echo "error: pass [comma@<host>] as arg 2 or set NIXPILOT_HOSTS" >&2
+  exit 2
+fi
+
+SSH_KEY_ARGS=()
+if [ -n "$SSH_KEY" ]; then
+  SSH_KEY_ARGS=(-i "$SSH_KEY")
+fi
 
 HOST=""
 for h in "${HOSTS[@]}"; do
-  if ssh -i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=3 "comma@$h" 'echo ok' >/dev/null 2>&1; then
-    HOST=$h
+  target="$h"
+  [[ "$target" == *@* ]] || target="comma@$target"
+  if ssh "${SSH_KEY_ARGS[@]}" -o ControlPath=none -o ConnectTimeout=3 "$target" 'echo ok' >/dev/null 2>&1; then
+    HOST=$target
     break
   fi
 done
 if [ -z "$HOST" ]; then
-  echo "error: comma four unreachable on ${HOSTS[*]}" >&2
+  echo "error: comma device unreachable on ${HOSTS[*]}" >&2
   exit 1
 fi
 
 echo "COMMA_HOST=$HOST"
-ssh -i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=5 "comma@$HOST" "
+ssh "${SSH_KEY_ARGS[@]}" -o ControlPath=none -o ConnectTimeout=5 "$HOST" "
 if command -v nixpilot-usb-gadget >/dev/null 2>&1; then
   sudo nixpilot-usb-gadget '$ACTION'
 elif [ -x /data/nixpilot/usb-gadget.sh ]; then
   sudo /data/nixpilot/usb-gadget.sh '$ACTION'
 else
-  echo 'error: neither nixpilot-usb-gadget nor /data/nixpilot/usb-gadget.sh found on comma4' >&2
+  echo 'error: neither nixpilot-usb-gadget nor /data/nixpilot/usb-gadget.sh found on device' >&2
   exit 1
 fi
 "

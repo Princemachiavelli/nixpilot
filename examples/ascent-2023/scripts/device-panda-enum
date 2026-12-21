@@ -15,7 +15,7 @@
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-repo_root=$(cd "$script_dir/.." && pwd)
+repo_root=$(cd "$script_dir/../../.." && pwd)
 local_tool="$repo_root/patchsets/vehicles/ascent-2023/scripts/panda-enum-control"
 
 if [ $# -lt 2 ]; then

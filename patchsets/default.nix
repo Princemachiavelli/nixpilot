@@ -19,13 +19,6 @@
 #   osDevice       comma device board type: "mici" (comma four, default) or "tizi" (comma 3X)
 #   baseDevicePatchset optional patchset whose compiled openpilot-device tree is reused via a thin overlay
 #                  (for vehicle/feature variants that only change opendbc and/or panda)
-#   unifyPandaSafety (NOT YET IMPLEMENTED, default false) future opt-in to unify opendbc/safety/ across
-#                  specialisations (e.g. base/sng/long) behind runtime `safety_param` bitflags to eliminate
-#                  inter-specialisation STM32H7 flashes. Prerequisite before enabling: add live cryptographic
-#                  verification that the panda sees the expected `safety_param` bitflags (e.g. have the panda
-#                  emit a PCR-like measurement hash of `(memory, safety_param_bitflags)` verified against a
-#                  value statically calculated in the specialisation's `boot.json`/`build.json`, rather than
-#                  assuming flash state from closure-to-closure transition metadata).
 #
 # To try a different fork temporarily:
 #   nix build .#panda-fw-upstream --override-input opendbc git+https://github.com/<owner>/opendbc?rev=<rev>
@@ -37,7 +30,7 @@
   vehicles ? import ./vehicles { inherit lib; },
 }:
 let
-  defaultFork = "Princemachiavelli";
+  exampleAscent = import ../examples/ascent-2023 { inherit lib; };
   compat = import ../os/modules/compat.nix;
 
   mkPatchset =
@@ -73,18 +66,9 @@ let
         osDevice
         ;
       osMapd = ps.osMapd or (if vehicle != null then vehicle.os.mapd else false);
-      osMapdRegion =
-        ps.osMapdRegion or (if vehicle != null then vehicle.os.mapdRegion else "southern-california");
-      osSubarulink = ps.osSubarulink or (if vehicle != null then vehicle.os.subarulink else false);
+      osMapdRegion = ps.osMapdRegion or (if vehicle != null then vehicle.os.mapdRegion else null);
       osQcomBuilder = ps.osQcomBuilder or (if vehicle != null then vehicle.os.qcomBuilder else false);
       baseDevicePatchset = ps.baseDevicePatchset or null;
-      # Future gate for Option 1 (unified opendbc/safety/ across specialisations to eliminate inter-spec flashes).
-      # Guarded until panda emits a PCR-like hash of (memory, safety_param_bitflags) verified against the
-      # specialisation's statically computed boot.json/build.json.
-      unifyPandaSafety =
-        assert lib.assertMsg (!(ps.unifyPandaSafety or false))
-          "unifyPandaSafety is not yet implemented: requires live panda PCR-like measurement of (memory, safety_param_bitflags) verified against boot.json/build.json";
-        false;
     }
     // lib.optionalAttrs (ps ? nixCache) { inherit (ps) nixCache; }
     // lib.mapAttrs (
@@ -294,7 +278,8 @@ let
     (githubCommit "commaai/openpilot" "3a6d72e0910f49fafd2ec750240494f518efd49f"
       "sha256-+hjXtGpRGnibwTAW3OPB01Io+CcOeBjiT7DiFkSf460="
     )
-  ] ++ patchesIn ./mainline-pix/openpilot;
+  ]
+  ++ patchesIn ./mainline-pix/openpilot;
 
   mainlinePixMsgq = [
     # commaai/msgq #726: visionipc: add mainline dma-buf backend
@@ -341,7 +326,6 @@ in
       opendbc = v.opendbc // {
         patches = patchesIn ./starpilot/opendbc;
       };
-      fork = defaultFork;
       vendored = true;
       mapd = true;
       bundles = true;
@@ -357,7 +341,6 @@ in
   # sunnypilot `master`: community fork with MADS, speed/turn control, and sunnylink.
   sunnypilot = mkPatchset {
     kind = "fork";
-    fork = defaultFork;
     openpilot = {
       src = inputs.sunnypilot;
       repo = "sunnypilot/sunnypilot";
@@ -393,7 +376,6 @@ in
   # liberation-day-7.2 and dorapilot/msgq: VisionIPC DMA-BUF heap buffers with CPU sync.
   mainline = mkPatchset {
     kind = "platform";
-    fork = defaultFork;
     deviceKernel = "vamos";
     osCamera = "spectra";
     openpilot.patches = patchesIn ./mainline/openpilot;
@@ -404,7 +386,6 @@ in
   # (camera_mainline.cc) in place of the Spectra request manager.
   mainline-camss = mkPatchset {
     kind = "platform";
-    fork = defaultFork;
     deviceKernel = "vamos";
     osCamera = "camss";
     openpilot.patches = patchesIn ./mainline/openpilot ++ patchesIn ./mainline-camss/openpilot;
@@ -415,7 +396,6 @@ in
   # commaai/msgq#726, tinygrad/tinygrad#19877): CAMSS VFE170 PIX + GLES 3.1 GPU / NEON ISP (mici only).
   mainline-pix = mkPatchset {
     kind = "platform";
-    fork = defaultFork;
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";
@@ -424,11 +404,11 @@ in
     tinygrad.patches = mainlinePixTinygrad;
   };
 
-  # --- Optional vehicle-specific patchsets (typed vehicle submodules under patchsets/vehicles/) ---
-  # Subaru Ascent 2023: elkoled angle LKAS stack + typed vehicle constants & FW/quirk patches + offline mapd.
-  ascent-2023 = mkPatchset {
+  # --- Personal vehicle examples (see examples/ascent-2023/ and patchsets/vehicles/) ---
+  # Subaru Ascent 2023: elkoled angle LKAS stack + typed vehicle constants & FW/quirk patches + mapd.
+  example-ascent-2023 = mkPatchset {
     kind = "vehicle";
-    fork = defaultFork;
+    inherit (exampleAscent) fork;
     vehicle = vehicles.ascent-2023;
     bootstrapNix = true;
     openpilot.patches = ascentOpenpilotPatches;
@@ -437,11 +417,11 @@ in
   };
 
   # Subaru Ascent 2023 + Gen2 SNG auto-resume + MADS (keeps stock EyeSight ACC & AEB/RAB).
-  ascent-2023-sng = mkPatchset {
+  example-ascent-2023-sng = mkPatchset {
     kind = "vehicle";
-    fork = defaultFork;
+    inherit (exampleAscent) fork;
     vehicle = vehicles.ascent-2023;
-    baseDevicePatchset = "ascent-2023";
+    baseDevicePatchset = "example-ascent-2023";
     bootstrapNix = true;
     openpilot.patches = ascentOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
@@ -453,11 +433,11 @@ in
   };
 
   # Subaru Ascent 2023 + full openpilot longitudinal (DISABLE_EYESIGHT, speed-dependent limits, 0x22A Auto High Beam).
-  ascent-2023-long = mkPatchset {
+  example-ascent-2023-long = mkPatchset {
     kind = "vehicle";
-    fork = defaultFork;
+    inherit (exampleAscent) fork;
     vehicle = vehicles.ascent-2023;
-    baseDevicePatchset = "ascent-2023";
+    baseDevicePatchset = "example-ascent-2023";
     bootstrapNix = true;
     openpilot.patches = ascentOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
@@ -467,10 +447,10 @@ in
     };
   };
 
-  # Subaru Ascent 2023 on suburbazine Linux 7.3 mainline (agnos-mainline + camss-pix, mici only) + offline mapd.
-  ascent-2023-mainline-pix = mkPatchset {
+  # Subaru Ascent 2023 on suburbazine Linux 7.3 mainline (agnos-mainline + camss-pix, mici only) + mapd.
+  example-ascent-2023-mainline-pix = mkPatchset {
     kind = "vehicle";
-    fork = defaultFork;
+    inherit (exampleAscent) fork;
     vehicle = vehicles.ascent-2023;
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
@@ -483,11 +463,11 @@ in
   };
 
   # Subaru Ascent 2023 on Linux 7.3 mainline + Gen2 SNG auto-resume + MADS (keeps stock EyeSight ACC & AEB/RAB).
-  ascent-2023-mainline-pix-sng = mkPatchset {
+  example-ascent-2023-mainline-pix-sng = mkPatchset {
     kind = "vehicle";
-    fork = defaultFork;
+    inherit (exampleAscent) fork;
     vehicle = vehicles.ascent-2023;
-    baseDevicePatchset = "ascent-2023-mainline-pix";
+    baseDevicePatchset = "example-ascent-2023-mainline-pix";
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";
@@ -503,11 +483,11 @@ in
   };
 
   # Subaru Ascent 2023 on Linux 7.3 mainline + full openpilot longitudinal (DISABLE_EYESIGHT, 0x22A Auto High Beam).
-  ascent-2023-mainline-pix-long = mkPatchset {
+  example-ascent-2023-mainline-pix-long = mkPatchset {
     kind = "vehicle";
-    fork = defaultFork;
+    inherit (exampleAscent) fork;
     vehicle = vehicles.ascent-2023;
-    baseDevicePatchset = "ascent-2023-mainline-pix";
+    baseDevicePatchset = "example-ascent-2023-mainline-pix";
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";

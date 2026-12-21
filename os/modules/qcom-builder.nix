@@ -1,9 +1,9 @@
 # Offroad-only native `tribuchet-worker` for Adreno GPU `[qcom-gpu]` builds.
 #
-# Uses our tribuchet fork (Mic92/tribuchet#452) with `mandatory-features = [ "qcom-gpu" ]`
-# and `extra-sandbox-paths` so `oci-hub` routes ONLY Adreno GPU model compilations
-# (`openpilot-qcom-models*`) here — never general `aarch64-linux` builds — and ONLY
-# while the vehicle is parked (`IsOnroad != 1`).
+# Uses tribuchet (Mic92/tribuchet#452) with `mandatory-features = [ "qcom-gpu" ]`
+# and `extra-sandbox-paths` so a remote tribuchet hub routes ONLY Adreno GPU model
+# compilations (`openpilot-qcom-models*`) here — never general `aarch64-linux` builds —
+# and ONLY while the vehicle is parked (`IsOnroad != 1`).
 {
   config,
   lib,
@@ -12,7 +12,7 @@
 }:
 let
   cfg = config.nixpilot.qcomBuilder;
-  workerEnabled = cfg.enable && config.nixpilot.cgroupCpus && cfg.package != null;
+  workerEnabled = cfg.enable && config.nixpilot.cgroupCpus && cfg.package != null && cfg.hub != null;
 
   offroadGate = pkgs.writeShellScript "nixpilot-tribuchet-gate" ''
     set -u
@@ -37,18 +37,19 @@ let
 in
 {
   options.nixpilot.qcomBuilder = {
-    enable = lib.mkEnableOption "offroad-only tribuchet [qcom-gpu] worker for oci-hub";
+    enable = lib.mkEnableOption "offroad-only tribuchet [qcom-gpu] worker for remote QCOM model builds";
 
     package = lib.mkOption {
       type = lib.types.nullOr lib.types.package;
       default = null;
-      description = "Forked tribuchet package supporting mandatory-features and extra-sandbox-paths.";
+      description = "tribuchet package supporting mandatory-features and extra-sandbox-paths.";
     };
 
     hub = lib.mkOption {
-      type = lib.types.str;
-      default = "http://oci-hub:7437";
-      description = "tribuchet-hub gRPC URL over Tailscale.";
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "http://build-hub:7437";
+      description = "tribuchet-hub gRPC URL (e.g. over Tailscale). Required to run the worker.";
     };
 
     mandatoryFeatures = lib.mkOption {
@@ -69,19 +70,14 @@ in
 
     extraSubstituters = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [
-        "http://oci-hub:5751"
-        "https://cache.mentalmolo.ch"
-      ];
-      description = "Private/public niks3 R2 binary cache substituters.";
+      default = [ ];
+      description = "Optional extra Nix binary cache substituters configured on the device.";
     };
 
     extraTrustedPublicKeys = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [
-        "cache.mentalmolo.ch-1:xAtzb8lXueKiuSvI06tV83SYrSW9PMcAyLWn+KtAJU8="
-      ];
-      description = "Public signing keys for extraSubstituters.";
+      default = [ ];
+      description = "Public signing keys corresponding to extraSubstituters.";
     };
   };
 

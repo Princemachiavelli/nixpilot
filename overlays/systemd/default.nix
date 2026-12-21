@@ -75,9 +75,4 @@ in
     ./patches/systemd258-sd-event-child-fallback.patch
     ./patches/systemd258-bindtoifindex-fallback.patch
   ];
-
-  # nixpkgs systemd (262) with Linux 4.9 fallbacks (experimental; parked).
-  systemdCurrent = prev.systemd.overrideAttrs (o: {
-    patches = (o.patches or [ ]) ++ [ ./patches/systemd262-linux49-fallbacks.patch ];
-  });
 }

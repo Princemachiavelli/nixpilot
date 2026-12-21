@@ -97,7 +97,7 @@ def build_steering_torque(counter: int, torque: int = 0) -> bytes:
 
 def build_steering_2(counter: int, angle_deg: float = 0.0) -> bytes:
     d = bytearray(8)
-    raw = int(round(-angle_deg * 100.0)) & 0x1FFFF
+    raw = round(-angle_deg * 100.0) & 0x1FFFF
     d[3] = raw & 0xFF
     d[4] = (raw >> 8) & 0xFF
     d[5] = (raw >> 16) & 0x01
@@ -110,7 +110,7 @@ def build_wheel_speeds(counter: int, speed_ms: float = 10.0) -> bytes:
     #   rr = (GET_BYTES_LE(msg, 3, 3) >> 1) & 0x1FFF
     #   rl = (GET_BYTES_LE(msg, 4, 3) >> 6) & 0x1FFF
     #   fl = (GET_BYTES_LE(msg, 6, 2) >> 3) & 0x1FFF
-    raw = min(0x1FFF, max(0, int(round((speed_ms * 3.6) / 0.057))))
+    raw = min(0x1FFF, max(0, round((speed_ms * 3.6) / 0.057)))
     val = 0
     val |= raw << 12  # fr starts at bit 12 (byte 1 bit 4)
     val |= raw << 25  # rr starts at bit 25 (byte 3 bit 1)
@@ -147,7 +147,7 @@ def build_es_lkas_angle(counter: int, angle_deg: float, lkas_request: bool) -> b
     d = bytearray(8)
     if lkas_request:
         d[1] |= 1 << 4
-    raw = int(round(-angle_deg * 100.0)) & 0x1FFFF
+    raw = round(-angle_deg * 100.0) & 0x1FFFF
     d[5] = raw & 0xFF
     d[6] = (raw >> 8) & 0xFF
     d[7] = (raw >> 16) & 0x01
@@ -311,7 +311,7 @@ def main() -> int:
         with open(resc_path, "w") as f:
             f.write(make_resc(args.fw, args.renode_dir, usbip_port))
 
-        renode_log = open(renode_log_path, "w")
+        renode_log = open(renode_log_path, "w")  # noqa: SIM115
         proc = subprocess.Popen(
             [
                 args.renode,
@@ -367,7 +367,8 @@ def main() -> int:
                 repr(p.get_type()),
             )
             version = p.get_version().rstrip("\0")
-            expected_ver = open(os.path.join(args.fw, "version")).read().strip()
+            with open(os.path.join(args.fw, "version")) as vf:
+                expected_ver = vf.read().strip()
             check("firmware version matches", version == expected_ver, version)
             check(
                 "ALLOW_DEBUG enabled (-DEBUG build)",
@@ -598,7 +599,7 @@ def main() -> int:
             if p is not None:
                 try:
                     p.close()
-                except Exception:
+                except OSError:
                     pass
             if mon is not None:
                 mon.close()
