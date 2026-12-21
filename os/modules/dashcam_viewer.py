@@ -240,6 +240,7 @@ def run_gtk_viewer(args: argparse.Namespace) -> int:
     gi.require_version("Gst", "1.0")
     from gi.repository import Gdk, GLib, Gst, Gtk
 
+    GLib.set_prgname(args.app_id)
     Gst.init(None)
 
     class DashcamViewerWindow(Gtk.Window):

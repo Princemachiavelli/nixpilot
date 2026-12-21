@@ -29,12 +29,14 @@ let
     pkgs.nvidia-jetpack.l4t-gstreamer
   ];
 
+  gstPluginsGoodGtk = pkgs.gst_all_1.gst-plugins-good.override { gtkSupport = true; };
+
   gstPluginPath = lib.makeSearchPath "lib/gstreamer-1.0" (
     l4tGstreamer
     ++ (with pkgs.gst_all_1; [
       (lib.getLib gstreamer)
       gst-plugins-base
-      gst-plugins-good
+      gstPluginsGoodGtk
       gst-plugins-bad
       gst-plugins-ugly
       gst-libav
@@ -48,6 +50,7 @@ let
   pythonWithGi = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
 
   giTypelibPath = lib.makeSearchPath "lib/girepository-1.0" [
+    pkgs.gobject-introspection
     pkgs.glib.out
     pkgs.gtk3
     pkgs.gdk-pixbuf
@@ -1359,7 +1362,7 @@ in
         grim
         gst_all_1.gstreamer
         gst_all_1.gst-plugins-base
-        gst_all_1.gst-plugins-good
+        gstPluginsGoodGtk
         gst_all_1.gst-plugins-bad
         gst_all_1.gst-plugins-ugly
         gst_all_1.gst-libav
@@ -1497,7 +1500,7 @@ in
         ffmpeg
         gst_all_1.gstreamer
         gst_all_1.gst-plugins-base
-        gst_all_1.gst-plugins-good
+        gstPluginsGoodGtk
         gst_all_1.gst-plugins-bad
         gst_all_1.gst-plugins-ugly
         gst_all_1.gst-libav

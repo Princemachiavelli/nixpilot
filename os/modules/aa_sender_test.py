@@ -38,31 +38,44 @@ class MockTouch:
 
 
 def test_starlink_margins_and_touch() -> None:
-    """Verify 2023 Subaru Ascent Starlink portrait margin & touch mapping (720p & 1080p)."""
+    """Verify 2023 Subaru Ascent Starlink portrait margin & touch mapping (active & padded modes)."""
+    # Real 2023 Ascent Starlink advertises legacy touch=(800, 450) while negotiating
+    # 1920x1080 with margin=926x0 (active 994x1080) and emitting TouchEvents in active
+    # viewport space (0..994, 0..1080) with margins already stripped.
     vp = aa.WaylandVirtualPointer()
     vp.set_extent(800, 450)
     vp.set_margins(1920, 1080, 926, 0)
-    # Left visible edge (x ~= 192.9), center (x = 400), right visible edge (x ~= 607.1)
-    cx_l, cy_t, ex, ey = vp.map_point(193, 0)
+    assert vp.map_point(23, 34) == (23, 34, 994, 1080)
+    assert vp.map_point(497, 540) == (497, 540, 994, 1080)
+    assert vp.map_point(814, 759) == (814, 759, 994, 1080)
+    assert vp.map_point(716, 929) == (716, 929, 994, 1080)
+    assert vp.map_point(1200, 1200) == (994, 1080, 994, 1080)
+
+    # Explicit padded mode (e.g. head unit sending touches in full padded letterbox space)
+    vp_pad = aa.WaylandVirtualPointer()
+    vp_pad.touch_space = "padded"
+    vp_pad.set_extent(800, 450)
+    vp_pad.set_margins(1920, 1080, 926, 0)
+    cx_l, cy_t, ex, ey = vp_pad.map_point(193, 0)
     assert (cx_l, cy_t, ex, ey) == (0, 0, 414, 450), (cx_l, cy_t, ex, ey)
-    cx_c, cy_c, _, _ = vp.map_point(400, 225)
+    cx_c, cy_c, _, _ = vp_pad.map_point(400, 225)
     assert abs(cx_c - 207) <= 1 and cy_c == 225, (cx_c, cy_c)
-    cx_r, cy_b, _, _ = vp.map_point(607, 450)
+    cx_r, cy_b, _, _ = vp_pad.map_point(607, 450)
     assert (cx_r, cy_b) == (414, 450), (cx_r, cy_b)
-    # Out-of-bounds touches inside black letterbox margins clamp cleanly to [0, ex] x [0, ey]
-    cx_oob_l, cy_oob_t, _, _ = vp.map_point(0, -10)
+    cx_oob_l, cy_oob_t, _, _ = vp_pad.map_point(0, -10)
     assert (cx_oob_l, cy_oob_t) == (0, 0), (cx_oob_l, cy_oob_t)
-    cx_oob_r, cy_oob_b, _, _ = vp.map_point(800, 600)
+    cx_oob_r, cy_oob_b, _, _ = vp_pad.map_point(800, 600)
     assert (cx_oob_r, cy_oob_b) == (414, 450), (cx_oob_r, cy_oob_b)
 
-    # 720p fallback margins (1280x720, width_margin=618)
-    vp720 = aa.WaylandVirtualPointer()
-    vp720.set_extent(800, 450)
-    vp720.set_margins(1280, 720, 618, 0)
-    cx720_c, cy720_c, ex720, ey720 = vp720.map_point(400, 225)
-    assert ex720 == 414 and ey720 == 450 and abs(cx720_c - 207) <= 1 and cy720_c == 225
+    # Auto mode with full-frame touch extent (1920x1080) starts padded, and self-heals to
+    # active space if a touch lands inside the supposed left margin (x < offset/2).
+    vp_auto = aa.WaylandVirtualPointer()
+    vp_auto.set_extent(1920, 1080)
+    vp_auto.set_margins(1920, 1080, 926, 0)
+    assert vp_auto.map_point(960, 540) == (497, 540, 994, 1080)
+    assert vp_auto.map_point(23, 34) == (23, 34, 994, 1080)
     print(
-        "OK: Subaru Starlink portrait margin touch mapping verified (1080p & 720p + OOB clamp)"
+        "OK: Subaru Starlink portrait touch mapping verified (active auto-detect, padded, self-heal)"
     )
 
 

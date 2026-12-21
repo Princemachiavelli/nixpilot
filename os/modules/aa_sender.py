@@ -340,9 +340,40 @@ class WaylandVirtualPointer:
         self.margin_y_offset = 0.0
         self.margin_y_span = 480.0
         self._video_dims = (800, 480, 0, 0)
+        self.touch_space = os.environ.get("AA_TOUCH_SPACE", "auto").lower()
+        self._active_space = False
+
+    def _active_dims(self) -> tuple[int, int]:
+        vw, vh, wm, hm = self._video_dims
+        aw = (vw - wm) if (vw > 0 and 0 < wm < vw) else max(1, vw)
+        ah = (vh - hm) if (vh > 0 and 0 < hm < vh) else max(1, vh)
+        return aw, ah
 
     def _recompute_margin_bounds(self) -> None:
         vw, vh, wm, hm = self._video_dims
+        aw, ah = self._active_dims()
+        # Subaru Starlink (DENSO CP1.5) advertises legacy TouchConfig=(800, 450) in
+        # ServiceDiscovery while emitting TouchEvents in active video pixel space
+        # (0..active_w, 0..active_h) with margins already stripped.
+        use_active = self.touch_space == "active" or (
+            self.touch_space == "auto"
+            and (
+                self._active_space
+                or (
+                    vw > 0
+                    and vh > 0
+                    and (self.touch_width < aw or self.touch_height < ah)
+                )
+            )
+        )
+        self._active_space = use_active
+        if use_active:
+            self.margin_x_offset = 0.0
+            self.margin_x_span = float(aw)
+            self.margin_y_offset = 0.0
+            self.margin_y_span = float(ah)
+            return
+
         if vw > 0 and wm > 0 and wm < vw:
             self.margin_x_offset = self.touch_width * (wm / 2.0) / vw
             self.margin_x_span = self.touch_width * (vw - wm) / vw
@@ -360,16 +391,41 @@ class WaylandVirtualPointer:
         if width > 0 and height > 0:
             self.touch_width = width
             self.touch_height = height
+            self._active_space = False
             self._recompute_margin_bounds()
 
     def set_margins(
         self, video_w: int, video_h: int, width_margin: int, height_margin: int
     ) -> None:
         self._video_dims = (video_w, video_h, width_margin, height_margin)
+        self._active_space = False
         self._recompute_margin_bounds()
 
     def map_point(self, x: int, y: int) -> tuple[int, int, int, int]:
-        """Map head-unit touch coordinates (in full padded frame space) to active viewport."""
+        """Map head-unit touch coordinates to active viewport [0..ex] x [0..ey]."""
+        # Runtime self-healing in auto mode: if a head unit sends coords outside its
+        # advertised TouchConfig or inside the supposed black margin, it's using
+        # active viewport coordinates with margins already stripped.
+        if (
+            self.touch_space == "auto"
+            and not self._active_space
+            and (
+                (self.margin_x_offset > 16 and x < self.margin_x_offset * 0.5)
+                or x > self.touch_width
+                or y > self.touch_height
+            )
+        ):
+            log.info(
+                "Touch (%d, %d) outside padded bounds (extent=%dx%d, offset_x=%.1f) -> switching to active viewport space %dx%d",
+                x,
+                y,
+                self.touch_width,
+                self.touch_height,
+                self.margin_x_offset,
+                *self._active_dims(),
+            )
+            self._active_space = True
+            self._recompute_margin_bounds()
         ex = max(1, round(self.margin_x_span))
         ey = max(1, round(self.margin_y_span))
         cx = max(0, min(ex, round(x - self.margin_x_offset)))
@@ -484,7 +540,6 @@ class WaylandVirtualPointer:
                 )
                 if action == 0:
                     self._send_msg(self.vp_id, 4)
-                    time.sleep(0.002)
                     self._send_msg(
                         self.vp_id, 2, struct.pack("<III", ts_ms, self.BTN_LEFT, 1)
                     )
@@ -606,7 +661,8 @@ class TouchDispatcher:
 
     def inject_touch(self, x: int, y: int, action: int) -> None:
         self.wl.inject_touch(x, y, action)
-        self.uinput.inject_touch(x, y, action)
+        if self.wl.vp_id is None:
+            self.uinput.inject_touch(x, y, action)
 
     def close(self) -> None:
         self.wl.close()
@@ -1541,7 +1597,11 @@ class AASession:
                 encrypt=True,
             )
         elif msg_type == MSG_AV_ACK:
-            self.unacked = max(0, self.unacked - 1)
+            ack_count = 1
+            for fnum, wtype, val in pb_iter_fields(body):
+                if fnum == 2 and wtype == 0 and val > 0:
+                    ack_count = val
+            self.unacked = max(0, self.unacked - ack_count)
             self.ack_event.set()
         else:
             log.warning(
@@ -1939,14 +1999,31 @@ class AASession:
                         "ts": time.time(),
                     }
                     if action in (TOUCH_ACTION_DOWN, TOUCH_ACTION_UP):
-                        log.info(
-                            "TouchEvent x=%d y=%d action=%d pointers=%d mode=%s",
-                            primary.x,
-                            primary.y,
-                            action,
-                            len(pointers),
-                            self.display_mode,
-                        )
+                        if hasattr(self.touch, "map_point"):
+                            mcx, mcy, mex, may = self.touch.map_point(
+                                primary.x, primary.y
+                            )
+                            log.info(
+                                "TouchEvent x=%d y=%d -> (%d,%d)/(%dx%d) action=%d pointers=%d mode=%s",
+                                primary.x,
+                                primary.y,
+                                mcx,
+                                mcy,
+                                mex,
+                                may,
+                                action,
+                                len(pointers),
+                                self.display_mode,
+                            )
+                        else:
+                            log.info(
+                                "TouchEvent x=%d y=%d action=%d pointers=%d mode=%s",
+                                primary.x,
+                                primary.y,
+                                action,
+                                len(pointers),
+                                self.display_mode,
+                            )
                     else:
                         log.debug(
                             "TouchEvent x=%d y=%d action=%d pointers=%d",
@@ -2039,14 +2116,22 @@ class AASession:
                 "%s Audio channel %d setup OK (max_unacked=%d)", label, ch, max_unacked
             )
         elif msg_type == MSG_AV_ACK:
+            ack_count = 1
+            for fnum, wtype, val in pb_iter_fields(body):
+                if fnum == 2 and wtype == 0 and val > 0:
+                    ack_count = val
             if stream == "speech":
-                self.speech_audio_unacked = max(0, self.speech_audio_unacked - 1)
+                self.speech_audio_unacked = max(
+                    0, self.speech_audio_unacked - ack_count
+                )
                 self.speech_ack_event.set()
             elif stream == "system":
-                self.system_audio_unacked = max(0, self.system_audio_unacked - 1)
+                self.system_audio_unacked = max(
+                    0, self.system_audio_unacked - ack_count
+                )
                 self.system_ack_event.set()
             else:
-                self.media_audio_unacked = max(0, self.media_audio_unacked - 1)
+                self.media_audio_unacked = max(0, self.media_audio_unacked - ack_count)
                 self.audio_ack_event.set()
 
     def _handle_mic(self, msg_type: int, body: bytes) -> None:
@@ -2197,9 +2282,12 @@ class AASession:
                     self.sensors[name] = val.hex()
                     updated = True
             if updated:
-                self.sensors["updated_ts"] = time.time()
-                log.info("Sensors updated: %s", self.sensors)
-                self._write_sensors_file()
+                now = time.time()
+                prev_ts = self.sensors.get("updated_ts", 0.0)
+                self.sensors["updated_ts"] = now
+                log.debug("Sensors updated: %s", self.sensors)
+                if now - prev_ts >= 1.0:
+                    self._write_sensors_file()
 
     def _find_wayland_display(self) -> str | None:
         try:
@@ -2248,21 +2336,21 @@ class AASession:
                     check=False,
                 )
 
-            wf_base = ["wf-recorder", "-y"]
-            if pad_x > 0 or pad_y > 0:
-                wf_base += [
-                    "-F",
-                    f"pad={self.video_width}:{self.video_height}:{pad_x}:{pad_y}:black",
-                ]
+            # -D (--no-damage) keeps frames flowing at 30fps even when Sway is idle so
+            # downstream V4L2/NVENC buffers never trap a tap's frame waiting for more damage.
+            wf_base = ["wf-recorder", "-y", "-D"]
 
             if probe_nvenc_available():
+                # Offload BGRx->NV12 color conversion and margin padding from CPU wf-recorder
+                # onto Jetson hardware VIC (nvvidconv + nvcompositor) for much lower CPU & latency.
                 self.video_encoder_name = "nvv4l2h264enc"
+                frame_bytes = active_w * active_h * 4
                 src_cmd = [
                     *wf_base,
                     "-c",
                     "rawvideo",
                     "-x",
-                    "nv12",
+                    "bgr0",
                     "-r",
                     "30",
                     "-m",
@@ -2274,19 +2362,54 @@ class AASession:
                     "gst-launch-1.0",
                     "-q",
                     "fdsrc",
+                    f"blocksize={frame_bytes}",
                     "!",
                     "rawvideoparse",
-                    "format=nv12",
-                    f"width={self.video_width}",
-                    f"height={self.video_height}",
+                    "format=bgrx",
+                    f"width={active_w}",
+                    f"height={active_h}",
                     "framerate=30/1",
                     "!",
-                    "nvvidconv",
+                    "queue",
+                    "max-size-buffers=1",
+                    "leaky=downstream",
                     "!",
-                    "video/x-raw(memory:NVMM),format=NV12",
-                    "!",
+                ]
+                if pad_x > 0 or pad_y > 0:
+                    enc_cmd += [
+                        "nvvidconv",
+                        "!",
+                        f"video/x-raw(memory:NVMM),format=RGBA,width={active_w},height={active_h}",
+                        "!",
+                        "comp.sink_0",
+                        "nvcompositor",
+                        "name=comp",
+                        "background=1",
+                        f"sink_0::xpos={pad_x}",
+                        f"sink_0::ypos={pad_y}",
+                        f"sink_0::width={active_w}",
+                        f"sink_0::height={active_h}",
+                        "!",
+                        f"video/x-raw(memory:NVMM),format=RGBA,width={self.video_width},height={self.video_height}",
+                        "!",
+                        "nvvidconv",
+                        "!",
+                        f"video/x-raw(memory:NVMM),format=NV12,width={self.video_width},height={self.video_height}",
+                        "!",
+                    ]
+                else:
+                    enc_cmd += [
+                        "nvvidconv",
+                        "!",
+                        f"video/x-raw(memory:NVMM),format=NV12,width={self.video_width},height={self.video_height}",
+                        "!",
+                    ]
+                enc_cmd += [
                     "nvv4l2h264enc",
                     "profile=0",
+                    "preset-level=1",
+                    "poc-type=2",
+                    "num-B-Frames=0",
                     "insert-sps-pps=true",
                     "idrinterval=30",
                     "iframeinterval=30",
@@ -2297,8 +2420,15 @@ class AASession:
                     "!",
                     "fdsink",
                     "fd=1",
+                    "sync=false",
                 ]
                 return src_cmd, enc_cmd, env
+
+            if pad_x > 0 or pad_y > 0:
+                wf_base += [
+                    "-F",
+                    f"pad={self.video_width}:{self.video_height}:{pad_x}:{pad_y}:black",
+                ]
 
             self.video_encoder_name = "libx264"
             cmd = [
@@ -2440,7 +2570,7 @@ class AASession:
 
             ts_us = int(time.monotonic() * 1_000_000)
             try:
-                self.unacked += 1
+                self.unacked = min(self.max_unacked, self.unacked + 1)
                 self.send_message(
                     self.video_ch,
                     MSG_AV_MEDIA_WITH_TS,
