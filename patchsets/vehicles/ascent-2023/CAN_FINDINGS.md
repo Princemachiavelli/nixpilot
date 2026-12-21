@@ -68,7 +68,7 @@ All payloads observed on bus 2 during engaged driving (routes `00000002`, `00000
 | `(30, 0, 48, 0)` | `Audio_Repeated_Beep` + `Red_4_Flash` (escalated hands-on) | **Suppressed** while `latActive` |
 | `(25, 0, 0, 0/1)` | `Audio_Lead_Car_Change` (stock ACC lead chime) | **Preserved** |
 | `(14, 0, 0, 0/1)` | `Lead_Vehicle_Start_Alert` (stock ACC lead moved chime) | **Preserved** |
-| `(0, 29, 0, 0/1)` | Unmapped dash message `29` | **Preserved** |
+| `(0, 29, 0, 0/1)` | Dash message `29` (observed on ACC `SET/-` while X-MODE active, `00000057`) | **Preserved** |
 
 When `visualAlert == VisualAlert.steerRequired` (e.g., `turn exceeds limit`), `0x3C4` passes through unmodified.
 
@@ -129,12 +129,32 @@ When `visualAlert == VisualAlert.steerRequired` (e.g., `turn exceeds limit`), `0
   1. **Daily driver (`mainline-pix-sng`, stock ACC + AEB + MADS):** Keeps stock EyeSight hydraulic braking & AEB plus Always-On Lateral down to 0 mph (`subaru-gen2-mads`). Bus-2 `0x040` SNG resume is conclusively unsupported on Gen2 (EyeSight reads `0x040` from bus 1); auto-resume from HOLD + hybrid awake-EyeSight acceleration require an inline Red Panda cutting bus 1 (`P/U1 CAN` pins `14`/`2`) — see [DUAL_BUS_HARNESS.md](DUAL_BUS_HARNESS.md) for the `mpurnell1` CAN-bridged Red Panda architecture and the two empirical non-lead deceleration test tracks (elevated `Cruise_RPM` CVT engine braking and bounded virtual-downhill speed spoofing).
   2. **Experimental openpilot longitudinal (`mainline-pix-long`):** All 4 `DISABLE_EYESIGHT` blockers are fixed and native openpilot acceleration (`0x221` + `0x22C` + `0x222`) + CVT engine braking (`Cruise_Throttle = 808`) work from 3 mph; hydraulic friction braking (`0x220` + `0x22B` SecOC) remains gated by `0x22B` authentication. Note: `0001-Subaru-Gen2-longitudinal-and-AHB.patch` currently clamps `apply_rpm` flat at `1200` for `actuators.accel < 0`, yielding only `~-0.15 m/s²` coasting drag (`0000002c`, matching `mpurnell1`'s `_ASCENT_2023_LONG` `THR_DECEL_V` of `0.0` to `-0.25 m/s²`); higher `Cruise_RPM` under closed throttle (`808`) has not yet been swept.
 
-## Auto Vehicle Hold (`0x6BB` / `0x32B`), Blind Spot (`0x228` / `0x328`), & Extra Frames (`0x23B`, `0x3C6`)
+## Auto Vehicle Hold (`0x6BB` / `0x32B`), Blind Spot (`0x228`), X-MODE / VDC / HDC (`0x393` / `0x328`), & Extra Frames (`0x23B`, `0x3C6`)
 
-- **Auto Vehicle Hold (`0x6BB` / `0x32B`):**
-  - Button press (`00000005 seg 30`, `t=5119.13`): `0x6BB` flips byte 2 `0x00` → `0x01` (`54 03 01 01 00 80 0e 00`, rolling counter in byte 1, Subaru checksum in byte 0) on bus 0, bus 1, and bus 130.
-  - Status (`0x32B`, bus 0/1): `1c 01 00 a0 01 00` (driving), `1c 81 00 e2 00 00` (stopped/holding), `1c 22 08 a0 00 00` (Park/EPB); byte 2 bit `0x04` (`0x1c` vs `0x18` in `0000002f`) reflects EyeSight active vs disabled.
-- **Blind Spot Radar (`0x228` `BSD_RCTA` & `0x328`, bus 0 — verified across `00000005`, `0000002d`, `0000002f`):**
+- **Head-Unit Chassis Toggles (`0x6BB`, bus 0 & 1, plain Subaru checksum) & Auto Vehicle Hold (`0x32B`):**
+  - `0x6BB` byte 2 carries momentary (~170 ms) touchscreen toggle pulses (`rolling counter` in byte 1, Subaru checksum in byte 0):
+    - **`0x01`:** Auto Vehicle Hold (AVH) toggle (`00000005 seg 30`, `t=5119.13`: `54 03 01 01 00 80 0e 00`).
+    - **`0x04` / `0x08`:** VDC OFF / VDC ON touch pulses (`00000057 seg 0`: `60 0c 04 01 00 80 0e 00` at `+20.80s` → `0x328 byte 4 = 0x01`; `5f 07 08 01 00 80 0e 00` at `+25.69s` → `0x328 byte 4 = 0x00`).
+  - AVH Status (`0x32B`, bus 0/1): `1c 01 00 a0 01 00` (driving), `1c 81 00 e2 00 00` (stopped/holding, paired with `0x13C byte 1 hi = 0x40`), `1c 22 08 a0 00 00` (Park/EPB); byte 2 bit `0x04` (`0x1c` vs `0x18` in `0000002f`) reflects EyeSight active vs disabled.
+- **X-MODE, Deep Snow/Mud, VDC-OFF & Hill Descent Control (HDC) (`00000057`, 29 segs diffed vs `00000056`):**
+  - **Zero new CAN IDs:** All mode selection, status, and HDC activity rides on 6 existing plain-checksum Bus 0/1 IDs (no SecOC). `0x328` (10 Hz, bus 0 & 1) is the **VDC / X-MODE / HDC status** frame (not BSM).
+  - **Propagation chain & exact bitmasks** (stationary & moving toggles in `00000057` `s00`, `s01`, `s02`, `s03`, `s23`–`s28`):
+
+| CAN ID | Bus | Rate | Role | Normal | VDC OFF | Snow/Dirt | Deep Snow/Mud | HDC Active Braking |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `0x393` | 0, 1 | 10 Hz | Primary X-MODE selector *(fires first; gateway-bridged `dt_med = 0.000 ms`)* | `b3 = 0x10` | `0x10` | **`0x30`** (`+0x20`) | **`0x70`** (`+0x60`) | `0x30` / `0x70` |
+| `0x240` | 1 | 20 Hz | ECM `CruiseControl` ack *(+20 ms)* | `b6 = 0x2a` | `0x2a` | **`0x2c`** | **`0x2d`** | `0x2c` / `0x2d` |
+| `0x241` | 1 | 20 Hz | TCM `Cruise_Status` ack *(+20 ms)* | `b6 lo = 0x0` | `0x0` | **`0x4`** | **`0x5`** | `0x4` |
+| `0x139` | 0, 1 | 50 Hz | ABS/VDC `Brake_Pedal` *(+70 ms)* | `b4 lo = 0x8` (`0xc` brk) | `0x8` | **`0x9`** (`0xd` brk) | **`0x9`** (`0xd` brk) | **`0xe`** (`Brake_Lights=1` + HDC bit `0x02`, `ped=0`) |
+| `0x221` | 1 | 20 Hz | EyeSight `ES_Distance` *(+80 ms)* | `b4 = 0x82` | `0x82` | **`0x86` (`Cruise_Soft_Disable=1`)** | **`0x86` (`Cruise_Soft_Disable=1`)** | `0x86` (ACC blocked) |
+| `0x328` | 0, 1 | 10 Hz | VDC / X-MODE / HDC status *(+160 ms)* | `b4 = 0x00` | **`0x01`** (TCS/VDC off) | **`0x08`** (X-MODE) | **`0x09`** (`0x08 \| 0x01`, X-MODE + TCS off) | **`0x10`** (HDC active) |
+| `0x13C` | 1 | 50 Hz | ABS/VDC `Brake_Status` | `b1 hi = 0x00`, `b7 = 0x23` | unchanged | unchanged | unchanged | **`b1 hi = 0x40`** (active hydraulic hold/pump; same bit as AVH), `b7 = 0x23` (`ES_Brake=0`) |
+
+  - **Speed thresholds (`00000057 s03`):** Enters standby at **`19.6 mph`** (`0x328 b4: 0x08 → 0x00`, `0x393` stays `0x30`), auto-re-engages below **`11.5 mph`** (`0x328 b4 → 0x08`), and fully cancels at **`24.8 mph`** (`0x393: 0x30 → 0x10`, `0x241: 0x14 → 0x10`).
+  - **HDC braking is 100% internal to ABS/VDC (`0x7B0`) — no non-SecOC CAN brake backdoor:** Across all 5 downhill HDC braking events (`s02` 12.4 s @ 5 mph, `s24` 1.0 s @ 10.6 mph, `s26` 8.4 s @ 12–13 mph, `s27` 7.2 s @ 11–12 mph, `s28` 1.0 s @ 1.5 mph), caliper pressure (`0x138 Brake_1/2`) climbed from `0/0` to `6/4` with feet off both pedals while **`0x220` (`ES_Brake`) and `0x22B` (SecOC brake) remained 100% zero**, `0x040` `Throttle_Cruise` remained `0`, and **no external CAN brake-request message** appeared on Bus 0 or Bus 1 (SecOC frames `0x145`/`0x151`/`0x153`/`0x155`/`0x157` were confirmed to be sensor mirrors, e.g. `0x145 b2` = RPM, `0x155 b2` = `0x139` speed).
+  - **EyeSight ACC interaction (`00000057 s24`):** EyeSight immediately sets `0x221` `Cruise_Soft_Disable = 1` when X-MODE activates and rejects all `SET/-`/`RES/+` presses (`0x3C4 msg = 29`). Turning X-MODE off at `s24 +1482.2 s` allowed `SET/-` at `7.4 mph` to engage stock ACC (`vSet = 20 mph` floor, `+1.28 m/s²`), and re-enabling X-MODE immediately cancelled ACC.
+  - **AWD "diff lock" (MPT transfer clutch) & off-pedal CVT drag:** No separate CAN ID exists for center-clutch lockup; the TR690 wet Multi-Plate Transfer clutch is driven directly by the TCM (`0x241`) and brake-LSD by VDC (`0x328`) in response to the single `0x393` mode broadcast. Offline closed-throttle coasting analysis (`4–16 mph`, `gas=0`, `brake=0`, `BL=0`) showed virtually identical engine RPM in Normal (`med 1033 RPM` @ 5–10 mph) vs X-MODE (`med 990 RPM` @ 5–10 mph; `1063–1125 RPM` @ 10–15 mph) because the torque converter stays unlocked near idle — HDC relies on ABS/VDC hydraulic brake pumping rather than elevated CVT ratio drag.
+- **Blind Spot Radar (`0x228` `BSD_RCTA`, bus 0 — verified across `00000005`, `0000002d`, `0000002f`):**
   - `0x228` does **not** time out when LH radar DTC `B2328` trips; instead **byte 2 bit 5 (DBC bit `21`, `0x48 → 0x68`)** latches permanently to `1` until key-off and silences `L_ADJACENT` (`0x02`) / `L_APPROACHING` (`0x08`) (`0` frames after dropout across all 3 routes) while `R_ADJACENT` (`0x01`) / `R_APPROACHING` (`0x04`) keep working (`199` frames in `00000005` after dropout).
   - Byte 2 bit 0 (`0x01`, `0x48 → 0x49` / `0x68 → 0x69`) indicates Reverse / RCTA active.
   - EyeSight logs companion DTC `B28BC` (`0x737`/`0x73F` diagnostic frames) at the exact dropout timestamp (`00000005 s7 t=3743.33`).

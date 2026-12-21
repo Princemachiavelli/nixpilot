@@ -187,7 +187,8 @@ To bridge the gap between `-0.15 m/s²` coasting drag and full lead-car hydrauli
 - **Can be tested before the 2nd harness arrives** on `mainline-pix-long` (EyeSight disabled) on an open flat/downhill road, or later on the dual-panda setup:
   1. Sweep `Cruise_RPM` steps (`1200 → 1800 → 2400 → 3000 → 3400` within `subaru.h`'s `3600` ceiling, rate-limited at `<= 1000–2000 RPM/s`) while holding `Cruise_Throttle = 808` across `20–65 mph`.
   2. Log actual `0x040` `Engine_RPM`, `0x048` `Transmission` state, `aEgo` (grade-corrected via `orientationNED` pitch), and TCM response latency to verify whether the TCM honors elevated `Cruise_RPM` under closed throttle (`808`).
-  3. If effective, fit a speed- and decel-indexed `RPM_DECEL` table (with smooth slew limits and NVH cap) as Tier-1 non-lead braking before requesting hydraulic braking.
+  3. **X-MODE / HDC findings (`00000057`, [CAN_FINDINGS.md](CAN_FINDINGS.md)):** Empirical X-MODE / downhill HDC testing proved that HDC hydraulic braking (`0x328 b4=0x10`, `0x139 b4=0x0e`, `0x13C b1_hi=0x40`, `0x138` pressure `1..6`) runs **100% internally inside ABS/VDC (`0x7B0`)** with zero `0x220`/`0x22B` or external CAN brake-request frame, soft-disables EyeSight ACC (`0x221 Cruise_Soft_Disable = 1`), and does not raise low-speed off-pedal CVT RPM (`~990–1125 RPM` at `5–15 mph`, matching normal coasting). During Track 1 `mainline-pix-long` sweeps, optionally test whether plain-checksum `0x393` X-MODE (`b3=0x30`) changes `Cruise_RPM` downshift responsiveness below `20 mph`.
+  4. If effective, fit a speed- and decel-indexed `RPM_DECEL` table (with smooth slew limits and NVH cap) as Tier-1 non-lead braking before requesting hydraulic braking.
 
 ### Track 2: Bounded Closed-Loop "Virtual Downhill" Speed Spoofing to EyeSight (`0x13A` ± `0x139`)
 
@@ -213,6 +214,7 @@ To bridge the gap between `-0.15 m/s²` coasting drag and full lead-car hydrauli
 2. **Safety mode (`opendbc/safety/modes/subaru.h`):**
    - Pass `0x220`, `0x22B`, `0x23B` straight through EyeSight → Car in STM32 `fwd_hook` (`< 0.2 ms`, never blocked).
    - Enforce `subaru_ascent` speed-dependent gas ceiling (`2618 → 3600 → 5000`), `CameraCopiesController` pedal-echo checks (real driver pedals preserved except `< 2.0 m/s` `Throttle_Pedal == 5` HOLD release tap), and `CAMERA_BRAKE` heartbeat invariants.
-3. **Deceleration controller:**
-   - First validate **Track 1** (elevated `Cruise_RPM` under `Cruise_Throttle = 808`) on `mainline-pix-long` and dual-panda.
+3. **Deceleration controller & VDC/HDC guards:**
+   - Decode `0x393` (X-MODE selector), `0x328` (`VDC_OFF` / `X_MODE_ACTIVE` / `HDC_ACTIVE`), `0x139 b4` (`0x01`/`0x02`), and `0x13C b1_hi=0x40` (ABS hydraulic hold/HDC) in `subaru_global_2017.dbc` / `carstate.py` so openpilot longitudinal (`mainline-pix-long` and `CAMERA_BRAKE`) immediately clamps throttle/disengages if HDC is actively braking or VDC is switched off.
+   - First validate **Track 1** (elevated `Cruise_RPM` under `Cruise_Throttle = 808`, plus optional `0x393` X-MODE comparison `< 20 mph`) on `mainline-pix-long` and dual-panda.
    - Next run the staged **Track 2** (`0x13A` ± `0x139` virtual-downhill closed-loop `Δv`) tests inside the strict safety gates above, blending CVT engine braking first and closed-loop `Δv` hydraulic braking only when requested decel exceeds CVT capacity.
