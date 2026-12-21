@@ -8,6 +8,7 @@
 {
   imports = [
     ../modules/android-auto-gadget.nix
+    ../modules/dashcam.nix
   ];
 
   networking.hostName = "orin-nx-aa";
@@ -296,6 +297,10 @@
             USB_CONFIGFS = module;
             USB_CONFIGFS_F_FS = yes;
             USB_CONFIGFS_NCM = yes;
+            # USB Wi-Fi (Qualcomm Atheros AR9271 / ath9k_htc)
+            ATH9K_HW = module;
+            ATH9K_COMMON = module;
+            ATH9K_HTC = module;
             # Bluetooth Classic RFCOMM (Wireless Android Auto WPP bootstrap)
             BT = module;
             BT_RFCOMM = module;
@@ -435,6 +440,23 @@
         imageVariant = "GAPPS";
       };
     };
+
+  # VIOFO A229 Plus Wi-Fi Dashcam live streams (Forward + Rear dedicated Waybar tabs) & recordings viewer
+  nixpilot.dashcam = {
+    enable = true;
+    cameraHost = "192.168.1.254";
+    forwardRtspUrl = "rtsp://192.168.1.254/xxx.mov";
+    rearRtspUrl = "rtsp://192.168.1.254/xxx.mov";
+    forwardChannelPar = 0;
+    rearChannelPar = 1;
+    pipChannelPar = 2;
+    wifi = {
+      enable = true;
+      ssid = "5G_VIOFO_A229S_4A27";
+      autoconnect = true;
+    };
+    keepalive.enable = true;
+  };
 
   # GPU / CUDA container support for offloaded CV/VLM experiments
   hardware.nvidia-container-toolkit.enable = true;

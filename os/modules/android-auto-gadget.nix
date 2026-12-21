@@ -22,6 +22,8 @@ let
   pbCfg = cfg.phoneBridge;
   cpCfg = cfg.carplayBridge;
   apCfg = pbCfg.wireless.ap;
+  dashCfg = config.nixpilot.dashcam or { enable = false; };
+  dashEnabled = dashCfg.enable or false;
 
   l4tGstreamer = lib.optionals (pkgs ? nvidia-jetpack && pkgs.nvidia-jetpack ? l4t-gstreamer) [
     pkgs.nvidia-jetpack.l4t-gstreamer
@@ -475,16 +477,22 @@ let
           waydroidLaunchScript
         ]
       )
-    }:$PATH"
+    }:/run/current-system/sw/bin:$PATH"
     action="''${1:-hud}"
     hide_term() {
       if swaymsg -t get_tree | jq -e '.nodes[]?.nodes[]?.floating_nodes[]? | select(.app_id? == "aa-term")' >/dev/null 2>&1; then
         swaymsg '[app_id="aa-term"] move scratchpad' >/dev/null 2>&1 || true
       fi
     }
+    pause_dashcam() {
+      ${lib.optionalString dashEnabled ''
+        nixpilot-dashcam-tab pause-all >/dev/null 2>&1 || true
+      ''}
+    }
     case "$action" in
       hud)
         hide_term
+        pause_dashcam
         swaymsg '[con_mark="aa_hud"] move container to workspace number 1' >/dev/null 2>&1 || true
         swaymsg '[con_mark="aa_phone"] move container to workspace number 3' >/dev/null 2>&1 || true
         swaymsg 'workspace number 1' >/dev/null 2>&1 || true
@@ -492,17 +500,20 @@ let
         ;;
       web)
         hide_term
+        pause_dashcam
         swaymsg 'workspace number 2' >/dev/null 2>&1 || true
         swaymsg '[con_mark="aa_web"] focus' >/dev/null 2>&1 || true
         ;;
       aa)
         hide_term
+        pause_dashcam
         swaymsg '[con_mark="aa_phone"] move container to workspace number 3' >/dev/null 2>&1 || true
         swaymsg 'workspace number 3' >/dev/null 2>&1 || true
         swaymsg '[con_mark="aa_phone"] focus' >/dev/null 2>&1 || true
         ;;
       split)
         hide_term
+        pause_dashcam
         # Vertical stack on portrait 994x1080 Starlink display: top=openpilot HUD, bottom=AA Phone
         swaymsg 'workspace number 4' >/dev/null 2>&1 || true
         swaymsg 'layout splitv' >/dev/null 2>&1 || true
@@ -512,11 +523,30 @@ let
         ;;
       apps)
         hide_term
+        pause_dashcam
         swaymsg 'workspace number 5' >/dev/null 2>&1 || true
         ${lib.optionalString cfg.waydroid.enable ''
           if ! swaymsg -t get_tree | jq -e '.. | objects | select((.app_id? // "") | test("waydroid"; "i"))' >/dev/null 2>&1; then
             nixpilot-waydroid-launch >/dev/null 2>&1 &
           fi
+        ''}
+        ;;
+      dash-front)
+        hide_term
+        swaymsg '[con_mark="aa_dash_front"] move container to workspace number 6' >/dev/null 2>&1 || true
+        swaymsg 'workspace number 6' >/dev/null 2>&1 || true
+        swaymsg '[con_mark="aa_dash_front"] focus' >/dev/null 2>&1 || true
+        ${lib.optionalString dashEnabled ''
+          nixpilot-dashcam-tab front >/dev/null 2>&1 || true
+        ''}
+        ;;
+      dash-rear)
+        hide_term
+        swaymsg '[con_mark="aa_dash_rear"] move container to workspace number 7' >/dev/null 2>&1 || true
+        swaymsg 'workspace number 7' >/dev/null 2>&1 || true
+        swaymsg '[con_mark="aa_dash_rear"] focus' >/dev/null 2>&1 || true
+        ${lib.optionalString dashEnabled ''
+          nixpilot-dashcam-tab rear >/dev/null 2>&1 || true
         ''}
         ;;
     esac
@@ -536,7 +566,11 @@ let
           "custom/split"
           "custom/web"
         ]
-        ++ lib.optionals cfg.waydroid.enable [ "custom/apps" ];
+        ++ lib.optionals cfg.waydroid.enable [ "custom/apps" ]
+        ++ lib.optionals dashEnabled [
+          "custom/dash-front"
+          "custom/dash-rear"
+        ];
         modules-center = [
           "custom/term"
           "custom/kbd"
@@ -593,6 +627,18 @@ let
           on-click = "${layoutScript} apps";
         };
       }
+      // lib.optionalAttrs dashEnabled {
+        "custom/dash-front" = {
+          format = dashCfg.forwardLabel or "Front";
+          tooltip = false;
+          on-click = "${layoutScript} dash-front";
+        };
+        "custom/dash-rear" = {
+          format = dashCfg.rearLabel or "Rear";
+          tooltip = false;
+          on-click = "${layoutScript} dash-rear";
+        };
+      }
     )
   );
 
@@ -614,10 +660,12 @@ let
     #custom-split,
     #custom-web,
     #custom-apps,
+    #custom-dash-front,
+    #custom-dash-rear,
     #custom-term,
     #custom-kbd,
     #clock {
-      padding: 8px 14px;
+      padding: 8px ${if dashEnabled then "10px" else "14px"};
       margin: 5px 2px;
       border-radius: 10px;
       background: #1e293b;
@@ -662,6 +710,16 @@ let
     #custom-apps {
       background: #b45309;
       border-color: #f59e0b;
+      color: #ffffff;
+    }
+    #custom-dash-front {
+      background: #0e7490;
+      border-color: #22d3ee;
+      color: #ffffff;
+    }
+    #custom-dash-rear {
+      background: #9f1239;
+      border-color: #fb7185;
       color: #ffffff;
     }
     #custom-term {
@@ -934,6 +992,54 @@ let
       fi
       sleep 0.2
     done
+    # 6. Tabs 6 & 7 (workspaces 6 & 7): Forward & Rear Dashcam Viewers
+    ${lib.optionalString dashEnabled ''
+      ${pythonWithGi}/bin/python3 ${dashCfg.viewerScript} \
+        --role front \
+        --label ${lib.escapeShellArg (dashCfg.forwardLabel or "Front")} \
+        --app-id aa-dash-front \
+        --camera-host ${lib.escapeShellArg dashCfg.cameraHost} \
+        --rtsp-url ${lib.escapeShellArg dashCfg.forwardRtspUrl} \
+        --channel-par ${
+          toString (if (dashCfg.forwardChannelPar or null) != null then dashCfg.forwardChannelPar else -1)
+        } \
+        --pip-par ${toString (dashCfg.pipChannelPar or 2)} \
+        --latency-ms ${toString (dashCfg.latencyMs or 80)} \
+        --recordings-dir ${lib.escapeShellArg dashCfg.recordingsDir} \
+        --control-sock /run/nixpilot-dashcam/front.sock >/dev/null 2>&1 &
+      for _ in $(seq 1 60); do
+        df_id=$(swaymsg -t get_tree | jq -r '.. | objects | select((.app_id? // "") == "aa-dash-front") | .id' | head -1)
+        if [ -n "$df_id" ]; then
+          swaymsg "[con_id=$df_id] mark aa_dash_front, move container to workspace number 6" >/dev/null 2>&1 || true
+          break
+        fi
+        sleep 0.2
+      done
+
+      ${pythonWithGi}/bin/python3 ${dashCfg.viewerScript} \
+        --role rear \
+        --label ${lib.escapeShellArg (dashCfg.rearLabel or "Rear")} \
+        --app-id aa-dash-rear \
+        --camera-host ${lib.escapeShellArg dashCfg.cameraHost} \
+        --rtsp-url ${lib.escapeShellArg dashCfg.rearRtspUrl} \
+        --channel-par ${
+          toString (if (dashCfg.rearChannelPar or null) != null then dashCfg.rearChannelPar else -1)
+        } \
+        --pip-par ${toString (dashCfg.pipChannelPar or 2)} \
+        --latency-ms ${toString (dashCfg.latencyMs or 80)} \
+        --recordings-dir ${lib.escapeShellArg dashCfg.recordingsDir} \
+        --control-sock /run/nixpilot-dashcam/rear.sock >/dev/null 2>&1 &
+      for _ in $(seq 1 60); do
+        dr_id=$(swaymsg -t get_tree | jq -r '.. | objects | select((.app_id? // "") == "aa-dash-rear") | .id' | head -1)
+        if [ -n "$dr_id" ]; then
+          swaymsg "[con_id=$dr_id] mark aa_dash_rear, move container to workspace number 7" >/dev/null 2>&1 || true
+          break
+        fi
+        sleep 0.2
+      done
+      swaymsg 'workspace number 1' >/dev/null 2>&1 || true
+      swaymsg '[con_mark="aa_hud"] focus' >/dev/null 2>&1 || true
+    ''}
   '';
 
   swayConfig = pkgs.writeText "aa-sway-config" ''

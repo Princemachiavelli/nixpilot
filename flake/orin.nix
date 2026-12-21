@@ -94,6 +94,7 @@ in
 {
   flake = {
     nixosModules.android-auto-gadget = ../os/modules/android-auto-gadget.nix;
+    nixosModules.dashcam = ../os/modules/dashcam.nix;
     nixosConfigurations.orin-nx-aa = orinNxAa;
     nixosConfigurations.orin-nx-aa-installer = orinNxAaInstaller;
   };
