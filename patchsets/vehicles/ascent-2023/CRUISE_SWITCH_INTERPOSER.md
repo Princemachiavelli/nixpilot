@@ -66,6 +66,62 @@ ATmega328P (Arduino Nano/Uno/Pro Mini)    Omron G3VM-61A1 (DIP-4, top view)     
 
 ---
 
+## BB400 Half-Size Breadboard Layout (30 Rows, `A–E | F–J`, Dual `+/−` Rails)
+
+![BB400 Breadboard Schematic](cruise_switch_bb400.svg)
+
+Complete zero-collision layout for your **Arduino Nano (ATmega328P 5 V)** with **USB facing out at Row 1 (`D13=C1, VIN=C15, D12=G1, TX1=G15`)** + all **6× Omron `G3VM-61A1`** PhotoMOS relays on a single **BB400** (`30 rows`, split across `E–F`). Right side (`F–J`, `R-`) is strictly MCU/USB; left side (`A–E`, `L+`, `L-`) is strictly galvanically isolated Car `Rf21`.
+
+### Rail Assignments
+- **`R-` (Right Blue):** MCU `GND`
+- **`R+` (Right Red):** unused
+- **`L-` (Left Blue):** Car `Pin 7` (`CRG`, `PT2` white)
+- **`L+` (Left Red):** Car `Pin 19` (`CR+`, `PT10` green/white)
+- **Row 24 Left (`A24–E24`):** Car `Pin 20` (`CRM`, `PT9` purple/white)
+
+### Exact Resistor BOM (Full 6-Button Build, Ordered by Count)
+
+| Qty | Value (1/4 W, 1%) | Used For |
+| ---: | --- | --- |
+| **6×** | **`385 Ω`** *(or `470 Ω` @ 5 V / `330 Ω` @ 3.3 V)* | LED current limiters (`G17, G19, G21, G23, G25, G27 → R-`) |
+| **2×** | **`330 Ω`** + **2× `470 Ω`** (`800 Ω` series each) | `DIST+` (`B28→B30`, `A30→L+`) and `LKAS` (`D26→D29`, `C29→C24`) |
+| **1×** | **`2.32 kΩ`** *(or `2.2 kΩ`)* | `RES/+` (`D20 → L+`) |
+| **1×** | **`220 Ω`** + **1× `47 Ω`** (`267 Ω` series) | `SET/-` (`D18→D16`, `C16→L+`) |
+| **1×** | **`100 kΩ`** *(optional)* | `A0` human-press sense (`B4 → L+`, requires `L- ↔ R-`) |
+| **1×** | **`4.7 kΩ`** *(or `4.02 kΩ`, bench only)* | Dummy steering-wheel load across `L+`/`L-` (or `A24`/`L-`) |
+
+### Hole-by-Hole Placement
+1. **ICs** *(Nano USB facing out at Row 1 top. For all 6× `G3VM-61A1`, rotate 180° so **Pin 1 dot = bottom-right in Column `F`**, even row)*:
+   - **Arduino Nano:** `C1–C15` (Left: `D13, 3V3, REF, A0..A7, 5V, RST, GND, VIN`) & `G1–G15` (Right: `D12..D2, GND, RST, RX0, TX1`)
+   - **`U2` (`SET/-`, `D3`):** `E17–E18` / `F17–F18` *(Pin 1 dot at `F18`)*
+   - **`U1` (`RES/+`, `D2`):** `E19–E20` / `F19–F20` *(Pin 1 dot at `F20`)*
+   - **`U4` (`DIST-`, `D5`):** `E21–E22` / `F21–F22` *(Pin 1 dot at `F22`)*
+   - **`U5` (`MAIN`, `D6`):** `E23–E24` / `F23–F24` *(Pin 1 dot at `F24`)*
+   - **`U6` (`LKAS`, `D7`):** `E25–E26` / `F25–F26` *(Pin 1 dot at `F26`)*
+   - **`U3` (`DIST+`, `D4`):** `E27–E28` / `F27–F28` *(Pin 1 dot at `F28`)*
+2. **Right Side — MCU/USB (`F–J` + `R-`):**
+   - MCU GND jumper: `H12` (`G12=GND`) `→ R-`
+   - `6× 385 Ω` resistors (Pin 2 Cathodes → `R-`): `G17→R-`, `G19→R-`, `G21→R-`, `G23→R-`, `G25→R-`, `G27→R-`
+   - `6×` GPIO jumpers (Nano → Pin 1 Anodes):
+     - `H11` (`D2`) `→ G20` (`U1` `RES/+`)
+     - `H10` (`D3`) `→ G18` (`U2` `SET/-`)
+     - `H9` (`D4`) `→ G28` (`U3` `DIST+`)
+     - `H8` (`D5`) `→ G22` (`U4` `DIST-`)
+     - `H7` (`D6`) `→ G24` (`U5` `MAIN`)
+     - `H6` (`D7`) `→ G26` (`U6` `LKAS`)
+3. **Left Side — Galvanically Isolated Car `Rf21` (`A–E` + `L+`/`L-`):**
+   - `6×` Pin 3 Drain jumpers → `L-` (`CRG`): `D17→L-`, `D19→L-`, `D21→L-`, `D23→L-`, `D25→L-`, `D27→L-`
+   - `U2` (`SET/-`): `220 Ω` `D18→D16`, `47 Ω` `C16→L+`
+   - `U1` (`RES/+`): `2.32 kΩ` (or `2.2 kΩ`) `D20→L+`
+   - `U4` (`DIST-`): `0 Ω` jumper `D22→L+`
+   - `U5` (`MAIN`): Row 24 (`A24–E24`) **is** the `CRM` bus (car wire `Pin 20 CRM` in `A24`)
+   - `U6` (`LKAS`): `330 Ω` `D26→D29`, `470 Ω` `C29→C24`
+   - `U3` (`DIST+`): `330 Ω` `B28→B30`, `470 Ω` `A30→L+`
+4. **Bench DMM Expectations with `4.7 kΩ` Dummy Load (`L+` ↔ `L-`, or `A24` ↔ `L-` for `CRM`):**
+   - `IDLE`: `~4,700 Ω` · `RES/+`: `~1,553 Ω` (`2.32 kΩ`) / `~1,499 Ω` (`2.2 kΩ`) · `DIST+`/`LKAS`: `~684 Ω` · `SET/-`: `~253 Ω` · `DIST-`/`MAIN`: `~1 Ω`
+
+---
+
 ## Flashing & Testing
 
 ### 1. Flash ATmega328P firmware
