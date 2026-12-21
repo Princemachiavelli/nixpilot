@@ -406,6 +406,188 @@ let
     exec "${cfg.python}/bin/python3" "$@"
   '';
 
+  # Toggle CPU core offlining (big cluster cpu4-7) & cpufreq powersave on comma devices.
+  # When disabled, creates /run/nixpilot-powersave-disabled (and optionally persists under /data)
+  # and a udev-triggered systemd oneshot blocks hardwared from re-offlining cores while parked.
+  nixpilotPowersave = pkgs.writeShellScriptBin "nixpilot-powersave" ''
+    set -euo pipefail
+    export PATH="${pkgs.coreutils}/bin:${pkgs.gnused}/bin:${pkgs.gawk}/bin:/run/wrappers/bin:/run/current-system/sw/bin''${PATH:+:$PATH}"
+
+    RUN_FLAG="/run/nixpilot-powersave-disabled"
+    PERSIST_FLAG="/data/nixpilot/powersave-disabled"
+
+    usage() {
+      cat <<'EOF'
+    Usage: nixpilot-powersave <command> [options]
+
+    Commands:
+      status                Show active spec, CPU online/offline state, governors, and override lock (default)
+      disable [--persist]   Keep all CPU cores (0-7) online & block offroad powersave (--persist survives reboot)
+      off [--persist]       Alias for disable
+      enable [--force]      Re-enable powersave/core offlining and enter powersave now (refuses while onroad unless --force)
+      on [--force]          Alias for enable
+      auto                  Remove disable lock and sync state to current onroad/screen state (hardwared manages normally)
+      -h, --help            Show this help
+    EOF
+    }
+
+    write_if_exists() {
+      local val="$1" path="$2"
+      if [ -w "$path" ]; then
+        printf '%s' "$val" > "$path" 2>/dev/null || true
+      fi
+    }
+
+    apply_perf() {
+      local i pol avail gov
+      for i in 4 5 6 7; do
+        write_if_exists "1" "/sys/devices/system/cpu/cpu''${i}/online"
+      done
+      for pol in 0 4; do
+        local pdir="/sys/devices/system/cpu/cpufreq/policy''${pol}"
+        [ -d "$pdir" ] || continue
+        avail=$(cat "$pdir/scaling_available_governors" 2>/dev/null || true)
+        gov="schedutil"
+        case " $avail " in
+          *" schedutil "*) gov="schedutil" ;;
+          *" performance "*) gov="performance" ;;
+          *) gov=$(printf '%s' "$avail" | ${pkgs.gawk}/bin/awk '{print $1}') ;;
+        esac
+        [ -n "$gov" ] && write_if_exists "$gov" "$pdir/scaling_governor"
+        if [ "$gov" = "schedutil" ]; then
+          write_if_exists "500" "$pdir/schedutil/rate_limit_us"
+        fi
+        write_if_exists "1689600" "$pdir/scaling_max_freq"
+      done
+      if [ -w /sys/class/devfreq/5000000.gpu/governor ]; then
+        write_if_exists "simple_ondemand" /sys/class/devfreq/5000000.gpu/governor
+      fi
+    }
+
+    apply_powersave() {
+      local i avail gov
+      for i in 4 5 6 7; do
+        write_if_exists "0" "/sys/devices/system/cpu/cpu''${i}/online"
+      done
+      local pdir="/sys/devices/system/cpu/cpufreq/policy0"
+      if [ -d "$pdir" ]; then
+        avail=$(cat "$pdir/scaling_available_governors" 2>/dev/null || true)
+        case " $avail " in
+          *" ondemand "*) gov="ondemand" ;;
+          *" powersave "*) gov="powersave" ;;
+          *" schedutil "*) gov="schedutil" ;;
+          *) gov=$(printf '%s' "$avail" | ${pkgs.gawk}/bin/awk '{print $1}') ;;
+        esac
+        [ -n "$gov" ] && write_if_exists "$gov" "$pdir/scaling_governor"
+      fi
+    }
+
+    show_status() {
+      local spec online offline gov0 gov4 max0 max4 gpu_gov mode
+      spec=$(sed -n 's/^profile=//p' /run/current-system/nixpilot-meta 2>/dev/null || echo "base")
+      online=$(cat /sys/devices/system/cpu/online 2>/dev/null || echo "?")
+      offline=$(cat /sys/devices/system/cpu/offline 2>/dev/null || true)
+      gov0=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || echo "n/a")
+      gov4=$(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_governor 2>/dev/null || echo "offline")
+      max0=$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq 2>/dev/null || echo "n/a")
+      max4=$(cat /sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq 2>/dev/null || echo "offline")
+      gpu_gov=$(cat /sys/class/devfreq/5000000.gpu/governor 2>/dev/null || echo "n/a")
+
+      if [ -n "$offline" ]; then
+        mode="powersave-active (cores ''${offline} offline)"
+      elif [ -e "$PERSIST_FLAG" ]; then
+        mode="disabled (persistent lock)"
+      elif [ -e "$RUN_FLAG" ]; then
+        mode="disabled (session lock)"
+      else
+        mode="auto (full cores online)"
+      fi
+
+      printf 'spec:      %s\n' "$spec"
+      printf 'powersave: %s\n' "$mode"
+      printf 'cpus:      online=%s offline=%s\n' "$online" "''${offline:-none}"
+      printf 'policy0:   gov=%s max_freq=%s\n' "$gov0" "$max0"
+      printf 'policy4:   gov=%s max_freq=%s\n' "$gov4" "$max4"
+      printf 'gpu:       gov=%s\n' "$gpu_gov"
+    }
+
+    require_root() {
+      if [ "$(id -u)" -ne 0 ]; then
+        exec sudo "$0" "$@"
+      fi
+    }
+
+    cmd="''${1:-status}"
+    shift || true
+
+    case "$cmd" in
+      -h|--help|help)
+        usage
+        ;;
+      status)
+        show_status
+        ;;
+      disable|off)
+        require_root "$cmd" "$@"
+        persist=0
+        for arg in "$@"; do
+          case "$arg" in
+            --persist|-p) persist=1 ;;
+            *) echo "error: unknown option '$arg'" >&2; usage >&2; exit 2 ;;
+          esac
+        done
+        touch "$RUN_FLAG"
+        if [ "$persist" -eq 1 ]; then
+          mkdir -p /data/nixpilot
+          touch "$PERSIST_FLAG"
+        fi
+        apply_perf
+        show_status
+        ;;
+      enable|on)
+        require_root "$cmd" "$@"
+        force=0
+        for arg in "$@"; do
+          case "$arg" in
+            --force|-f) force=1 ;;
+            *) echo "error: unknown option '$arg'" >&2; usage >&2; exit 2 ;;
+          esac
+        done
+        rm -f "$RUN_FLAG" "$PERSIST_FLAG"
+        if [ "$force" -eq 0 ] && [ -r /data/params/d/IsOnroad ] && [ "$(cat /data/params/d/IsOnroad 2>/dev/null || true)" = "1" ]; then
+          echo "nixpilot-powersave: lock removed, but vehicle is onroad — not offlining CPU cores (pass --force to override)" >&2
+        else
+          apply_powersave
+        fi
+        show_status
+        ;;
+      auto)
+        require_root "$cmd" "$@"
+        rm -f "$RUN_FLAG" "$PERSIST_FLAG"
+        onroad=$(cat /data/params/d/IsOnroad 2>/dev/null || echo "0")
+        bright=$(cat /sys/class/backlight/*/brightness 2>/dev/null | head -n 1 || echo "1")
+        if [ "$onroad" != "1" ] && [ "''${bright:-1}" = "0" ]; then
+          apply_powersave
+        else
+          apply_perf
+        fi
+        show_status
+        ;;
+      _enforce)
+        # Internal udev/systemd hook: coalesce core offline burst from hardwared, then restore perf state
+        [ -e "$RUN_FLAG" ] || [ -e "$PERSIST_FLAG" ] || exit 0
+        sleep 0.25
+        [ -e "$RUN_FLAG" ] || [ -e "$PERSIST_FLAG" ] || exit 0
+        apply_perf
+        ;;
+      *)
+        echo "error: unknown command '$cmd'" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+  '';
+
   # Direct-from-/nix/store openpilot launcher for Native NixOS: keeps /data/openpilot completely untouched
   # for the stock AGNOS fallback slot, skips AGNOS/git OTA updates, and marks the A/B boot slot successful
   # only after /data, magic.service, and the Nix openpilot tree are ready.
@@ -706,6 +888,23 @@ in
             RuntimeDirectoryMode = "0750";
           };
         };
+        nixpilot-powersave-boot = {
+          description = "Restore persistent nixpilot-powersave disable lock on boot";
+          after = [ "boot.service" ];
+          wantedBy = [ "multi-user.target" ];
+          unitConfig.ConditionPathExists = "/data/nixpilot/powersave-disabled";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${nixpilotPowersave}/bin/nixpilot-powersave disable";
+          };
+        };
+        nixpilot-powersave-enforce = {
+          description = "Keep CPU cores 4-7 online while nixpilot-powersave is disabled";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${nixpilotPowersave}/bin/nixpilot-powersave _enforce";
+          };
+        };
         nixpilot-remote-log = {
           description = "Stream systemd journal live over UDP when /data/nixpilot-remote-log (<host>:<port>) exists";
           after = [
@@ -808,6 +1007,62 @@ in
       };
     };
 
+    services.udev.extraRules = ''
+      SUBSYSTEM=="cpu", ACTION=="offline", TEST=="/run/nixpilot-powersave-disabled", RUN+="${config.systemd.package}/bin/systemctl start --no-block nixpilot-powersave-enforce.service"
+    '';
+
+    # Dynamic zero-fork PS1 showing active NixOS spec and CPU powersave / core-offline state.
+    programs.bash.promptInit = lib.mkForce ''
+      __nixpilot_ps1() {
+        local rc=$?
+        local spec="base" line online="?" offline="" gov="" pmode pcolor prompt_color
+        if [ -r /run/current-system/nixpilot-meta ]; then
+          while IFS= read -r line; do
+            case "$line" in
+              profile=*) spec="''${line#profile=}"; break ;;
+            esac
+          done < /run/current-system/nixpilot-meta
+        fi
+        [ -r /sys/devices/system/cpu/online ] && IFS= read -r online < /sys/devices/system/cpu/online
+        [ -r /sys/devices/system/cpu/offline ] && IFS= read -r offline < /sys/devices/system/cpu/offline
+        [ -r /sys/devices/system/cpu/cpufreq/policy0/scaling_governor ] && IFS= read -r gov < /sys/devices/system/cpu/cpufreq/policy0/scaling_governor
+
+        if [ -n "$offline" ]; then
+          pmode="psave:on($online)"
+          pcolor="1;33m"
+        elif [ -e /run/nixpilot-powersave-disabled ] || [ -e /data/nixpilot/powersave-disabled ]; then
+          pmode="psave:disabled($online)"
+          pcolor="1;36m"
+        elif [ "$gov" = "powersave" ] || [ "$gov" = "ondemand" ]; then
+          pmode="psave:$gov($online)"
+          pcolor="0;33m"
+        else
+          pmode="psave:off($online)"
+          pcolor="0;32m"
+        fi
+
+        prompt_color="1;31m"
+        ((UID)) && prompt_color="1;32m"
+        if [ -n "''${INSIDE_EMACS:-}" ]; then
+          PS1="\n\[\033[''${prompt_color}\][\u@\h\[\033[0m\] \[\033[1;35m\]''${spec}\[\033[0m\] \[\033[''${pcolor}\]''${pmode}\[\033[0m\] \[\033[''${prompt_color}\]\w]\\$\[\033[0m\] "
+        else
+          PS1="\n\[\033[''${prompt_color}\][\[\e]0;\u@\h [''${spec}]: \w\a\]\u@\h\[\033[0m\] \[\033[1;35m\]''${spec}\[\033[0m\] \[\033[''${pcolor}\]''${pmode}\[\033[0m\] \[\033[''${prompt_color}\]\w]\\$\[\033[0m\] "
+        fi
+        if [ "''${TERM:-}" = "xterm" ]; then
+          PS1="\[\033]2;\h [''${spec}]:\u:\w\007\]$PS1"
+        fi
+        return $rc
+      }
+
+      if [ "''${TERM:-}" != "dumb" ] || [ -n "''${INSIDE_EMACS:-}" ]; then
+        case ";''${PROMPT_COMMAND:-};" in
+          *";__nixpilot_ps1;"*) ;;
+          *) PROMPT_COMMAND="__nixpilot_ps1''${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
+        esac
+        __nixpilot_ps1
+      fi
+    '';
+
     environment.etc."fastfetch/config.jsonc".source = fastfetchConfig;
 
     environment.systemPackages =
@@ -828,6 +1083,7 @@ in
       ++ [
         cfg.python
         nixpilotPython
+        nixpilotPowersave
         fastfetchWrapped
       ]
       ++ lib.optional cfg.subarulink.enable pkgs.subarulink;
