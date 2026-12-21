@@ -1081,14 +1081,13 @@ let
     map pkgs.glib.getSchemaDataDirPath [
       pkgs.phosh
       pkgs.phoc
-      pkgs.stevia
       pkgs.gnome-settings-daemon
       pkgs.gsettings-desktop-schemas
       pkgs.gtk3
     ]
   );
 
-  phoshXdgDataDirs = "${phoshSchemaDirs}:${pkgs.phosh}/share:${pkgs.stevia}/share:${pkgs.adwaita-icon-theme}/share:${pkgs.hicolor-icon-theme}/share:/run/current-system/sw/share";
+  phoshXdgDataDirs = "${phoshSchemaDirs}:${pkgs.phosh}/share:${pkgs.squeekboard}/share:${pkgs.adwaita-icon-theme}/share:${pkgs.hicolor-icon-theme}/share:/run/current-system/sw/share";
 
   nixpilotLaunchHud = pkgs.writeShellScriptBin "nixpilot-launch-hud" ''
     set -euo pipefail
@@ -1289,7 +1288,7 @@ let
     export PATH="${
       lib.makeBinPath [
         pkgs.phosh
-        pkgs.stevia
+        pkgs.squeekboard
         pkgs.glib
         pkgs.dconf
         pkgs.dbus
@@ -1343,10 +1342,10 @@ let
     gsettings set sm.puri.phosh.emergency-calls enabled false || true
     gsettings set sm.puri.phosh favorites ${lib.escapeShellArg phoshFavoritesGVariant} || true
 
-    # Native Phosh on-screen keyboard (start once Phosh shell is up so it stays attached)
+    # Native Phosh on-screen keyboard (Squeekboard — compatible with phoc 0.54 Wayland protocols)
     (
       sleep 1
-      exec ${pkgs.stevia}/bin/phosh-osk-stevia --allow-replacement >/dev/null 2>&1
+      exec ${pkgs.squeekboard}/bin/squeekboard >/dev/null 2>&1
     ) &
 
     # Auto-launch openpilot HUD once Phosh shell initializes
@@ -1709,7 +1708,7 @@ in
           hicolor-icon-theme
           phoc
           phosh
-          stevia
+          squeekboard
         ])
         ++ phoshAppPackages
       )
@@ -1793,7 +1792,7 @@ in
               pipewire
               procps
               pythonWithGi
-              stevia
+              squeekboard
               wireplumber
             ])
             ++ phoshAppPackages
