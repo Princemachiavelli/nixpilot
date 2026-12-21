@@ -1343,8 +1343,11 @@ let
     gsettings set sm.puri.phosh.emergency-calls enabled false || true
     gsettings set sm.puri.phosh favorites ${lib.escapeShellArg phoshFavoritesGVariant} || true
 
-    # Native Phosh on-screen keyboard (auto-pops on text inputs and via Phosh bottom bar)
-    ${pkgs.stevia}/bin/phosh-osk-stevia --allow-replacement >/dev/null 2>&1 &
+    # Native Phosh on-screen keyboard (start once Phosh shell is up so it stays attached)
+    (
+      sleep 1
+      exec ${pkgs.stevia}/bin/phosh-osk-stevia --allow-replacement >/dev/null 2>&1
+    ) &
 
     # Auto-launch openpilot HUD once Phosh shell initializes
     (
