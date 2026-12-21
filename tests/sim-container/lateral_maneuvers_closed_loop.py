@@ -109,6 +109,13 @@ class PathPoint:
     desired_steer_deg: float
     output_steer_deg: float
     wheel_deg: float
+    lkas_ang_deg: float = 0.0
+    lkas_req: bool = False
+    mads_paused: bool = False
+    saturated: bool = False
+    driver_override: bool = False
+    left_blinker: bool = False
+    right_blinker: bool = False
 
 
 @dataclass
@@ -235,6 +242,16 @@ def format_path_profile(title: str, res: SimResult, step: int = 5) -> str:
     return "\n".join(lines)
 
 
+def _sanitize_json_val(val):
+    if isinstance(val, float) and not math.isfinite(val):
+        return None
+    if isinstance(val, dict):
+        return {k: _sanitize_json_val(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_sanitize_json_val(v) for v in val]
+    return val
+
+
 def _maybe_dump_trajectory(
     name: str, res: SimResult, extra: dict | None = None
 ) -> None:
@@ -251,11 +268,21 @@ def _maybe_dump_trajectory(
         "max_abs_wheel_deg": res.max_abs_wheel_deg,
         "first_turn_dist_m": res.first_turn_dist_m,
         "mads_pause_count": res.mads_pause_count,
+        "eps_fault": res.eps_fault,
+        "eps_fault_reason": res.eps_fault_reason,
+        "saturated_frames": res.saturated_frames,
+        "turn_desire_frames": res.turn_desire_frames,
+        "lc_desire_frames": res.lc_desire_frames,
+        "eps_cap_deg": MAX_ACTIVE_ANGLE_DEG,
+        "eps_hard_stop_deg": EPS_HARD_TRAVEL_DEG,
+        "eps_fault_deg": EPS_MOVING_FAULT_DEG,
         "path": [asdict(pt) for pt in res.path],
     }
     if extra:
         payload.update(extra)
-    (out_dir / f"{name}.json").write_text(json.dumps(payload, indent=2))
+    (out_dir / f"{name}.json").write_text(
+        json.dumps(_sanitize_json_val(payload), indent=2, allow_nan=False)
+    )
 
 
 def render_turn_comparison_svg(
@@ -1104,8 +1131,9 @@ class AscentClosedLoopHarness:
             v_ego, self.last_lkas_ang, self.last_lkas_req, driver_wheel_override, res
         )
 
-        # Record 10 Hz 2D path + steering angle trajectory
-        if frame % 10 == 0:
+        # Record 2D path + steering angle trajectory (20 Hz when dumping for viewer/GIFs, 10 Hz otherwise)
+        record_stride = 5 if os.environ.get("NIXPILOT_PATH_DUMP_DIR") else 10
+        if frame % record_stride == 0:
             res.path.append(
                 PathPoint(
                     t_s=frame * DT_CTRL,
@@ -1119,6 +1147,13 @@ class AscentClosedLoopHarness:
                     desired_steer_deg=float(desired_angle_deg),
                     output_steer_deg=self.last_output_ang,
                     wheel_deg=self.wheel_deg,
+                    lkas_ang_deg=self.last_lkas_ang,
+                    lkas_req=self.last_lkas_req,
+                    mads_paused=self.mads_paused,
+                    saturated=bool(lac_log.saturated),
+                    driver_override=driver_wheel_override is not None,
+                    left_blinker=left_blinker,
+                    right_blinker=right_blinker,
                 )
             )
         return res
@@ -1156,6 +1191,14 @@ def test_scenario_1_palomar_left_turn_no_prelane_no_false_saturation():
             nav_spec=("turn", "left", dist, "Palomar Airport Rd"),
             res=res,
         )
+    _maybe_dump_trajectory(
+        "scenario_1_palomar_left",
+        res,
+        {
+            "title": "Scenario 1: Palomar Airport Rd Left Turn (Seg 74)",
+            "subtitle": "Curved off-ramp (28 -> 16 mph) into 90 deg left turn inside ISO 3 m/s^2",
+        },
+    )
     assert not res.eps_fault, res.eps_fault_reason
     assert res.lc_desire_frames == 0, (
         f"bogus laneChangeLeft fired ({res.lc_desire_frames} frames)"
@@ -1198,6 +1241,14 @@ def test_scenario_2_wardlow_stop_bar_no_early_cut_in():
             nav_spec=("turn", "left", dist, "West Wardlow Road"),
             res=res,
         )
+    _maybe_dump_trajectory(
+        "scenario_2_wardlow_left",
+        res,
+        {
+            "title": "Scenario 2: W Wardlow Rd Stop-Bar Left Turn (Seg 6)",
+            "subtitle": "Red light stop 22 m back, dead-reckoned trigger <=18 m, clean 90 deg left turn",
+        },
+    )
     assert not res.eps_fault, res.eps_fault_reason
     assert res.early_stopbar_turn_frames == 0, (
         f"cut corner early from stop bar ({res.early_stopbar_turn_frames} frames)"
@@ -1239,6 +1290,14 @@ def test_scenario_3_i405_sweeping_right_ramp_no_oscillation():
             nav_spec=("turn", "right", dist, "I 405 South"),
             res=res,
         )
+    _maybe_dump_trajectory(
+        "scenario_3_i405_onramp",
+        res,
+        {
+            "title": "Scenario 3: I-405 S Sweeping Right On-Ramp (Seg 6)",
+            "subtitle": "24.5 mph right blinker into -170 deg ramp, zero laneChangeRight oscillation",
+        },
+    )
     assert not res.eps_fault, res.eps_fault_reason
     assert res.lc_desire_frames == 0, (
         f"laneChangeRight injected ({res.lc_desire_frames} frames)"
@@ -1303,6 +1362,14 @@ def test_scenario_4_tight_340deg_right_turn_caps_198_alerts_and_recovers():
             res=res,
         )
 
+    _maybe_dump_trajectory(
+        "scenario_4_eps_cap_340",
+        res,
+        {
+            "title": "Scenario 4: Tight -340 deg Urban Right Turn & EPS Cap (Seg 3)",
+            "subtitle": "0x124 capped at +/-198 deg (< +/-200 deg stop, < +/-223 deg fault), MADS pause & resume",
+        },
+    )
     assert not res.eps_fault, res.eps_fault_reason
     assert res.max_abs_wheel_deg >= 300.0
     assert res.max_abs_lkas_active <= MAX_ACTIVE_ANGLE_DEG + 0.05
@@ -1459,8 +1526,24 @@ def test_scenario_7_route_4c_right_turn_no_curb_cut_and_no_stale_dive():
         "\n"
         + format_path_profile("R5 Walnut AFTER  (0010 gated + curb guard)", res_after)
     )
-    _maybe_dump_trajectory("r5_walnut_before", res_before)
-    _maybe_dump_trajectory("r5_walnut_after", res_after)
+    _maybe_dump_trajectory(
+        "r5_walnut_before",
+        res_before,
+        {
+            "title": "R5 Walnut BEFORE (Stale tr=1.00 Curb Dive)",
+            "subtitle": "Mapbox finishes early; unfiltered plan dives into closed right curb",
+            "curb": [0.0, 41.0, -1.75],
+        },
+    )
+    _maybe_dump_trajectory(
+        "r5_walnut_after",
+        res_after,
+        {
+            "title": "R5 Walnut AFTER (Desire-Gated + Curb Guard)",
+            "subtitle": "DesireHelper finishes -> plan weight drops to 0.0, car stays centered",
+            "curb": [0.0, 41.0, -1.75],
+        },
+    )
 
     # Before fix: stale recurrent tr=1.00 drove -100+ deg into the right curb (y < -2.0 m)
     assert res_before.max_abs_lkas_active >= 90.0
@@ -1545,7 +1628,14 @@ def test_scenario_8_route_4c_ca163_left_turn_engages_cleanly():
             "L1 CA-163 N Left Turn (0010 asymmetric 18m window + 1.0 plan weight)", res
         )
     )
-    _maybe_dump_trajectory("l1_ca163_left_after", res)
+    _maybe_dump_trajectory(
+        "l1_ca163_left_after",
+        res,
+        {
+            "title": "L1 CA-163 N Left Turn (Seg 3)",
+            "subtitle": "Triggers at 17.8 m (18 m RHT window) + full 1.0 plan weight, hands-off 90 deg left",
+        },
+    )
 
     assert not res.eps_fault, res.eps_fault_reason
     assert (
@@ -1621,8 +1711,24 @@ def test_scenario_9_right_vs_left_turn_path_and_steer_angle_profile():
             "Urban Right Turn AFTER  (0010 0.65 cap + curb guard)", right_after
         )
     )
-    _maybe_dump_trajectory("right_turn_before", right_before)
-    _maybe_dump_trajectory("right_turn_after", right_after)
+    _maybe_dump_trajectory(
+        "right_turn_before",
+        right_before,
+        {
+            "title": "Urban Right Turn BEFORE (Full 1.0 Plan Weight)",
+            "subtitle": "10 mph urban right turn; cuts inside solid right curb before corner opens",
+            "curb": [0.0, 10.0, -1.75],
+        },
+    )
+    _maybe_dump_trajectory(
+        "right_turn_after",
+        right_after,
+        {
+            "title": "Urban Right Turn AFTER (0.65 Cap + Curb Guard)",
+            "subtitle": "10 mph urban right turn; clears curb apex cleanly and completes 90 deg turn",
+            "curb": [0.0, 10.0, -1.75],
+        },
+    )
     if os.environ.get("NIXPILOT_PATH_DUMP_DIR"):
         _maybe_write_comparison_plot(
             right_before=right_before,

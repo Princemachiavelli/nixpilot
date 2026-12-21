@@ -423,9 +423,29 @@ in
             host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
             export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
             export HOME="$TMPDIR"
+            mkdir -p "$out/trajectories"
+            export NIXPILOT_PATH_DUMP_DIR="$out/trajectories"
             pytest -v -o cache_dir=/tmp/pytest-cache \
               "$host/openpilot/selfdrive/controls/tests/test_latcontrol.py" \
-              "${../tests/sim-container/lateral_maneuvers_closed_loop.py}" 2>&1 | tee $out
+              "${../tests/sim-container/lateral_maneuvers_closed_loop.py}" 2>&1 | tee "$out/pytest.log"
+          '';
+
+      # Host tests for the reusable sim-viewer (JSON loader, HIL log parser, HTTP server, and GIF renderers)
+      simViewerTest =
+        pkgs.runCommand "sim-viewer-test"
+          {
+            nativeBuildInputs = [
+              (pkgs.python312.withPackages (ps: [
+                ps.pillow
+                ps.pytest
+              ]))
+            ];
+          }
+          ''
+            export NIXPILOT_FONT_DIR="${pkgs.dejavu_fonts}/share/fonts/truetype"
+            export NIXPILOT_SIM_VIEWER_DIR="${../tools/sim-viewer}"
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir=/tmp/pytest-cache "${../tests/host/test_sim_viewer.py}" 2>&1 | tee $out
           '';
 
       # Host tests for controlsd MADS pause/resume/EPS-stall guards and card.py cold-boot POST wait
@@ -964,6 +984,7 @@ in
           blendful-test = blendfulTest;
           early-e2e-test = earlyE2ETest;
           lateral-maneuvers-test = lateralManeuversTest;
+          sim-viewer-test = simViewerTest;
           controlsd-mads-card-test = controlsdMadsCardTest;
           modeld-turn-blend-test = modeldTurnBlendTest;
           ascent-longitudinal-test = ascentLongitudinalTest;

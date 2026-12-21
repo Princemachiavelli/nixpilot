@@ -82,11 +82,28 @@ Native NixOS installs to the **inactive A/B slot** while leaving `/data/openpilo
 
 ## Live Verification Demos
 
-Every composed stack is verified automatically in Nix before touching a car—from emulated STM32H7 Panda silicon and QEMU `aarch64` A/B OTA VMs down to 100 Hz closed-loop CAN safety simulations.
+Every composed stack is verified automatically in Nix before touching a car—from emulated STM32H7 Panda silicon and QEMU `aarch64` A/B OTA VMs down to 100 Hz closed-loop CAN safety simulations. Both animations below are rendered directly from real sandbox test outputs by the reusable [`tools/sim-viewer/`](tools/sim-viewer/viewer.py) viewer (`nix run .#sim-viewer`), which also launches an interactive HTML5 Canvas browser dashboard:
 
-### 1. QEMU `aarch64` Device VM (Linux 7.3 + A/B UFS) & Renode STM32H725 Panda Emulation
+```bash
+# Run the closed-loop sim & HIL checks, then open the interactive browser viewer on their real outputs
+sim=$(nix build --no-link --print-out-paths .#checks.x86_64-linux.lateral-maneuvers-test)
+panda=$(nix build --no-link --print-out-paths .#checks.x86_64-linux.panda-renode-test-example-ascent-2023-mainline-pix-sng)
+vm=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.vms.device-tcg.example-ascent-2023-mainline-pix-sng.boot)
 
-Real sandbox logs from `tests/device-vm/` (Trusted Firmware EL3 → Linux 7.3 `agnos-mainline` → NixOS systemd + 6-LUN UFS A/B slot swap) alongside `tests/panda-renode/` (booting the signed STM32H725 Cuatro bootstub + `panda_h7.bin.signed` in Renode, connecting via USB/IP, verifying the RSA signature, and looping 9/9 frames across all 3 emulated FDCAN buses with `bus_off=0`):
+nix run .#sim-viewer -- serve \
+  --sim-dir "$sim/trajectories" \
+  --vm-log "$vm/console.log" \
+  --panda-log "$panda/test.log" \
+  --renode-log "$panda/renode.log" --open
+
+# Or export deterministic GIFs directly from the same real outputs
+nix run .#sim-viewer -- render-turn-gif --json "$sim/trajectories/scenario_4_eps_cap_340.json" --out assets/demo-closed-loop-turn-sim.gif
+nix run .#sim-viewer -- render-hil-gif --vm-log "$vm/console.log" --panda-log "$panda/test.log" --renode-log "$panda/renode.log" --out assets/demo-vm-panda-emulation.gif
+```
+
+### 1. QEMU `aarch64` Device VM (Linux 7.3 + NixOS) & Renode STM32H725 Panda Emulation
+
+Real sandbox logs from `tests/device-vm/` (Trusted Firmware EL3 → Linux 7.3 `agnos-mainline` → NixOS systemd + CPU/cgroup2 isolation checks) alongside `tests/panda-renode/` (booting the signed STM32H725 Cuatro bootstub + `panda_h7.bin.signed` in Renode, connecting via USB/IP, verifying the RSA signature, and looping 9/9 frames across all 3 emulated FDCAN buses with `bus_off=0`):
 
 ![QEMU aarch64 Device VM and Renode STM32H725 Panda Emulation](assets/demo-vm-panda-emulation.gif)
 

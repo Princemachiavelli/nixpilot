@@ -1,0 +1,982 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>nixpilot · Sim &amp; HIL Verification Viewer</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --card: #111827;
+    --inner: #0b1220;
+    --border: #1f2937;
+    --border-hi: #334155;
+    --text: #f8fafc;
+    --sub: #94a3b8;
+    --muted: #64748b;
+    --cyan: #38bdf8;
+    --green: #34d399;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --pink: #ec4899;
+    --purple: #a855f7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  .rainbow {
+    height: 5px;
+    background: linear-gradient(90deg, #7c3aed 0 20%, #3b82f6 20% 40%, #10b981 40% 60%, #f59e0b 60% 80%, #ec4899 80% 100%);
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+  }
+  .brand h1 {
+    margin: 0;
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+  }
+  .brand span {
+    color: var(--cyan);
+    font-size: 13px;
+  }
+  .tabs {
+    display: flex;
+    gap: 8px;
+  }
+  .tab-btn {
+    background: var(--card);
+    color: var(--sub);
+    border: 1px solid var(--border-hi);
+    border-radius: 8px;
+    padding: 7px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .tab-btn.active {
+    background: #162235;
+    color: var(--text);
+    border-color: var(--cyan);
+  }
+  .pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: var(--card);
+    border: 1px solid var(--cyan);
+    color: var(--cyan);
+  }
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 20px;
+    background: #0f1623;
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .toolbar button, .toolbar select {
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--border-hi);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .toolbar button:hover { border-color: var(--cyan); }
+  .toolbar input[type="range"] {
+    flex: 1;
+    min-width: 180px;
+    accent-color: var(--cyan);
+  }
+  .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .time-lbl {
+    font-size: 12px;
+    color: var(--sub);
+    min-width: 110px;
+    text-align: right;
+  }
+  main {
+    flex: 1;
+    padding: 16px 20px 20px;
+    max-width: 1360px;
+    width: 100%;
+    margin: 0 auto;
+  }
+  .hidden { display: none !important; }
+
+  /* Turn Sim Grid */
+  .turn-grid {
+    display: grid;
+    grid-template-columns: minmax(420px, 1.12fr) minmax(380px, 1fr);
+    gap: 14px;
+  }
+  @media (max-width: 980px) {
+    .turn-grid { grid-template-columns: 1fr; }
+  }
+  .right-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border-hi);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .card-title {
+    margin: 0 0 8px 0;
+    font-size: 13px;
+    font-weight: 700;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .card-sub {
+    color: var(--sub);
+    font-size: 11px;
+    margin-bottom: 8px;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    background: var(--inner);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .coords-bar {
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--sub);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .eps-row {
+    display: grid;
+    grid-template-columns: 132px 1fr;
+    gap: 12px;
+    align-items: center;
+  }
+  .wheel-wrap { text-align: center; }
+  .wheel-wrap canvas { background: transparent; border: none; }
+  .wheel-lbl { font-size: 11px; color: var(--sub); margin-top: 2px; }
+  .bar-group { margin-bottom: 10px; }
+  .bar-hdr {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--sub);
+    margin-bottom: 3px;
+  }
+  .bar-track {
+    position: relative;
+    height: 16px;
+    background: var(--inner);
+    border: 1px solid var(--border-hi);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+  .bar-danger-l, .bar-danger-r {
+    position: absolute;
+    top: 0; bottom: 0;
+    background: rgba(239, 68, 68, 0.22);
+  }
+  .bar-fill {
+    position: absolute;
+    top: 2px; bottom: 2px;
+    border-radius: 2px;
+  }
+  .bar-mid {
+    position: absolute;
+    left: 50%; top: 0; bottom: 0;
+    width: 1px;
+    background: var(--muted);
+  }
+  .bar-tick {
+    position: absolute;
+    top: 0; bottom: 0;
+    width: 2px;
+    background: var(--red);
+  }
+  .eps-flags {
+    display: flex;
+    gap: 14px;
+    font-size: 11px;
+    margin-top: 6px;
+    flex-wrap: wrap;
+  }
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+  .tile {
+    background: var(--inner);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 9px;
+  }
+  .tile-k {
+    font-size: 10px;
+    color: var(--muted);
+    margin-bottom: 2px;
+  }
+  .tile-v {
+    font-size: 13px;
+    font-weight: 700;
+  }
+
+  /* HIL Grid */
+  .hil-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+  @media (max-width: 980px) {
+    .hil-grid { grid-template-columns: 1fr; }
+  }
+  .term {
+    background: #0b111a;
+    border: 1px solid var(--border-hi);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .term-hdr {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--sub);
+  }
+  .dots { display: flex; gap: 5px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; }
+  .term-body {
+    padding: 10px 12px;
+    height: 265px;
+    overflow-y: auto;
+    font-size: 11.5px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .log-ok { color: var(--green); }
+  .log-fail { color: var(--red); }
+  .log-warn { color: var(--amber); }
+  .log-cyan { color: var(--cyan); }
+  .log-accent { color: var(--amber); }
+  .log-purple { color: #c084fc; }
+  .log-info { color: #cbd5e1; }
+  .log-muted { color: var(--muted); }
+  .empty-state {
+    text-align: center;
+    padding: 40px 20px;
+    color: var(--sub);
+    border: 1px dashed var(--border-hi);
+    border-radius: 10px;
+  }
+  footer {
+    padding: 8px 20px;
+    font-size: 11px;
+    color: var(--muted);
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+</style>
+</head>
+<body>
+<div class="rainbow"></div>
+<header>
+  <div class="brand">
+    <h1>nixpilot</h1>
+    <span id="hdr-sub">Real Telemetry &amp; HIL Verification Viewer</span>
+  </div>
+  <div class="tabs">
+    <button class="tab-btn active" id="tab-turn" onclick="setTab('turn')">1. 100 Hz Closed-Loop Turn Sim</button>
+    <button class="tab-btn" id="tab-hil" onclick="setTab('hil')">2. QEMU Device VM + Renode Panda</button>
+  </div>
+  <div class="pill" id="status-pill">LOADING...</div>
+</header>
+
+<div class="toolbar">
+  <button id="btn-play" onclick="togglePlay()">Pause</button>
+  <button onclick="resetPlayback()">Reset</button>
+  <select id="scenario-select" onchange="selectScenario(this.value)"></select>
+  <select id="speed-select" onchange="setSpeed(parseFloat(this.value))">
+    <option value="0.25">0.25x</option>
+    <option value="0.5">0.5x</option>
+    <option value="1" selected>1.0x</option>
+    <option value="2">2.0x</option>
+  </select>
+  <input type="range" id="scrubber" min="0" max="100" value="0" oninput="onScrub(parseInt(this.value, 10))" />
+  <span class="mono time-lbl" id="time-lbl">0.00s / 0.00s</span>
+</div>
+
+<main>
+  <!-- TAB 1: CLOSED-LOOP TURN SIM -->
+  <section id="view-turn">
+    <div id="turn-empty" class="empty-state hidden">
+      No closed-loop trajectory JSON files loaded. Pass <code>--sim-dir &lt;dir&gt;</code> (from <code>NIXPILOT_PATH_DUMP_DIR</code>) to <code>sim-viewer serve</code>.
+    </div>
+    <div id="turn-content" class="turn-grid hidden">
+      <div class="card">
+        <div class="card-title">
+          <span id="scn-title">Scenario</span>
+          <span class="mono" style="font-size:11px;color:var(--sub)" id="scn-name"></span>
+        </div>
+        <div class="card-sub" id="scn-sub"></div>
+        <canvas id="map-canvas" width="540" height="430"></canvas>
+        <div class="coords-bar mono" id="coords-bar"></div>
+      </div>
+
+      <div class="right-stack">
+        <div class="card">
+          <div class="card-title" style="color:var(--cyan)">Subaru Ascent EPS · 0x124 ES_LKAS_ANGLE</div>
+          <div class="eps-row">
+            <div class="wheel-wrap">
+              <canvas id="wheel-canvas" width="124" height="124"></canvas>
+              <div class="wheel-lbl mono" id="wheel-lbl">WHEEL 0.0°</div>
+            </div>
+            <div>
+              <div class="bar-group">
+                <div class="bar-hdr mono">
+                  <span>Actual Rack Angle (±360°)</span>
+                  <strong id="rack-val" style="color:var(--text)">0.0°</strong>
+                </div>
+                <div class="bar-track">
+                  <div class="bar-fill" id="rack-fill" style="background:#f8fafc"></div>
+                  <div class="bar-mid"></div>
+                </div>
+              </div>
+              <div class="bar-group">
+                <div class="bar-hdr mono">
+                  <span id="cmd-hdr">0x124 Active Cmd (cap ±198°)</span>
+                  <strong id="cmd-val" style="color:var(--cyan)">0.0°</strong>
+                </div>
+                <div class="bar-track" id="cmd-track">
+                  <div class="bar-danger-l" id="cmd-dl"></div>
+                  <div class="bar-danger-r" id="cmd-dr"></div>
+                  <div class="bar-fill" id="cmd-fill" style="background:var(--cyan)"></div>
+                  <div class="bar-mid"></div>
+                  <div class="bar-tick" id="tick-l1"></div>
+                  <div class="bar-tick" id="tick-r1"></div>
+                  <div class="bar-tick" id="tick-l2" style="background:#f87171"></div>
+                  <div class="bar-tick" id="tick-r2" style="background:#f87171"></div>
+                </div>
+              </div>
+              <div class="mono" style="font-size:10.5px;color:#f87171" id="eps-limit-note">
+                Red ticks: ±200° EPS HW stop (fault ≥223°)
+              </div>
+              <div class="eps-flags mono" id="eps-flags"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Angle Trace (100 Hz Sim)</span>
+            <span class="mono" style="font-size:10.5px">
+              <span style="color:var(--text)">━ Wheel</span>&nbsp;&nbsp;
+              <span style="color:var(--cyan)">━ 0x124 Cmd</span>&nbsp;&nbsp;
+              <span style="color:#f87171">┈ ±200° Stop</span>
+            </span>
+          </div>
+          <canvas id="trace-canvas" width="460" height="126"></canvas>
+        </div>
+
+        <div class="card">
+          <div class="card-title">DesireHelper · MADS · Panda Safety Gates</div>
+          <div class="tiles mono" id="tiles"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: HIL VM + RENODE -->
+  <section id="view-hil" class="hidden">
+    <div id="hil-empty" class="empty-state hidden">
+      No HIL logs loaded. Pass <code>--vm-log &lt;console.log&gt;</code> and/or <code>--panda-log &lt;test.log&gt;</code> to <code>sim-viewer serve</code>.
+    </div>
+    <div id="hil-content" class="hil-grid hidden">
+      <div class="card">
+        <div class="card-title" style="color:var(--cyan)" id="vm-title">QEMU aarch64 Device VM</div>
+        <canvas id="vm-pipe-canvas" width="540" height="150"></canvas>
+      </div>
+      <div class="card">
+        <div class="card-title" style="color:var(--purple)" id="panda-title">Renode STM32H725 Cuatro · USB/IP + 3× FDCAN</div>
+        <canvas id="panda-pipe-canvas" width="540" height="150"></canvas>
+      </div>
+
+      <div class="term">
+        <div class="term-hdr mono">
+          <div class="dots">
+            <span class="dot" style="background:#ef4444"></span>
+            <span class="dot" style="background:#f59e0b"></span>
+            <span class="dot" style="background:#10b981"></span>
+          </div>
+          <span id="vm-term-hdr">qemu-system-aarch64 · serial console</span>
+        </div>
+        <div class="term-body mono" id="vm-term"></div>
+      </div>
+
+      <div class="term">
+        <div class="term-hdr mono">
+          <div class="dots">
+            <span class="dot" style="background:#ef4444"></span>
+            <span class="dot" style="background:#f59e0b"></span>
+            <span class="dot" style="background:#10b981"></span>
+          </div>
+          <span id="panda-term-hdr">renode + test.py · STM32H725 USB/IP</span>
+        </div>
+        <div class="term-body mono" id="panda-term"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="mono">
+  <span id="src-footer">Data source: loading...</span>
+  <span>Space: Play/Pause · ←/→: Step · 1/2: Switch Tab</span>
+</footer>
+
+<script>
+const COLORS = {
+  override: '#ec4899',
+  clamp: '#f59e0b',
+  turn: '#38bdf8',
+  active: '#34d399',
+  idle: '#94a3b8'
+};
+
+let APP = { scenarios: [], vm: null, panda: null };
+let activeTab = 'turn';
+let scenarioIdx = 0;
+let playing = true;
+let speed = 1.0;
+let turnFrame = 0;
+let hilStep = 0;
+let hilTotal = 40;
+let lastTick = performance.now();
+let accumMs = 0;
+
+async function init() {
+  const res = await fetch('/api/data');
+  APP = await res.json();
+
+  const sel = document.getElementById('scenario-select');
+  sel.innerHTML = '';
+  APP.scenarios.forEach((s, i) => {
+    const opt = document.createElement('option');
+    opt.value = i;
+    opt.textContent = s.title || s.name;
+    sel.appendChild(opt);
+  });
+
+  if (APP.scenarios.length === 0 && (APP.vm || APP.panda)) {
+    activeTab = 'hil';
+  }
+  const vmEv = (APP.vm && APP.vm.events) ? APP.vm.events.length : 0;
+  const pEv = (APP.panda && APP.panda.events) ? APP.panda.events.length : 0;
+  hilTotal = Math.max(vmEv, pEv, 12) * 2;
+
+  setTab(activeTab);
+  requestAnimationFrame(loop);
+}
+
+function setTab(tab) {
+  activeTab = tab;
+  document.getElementById('tab-turn').classList.toggle('active', tab === 'turn');
+  document.getElementById('tab-hil').classList.toggle('active', tab === 'hil');
+  document.getElementById('view-turn').classList.toggle('hidden', tab !== 'turn');
+  document.getElementById('view-hil').classList.toggle('hidden', tab !== 'hil');
+  document.getElementById('scenario-select').classList.toggle('hidden', tab !== 'turn' || APP.scenarios.length === 0);
+
+  if (tab === 'turn') {
+    const has = APP.scenarios.length > 0;
+    document.getElementById('turn-empty').classList.toggle('hidden', has);
+    document.getElementById('turn-content').classList.toggle('hidden', !has);
+    document.getElementById('hdr-sub').textContent = '100 Hz Closed-Loop E2E & Subaru Ascent EPS Safety Sim';
+    if (has) {
+      const s = APP.scenarios[scenarioIdx];
+      document.getElementById('scrubber').max = Math.max(0, s.path.length - 1);
+      document.getElementById('scrubber').value = turnFrame;
+      document.getElementById('src-footer').textContent = `JSON: ${s.source_path}`;
+    }
+  } else {
+    const has = Boolean(APP.vm || APP.panda);
+    document.getElementById('hil-empty').classList.toggle('hidden', has);
+    document.getElementById('hil-content').classList.toggle('hidden', !has);
+    document.getElementById('hdr-sub').textContent = 'Virtualized Hardware-in-the-Loop Verification';
+    document.getElementById('scrubber').max = hilTotal;
+    document.getElementById('scrubber').value = hilStep;
+    const srcs = [];
+    if (APP.vm) srcs.push(`VM: ${APP.vm.source_path}`);
+    if (APP.panda) srcs.push(`Panda: ${APP.panda.source_path}`);
+    document.getElementById('src-footer').textContent = srcs.join('  |  ') || 'No HIL logs';
+  }
+  render();
+}
+
+function selectScenario(idx) {
+  scenarioIdx = parseInt(idx, 10) || 0;
+  turnFrame = 0;
+  setTab('turn');
+}
+
+function togglePlay() {
+  playing = !playing;
+  document.getElementById('btn-play').textContent = playing ? 'Pause' : 'Play';
+}
+
+function resetPlayback() {
+  if (activeTab === 'turn') turnFrame = 0;
+  else hilStep = 0;
+  render();
+}
+
+function setSpeed(s) { speed = s; }
+
+function onScrub(v) {
+  if (activeTab === 'turn') turnFrame = v;
+  else hilStep = v;
+  render();
+}
+
+function loop(now) {
+  const dt = now - lastTick;
+  lastTick = now;
+  if (playing) {
+    accumMs += dt * speed;
+    const frameMs = activeTab === 'turn' ? 55 : 110;
+    if (accumMs >= frameMs) {
+      const steps = Math.floor(accumMs / frameMs);
+      accumMs -= steps * frameMs;
+      if (activeTab === 'turn' && APP.scenarios.length > 0) {
+        const len = APP.scenarios[scenarioIdx].path.length;
+        turnFrame = (turnFrame + steps) % len;
+        document.getElementById('scrubber').value = turnFrame;
+      } else if (activeTab === 'hil') {
+        hilStep = (hilStep + steps) % (hilTotal + 1);
+        document.getElementById('scrubber').value = hilStep;
+      }
+      render();
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+function render() {
+  if (activeTab === 'turn') renderTurn();
+  else renderHil();
+}
+
+function renderTurn() {
+  if (APP.scenarios.length === 0) return;
+  const s = APP.scenarios[scenarioIdx];
+  const pts = s.path;
+  const idx = Math.max(0, Math.min(pts.length - 1, turnFrame));
+  const pt = pts[idx];
+  const col = COLORS[pt.phase_kind] || '#38bdf8';
+
+  const pill = document.getElementById('status-pill');
+  pill.textContent = pt.phase;
+  pill.style.color = col;
+  pill.style.borderColor = col;
+
+  document.getElementById('scn-title').textContent = s.title;
+  document.getElementById('scn-name').textContent = s.name;
+  document.getElementById('scn-sub').textContent = s.subtitle;
+  document.getElementById('time-lbl').textContent = `${pt.t_s.toFixed(2)}s / ${pts[pts.length - 1].t_s.toFixed(2)}s`;
+  document.getElementById('coords-bar').innerHTML =
+    `<span>t=${pt.t_s.toFixed(2)}s</span><span>x=${pt.x_m.toFixed(1)}m</span><span>y=${pt.y_m >= 0 ? '+' : ''}${pt.y_m.toFixed(1)}m</span><span>yaw=${pt.yaw_deg >= 0 ? '+' : ''}${pt.yaw_deg.toFixed(1)}°</span>`;
+
+  drawMap(s, idx);
+  drawWheel(pt, col);
+  drawBars(s, pt);
+  drawTrace(s, idx);
+
+  const navStr = pt.nav_dist_m !== null && pt.nav_dist_m !== undefined ? `${pt.nav_dist_m >= 0 ? '+' : ''}${pt.nav_dist_m.toFixed(1)} m` : 'n/a';
+  const tiles = [
+    ['SPEED', `${pt.v_mph.toFixed(1)} mph`, '#f8fafc'],
+    ['NAV DIST', navStr, '#38bdf8'],
+    ['DESIRE', pt.desire, pt.desire !== 'none' ? '#34d399' : '#94a3b8'],
+    ['MADS', pt.mads_paused ? 'PAUSED' : 'ACTIVE', pt.mads_paused ? '#ec4899' : '#34d399'],
+    ['MAX 0x124', `${s.max_abs_lkas_active.toFixed(1)}° / ±${s.eps_cap_deg.toFixed(0)}°`, '#f59e0b'],
+    ['STEER FAULT', s.eps_fault ? 'FAULT' : '0 (CLEAN)', s.eps_fault ? '#ef4444' : '#34d399'],
+  ];
+  document.getElementById('tiles').innerHTML = tiles.map(([k, v, c]) =>
+    `<div class="tile"><div class="tile-k">${k}</div><div class="tile-v" style="color:${c}">${v}</div></div>`
+  ).join('');
+}
+
+function drawMap(s, idx) {
+  const cv = document.getElementById('map-canvas');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.fillStyle = '#0b1220';
+  ctx.fillRect(0, 0, W, H);
+
+  const pts = s.path;
+  let xs = pts.map(p => p.x_m), ys = pts.map(p => p.y_m);
+  if (s.curb) { xs.push(s.curb[0], s.curb[1]); ys.push(s.curb[2]); }
+  const xMin = Math.min(...xs) - 3, xMax = Math.max(...xs) + 3.5;
+  const yMin = Math.min(...ys) - 3.5, yMax = Math.max(...ys) + 3.5;
+  const scale = Math.min((W - 36) / Math.max(8, xMax - xMin), (H - 36) / Math.max(8, yMax - yMin));
+  const midX = (xMin + xMax) / 2, midY = (yMin + yMax) / 2;
+  const vxMin = midX - (W / scale) / 2, vyMin = midY - (H / scale) / 2;
+  const toPx = (x, y) => [(x - vxMin) * scale, H - (y - vyMin) * scale];
+
+  // Grid every 5m
+  ctx.strokeStyle = '#141c2b'; ctx.lineWidth = 1;
+  for (let gx = Math.ceil(vxMin / 5) * 5; gx <= vxMin + W / scale; gx += 5) {
+    const [sx] = toPx(gx, vyMin);
+    ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, H); ctx.stroke();
+  }
+  for (let gy = Math.ceil(vyMin / 5) * 5; gy <= vyMin + H / scale; gy += 5) {
+    const [, sy] = toPx(vxMin, gy);
+    ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(W, sy); ctx.stroke();
+  }
+
+  const all = pts.map(p => toPx(p.x_m, p.y_m));
+  // Road corridor
+  ctx.save();
+  ctx.strokeStyle = '#1b2638';
+  ctx.lineWidth = Math.max(18, 3.4 * scale);
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath();
+  all.forEach(([x, y], i) => i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y));
+  ctx.stroke();
+
+  // Dashed centerline
+  ctx.strokeStyle = '#2e3d54'; ctx.lineWidth = 1.2; ctx.setLineDash([5, 5]);
+  ctx.beginPath();
+  all.forEach(([x, y], i) => i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y));
+  ctx.stroke();
+  ctx.restore();
+
+  // Optional right curb
+  if (s.curb && s.curb.length >= 3) {
+    const [cx0, cy0] = toPx(s.curb[0], s.curb[2]);
+    const [cx1, cy1] = toPx(s.curb[1], s.curb[2]);
+    ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(cx0, cy0); ctx.lineTo(cx1, cy1); ctx.stroke();
+  }
+
+  // Entry label
+  ctx.fillStyle = '#38bdf8'; ctx.font = '11px ui-monospace, monospace';
+  ctx.fillText(`ENTRY (${pts[0].v_mph.toFixed(0)} mph)`, Math.max(8, Math.min(W - 120, all[0][0] - 10)), Math.max(18, all[0][1] - 24));
+
+  // Driven trail
+  ctx.lineWidth = 3.2; ctx.lineCap = 'round';
+  for (let i = 1; i <= idx; i++) {
+    ctx.strokeStyle = COLORS[pts[i].phase_kind] || '#38bdf8';
+    ctx.beginPath(); ctx.moveTo(all[i - 1][0], all[i - 1][1]); ctx.lineTo(all[i][0], all[i][1]); ctx.stroke();
+  }
+
+  // Car sprite
+  const pt = pts[idx];
+  const [cx, cy] = all[idx];
+  const carL = Math.max(14, Math.min(28, 2.5 * scale));
+  const carW = Math.max(8, Math.min(15, 1.2 * scale));
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(-pt.yaw_deg * Math.PI / 180);
+  ctx.fillStyle = (pt.phase_kind === 'clamp' || pt.phase_kind === 'override') ? '#5c3d2e' : '#1e3a5f';
+  ctx.strokeStyle = '#f8fafc'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.rect(-carL, -carW, carL * 2, carW * 2); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#fde047';
+  ctx.fillRect(carL - 3, -carW + 1, 3, carW * 2 - 2);
+  ctx.restore();
+}
+
+function drawWheel(pt, col) {
+  const cv = document.getElementById('wheel-canvas');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height, cx = W / 2, cy = H / 2, r = 46;
+  ctx.clearRect(0, 0, W, H);
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(-pt.wheel_deg * Math.PI / 180);
+  ctx.strokeStyle = col; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 3.5;
+  [-Math.PI / 2, Math.PI / 6, 5 * Math.PI / 6].forEach(a => {
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(Math.cos(a) * (r - 4), Math.sin(a) * (r - 4)); ctx.stroke();
+  });
+  ctx.fillStyle = pt.driver_override ? '#ec4899' : '#fde047';
+  ctx.beginPath(); ctx.arc(0, -r, 5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#0b1220'; ctx.strokeStyle = '#f59e0b'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(0, 0, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.restore();
+  document.getElementById('wheel-lbl').textContent = `WHEEL ${pt.wheel_deg >= 0 ? '+' : ''}${pt.wheel_deg.toFixed(1)}°`;
+}
+
+function setBiBar(elId, val, maxAbs, col) {
+  const el = document.getElementById(elId);
+  const pct = Math.max(-1, Math.min(1, val / maxAbs)) * 50;
+  el.style.background = col;
+  if (pct >= 0) { el.style.left = '50%'; el.style.width = `${pct}%`; }
+  else { el.style.left = `${50 + pct}%`; el.style.width = `${-pct}%`; }
+}
+
+function drawBars(s, pt) {
+  const cap = s.eps_cap_deg || 198, stop = s.eps_hard_stop_deg || 200, flt = s.eps_fault_deg || 223;
+  document.getElementById('rack-val').textContent = `${pt.wheel_deg >= 0 ? '+' : ''}${pt.wheel_deg.toFixed(1)}°`;
+  setBiBar('rack-fill', pt.wheel_deg, 360, '#f8fafc');
+
+  const cmd = pt.lkas_req ? pt.lkas_ang_deg : 0;
+  const cmdCol = Math.abs(cmd) >= cap - 1 ? '#f59e0b' : '#38bdf8';
+  document.getElementById('cmd-hdr').textContent = `0x124 Active Cmd (cap ±${cap.toFixed(0)}°)`;
+  document.getElementById('cmd-val').textContent = `${cmd >= 0 ? '+' : ''}${cmd.toFixed(1)}°`;
+  document.getElementById('cmd-val').style.color = cmdCol;
+  setBiBar('cmd-fill', cmd, 360, cmdCol);
+
+  const stopPct = (stop / 360) * 50;
+  const fltPct = (flt / 360) * 50;
+  document.getElementById('cmd-dl').style.cssText = `left:0;width:${50 - stopPct}%`;
+  document.getElementById('cmd-dr').style.cssText = `right:0;width:${50 - stopPct}%`;
+  document.getElementById('tick-l1').style.left = `${50 - stopPct}%`;
+  document.getElementById('tick-r1').style.left = `${50 + stopPct}%`;
+  document.getElementById('tick-l2').style.left = `${50 - fltPct}%`;
+  document.getElementById('tick-r2').style.left = `${50 + fltPct}%`;
+  document.getElementById('eps-limit-note').textContent = `Red ticks: ±${stop.toFixed(0)}° EPS HW stop (fault ≥${flt.toFixed(0)}°)`;
+
+  document.getElementById('eps-flags').innerHTML =
+    `<span style="color:${pt.lkas_req ? '#34d399' : '#64748b'}">LKAS_Request=${pt.lkas_req ? 1 : 0}</span>` +
+    `<span style="color:${s.eps_fault ? '#ef4444' : '#34d399'}">EPS_Fault=${s.eps_fault ? 1 : 0}</span>` +
+    `<span style="color:${pt.saturated ? '#f59e0b' : '#64748b'}">SatAlert=${pt.saturated ? 1 : 0}</span>`;
+}
+
+function drawTrace(s, idx) {
+  const cv = document.getElementById('trace-canvas');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.fillStyle = '#0b1220'; ctx.fillRect(0, 0, W, H);
+  const pts = s.path;
+  const tMax = Math.max(pts[pts.length - 1].t_s, 0.1);
+  const maxAng = Math.max(260, ...pts.map(p => Math.abs(p.wheel_deg) + 30));
+  const padL = 38, padR = 10, padY = 10;
+  const toXY = (t, a) => [
+    padL + (t / tMax) * (W - padL - padR),
+    H / 2 - (a / maxAng) * ((H - padY * 2) / 2)
+  ];
+
+  // Reference lines
+  ctx.font = '10px ui-monospace, monospace';
+  const [, y0] = toXY(0, 0);
+  ctx.strokeStyle = '#334155'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(padL, y0); ctx.lineTo(W - padR, y0); ctx.stroke();
+  ctx.fillStyle = '#64748b'; ctx.fillText('0', 22, y0 + 3);
+
+  [[200, '+200'], [-200, '-200']].forEach(([a, lbl]) => {
+    const [, y] = toXY(0, a);
+    ctx.strokeStyle = '#7f1d1d'; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+    ctx.fillStyle = '#f87171'; ctx.fillText(lbl, 4, y + 3);
+  });
+
+  // Wheel trace
+  ctx.strokeStyle = '#f8fafc'; ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let i = 0; i <= idx; i++) {
+    const [x, y] = toXY(pts[i].t_s, pts[i].wheel_deg);
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  // 0x124 Cmd trace
+  ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let i = 0; i <= idx; i++) {
+    const [x, y] = toXY(pts[i].t_s, pts[i].lkas_req ? pts[i].lkas_ang_deg : 0);
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+}
+
+function renderHil() {
+  if (!APP.vm && !APP.panda) return;
+  const prog = Math.min(1, hilStep / Math.max(1, hilTotal));
+  const finished = prog >= 0.999;
+
+  const pill = document.getElementById('status-pill');
+  const allOk = (!APP.panda || APP.panda.meta.all_ok) && (!APP.vm || APP.vm.done);
+  if (finished) {
+    pill.textContent = allOk ? 'ALL HIL CHECKS PASSED' : 'HIL LOGS COMPLETE';
+    pill.style.color = allOk ? '#34d399' : '#f59e0b';
+    pill.style.borderColor = pill.style.color;
+  } else {
+    pill.textContent = `REPLAYING REAL LOGS ${Math.round(prog * 100)}%`;
+    pill.style.color = '#f59e0b';
+    pill.style.borderColor = '#f59e0b';
+  }
+  document.getElementById('time-lbl').textContent = `${Math.round(prog * 100)}% (${hilStep}/${hilTotal})`;
+
+  if (APP.vm) {
+    document.getElementById('vm-title').textContent = APP.vm.title;
+    const ev = APP.vm.events || [];
+    const cnt = Math.max(1, Math.min(ev.length, Math.ceil(prog * ev.length)));
+    const stage = Math.max(0, ...ev.slice(0, cnt).map(e => e.stage));
+    drawVmPipe(APP.vm, stage, finished);
+    const term = document.getElementById('vm-term');
+    term.innerHTML = `<div class="log-muted">$ log: ${APP.vm.source_path}</div>` +
+      ev.slice(0, cnt).map(e => `<div class="log-${e.kind}">${escapeHtml(e.text)}</div>`).join('');
+    term.scrollTop = term.scrollHeight;
+  }
+
+  if (APP.panda) {
+    document.getElementById('panda-title').textContent = APP.panda.title;
+    const ev = APP.panda.events || [];
+    const cnt = Math.max(1, Math.min(ev.length, Math.ceil(prog * ev.length)));
+    const stage = Math.max(0, ...ev.slice(0, cnt).map(e => e.stage));
+    drawPandaPipe(APP.panda, stage, finished);
+    const term = document.getElementById('panda-term');
+    term.innerHTML = `<div class="log-muted">$ log: ${APP.panda.source_path}</div>` +
+      ev.slice(0, cnt).map(e => `<div class="log-${e.kind}">${escapeHtml(e.text)}</div>`).join('');
+    term.scrollTop = term.scrollHeight;
+  }
+}
+
+function drawVmPipe(vm, stage, finished) {
+  const cv = document.getElementById('vm-pipe-canvas');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.fillStyle = '#0b1220'; ctx.fillRect(0, 0, W, H);
+  const bw = 114, bh = 68, gap = 18, xStart = 14, yStart = 14;
+  (vm.stages || []).slice(0, 4).forEach((st, i) => {
+    const x = xStart + i * (bw + gap);
+    const done = i < stage || (finished && st.reached);
+    const act = i === stage && !finished;
+    ctx.fillStyle = done ? '#0e2220' : (act ? '#261e0f' : '#111827');
+    ctx.strokeStyle = done ? '#34d399' : (act ? '#f59e0b' : '#334155');
+    ctx.lineWidth = (done || act) ? 2 : 1;
+    roundRect(ctx, x, yStart, bw, bh, 7); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = (done || act) ? '#f8fafc' : '#64748b';
+    ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.fillText(st.title.slice(0, 14), x + 8, yStart + 20);
+    ctx.fillStyle = '#94a3b8'; ctx.font = '10px ui-monospace, monospace';
+    ctx.fillText(st.sub.slice(0, 16), x + 8, yStart + 38);
+    ctx.fillStyle = done ? '#34d399' : (act ? '#f59e0b' : '#64748b');
+    ctx.font = 'bold 10px ui-monospace, monospace';
+    ctx.fillText(done ? 'OK' : (act ? 'BOOT...' : 'WAIT'), x + 8, yStart + 56);
+    if (i < 3) {
+      const ay = yStart + bh / 2;
+      ctx.strokeStyle = done ? '#34d399' : '#334155'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x + bw + 2, ay); ctx.lineTo(x + bw + gap - 2, ay); ctx.stroke();
+    }
+  });
+  ctx.fillStyle = '#111827'; ctx.strokeStyle = finished ? '#10b981' : '#1f2937'; ctx.lineWidth = 1;
+  roundRect(ctx, 14, 96, W - 28, 42, 6); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#38bdf8'; ctx.font = '11px ui-monospace, monospace';
+  ctx.fillText(`kernel=${vm.meta.kernel || '?'}  cgroup=${vm.meta.cgroup || 'cgroup2'}`, 24, 114);
+  ctx.fillStyle = finished ? '#34d399' : '#94a3b8';
+  ctx.fillText(`pid1_cpus=${vm.meta.pid1_cpus || '?'}  version=${vm.meta.version || 'nixos'}  lines=${vm.total_lines}`, 24, 130);
+}
+
+function drawPandaPipe(panda, stage, finished) {
+  const cv = document.getElementById('panda-pipe-canvas');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.fillStyle = '#0b1220'; ctx.fillRect(0, 0, W, H);
+  const m = panda.meta;
+
+  // Host box
+  ctx.fillStyle = '#0d1d2c'; ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2;
+  roundRect(ctx, 14, 14, 126, 72, 7); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#38bdf8'; ctx.font = 'bold 12px system-ui, sans-serif'; ctx.fillText('Host Test', 22, 32);
+  ctx.fillStyle = '#94a3b8'; ctx.font = '10px ui-monospace, monospace';
+  ctx.fillText('panda.py', 22, 48); ctx.fillText('USB/IP 1-0', 22, 62);
+  ctx.fillStyle = stage >= 1 ? '#34d399' : '#64748b'; ctx.fillText('RSA verify', 22, 76);
+
+  // MCU box
+  ctx.fillStyle = '#19122b'; ctx.strokeStyle = finished ? '#34d399' : '#a855f7'; ctx.lineWidth = 2;
+  roundRect(ctx, 178, 14, 174, 72, 7); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#d8b4fe'; ctx.font = 'bold 12px system-ui, sans-serif'; ctx.fillText('STM32H725 MCU', 186, 32);
+  ctx.fillStyle = '#38bdf8'; ctx.font = '10px ui-monospace, monospace'; ctx.fillText('0x08000000 bootstub', 186, 48);
+  ctx.fillStyle = '#34d399'; ctx.fillText('0x08020000 panda_h7', 186, 62);
+  ctx.fillStyle = '#f59e0b'; ctx.fillText(`HW: ${m.hw_type}`, 186, 76);
+
+  // Link Host -> MCU
+  ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(140, 50); ctx.lineTo(178, 50); ctx.stroke();
+  const px = 144 + ((hilStep % 6) / 5) * 30;
+  ctx.fillStyle = '#fde047'; ctx.beginPath(); ctx.arc(px, 50, 3.5, 0, Math.PI * 2); ctx.fill();
+
+  // 3x FDCAN
+  const bCols = ['#f59e0b', '#38bdf8', '#34d399'];
+  for (let i = 0; i < 3; i++) {
+    const y = 12 + i * 26;
+    const active = stage >= 2;
+    const c = active ? bCols[i] : '#334155';
+    ctx.fillStyle = '#111827'; ctx.strokeStyle = c; ctx.lineWidth = 1.5;
+    roundRect(ctx, 394, y, 132, 22, 5); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = active ? c : '#64748b'; ctx.font = 'bold 10px ui-monospace, monospace';
+    ctx.fillText(`FDCAN ${i} 0x10${i} ${active ? 'OK' : '..'}`, 402, y + 14);
+    ctx.strokeStyle = c; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(352, y + 11); ctx.lineTo(394, y + 11); ctx.stroke();
+  }
+
+  ctx.fillStyle = '#111827'; ctx.strokeStyle = finished ? '#10b981' : '#1f2937'; ctx.lineWidth = 1;
+  roundRect(ctx, 14, 98, W - 28, 38, 6); ctx.fill(); ctx.stroke();
+  const vStr = (m.voltage_mv != null && m.current_ma != null) ? `${(m.voltage_mv / 1000).toFixed(2)}V ${m.current_ma}mA` : 'USB/IP live';
+  ctx.fillStyle = finished ? '#34d399' : '#f59e0b'; ctx.font = '11px ui-monospace, monospace';
+  ctx.fillText(`fw=${(m.fw_version || 'panda_h7.bin.signed').slice(0, 32)} | ${vStr} | ${m.checks_passed} checks ok`, 24, 121);
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+  else if (e.code === 'ArrowRight') { playing = false; document.getElementById('btn-play').textContent = 'Play'; onScrub(parseInt(document.getElementById('scrubber').value, 10) + 1); }
+  else if (e.code === 'ArrowLeft') { playing = false; document.getElementById('btn-play').textContent = 'Play'; onScrub(Math.max(0, parseInt(document.getElementById('scrubber').value, 10) - 1)); }
+  else if (e.key === '1') setTab('turn');
+  else if (e.key === '2') setTab('hil');
+});
+
+init();
+</script>
+</body>
+</html>

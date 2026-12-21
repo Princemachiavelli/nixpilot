@@ -279,6 +279,26 @@
               }
             }/bin/bootstrap-tailscale";
           };
+
+          # Interactive web viewer & deterministic GIF recorder for real closed-loop sim JSONs and QEMU/Renode HIL logs
+          sim-viewer =
+            let
+              viewerPython = pkgs.python312.withPackages (ps: [ ps.pillow ]);
+            in
+            {
+              type = "app";
+              meta.description = "Interactive browser viewer and GIF exporter for closed-loop turn sim JSONs and QEMU/Renode HIL logs";
+              program = "${
+                pkgs.writeShellApplication {
+                  name = "sim-viewer";
+                  runtimeInputs = [ viewerPython ];
+                  text = ''
+                    export NIXPILOT_FONT_DIR="${pkgs.dejavu_fonts}/share/fonts/truetype"
+                    exec python3 ${../tools/sim-viewer}/viewer.py "$@"
+                  '';
+                }
+              }/bin/sim-viewer";
+            };
         };
     };
 }
