@@ -18,6 +18,80 @@ let
           region = "southern-california";
         };
 
+        # Calibrated from live 1344x760 comma four cabin frame (center mount, 5cm below EyeSight)
+        vasm = {
+          frameWidth = 1344;
+          frameHeight = 760;
+          leftPolygon = [
+            [
+              108
+              472
+            ]
+            [
+              104
+              412
+            ]
+            [
+              152
+              345
+            ]
+            [
+              218
+              278
+            ]
+            [
+              305
+              236
+            ]
+            [
+              402
+              224
+            ]
+            [
+              370
+              372
+            ]
+            [
+              242
+              424
+            ]
+          ];
+          rightPolygon = [
+            [
+              964
+              234
+            ]
+            [
+              1060
+              244
+            ]
+            [
+              1148
+              290
+            ]
+            [
+              1214
+              358
+            ]
+            [
+              1252
+              426
+            ]
+            [
+              1234
+              470
+            ]
+            [
+              1135
+              428
+            ]
+            [
+              1004
+              384
+            ]
+          ];
+        };
+
         qcomBuilder = {
           enable = true;
           hub = "http://oci-hub:7437";
@@ -95,6 +169,7 @@ in
             navBridge = true;
             wifiAp = false;
             blendful = true;
+            vasm = true;
             visionSigns = true;
           };
           mainline-pix-long = {
