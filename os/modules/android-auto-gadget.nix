@@ -1084,9 +1084,25 @@ let
     scale = ${toString cfg.uiScale}
   '';
 
+  # Car-tuned Phosh: taller 34 logical px (~51 physical px at 1.5x) home bar and lower
+  # 0.12 swipe-up drag threshold so opening the app switcher is reliable on in-dash touchscreens.
+  phoshCar = pkgs.phosh.overrideAttrs (old: {
+    doCheck = false;
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace src/home.h \
+        --replace-fail '#define PHOSH_HOME_BAR_HEIGHT 15' '#define PHOSH_HOME_BAR_HEIGHT 34'
+      substituteInPlace src/home.c \
+        --replace-fail '#define PHOSH_HOME_DRAG_THRESHOLD 0.3' '#define PHOSH_HOME_DRAG_THRESHOLD 0.12'
+      substituteInPlace src/ui/home.ui \
+        --replace-fail '<property name="height-request">15</property>' '<property name="height-request">34</property>'
+      substituteInPlace src/stylesheet/common.css \
+        --replace-fail 'background-size: 150px 15px;' 'background-size: 180px 22px;'
+    '';
+  });
+
   phoshSchemaDirs = lib.concatStringsSep ":" (
     map pkgs.glib.getSchemaDataDirPath [
-      pkgs.phosh
+      phoshCar
       pkgs.phoc
       pkgs.gnome-settings-daemon
       pkgs.gsettings-desktop-schemas
@@ -1094,7 +1110,7 @@ let
     ]
   );
 
-  phoshXdgDataDirs = "${phoshSchemaDirs}:${pkgs.phosh}/share:${pkgs.squeekboard}/share:${pkgs.adwaita-icon-theme}/share:${pkgs.hicolor-icon-theme}/share:/run/current-system/sw/share";
+  phoshXdgDataDirs = "${phoshSchemaDirs}:${phoshCar}/share:${pkgs.squeekboard}/share:${pkgs.adwaita-icon-theme}/share:${pkgs.hicolor-icon-theme}/share:/run/current-system/sw/share";
 
   nixpilotLaunchHud = pkgs.writeShellScriptBin "nixpilot-launch-hud" ''
     set -euo pipefail
@@ -1294,7 +1310,7 @@ let
   phoshSessionStart = pkgs.writeShellScript "aa-phosh-session-start" ''
     export PATH="${
       lib.makeBinPath [
-        pkgs.phosh
+        phoshCar
         pkgs.squeekboard
         pkgs.glib
         pkgs.dconf
@@ -1347,6 +1363,7 @@ let
     gsettings set sm.puri.phosh enable-suspend false || true
     gsettings set sm.puri.phosh.lockscreen require-unlock false || true
     gsettings set sm.puri.phosh.emergency-calls enabled false || true
+    gsettings set sm.puri.phosh app-filter-mode "[]" || true
     gsettings set sm.puri.phosh favorites ${lib.escapeShellArg phoshFavoritesGVariant} || true
 
     # Native Phosh on-screen keyboard (Squeekboard — compatible with phoc 0.54 Wayland protocols)
@@ -1361,7 +1378,7 @@ let
       exec ${nixpilotLaunchHud}/bin/nixpilot-launch-hud >/dev/null 2>&1
     ) &
 
-    exec ${pkgs.phosh}/libexec/phosh --unlocked
+    exec ${phoshCar}/libexec/phosh --unlocked
   '';
 in
 {
@@ -1751,9 +1768,9 @@ in
           gsettings-desktop-schemas
           hicolor-icon-theme
           phoc
-          phosh
           squeekboard
         ])
+        ++ [ phoshCar ]
         ++ phoshAppPackages
       )
       ++ lib.optionals cfg.waydroid.enable [
@@ -1812,7 +1829,7 @@ in
     systemd.services.nixpilot-aa-cage =
       if phoshMode then
         {
-          description = "Headless Phosh touchscreen car shell (phoc + Phosh + Stevia OSK + openpilot HUD + Dashcams + AA/CarPlay)";
+          description = "Headless Phosh touchscreen car shell (phoc + Phosh + Squeekboard OSK + openpilot HUD + Dashcams + AA/CarPlay)";
           wantedBy = [ "multi-user.target" ];
           conflicts = [ "getty@tty1.service" ];
           after = [
@@ -1832,13 +1849,13 @@ in
               gnused
               jq
               phoc
-              phosh
               pipewire
               procps
               pythonWithGi
               squeekboard
               wireplumber
             ])
+            ++ [ phoshCar ]
             ++ phoshAppPackages
             ++ lib.optionals cfg.waydroid.enable [
               pkgs.waydroid
