@@ -95,6 +95,7 @@ in
             navBridge = true;
             wifiAp = false;
             blendful = true;
+            visionSigns = true;
           };
           mainline-pix-long = {
             kernel = "agnos-mainline";
