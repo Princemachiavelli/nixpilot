@@ -300,23 +300,29 @@
               }/bin/sim-viewer";
             };
 
-          # Deterministic drive segment classifier & searchable route catalog (local realdata/ or SSH comma device)
-          drive-index = {
-            type = "app";
-            meta.description = "Classify and index openpilot drive segments by drive type, location, maneuvers, software commit, and params";
-            program = "${
-              pkgs.writeShellApplication {
-                name = "drive-index";
-                runtimeInputs = with pkgs; [
-                  openssh
-                  python312
-                ];
-                text = ''
-                  exec python3 ${../tools/drive-index}/drive_index.py "$@"
-                '';
-              }
-            }/bin/drive-index";
-          };
+          # Deterministic drive segment classifier, DuckDB Parquet + Cloudflare R2 catalog, and interactive web explorer
+          drive-index =
+            let
+              drivePython = pkgs.python312.withPackages (ps: [ ps.boto3 ]);
+            in
+            {
+              type = "app";
+              meta.description = "Classify, sync to Cloudflare R2 + DuckDB Parquet, query, and browse openpilot drive segments";
+              program = "${
+                pkgs.writeShellApplication {
+                  name = "drive-index";
+                  runtimeInputs = [
+                    drivePython
+                    pkgs.duckdb
+                    pkgs.ffmpeg-headless
+                    pkgs.openssh
+                  ];
+                  text = ''
+                    exec python3 ${../tools/drive-index}/drive_index.py "$@"
+                  '';
+                }
+              }/bin/drive-index";
+            };
         };
     };
 }

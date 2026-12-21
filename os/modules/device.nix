@@ -13,6 +13,7 @@
     ./nav-bridge.nix
     ./profiles.nix
     ./qcom-builder.nix
+    ./r2-sync.nix
     ./systemd-legacy.nix
     ./usb-gadget.nix
     ./vasm.nix

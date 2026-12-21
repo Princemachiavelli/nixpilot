@@ -28,6 +28,7 @@ in
     nav-bridge = ../os/modules/nav-bridge.nix;
     profiles = ../os/modules/profiles.nix;
     qcom-builder = qcomBuilderModule;
+    r2-sync = ../os/modules/r2-sync.nix;
     systemd-legacy = ../os/modules/systemd-legacy.nix;
     tailscale = ../os/modules/tailscale.nix;
     usb-gadget = ../os/modules/usb-gadget.nix;

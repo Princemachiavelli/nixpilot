@@ -1,0 +1,671 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>nixpilot · Drive Explorer (DuckDB + R2)</title>
+<style>
+  :root {
+    --bg: #0d1117;
+    --card: #111827;
+    --inner: #0b1220;
+    --border: #1f2937;
+    --border-hi: #334155;
+    --text: #f8fafc;
+    --sub: #94a3b8;
+    --muted: #64748b;
+    --cyan: #38bdf8;
+    --green: #34d399;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --pink: #ec4899;
+    --purple: #a855f7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  .rainbow {
+    height: 5px;
+    background: linear-gradient(90deg, #7c3aed 0 20%, #3b82f6 20% 40%, #10b981 40% 60%, #f59e0b 60% 80%, #ec4899 80% 100%);
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 12px 20px;
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: baseline; gap: 12px; }
+  .brand h1 { margin: 0; font-size: 20px; font-weight: 800; letter-spacing: -0.02em; }
+  .brand span { color: var(--cyan); font-size: 13px; }
+  .hdr-pills { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .pill {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--card);
+    border: 1px solid var(--border-hi);
+    color: var(--cyan);
+  }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  /* Filter & DuckDB SQL Bar */
+  .filters {
+    padding: 10px 20px;
+    background: #0f1623;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .filter-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .filter-row input, .filter-row select {
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--border-hi);
+    border-radius: 6px;
+    padding: 6px 9px;
+    font-size: 12px;
+  }
+  .filter-row input:focus { outline: none; border-color: var(--cyan); }
+  .sql-input { flex: 1; min-width: 260px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .btn {
+    background: #162235;
+    color: var(--text);
+    border: 1px solid var(--cyan);
+    border-radius: 6px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-muted {
+    background: var(--card);
+    border-color: var(--border-hi);
+    color: var(--sub);
+  }
+  .btn:hover { filter: brightness(1.12); }
+  .tag-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .chip {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: var(--card);
+    border: 1px solid var(--border-hi);
+    color: var(--sub);
+    cursor: pointer;
+    user-select: none;
+  }
+  .chip.active {
+    background: #162a3e;
+    border-color: var(--cyan);
+    color: var(--cyan);
+    font-weight: 700;
+  }
+  .err-banner {
+    background: #3b151b;
+    border: 1px solid var(--red);
+    color: #fca5a5;
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    display: none;
+  }
+
+  /* Main Layout */
+  main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(480px, 1.35fr) minmax(360px, 1fr);
+    gap: 14px;
+    padding: 14px 20px 20px;
+    max-width: 1520px;
+    width: 100%;
+    margin: 0 auto;
+  }
+  @media (max-width: 1040px) {
+    main { grid-template-columns: 1fr; }
+  }
+  .left-col, .right-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border-hi);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .card-title {
+    margin: 0 0 8px 0;
+    font-size: 13px;
+    font-weight: 700;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    background: var(--inner);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    cursor: crosshair;
+  }
+  .table-wrap {
+    max-height: 410px;
+    overflow: auto;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  th {
+    position: sticky;
+    top: 0;
+    background: #0f172a;
+    color: var(--sub);
+    text-align: left;
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--border-hi);
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  tr:hover td { background: #172033; cursor: pointer; }
+  tr.selected td { background: #16293d; }
+  .tag-mini {
+    display: inline-block;
+    font-size: 10px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    margin-right: 3px;
+    background: #1e293b;
+    color: var(--cyan);
+  }
+  .tag-mini.warn { background: #3b2410; color: var(--amber); }
+  .tag-mini.pink { background: #3b1429; color: var(--pink); }
+  .tag-mini.green { background: #0e2e24; color: var(--green); }
+
+  /* Video & Inspector */
+  video {
+    width: 100%;
+    border-radius: 6px;
+    background: #05080f;
+    border: 1px solid var(--border);
+    max-height: 270px;
+  }
+  .video-empty {
+    height: 180px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 16px;
+    background: var(--inner);
+    border: 1px dashed var(--border-hi);
+    border-radius: 6px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .tile {
+    background: var(--inner);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 9px;
+  }
+  .tile-k { font-size: 10px; color: var(--muted); margin-bottom: 2px; }
+  .tile-v { font-size: 12.5px; font-weight: 700; }
+  .kv-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    font-size: 11px;
+    margin-top: 6px;
+  }
+  .kv {
+    background: var(--inner);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 5px 8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .maneuver-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 8px;
+    background: var(--inner);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    font-size: 11px;
+    margin-bottom: 5px;
+  }
+  pre.cmd-box {
+    margin: 6px 0 0 0;
+    padding: 8px 10px;
+    background: var(--inner);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 11px;
+    color: var(--green);
+    overflow-x: auto;
+  }
+  footer {
+    padding: 8px 20px;
+    font-size: 11px;
+    color: var(--muted);
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+</style>
+</head>
+<body>
+<div class="rainbow"></div>
+<header>
+  <div class="brand">
+    <h1>nixpilot</h1>
+    <span>Drive Explorer · DuckDB Parquet + Cloudflare R2</span>
+  </div>
+  <div class="hdr-pills">
+    <span class="pill" id="pill-source">loading...</span>
+    <span class="pill" id="pill-count" style="color:var(--green);border-color:var(--green)">0 segs</span>
+    <button class="btn btn-muted" onclick="reloadCatalog()">Reload</button>
+  </div>
+</header>
+
+<section class="filters">
+  <div class="filter-row">
+    <input id="f-street" placeholder="Street (e.g. Harbor, South Coast)" size="24" onkeydown="if(event.key==='Enter') runQuery()" />
+    <input id="f-route" placeholder="Route prefix" size="18" onkeydown="if(event.key==='Enter') runQuery()" />
+    <input id="f-commit" placeholder="Git commit" size="12" onkeydown="if(event.key==='Enter') runQuery()" />
+    <input id="f-steer" type="number" placeholder="Min |steer|°" style="width:110px" onkeydown="if(event.key==='Enter') runQuery()" />
+    <input id="f-speed" type="number" placeholder="Min mph" style="width:92px" onkeydown="if(event.key==='Enter') runQuery()" />
+    <input id="f-where" class="sql-input" placeholder="DuckDB WHERE (e.g. min_steer_deg < -180 AND lat_active_pct > 50)" onkeydown="if(event.key==='Enter') runQuery()" />
+    <button class="btn" onclick="runQuery()">Query DuckDB</button>
+    <button class="btn btn-muted" onclick="clearFilters()">Reset</button>
+  </div>
+  <div class="tag-chips" id="tag-chips"></div>
+  <div class="err-banner mono" id="err-banner"></div>
+</section>
+
+<main>
+  <div class="left-col">
+    <div class="card">
+      <div class="card-title">
+        <span>GPS Segment Map</span>
+        <span class="mono" style="font-size:11px;color:var(--sub)" id="map-hint">Click any dot to inspect segment</span>
+      </div>
+      <canvas id="gps-canvas" width="760" height="230"></canvas>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Matched Segments</span>
+        <span class="mono" style="font-size:11px;color:var(--sub)" id="tbl-summary"></span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th onclick="sortBy('segment_id')">Segment</th>
+              <th onclick="sortBy('max_v_mph')">Max mph</th>
+              <th onclick="sortBy('peak_abs_steer_deg')">Steer Range</th>
+              <th onclick="sortBy('lat_active_pct')">Lat %</th>
+              <th onclick="sortBy('git_commit')">Commit</th>
+              <th>Tags</th>
+              <th>Streets</th>
+            </tr>
+          </thead>
+          <tbody id="seg-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="right-col">
+    <div class="card">
+      <div class="card-title">
+        <span id="ins-title">Select a segment</span>
+        <span class="mono" style="font-size:11px;color:var(--cyan)" id="ins-commit"></span>
+      </div>
+      <div id="video-slot" class="video-empty">Select a segment from the map or table to inspect telemetry and stream preview video (qcamera.ts).</div>
+      <div class="tiles mono" id="ins-tiles"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>Nav Maneuvers &amp; Streets</span></div>
+      <div id="ins-maneuvers" style="color:var(--muted);font-size:12px">No segment selected.</div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>Software Hash &amp; Settings Snapshot</span></div>
+      <div class="kv-list mono" id="ins-sw"></div>
+      <pre class="cmd-box mono" id="ins-cmd"># Select a segment to see DuckDB &amp; replay commands</pre>
+    </div>
+  </div>
+</main>
+
+<footer class="mono">
+  <span id="ftr-info">DuckDB Parquet + R2 S3 backend</span>
+  <span>Click tag chips to filter · Enter to run DuckDB SQL</span>
+</footer>
+
+<script>
+let ROWS = [];
+let ALL_TAGS = {};
+let ACTIVE_TAGS = new Set();
+let SELECTED_ID = null;
+let SORT_KEY = 'segment_id';
+let SORT_ASC = false;
+let MAP_POINTS = [];
+let META = {};
+
+const TAG_COLORS = {
+  tight_turn_eps_limit: '#ec4899',
+  manual_override_in_turn: '#f59e0b',
+  turn_exceeds_limit_alert: '#ef4444',
+  right_turn: '#38bdf8',
+  left_turn: '#a855f7',
+  freeway: '#34d399',
+  off_ramp: '#fbbf24',
+  on_ramp: '#fbbf24',
+  urban_arterial: '#60a5fa',
+  low_speed_residential: '#94a3b8',
+  parked: '#475569'
+};
+
+function primaryColor(tags) {
+  for (const k of ['tight_turn_eps_limit','manual_override_in_turn','right_turn','left_turn','off_ramp','freeway','urban_arterial','low_speed_residential','parked']) {
+    if ((tags || []).includes(k)) return TAG_COLORS[k];
+  }
+  return '#38bdf8';
+}
+
+function tagClass(t) {
+  if (t.includes('override') || t.includes('alert') || t.includes('ramp')) return 'warn';
+  if (t.includes('tight') || t.includes('parking')) return 'pink';
+  if (t === 'freeway') return 'green';
+  return '';
+}
+
+async function init() {
+  const res = await fetch('/api/meta');
+  META = await res.json();
+  document.getElementById('pill-source').textContent = META.source_label || 'local';
+  ALL_TAGS = META.tag_counts || {};
+  renderChips();
+  await runQuery();
+}
+
+async function reloadCatalog() {
+  await fetch('/api/reload', { method: 'POST' });
+  await init();
+}
+
+function renderChips() {
+  const wrap = document.getElementById('tag-chips');
+  const entries = Object.entries(ALL_TAGS).sort((a, b) => b[1] - a[1]);
+  wrap.innerHTML = entries.map(([t, c]) =>
+    `<span class="chip ${ACTIVE_TAGS.has(t) ? 'active' : ''}" onclick="toggleTag('${t}')">${t} (${c})</span>`
+  ).join('');
+}
+
+function toggleTag(t) {
+  if (ACTIVE_TAGS.has(t)) ACTIVE_TAGS.delete(t);
+  else ACTIVE_TAGS.add(t);
+  renderChips();
+  runQuery();
+}
+
+function clearFilters() {
+  ACTIVE_TAGS.clear();
+  ['f-street','f-route','f-commit','f-steer','f-speed','f-where'].forEach(id => document.getElementById(id).value = '');
+  renderChips();
+  runQuery();
+}
+
+async function runQuery() {
+  const qs = new URLSearchParams();
+  ACTIVE_TAGS.forEach(t => qs.append('tag', t));
+  const street = document.getElementById('f-street').value.trim();
+  const route = document.getElementById('f-route').value.trim();
+  const commit = document.getElementById('f-commit').value.trim();
+  const steer = document.getElementById('f-steer').value.trim();
+  const speed = document.getElementById('f-speed').value.trim();
+  const where = document.getElementById('f-where').value.trim();
+  if (street) qs.set('street', street);
+  if (route) qs.set('route', route);
+  if (commit) qs.set('commit', commit);
+  if (steer) qs.set('min_steer', steer);
+  if (speed) qs.set('min_speed', speed);
+  if (where) qs.set('where', where);
+
+  const errEl = document.getElementById('err-banner');
+  errEl.style.display = 'none';
+  const res = await fetch('/api/query?' + qs.toString());
+  const data = await res.json();
+  if (!res.ok) {
+    errEl.textContent = 'DuckDB error: ' + (data.error || res.statusText);
+    errEl.style.display = 'block';
+    return;
+  }
+  ROWS = data.rows || [];
+  document.getElementById('pill-count').textContent = `${ROWS.length} / ${META.total_segments || ROWS.length} segs`;
+  document.getElementById('tbl-summary').textContent = `${ROWS.length} matched (${data.query_ms} ms)`;
+  renderTable();
+  drawMap();
+  if (ROWS.length > 0 && !ROWS.some(r => r.segment_id === SELECTED_ID)) {
+    selectSegment(ROWS[0].segment_id);
+  }
+}
+
+function sortBy(key) {
+  if (SORT_KEY === key) SORT_ASC = !SORT_ASC;
+  else { SORT_KEY = key; SORT_ASC = false; }
+  ROWS.sort((a, b) => {
+    const va = a[key] ?? '', vb = b[key] ?? '';
+    if (va < vb) return SORT_ASC ? -1 : 1;
+    if (va > vb) return SORT_ASC ? 1 : -1;
+    return 0;
+  });
+  renderTable();
+}
+
+function renderTable() {
+  const tb = document.getElementById('seg-tbody');
+  tb.innerHTML = ROWS.map(r => {
+    const sel = r.segment_id === SELECTED_ID ? 'selected' : '';
+    const tags = (r.tags || []).slice(0, 4).map(t => `<span class="tag-mini ${tagClass(t)}">${t}</span>`).join('');
+    const streets = (r.streets || []).join(', ').slice(0, 38);
+    return `<tr class="${sel}" onclick="selectSegment('${escapeHtml(r.segment_id)}')">
+      <td class="mono">${escapeHtml(r.segment_id)}</td>
+      <td class="mono">${Number(r.max_v_mph || 0).toFixed(1)}</td>
+      <td class="mono">[${Number(r.min_steer_deg || 0).toFixed(0)}, ${Number(r.max_steer_deg || 0).toFixed(0)}°]</td>
+      <td class="mono">${Number(r.lat_active_pct || 0).toFixed(0)}%</td>
+      <td class="mono" style="color:var(--sub)">${escapeHtml((r.git_commit || '?').slice(0, 8))}</td>
+      <td>${tags}</td>
+      <td style="color:var(--sub)">${escapeHtml(streets)}</td>
+    </tr>`;
+  }).join('');
+}
+
+function drawMap() {
+  const cv = document.getElementById('gps-canvas');
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.fillStyle = '#0b1220'; ctx.fillRect(0, 0, W, H);
+  MAP_POINTS = [];
+
+  const pts = ROWS.filter(r => r.start_lat != null && r.start_lon != null);
+  if (pts.length === 0) {
+    ctx.fillStyle = '#64748b'; ctx.font = '12px ui-monospace, monospace';
+    ctx.fillText('No GPS coordinates in matched segments.', 20, H / 2);
+    return;
+  }
+  const lats = pts.map(p => p.start_lat), lons = pts.map(p => p.start_lon);
+  const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+  const minLon = Math.min(...lons), maxLon = Math.max(...lons);
+  const spanLat = Math.max(0.004, maxLat - minLat);
+  const spanLon = Math.max(0.004, maxLon - minLon);
+  const pad = 26;
+  const scale = Math.min((W - pad * 2) / spanLon, (H - pad * 2) / spanLat);
+  const midLon = (minLon + maxLon) / 2, midLat = (minLat + maxLat) / 2;
+  const toXY = (lat, lon) => [W / 2 + (lon - midLon) * scale, H / 2 - (lat - midLat) * scale];
+
+  // Subtle grid
+  ctx.strokeStyle = '#141c2b'; ctx.lineWidth = 1;
+  for (let x = 60; x < W; x += 80) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 40; y < H; y += 50) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+
+  // Connect consecutive segments of the same route
+  const byRoute = {};
+  pts.forEach(p => { (byRoute[p.route_id] = byRoute[p.route_id] || []).push(p); });
+  Object.values(byRoute).forEach(arr => {
+    arr.sort((a, b) => a.segment - b.segment);
+    ctx.strokeStyle = '#253348'; ctx.lineWidth = 2;
+    ctx.beginPath();
+    arr.forEach((p, i) => {
+      const [x, y] = toXY(p.start_lat, p.start_lon);
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  });
+
+  // Plot segment dots
+  pts.forEach(p => {
+    const [x, y] = toXY(p.start_lat, p.start_lon);
+    const col = primaryColor(p.tags);
+    const isSel = p.segment_id === SELECTED_ID;
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(x, y, isSel ? 7 : 4.5, 0, Math.PI * 2); ctx.fill();
+    if (isSel) {
+      ctx.strokeStyle = '#f8fafc'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, 10, 0, Math.PI * 2); ctx.stroke();
+    }
+    MAP_POINTS.push({ x, y, seg: p });
+  });
+
+  ctx.fillStyle = '#64748b'; ctx.font = '10px ui-monospace, monospace';
+  ctx.fillText(`lat ${minLat.toFixed(4)}..${maxLat.toFixed(4)}  lon ${minLon.toFixed(4)}..${maxLon.toFixed(4)}`, 10, H - 8);
+}
+
+document.getElementById('gps-canvas').addEventListener('click', (e) => {
+  const cv = e.currentTarget;
+  const rect = cv.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (cv.width / rect.width);
+  const my = (e.clientY - rect.top) * (cv.height / rect.height);
+  let best = null, bestD = 18;
+  for (const pt of MAP_POINTS) {
+    const d = Math.hypot(pt.x - mx, pt.y - my);
+    if (d < bestD) { bestD = d; best = pt.seg; }
+  }
+  if (best) selectSegment(best.segment_id);
+});
+
+function selectSegment(segId) {
+  SELECTED_ID = segId;
+  const r = ROWS.find(x => x.segment_id === segId);
+  if (!r) return;
+  renderTable();
+  drawMap();
+
+  document.getElementById('ins-title').textContent = r.segment_id;
+  document.getElementById('ins-commit').textContent = `${r.git_commit || '?'} · ${r.car_fingerprint || 'openpilot'}`;
+
+  const hasVideo = (r.files || []).includes('qcamera.ts') && (META.can_stream_video);
+  const slot = document.getElementById('video-slot');
+  if (hasVideo) {
+    slot.className = '';
+    slot.innerHTML = `<video controls playsinline preload="metadata" src="/api/video/${encodeURIComponent(r.segment_id)}"></video>`;
+  } else {
+    slot.className = 'video-empty';
+    slot.textContent = META.can_stream_video
+      ? 'No qcamera.ts file recorded/uploaded for this segment.'
+      : 'Start drive-index serve with --media-dir <realdata> or --r2 to stream qcamera.ts video here.';
+  }
+
+  const tiles = [
+    ['MAX / MEAN SPD', `${Number(r.max_v_mph).toFixed(1)} / ${Number(r.mean_v_mph).toFixed(1)} mph`, '#f8fafc'],
+    ['STEER RANGE', `${Number(r.min_steer_deg).toFixed(1)}° .. ${Number(r.max_steer_deg).toFixed(1)}°`, '#38bdf8'],
+    ['LAT ACTIVE', `${Number(r.lat_active_pct).toFixed(1)}%`, '#34d399'],
+    ['DISTANCE', `${(Number(r.distance_m) / 1609.34).toFixed(2)} mi (${Number(r.duration_s).toFixed(0)}s)`, '#f8fafc'],
+    ['OVERRIDES / ALERTS', `${r.turn_override_events} ovr / ${r.turn_limit_alerts} lim`, Number(r.turn_override_events) > 0 ? '#f59e0b' : '#34d399'],
+    ['GPS START', r.start_lat != null ? `${Number(r.start_lat).toFixed(4)}, ${Number(r.start_lon).toFixed(4)}` : 'n/a', '#94a3b8'],
+  ];
+  document.getElementById('ins-tiles').innerHTML = tiles.map(([k, v, c]) =>
+    `<div class="tile"><div class="tile-k">${k}</div><div class="tile-v" style="color:${c}">${v}</div></div>`
+  ).join('');
+
+  const maneuvers = JSON.parse(r.maneuvers_json || '[]');
+  const mEl = document.getElementById('ins-maneuvers');
+  if (maneuvers.length === 0) {
+    mEl.innerHTML = '<div style="color:var(--muted);font-size:12px">No navInstruction maneuvers in this segment.</div>';
+  } else {
+    mEl.innerHTML = maneuvers.map(m =>
+      `<div class="maneuver-row mono"><span>t=${m.t_s}s · <strong>${escapeHtml(m.type)}/${escapeHtml(m.modifier || '-')}</strong></span><span style="color:var(--cyan)">${escapeHtml(m.street || '')} (min ${m.min_dist_m}m)</span></div>`
+    ).join('');
+  }
+
+  const params = JSON.parse(r.params_json || '{}');
+  const swPairs = [
+    ['git_commit', r.git_commit || '?'],
+    ['git_branch', r.git_branch || '?'],
+    ['version', r.version || '?'],
+    ['car_fingerprint', r.car_fingerprint || '?'],
+    ['longitudinal', String(r.openpilot_longitudinal)],
+    ['r2_prefix', r.r2_prefix || '(local)'],
+    ...Object.entries(params),
+  ];
+  document.getElementById('ins-sw').innerHTML = swPairs.map(([k, v]) =>
+    `<div class="kv"><span style="color:var(--muted)">${escapeHtml(k)}:</span> ${escapeHtml(String(v))}</div>`
+  ).join('');
+
+  const uri = r.r2_bucket && r.r2_prefix ? `r2://${r.r2_bucket}/${r.r2_prefix}/rlog.zst` : (r.source || r.segment_id);
+  document.getElementById('ins-cmd').textContent =
+    `# Source: ${uri}\n` +
+    `# DuckDB: SELECT * FROM segments WHERE segment_id = '${r.segment_id}';\n` +
+    `nix run .#drive-index -- sql --index ${META.source_label || 'segments.parquet'} "SELECT segment_id, min_steer_deg, tags FROM segments WHERE segment_id='${r.segment_id}'"`;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+init();
+</script>
+</body>
+</html>

@@ -448,12 +448,16 @@ in
             pytest -v -o cache_dir=/tmp/pytest-cache "${../tests/host/test_sim_viewer.py}" 2>&1 | tee $out
           '';
 
-      # Host tests for tools/drive-index (segment classifier & catalog query/stats CLI)
+      # Host tests for tools/drive-index (segment classifier, DuckDB Parquet, R2 config, and Drive Explorer HTTP API)
       driveIndexTest =
         pkgs.runCommand "drive-index-test"
           {
             nativeBuildInputs = [
-              (pkgs.python312.withPackages (ps: [ ps.pytest ]))
+              pkgs.duckdb
+              (pkgs.python312.withPackages (ps: [
+                ps.boto3
+                ps.pytest
+              ]))
             ];
           }
           ''

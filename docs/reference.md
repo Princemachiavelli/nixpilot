@@ -121,7 +121,7 @@ nix flake check   # full check suite
 | `nix run .#model-runner-<ps> -- bench\|replay\|process-test` | Compile and evaluate models on CUDA:PTX vs CPU reference, or run process replay |
 | `nix run .#ui-replay-<ps> -- [--web] [--live]` | Replay a route in the openpilot UI |
 | `nix run .#sim-viewer -- serve\|render-turn-gif\|render-hil-gif` | Interactive browser viewer and GIF exporter for closed-loop trajectory JSONs and QEMU/Renode HIL logs |
-| `nix run .#drive-index -- scan\|scan-ssh\|query\|stats` | Deterministic telemetry segment classifier and searchable drive catalog (drive types, GPS, maneuvers, git commit, params) |
+| `nix run .#drive-index -- scan\|scan-ssh\|sync-r2\|query\|sql\|stats\|serve` | Deterministic telemetry segment classifier, Cloudflare R2 + DuckDB Parquet catalog, SQL CLI, and Drive Explorer web UI |
 | `nix run .#sim-test-<ps> -- OUT_DIR` | Run `systemd-nspawn` drive simulation with host CUDA |
 | `nix run .#sim-test-relaxed-<ps>` / `sim-test-springbok-upstream` | Container simulation with relaxed personality or Springbok 1.0 model |
 | `nix run .#flash-<ps> -- comma@<ip> [--reboot]` | Flash Native NixOS image to the inactive A/B slot over SSH (use `flash-with-models-<ps>` for QCOM models) |
