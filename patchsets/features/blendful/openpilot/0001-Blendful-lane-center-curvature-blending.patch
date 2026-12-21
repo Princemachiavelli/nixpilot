@@ -285,10 +285,10 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
        extrinsics_calibration_seen = True
  
      traffic_convention = np.zeros(2)
-@@ -487,8 +500,22 @@
-       turn_plan_weight = 0.0
-       if DH.early_e2e_nav and v_ego <= NAV_TURN_MAX_SPEED:
-         turn_plan_weight = float(np.clip((turn_prob_raw - 0.15) / 0.35, 0.0, 1.0))
+@@ -529,8 +542,22 @@
+         + raw_desire_state[log.Desire.turnRight]
+       )
+       turn_plan_weight = compute_turn_plan_weight(model_output, desire, v_ego, DH.early_e2e_nav)
 -      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
 -                                     turn_plan_weight=turn_plan_weight)
 +      turn_or_lc_prob = float(

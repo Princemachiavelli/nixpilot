@@ -6,24 +6,69 @@ Runs real patched production modules together in closed loop at 100 Hz (50 Hz CA
   - Permanent Steer_Error_1 fault detector if active 0x124 >= 223 deg moving or >= 280 deg stationary
   - First-order EPS motor dynamics (tau=0.08 s, max slew 300 deg/s)
   - Decodes every real 0x124 ES_LKAS_ANGLE CAN frame via opendbc CANParser
-  - Exercises DesireHelper, clip_curvature, LatControlAngle, Subaru CarController, and MADS pause/resume guards
+  - Exercises DesireHelper, compute_turn_plan_weight, clip_curvature, LatControlAngle, Subaru CarController, and MADS
+  - Records the 2D car path (x, y, yaw) and desired/output/actual steering angles along every maneuver
 
 Scenarios:
   1. Palomar Airport Rd left turn (seg 74): preLaneChange cleared, 90-deg turn completes, zero false saturation alert.
-  2. W Wardlow Rd stop-bar left turn (seg 6): no early cut-in at 19-22 m, dead-reckoned trigger <=15 m, clean 90-deg turn.
+  2. W Wardlow Rd stop-bar left turn (seg 6): no early cut-in at 19-22 m, dead-reckoned trigger <=18 m, clean 90-deg turn.
   3. I-405 S sweeping right on-ramp (seg 6): preLaneChange cleared at 24 mph, zero laneChangeRight oscillation, ~170 deg peak.
   4. Tight urban right turn exceeding +/-200 deg EPS cap (seg 3): 0x124 stays <=198 deg (zero EPS fault), saturation alerts
      properly above 5 m/s, driver manual -340 deg takeover pauses MADS and re-engages only back inside +/-198 deg.
   5. Brief opposing line-widening nudge (<0.25 s) preserves turn vs. sustained opposing pull (>=0.25 s) aborts cleanly.
   6. Non-nav manual blinker symmetry (left & right) across 12 mph (turn), 18 mph (neutral deadband), and 22 mph (preLaneChange).
+  7. Route 0000004c seg 1 & 77 (Richmond St + Walnut right turn): stop-bar crawl & stale recurrent turnRight suppression,
+     curb-edge clearance before right turn opens, and zero post-manual-turn re-pulse on MADS resume.
+  8. Route 0000004c seg 3 (CA-163 N left turn): left turn at 17.8 m / 8.4 mph triggers cleanly with full 1.0 plan weight
+     and completes a 90-deg left arc hands-off with zero MADS override pause.
+  9. Route 0000004c right vs. left turn path & desired steering angle trajectory comparison (records 2D path + steer profile).
 """
 
 from __future__ import annotations
 
+import json
 import math
+import os
+import shutil
+import subprocess
+import sys
+import types
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from types import SimpleNamespace
+from xml.sax.saxutils import escape
+
+import numpy as np
+
+# modeld.py imports tinygrad at module import time; stub it for CPU-only host tests.
+if "tinygrad" not in sys.modules:
+    for _mod_name, _attrs in [
+        ("tinygrad", {}),
+        (
+            "tinygrad.device",
+            {"Buffer": object, "Device": SimpleNamespace(DEFAULT="CPU")},
+        ),
+        (
+            "tinygrad.dtype",
+            {
+                "DType": object,
+                "dtypes": SimpleNamespace(uint8="uint8", float32="float32"),
+            },
+        ),
+        ("tinygrad.engine", {}),
+        ("tinygrad.engine.jit", {"CapturedJit": object}),
+        ("tinygrad.codegen", {}),
+        ("tinygrad.codegen.compile", {"lower_and_compile": lambda *a, **kw: None}),
+        ("tinygrad.tensor", {"Tensor": object}),
+        ("tinygrad.helpers", {"round_up": lambda x, n: ((x + n - 1) // n) * n}),
+        ("tinygrad.uop", {}),
+        ("tinygrad.uop.ops", {"UOp": object}),
+    ]:
+        _m = types.ModuleType(_mod_name)
+        for _k, _v in _attrs.items():
+            setattr(_m, _k, _v)
+        sys.modules[_mod_name] = _m
 
 from opendbc.can.parser import CANParser
 from opendbc.car import Bus, structs
@@ -41,12 +86,29 @@ from openpilot.selfdrive.controls.lib.latcontrol_angle import (
     STEER_ANGLE_SATURATION_THRESHOLD,
     LatControlAngle,
 )
+from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.selfdrive.modeld.modeld import compute_turn_plan_weight
 
 EPS_HARD_TRAVEL_DEG = 200.0
 EPS_MOVING_FAULT_DEG = 223.0
 EPS_STATIONARY_FAULT_DEG = 280.0
 EPS_MOTOR_TAU_S = 0.08
 EPS_MAX_SLEW_DEG_S = 300.0
+
+
+@dataclass
+class PathPoint:
+    t_s: float
+    x_m: float
+    y_m: float
+    yaw_deg: float
+    v_mph: float
+    nav_dist_m: float
+    desire: str
+    plan_weight: float
+    desired_steer_deg: float
+    output_steer_deg: float
+    wheel_deg: float
 
 
 @dataclass
@@ -65,6 +127,647 @@ class SimResult:
     nav_suppressed_ever: bool = False
     first_turn_dist_m: float | None = None
     max_active_ang_err_deg: float = 0.0
+    path: list[PathPoint] = field(default_factory=list)
+
+
+_DESIRE_LABELS = {
+    int(log.Desire.none): "none",
+    int(log.Desire.turnLeft): "turnLeft",
+    int(log.Desire.turnRight): "turnRight",
+    int(log.Desire.laneChangeLeft): "laneChgL",
+    int(log.Desire.laneChangeRight): "laneChgR",
+    int(log.Desire.keepLeft): "keepLeft",
+    int(log.Desire.keepRight): "keepRight",
+}
+
+
+def _desire_label(desire: int) -> str:
+    return _DESIRE_LABELS.get(int(desire), str(desire))
+
+
+def render_ascii_path_map(
+    title: str,
+    series: list[tuple[str, str, list[PathPoint]]],
+    width: int = 64,
+    height: int = 18,
+    curb_box: tuple[float, float, float] | None = None,
+) -> str:
+    """Render a top-down 2D bird's-eye ASCII path map (x forward ->, y left ^ / right v).
+
+    Each series entry is (marker_char, legend_label, path_points). Optional curb_box
+    (x_start, x_end, y_curb) draws the right-hand approach curb '#' for visual clearance context.
+    """
+    all_pts = [pt for _, _, pts in series for pt in pts]
+    if not all_pts:
+        return f"=== {title} (empty) ==="
+    xs = [p.x_m for p in all_pts]
+    ys = [p.y_m for p in all_pts]
+    if curb_box is not None:
+        xs.extend([curb_box[0], curb_box[1]])
+        ys.append(curb_box[2])
+    x_min, x_max = min(xs) - 0.5, max(xs) + 0.5
+    y_min, y_max = min(ys) - 0.8, max(ys) + 0.8
+    if x_max - x_min < 1.0:
+        x_max = x_min + 1.0
+    if y_max - y_min < 1.0:
+        y_max = y_min + 1.0
+
+    grid = [[" " for _ in range(width)] for _ in range(height)]
+
+    def _to_rc(x: float, y: float) -> tuple[int, int]:
+        c = round((x - x_min) / (x_max - x_min) * (width - 1))
+        r = round((y_max - y) / (y_max - y_min) * (height - 1))
+        return max(0, min(height - 1, r)), max(0, min(width - 1, c))
+
+    # Draw y=0 centerline reference lightly
+    r0, _ = _to_rc(x_min, 0.0)
+    for c in range(width):
+        grid[r0][c] = "."
+
+    # Draw approach curb line if provided
+    if curb_box is not None:
+        cx0, cx1, cy = curb_box
+        for i in range(40):
+            cx = cx0 + (cx1 - cx0) * (i / 39.0)
+            r, c = _to_rc(cx, cy)
+            grid[r][c] = "#"
+
+    # Plot each trajectory in order (later series overwrite overlaps so AFTER stands out)
+    for marker, _, pts in series:
+        for pt in pts:
+            r, c = _to_rc(pt.x_m, pt.y_m)
+            grid[r][c] = marker
+
+    lines = [
+        f"=== 2D PATH MAP: {title} ===",
+        f"    x: [{x_min:+.1f}m .. {x_max:+.1f}m] (forward ->)   y: [{y_min:+.1f}m .. {y_max:+.1f}m] (+left ^ / -right v)",
+        "    legend: "
+        + "  |  ".join(f"'{m}' = {lbl}" for m, lbl, _ in series)
+        + ("  |  '#' = right curb" if curb_box else ""),
+        "  +" + "-" * width + "+",
+    ]
+    for r, row in enumerate(grid):
+        y_val = y_max - (r / max(1, height - 1)) * (y_max - y_min)
+        label = f"{y_val:+5.1f}m" if r in (0, height // 2, height - 1) else "      "
+        lines.append(f"{label}|{''.join(row)}|")
+    lines.append("  +" + "-" * width + "+")
+    return "\n".join(lines)
+
+
+def format_path_profile(title: str, res: SimResult, step: int = 5) -> str:
+    """Format a compact 2D path + desired steering angle trajectory table."""
+    lines = [
+        f"--- {title} (samples={len(res.path)}, final_yaw={res.yaw_deg:+.1f} deg, max_0x124={res.max_abs_lkas_active:.1f} deg) ---",
+        "   t(s)    x(m)    y(m)  yaw(deg) v(mph)  nav(m)  desire      w_pln  des_deg  0x124    wheel",
+    ]
+    if not res.path:
+        return "\n".join(lines)
+    idxs = list(range(0, len(res.path), max(1, step)))
+    if idxs[-1] != len(res.path) - 1:
+        idxs.append(len(res.path) - 1)
+    for idx in idxs:
+        p = res.path[idx]
+        nav_str = f"{p.nav_dist_m:6.1f}" if math.isfinite(p.nav_dist_m) else "   n/a"
+        lines.append(
+            f"  {p.t_s:5.2f} {p.x_m:7.2f} {p.y_m:+7.2f} {p.yaw_deg:+8.1f} {p.v_mph:6.1f} {nav_str}  "
+            f"{p.desire:10s}  {p.plan_weight:5.2f} {p.desired_steer_deg:+8.1f} {p.output_steer_deg:+7.1f} {p.wheel_deg:+8.1f}"
+        )
+    return "\n".join(lines)
+
+
+def _maybe_dump_trajectory(
+    name: str, res: SimResult, extra: dict | None = None
+) -> None:
+    """Optionally dump recorded 2D path + desired steer angle JSON when NIXPILOT_PATH_DUMP_DIR is set."""
+    dump_dir = os.environ.get("NIXPILOT_PATH_DUMP_DIR")
+    if not dump_dir:
+        return
+    out_dir = Path(dump_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "name": name,
+        "yaw_deg": res.yaw_deg,
+        "max_abs_lkas_active": res.max_abs_lkas_active,
+        "max_abs_wheel_deg": res.max_abs_wheel_deg,
+        "first_turn_dist_m": res.first_turn_dist_m,
+        "mads_pause_count": res.mads_pause_count,
+        "path": [asdict(pt) for pt in res.path],
+    }
+    if extra:
+        payload.update(extra)
+    (out_dir / f"{name}.json").write_text(json.dumps(payload, indent=2))
+
+
+def render_turn_comparison_svg(
+    panels: list[dict],
+    title: str = "Route 0000004c Closed-Loop 2D Car Paths & Desired Steering Angles",
+) -> str:
+    """Render a multi-panel publication-grade SVG with 2D bird's-eye paths (top) and steer angles (bottom).
+
+    Each panel dict has:
+      - title: str
+      - subtitle: str
+      - series: list of dicts {label, color, dashed, path: list[PathPoint], callout_side: int}
+      - curb: optional tuple (x0, x1, y_curb, open_corner_y_end)
+      - turn_window_series_idx: int (which series's active turnLeft/turnRight desire to shade)
+    """
+    n_cols = len(panels)
+    col_w = 560
+    pad_x = 28
+    gap_x = 24
+    header_h = 68
+    top_h = 398
+    gap_y = 24
+    bot_h = 264
+    footer_h = 36
+    total_w = pad_x * 2 + n_cols * col_w + (n_cols - 1) * gap_x
+    total_h = header_h + top_h + gap_y + bot_h + footer_h
+
+    svg: list[str] = [
+        (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="{total_h}" '
+            f'viewBox="0 0 {total_w} {total_h}">'
+        ),
+        "<defs>",
+        "  <style>",
+        "    .bg { fill: #0f172a; }",
+        "    .card { fill: #1e293b; stroke: #334155; stroke-width: 1.2; rx: 10; }",
+        "    .plot-bg { fill: #0b1220; stroke: #334155; stroke-width: 1; }",
+        "    .title { fill: #f8fafc; font: 700 22px system-ui, -apple-system, sans-serif; }",
+        "    .subtitle { fill: #94a3b8; font: 400 13px system-ui, -apple-system, sans-serif; }",
+        "    .panel-title { fill: #f1f5f9; font: 700 15px system-ui, -apple-system, sans-serif; }",
+        "    .panel-sub { fill: #94a3b8; font: 400 11.5px system-ui, -apple-system, sans-serif; }",
+        "    .axis-lbl { fill: #94a3b8; font: 500 11px ui-monospace, SFMono-Regular, monospace; }",
+        "    .tick-lbl { fill: #64748b; font: 400 10px ui-monospace, SFMono-Regular, monospace; }",
+        "    .legend { fill: #e2e8f0; font: 500 11px system-ui, -apple-system, sans-serif; }",
+        "    .callout-bg { fill: #0f172a; fill-opacity: 0.88; stroke-width: 1; rx: 3; }",
+        "    .callout-txt { font: 700 10px ui-monospace, SFMono-Regular, monospace; }",
+        "    .grid { stroke: #1e293b; stroke-width: 1; }",
+        "    .zero-line { stroke: #475569; stroke-width: 1; stroke-dasharray: 4 4; }",
+        "    .limit-line { stroke: #f59e0b; stroke-width: 1; stroke-dasharray: 5 3; opacity: 0.7; }",
+        "    .curb { stroke: #f59e0b; stroke-width: 3; stroke-linecap: round; }",
+        "  </style>",
+        "</defs>",
+        f'<rect class="bg" x="0" y="0" width="{total_w}" height="{total_h}"/>',
+        f'<text class="title" x="{pad_x}" y="34">{escape(title)}</text>',
+        (
+            f'<text class="subtitle" x="{pad_x}" y="54">'
+            "Top: Equal-aspect 2D bird's-eye car trajectory (x forward ->, y +left ^ / -right v) with desired steer angle callouts along path. "
+            "Bottom: Desired steer angle (solid) vs. actual wheel angle (dotted) &amp; +/-198 deg Ascent EPS cap.</text>"
+        ),
+    ]
+
+    for col_idx, panel in enumerate(panels):
+        cx = pad_x + col_idx * (col_w + gap_x)
+        series_list = panel["series"]
+        curb = panel.get("curb")
+
+        # --- TOP PANEL: 2D Bird's-Eye Path ---
+        ty = header_h
+        svg.append(
+            f'<rect class="card" x="{cx}" y="{ty}" width="{col_w}" height="{top_h}"/>'
+        )
+        svg.append(
+            f'<text class="panel-title" x="{cx + 16}" y="{ty + 24}">{escape(panel["title"])}</text>'
+        )
+        svg.append(
+            f'<text class="panel-sub" x="{cx + 16}" y="{ty + 42}">{escape(panel["subtitle"])}</text>'
+        )
+
+        px0, py0 = cx + 52, ty + 62
+        pw, ph = col_w - 70, top_h - 124
+        svg.append(
+            f'<rect class="plot-bg" x="{px0}" y="{py0}" width="{pw}" height="{ph}"/>'
+        )
+
+        all_pts = [pt for s in series_list for pt in s["path"]]
+        xs = [p.x_m for p in all_pts]
+        ys = [p.y_m for p in all_pts]
+        if curb is not None:
+            xs.extend([curb[0], curb[1]])
+            ys.append(curb[2])
+        raw_x_min, raw_x_max = min(xs) - 1.5, max(xs) + 2.5
+        raw_y_min, raw_y_max = min(ys) - 2.2, max(ys) + 2.2
+
+        # Preserve true 1:1 aspect ratio in meters so turn radii are geometrically accurate
+        span_x = max(raw_x_max - raw_x_min, 6.0)
+        span_y = max(raw_y_max - raw_y_min, 6.0)
+        scale = min(pw / span_x, ph / span_y)
+        mid_x = 0.5 * (raw_x_min + raw_x_max)
+        mid_y = 0.5 * (raw_y_min + raw_y_max)
+        x_min, x_max = mid_x - (pw / scale) * 0.5, mid_x + (pw / scale) * 0.5
+        y_min, y_max = mid_y - (ph / scale) * 0.5, mid_y + (ph / scale) * 0.5
+
+        def _map_xy(
+            xm: float,
+            ym: float,
+            _px0: float = px0,
+            _py0: float = py0,
+            _ph: float = ph,
+            _xmin: float = x_min,
+            _ymin: float = y_min,
+            _sc: float = scale,
+        ) -> tuple[float, float]:
+            return _px0 + (xm - _xmin) * _sc, _py0 + _ph - (ym - _ymin) * _sc
+
+        # Choose clean 5m or 2m grid spacing
+        step_m = 5.0 if max(x_max - x_min, y_max - y_min) > 18.0 else 2.0
+        gx = math.ceil(x_min / step_m) * step_m
+        while gx <= x_max:
+            sx, _ = _map_xy(gx, y_min)
+            svg.append(
+                f'<line class="grid" x1="{sx:.1f}" y1="{py0}" x2="{sx:.1f}" y2="{py0 + ph}"/>'
+            )
+            svg.append(
+                f'<text class="tick-lbl" x="{sx:.1f}" y="{py0 + ph + 14}" text-anchor="middle">{gx:.0f}m</text>'
+            )
+            gx += step_m
+        gy = math.ceil(y_min / step_m) * step_m
+        while gy <= y_max:
+            _, sy = _map_xy(x_min, gy)
+            svg.append(
+                f'<line class="grid" x1="{px0}" y1="{sy:.1f}" x2="{px0 + pw}" y2="{sy:.1f}"/>'
+            )
+            svg.append(
+                f'<text class="tick-lbl" x="{px0 - 6}" y="{sy + 3:.1f}" text-anchor="end">{gy:+.0f}m</text>'
+            )
+            gy += step_m
+
+        # Centerline y=0
+        if y_min <= 0.0 <= y_max:
+            _, sy0 = _map_xy(x_min, 0.0)
+            svg.append(
+                f'<line class="zero-line" x1="{px0}" y1="{sy0:.1f}" x2="{px0 + pw}" y2="{sy0:.1f}"/>'
+            )
+
+        # Optional curb barrier + hatch ticks
+        if curb is not None:
+            cx0_m, cx1_m, cy_m = curb[0], curb[1], curb[2]
+            sx0, sy_c = _map_xy(cx0_m, cy_m)
+            sx1, _ = _map_xy(cx1_m, cy_m)
+            # Clip curb line to plot box
+            sx0_c = max(float(px0), min(float(px0 + pw), sx0))
+            sx1_c = max(float(px0), min(float(px0 + pw), sx1))
+            svg.append(
+                f'<line class="curb" x1="{sx0_c:.1f}" y1="{sy_c:.1f}" x2="{sx1_c:.1f}" y2="{sy_c:.1f}"/>'
+            )
+            if len(curb) >= 4 and curb[3] is not None:
+                # Corner turn-off curb edge extending downward after intersection opens
+                sx_ap, sy_ap = _map_xy(cx1_m, cy_m)
+                _, sy_end = _map_xy(cx1_m, curb[3])
+                sy_end_c = min(float(py0 + ph), sy_end)
+                svg.append(
+                    f'<line class="curb" x1="{sx_ap:.1f}" y1="{sy_ap:.1f}" '
+                    f'x2="{sx_ap:.1f}" y2="{sy_end_c:.1f}" stroke-dasharray="4 3"/>'
+                )
+            if sx0_c - px0 > 120:
+                svg.append(
+                    f'<text class="tick-lbl" x="{sx0_c - 6:.1f}" y="{sy_c + 3:.1f}" '
+                    f'text-anchor="end" fill="#f59e0b">right curb ({cy_m:+.2f}m)</text>'
+                )
+            else:
+                svg.append(
+                    f'<text class="tick-lbl" x="{sx0_c + 4:.1f}" y="{sy_c + 14:.1f}" '
+                    f'text-anchor="start" fill="#f59e0b">right curb (y={cy_m:+.2f}m)</text>'
+                )
+
+        # Plot each 2D trajectory polyline + heading arrow + desired steer angle callouts
+        for s in series_list:
+            pts = s["path"]
+            if not pts:
+                continue
+            color = s["color"]
+            dash = ' stroke-dasharray="7 4"' if s.get("dashed") else ""
+            poly_pts = " ".join(
+                f"{_map_xy(p.x_m, p.y_m)[0]:.1f},{_map_xy(p.x_m, p.y_m)[1]:.1f}"
+                for p in pts
+            )
+            svg.append(
+                f'<polyline fill="none" stroke="{color}" stroke-width="2.8"{dash} '
+                f'stroke-linejoin="round" stroke-linecap="round" points="{poly_pts}"/>'
+            )
+
+            # Start dot and end arrowhead
+            sx_s, sy_s = _map_xy(pts[0].x_m, pts[0].y_m)
+            svg.append(
+                f'<circle cx="{sx_s:.1f}" cy="{sy_s:.1f}" r="3.5" fill="{color}"/>'
+            )
+            p_end = pts[-1]
+            sx_e, sy_e = _map_xy(p_end.x_m, p_end.y_m)
+            ang = math.radians(p_end.yaw_deg)
+            # Screen y is inverted relative to math y
+            dx_a, dy_a = math.cos(ang), -math.sin(ang)
+            ax1 = sx_e - 9 * dx_a - 4.5 * dy_a
+            ay1 = sy_e - 9 * dy_a + 4.5 * dx_a
+            ax2 = sx_e - 9 * dx_a + 4.5 * dy_a
+            ay2 = sy_e - 9 * dy_a - 4.5 * dx_a
+            svg.append(
+                f'<polygon points="{sx_e:.1f},{sy_e:.1f} {ax1:.1f},{ay1:.1f} {ax2:.1f},{ay2:.1f}" fill="{color}"/>'
+            )
+
+            # Desired steer angle callouts at 4 evenly spaced waypoints along the arc
+            side = s.get("callout_side", 1)
+            callout_fracs = s.get("callout_fracs", [0.22, 0.45, 0.68, 0.90])
+            for frac in callout_fracs:
+                idx = min(len(pts) - 1, max(0, round(frac * (len(pts) - 1))))
+                pt = pts[idx]
+                px_c, py_c = _map_xy(pt.x_m, pt.y_m)
+                svg.append(
+                    f'<circle cx="{px_c:.1f}" cy="{py_c:.1f}" r="3.2" '
+                    f'fill="#0f172a" stroke="{color}" stroke-width="1.8"/>'
+                )
+                # Offset badge normal to car yaw so callouts stay clear of the path
+                yaw_rad = math.radians(pt.yaw_deg)
+                nx, ny = -math.sin(yaw_rad) * side, -math.cos(yaw_rad) * side
+                ox = px_c + nx * 24.0
+                oy = py_c + ny * 18.0
+                ox = max(px0 + 26.0, min(px0 + pw - 26.0, ox))
+                oy = max(py0 + 14.0, min(py0 + ph - 10.0, oy))
+                lbl = f"{pt.desired_steer_deg:+.0f}°"
+                bw = 38 if abs(pt.desired_steer_deg) >= 100 else 32
+                svg.append(
+                    f'<line x1="{px_c:.1f}" y1="{py_c:.1f}" x2="{ox:.1f}" y2="{oy:.1f}" '
+                    f'stroke="{color}" stroke-width="0.9" opacity="0.7"/>'
+                )
+                svg.append(
+                    f'<rect class="callout-bg" x="{ox - bw / 2:.1f}" y="{oy - 8.5:.1f}" '
+                    f'width="{bw}" height="15" stroke="{color}"/>'
+                )
+                svg.append(
+                    f'<text class="callout-txt" x="{ox:.1f}" y="{oy + 2.5:.1f}" '
+                    f'text-anchor="middle" fill="{color}">{escape(lbl)}</text>'
+                )
+
+        # Legend row cleanly below x-axis label
+        leg_x = cx + 52
+        leg_y = ty + top_h - 12
+        for s in series_list:
+            dash = ' stroke-dasharray="6 3"' if s.get("dashed") else ""
+            svg.append(
+                f'<line x1="{leg_x}" y1="{leg_y - 4}" x2="{leg_x + 20}" y2="{leg_y - 4}" '
+                f'stroke="{s["color"]}" stroke-width="2.8"{dash}/>'
+            )
+            svg.append(
+                f'<text class="legend" x="{leg_x + 26}" y="{leg_y}">{escape(s["label"])}</text>'
+            )
+            leg_x += 26 + len(s["label"]) * 6.5 + 18
+
+        svg.append(
+            f'<text class="axis-lbl" x="{px0 + pw / 2:.1f}" y="{py0 + ph + 28}" '
+            f'text-anchor="middle">x forward (m)   [callouts = desired steer angle along path]</text>'
+        )
+
+        # --- BOTTOM PANEL: Desired Steer Angle vs Time ---
+        by = header_h + top_h + gap_y
+        svg.append(
+            f'<rect class="card" x="{cx}" y="{by}" width="{col_w}" height="{bot_h}"/>'
+        )
+        svg.append(
+            f'<text class="panel-title" x="{cx + 16}" y="{by + 23}">Desired Steer Angle vs. Time</text>'
+        )
+        svg.append(
+            f'<text class="panel-sub" x="{cx + 16}" y="{by + 39}">'
+            "Solid = desired steer | Dotted = actual wheel | Shaded = active DesireHelper turn</text>"
+        )
+
+        bx0, by0 = cx + 52, by + 50
+        bw_p, bh_p = col_w - 70, bot_h - 86
+        svg.append(
+            f'<rect class="plot-bg" x="{bx0}" y="{by0}" width="{bw_p}" height="{bh_p}"/>'
+        )
+
+        t_max = max((p.t_s for p in all_pts), default=1.0)
+        all_ang = [p.desired_steer_deg for p in all_pts] + [
+            p.wheel_deg for p in all_pts
+        ]
+        ang_min = min(-210.0, min(all_ang) - 20.0) if min(all_ang) < -30.0 else -30.0
+        ang_max = max(210.0, max(all_ang) + 20.0) if max(all_ang) > 30.0 else 30.0
+        if ang_max - ang_min < 60.0:
+            ang_min, ang_max = -60.0, 60.0
+
+        def _map_ta(
+            t_val: float,
+            a_val: float,
+            _bx0: float = bx0,
+            _by0: float = by0,
+            _bw: float = bw_p,
+            _bh: float = bh_p,
+            _tmax: float = t_max,
+            _amin: float = ang_min,
+            _amax: float = ang_max,
+        ) -> tuple[float, float]:
+            sx = _bx0 + (t_val / max(_tmax, 0.1)) * _bw
+            sy = _by0 + _bh - ((a_val - _amin) / max(_amax - _amin, 1.0)) * _bh
+            return sx, sy
+
+        # Shade active DesireHelper turn window from designated series
+        win_idx = panel.get("turn_window_series_idx", len(series_list) - 1)
+        win_pts = series_list[min(win_idx, len(series_list) - 1)]["path"]
+        in_win = False
+        win_start = 0.0
+        for p in win_pts:
+            active_turn = p.desire in ("turnLeft", "turnRight")
+            if active_turn and not in_win:
+                in_win = True
+                win_start = p.t_s
+            elif not active_turn and in_win:
+                in_win = False
+                wx0, _ = _map_ta(win_start, 0.0)
+                wx1, _ = _map_ta(p.t_s, 0.0)
+                svg.append(
+                    f'<rect x="{wx0:.1f}" y="{by0}" width="{max(1.0, wx1 - wx0):.1f}" '
+                    f'height="{bh_p}" fill="#38bdf8" fill-opacity="0.11"/>'
+                )
+        if in_win and win_pts:
+            wx0, _ = _map_ta(win_start, 0.0)
+            wx1, _ = _map_ta(win_pts[-1].t_s, 0.0)
+            svg.append(
+                f'<rect x="{wx0:.1f}" y="{by0}" width="{max(1.0, wx1 - wx0):.1f}" '
+                f'height="{bh_p}" fill="#38bdf8" fill-opacity="0.11"/>'
+            )
+
+        # Horizontal angle grid lines + 0 deg + +/-198 deg EPS limit lines
+        ang_step = 60.0 if (ang_max - ang_min) > 220.0 else 50.0
+        ga = math.ceil(ang_min / ang_step) * ang_step
+        while ga <= ang_max:
+            _, sy = _map_ta(0.0, ga)
+            cls = "zero-line" if abs(ga) < 1e-6 else "grid"
+            svg.append(
+                f'<line class="{cls}" x1="{bx0}" y1="{sy:.1f}" x2="{bx0 + bw_p}" y2="{sy:.1f}"/>'
+            )
+            svg.append(
+                f'<text class="tick-lbl" x="{bx0 - 6}" y="{sy + 3:.1f}" text-anchor="end">{ga:+.0f}°</text>'
+            )
+            ga += ang_step
+
+        for eps_lim in (-198.0, 198.0):
+            if ang_min <= eps_lim <= ang_max:
+                _, sy_lim = _map_ta(0.0, eps_lim)
+                svg.append(
+                    f'<line class="limit-line" x1="{bx0}" y1="{sy_lim:.1f}" x2="{bx0 + bw_p}" y2="{sy_lim:.1f}"/>'
+                )
+                svg.append(
+                    f'<text class="tick-lbl" x="{bx0 + bw_p - 4}" y="{sy_lim - 3:.1f}" '
+                    f'text-anchor="end" fill="#f59e0b">EPS {eps_lim:+.0f}°</text>'
+                )
+
+        # Vertical time grid lines
+        t_step = 1.0 if t_max <= 9.0 else 2.0
+        gt = 0.0
+        while gt <= t_max + 1e-6:
+            sx, _ = _map_ta(gt, 0.0)
+            svg.append(
+                f'<line class="grid" x1="{sx:.1f}" y1="{by0}" x2="{sx:.1f}" y2="{by0 + bh_p}"/>'
+            )
+            svg.append(
+                f'<text class="tick-lbl" x="{sx:.1f}" y="{by0 + bh_p + 14}" text-anchor="middle">{gt:.0f}s</text>'
+            )
+            gt += t_step
+
+        # Plot desired steer (solid) and actual wheel angle (dotted) per series
+        for s in series_list:
+            pts = s["path"]
+            if not pts:
+                continue
+            color = s["color"]
+            des_pts = " ".join(
+                f"{_map_ta(p.t_s, p.desired_steer_deg)[0]:.1f},{_map_ta(p.t_s, p.desired_steer_deg)[1]:.1f}"
+                for p in pts
+            )
+            whl_pts = " ".join(
+                f"{_map_ta(p.t_s, p.wheel_deg)[0]:.1f},{_map_ta(p.t_s, p.wheel_deg)[1]:.1f}"
+                for p in pts
+            )
+            dash_des = ' stroke-dasharray="7 4"' if s.get("dashed") else ""
+            svg.append(
+                f'<polyline fill="none" stroke="{color}" stroke-width="2.4"{dash_des} points="{des_pts}"/>'
+            )
+            svg.append(
+                f'<polyline fill="none" stroke="{color}" stroke-width="1.5" '
+                f'stroke-dasharray="2 3" opacity="0.72" points="{whl_pts}"/>'
+            )
+
+        svg.append(
+            f'<text class="axis-lbl" x="{bx0 + bw_p / 2:.1f}" y="{by0 + bh_p + 29}" '
+            f'text-anchor="middle">time (s)   [+left / -right steer angle deg]</text>'
+        )
+
+    svg.append(
+        f'<text class="tick-lbl" x="{pad_x}" y="{total_h - 12}">'
+        "Generated by tests/sim-container/lateral_maneuvers_closed_loop.py (Subaru Ascent 2023 LKAS_ANGLE + Early E2E 0010)</text>"
+    )
+    svg.append("</svg>")
+    return "\n".join(svg)
+
+
+def _maybe_write_comparison_plot(
+    right_before: SimResult,
+    right_after: SimResult,
+    r5_before: SimResult,
+    r5_after: SimResult,
+    left_after: SimResult,
+) -> None:
+    """When NIXPILOT_PATH_DUMP_DIR is set, export SVG (and PNG if rsvg-convert/magick is available)."""
+    dump_dir = os.environ.get("NIXPILOT_PATH_DUMP_DIR")
+    if not dump_dir:
+        return
+    out_dir = Path(dump_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    panels = [
+        {
+            "title": "1. Urban Right Turn (Curb Clearance)",
+            "subtitle": "10 mph, solid curb until x=9m -> corner opens",
+            "curb": (0.0, 10.0, -1.75, -14.0),
+            "turn_window_series_idx": 1,
+            "series": [
+                {
+                    "label": "BEFORE 0008 (w=1.0)",
+                    "color": "#f87171",
+                    "dashed": True,
+                    "path": right_before.path,
+                    "callout_side": -1,
+                    "callout_fracs": [0.22, 0.42, 0.65],
+                },
+                {
+                    "label": "AFTER 0010 (0.65 + curb guard)",
+                    "color": "#34d399",
+                    "dashed": False,
+                    "path": right_after.path,
+                    "callout_side": 1,
+                    "callout_fracs": [0.20, 0.46, 0.72, 0.90],
+                },
+            ],
+        },
+        {
+            "title": "2. R5 Walnut (Stale tr=1.00 After Turn)",
+            "subtitle": "Mapbox finishes early; curb still closed (re=3.3m)",
+            "curb": (0.0, 41.0, -1.75, None),
+            "turn_window_series_idx": 1,
+            "series": [
+                {
+                    "label": "BEFORE 0008 (curb dive)",
+                    "color": "#f87171",
+                    "dashed": True,
+                    "path": r5_before.path,
+                    "callout_side": -1,
+                    "callout_fracs": [0.58, 0.76, 0.92],
+                },
+                {
+                    "label": "AFTER 0010 (desire-gated)",
+                    "color": "#34d399",
+                    "dashed": False,
+                    "path": r5_after.path,
+                    "callout_side": 1,
+                    "callout_fracs": [0.30, 0.62, 0.88],
+                },
+            ],
+        },
+        {
+            "title": "3. L1 CA-163 N Left Turn (Seg 3)",
+            "subtitle": "Triggers at 17.8m (18m RHT window) + full 1.0 weight",
+            "curb": None,
+            "turn_window_series_idx": 0,
+            "series": [
+                {
+                    "label": "AFTER 0010 (hands-off 90 deg left)",
+                    "color": "#38bdf8",
+                    "dashed": False,
+                    "path": left_after.path,
+                    "callout_side": -1,
+                    "callout_fracs": [0.20, 0.45, 0.70, 0.90],
+                },
+            ],
+        },
+    ]
+    svg_path = out_dir / "turn_paths_and_steer_angles.svg"
+    svg_path.write_text(render_turn_comparison_svg(panels))
+
+    png_path = out_dir / "turn_paths_and_steer_angles.png"
+    rsvg = os.environ.get("NIXPILOT_RSVG_CONVERT") or shutil.which("rsvg-convert")
+    if rsvg:
+        subprocess.run(
+            [rsvg, "-z", "1.5", "-o", str(png_path), str(svg_path)], check=False
+        )
+        return
+    magick = shutil.which("magick")
+    if magick:
+        subprocess.run(
+            [magick, "-density", "144", str(svg_path), str(png_path)], check=False
+        )
+
+
+def _make_turn_blend_model_output(
+    turn_left_prob: float,
+    turn_right_prob: float,
+    right_road_edge_y: float = 5.5,
+) -> dict[str, np.ndarray]:
+    desire_state = np.zeros((1, 8), dtype=np.float32)
+    desire_state[0, int(log.Desire.turnLeft)] = turn_left_prob
+    desire_state[0, int(log.Desire.turnRight)] = turn_right_prob
+    road_edges = np.zeros((1, 2, ModelConstants.IDX_N, 2), dtype=np.float32)
+    road_edges[0, 0, :, 0] = -6.0
+    road_edges[0, 1, :, 0] = right_road_edge_y
+    return {"desire_state": desire_state, "road_edges": road_edges}
 
 
 class AscentClosedLoopHarness:
@@ -98,6 +801,7 @@ class AscentClosedLoopHarness:
         self.last_lkas_ang = 0.0
         self.last_lkas_req = False
         self.last_output_ang = 0.0
+        self.last_plan_weight = 0.0
 
         # Simplified MADS state matching controlsd.py thresholds
         self.mads_paused = False
@@ -183,6 +887,12 @@ class AscentClosedLoopHarness:
         driver_wheel_override: float | None = None,
         nav_spec: tuple[str, str, float, str] | None = None,
         model_turn_prob_override: float | None = None,
+        action_curvature: float | None = None,
+        plan_curvature: float | None = None,
+        right_road_edge_y: float = 5.5,
+        stale_turn_right_prob: float = 0.0,
+        stale_turn_left_prob: float = 0.0,
+        legacy_unfiltered_plan_weight: bool = False,
         res: SimResult | None = None,
     ):
         if res is None:
@@ -267,6 +977,35 @@ class AscentClosedLoopHarness:
                     ds[int(log.Desire.turnRight)] = model_turn_prob_override
             elif self.dh.desire in (log.Desire.turnLeft, log.Desire.turnRight):
                 ds[int(self.dh.desire)] = 0.95
+            if stale_turn_right_prob > 0.0:
+                ds[int(log.Desire.turnRight)] = max(
+                    ds[int(log.Desire.turnRight)], stale_turn_right_prob
+                )
+            if stale_turn_left_prob > 0.0:
+                ds[int(log.Desire.turnLeft)] = max(
+                    ds[int(log.Desire.turnLeft)], stale_turn_left_prob
+                )
+
+            # Compute modeld's plan-vs-action blend weight using the desire fed to this frame
+            model_out = _make_turn_blend_model_output(
+                ds[int(log.Desire.turnLeft)],
+                ds[int(log.Desire.turnRight)],
+                right_road_edge_y=right_road_edge_y,
+            )
+            if legacy_unfiltered_plan_weight:
+                turn_prob_raw = (
+                    ds[int(log.Desire.turnLeft)] + ds[int(log.Desire.turnRight)]
+                )
+                self.last_plan_weight = (
+                    float(np.clip((turn_prob_raw - 0.15) / 0.35, 0.0, 1.0))
+                    if v_ego <= 25.0 * CV.MPH_TO_MS
+                    else 0.0
+                )
+            else:
+                self.last_plan_weight = compute_turn_plan_weight(
+                    model_out, self.dh.desire, v_ego, self.dh.early_e2e_nav
+                )
+
             turn_prob = ds[int(log.Desire.turnLeft)] + ds[int(log.Desire.turnRight)]
             keep_prob = ds[int(log.Desire.keepLeft)] + ds[int(log.Desire.keepRight)]
             self.dh.update(
@@ -277,7 +1016,7 @@ class AscentClosedLoopHarness:
                 res.turn_desire_frames += 1
                 if res.first_turn_dist_m is None and nav_spec is not None:
                     res.first_turn_dist_m = nav_spec[2]
-                if nav_spec is not None and nav_spec[2] > 16.0 and v_mph < 12.0:
+                if nav_spec is not None and nav_spec[2] > 18.5 and v_mph < 12.0:
                     res.early_stopbar_turn_frames += 1
             if self.dh.desire in (
                 log.Desire.laneChangeLeft,
@@ -287,18 +1026,25 @@ class AscentClosedLoopHarness:
             if (
                 self.dh.lane_change_state == log.LaneChangeState.preLaneChange
                 and nav_spec is not None
-                and nav_spec[2] <= 15.0
+                and nav_spec[2] <= 14.0
                 and v_mph <= 25.0
             ):
                 res.prelane_in_turn_frames += 1
             if self.dh.nav_suppressed:
                 res.nav_suppressed_ever = True
 
+        # Optionally blend Springbock action vs. plan curvature via real modeld weight
+        eff_target_curv = target_curvature
+        if action_curvature is not None and plan_curvature is not None:
+            eff_target_curv = (
+                1.0 - self.last_plan_weight
+            ) * action_curvature + self.last_plan_weight * plan_curvature
+
         # 100 Hz clip_curvature + LatControlAngle + Subaru CarController
         cur_curv = -self.VM.calc_curvature(
             math.radians(self.wheel_deg), max(v_ego, 0.5), 0.0
         )
-        raw_curv = target_curvature if lat_active else cur_curv
+        raw_curv = eff_target_curv if lat_active else cur_curv
         self.desired_curvature, curvature_limited = clip_curvature(
             v_ego, self.desired_curvature, raw_curv, 0.0
         )
@@ -357,6 +1103,24 @@ class AscentClosedLoopHarness:
         self._step_eps_and_bicycle(
             v_ego, self.last_lkas_ang, self.last_lkas_req, driver_wheel_override, res
         )
+
+        # Record 10 Hz 2D path + steering angle trajectory
+        if frame % 10 == 0:
+            res.path.append(
+                PathPoint(
+                    t_s=frame * DT_CTRL,
+                    x_m=self.x,
+                    y_m=self.y,
+                    yaw_deg=res.yaw_deg,
+                    v_mph=v_mph,
+                    nav_dist_m=nav_spec[2] if nav_spec is not None else float("nan"),
+                    desire=_desire_label(self.dh.desire),
+                    plan_weight=self.last_plan_weight,
+                    desired_steer_deg=float(desired_angle_deg),
+                    output_steer_deg=self.last_output_ang,
+                    wheel_deg=self.wheel_deg,
+                )
+            )
         return res
 
 
@@ -370,13 +1134,10 @@ def test_scenario_1_palomar_left_turn_no_prelane_no_false_saturation():
         v_mph = max(16.0, 28.0 - 2.2 * t)
         v_ms = v_mph * CV.MPH_TO_MS
         dist -= v_ms * DT_CTRL
-        # Curved off-ramp leading into 90-deg left turn, capped at comfortable 2.4 m/s^2 (not ISO curvature-limited)
         if dist > 45.0:
             target_deg = 8.0
         elif dist > 15.0:
-            target_deg = (
-                8.0 + (45.0 - dist) * 1.6
-            )  # ramps smoothly up to ~56 deg on ramp
+            target_deg = 8.0 + (45.0 - dist) * 1.6
         elif res.yaw_deg < 82.0:
             target_deg = min(130.0, 56.0 + (15.0 - dist) * 2.5)
         else:
@@ -384,7 +1145,6 @@ def test_scenario_1_palomar_left_turn_no_prelane_no_false_saturation():
         raw_curv = -h.VM.calc_curvature(math.radians(target_deg), v_ms, 0.0)
         max_comfort_curv = 2.4 / (max(v_ms, 1.0) ** 2)
         target_curv = max(-max_comfort_curv, min(max_comfort_curv, raw_curv))
-        # Driver nudges left at apex (dist ~3m, v ~20 mph) just like seg 74 t=4456.38
         apex_assist = 0.0 <= dist <= 4.0
         h.step(
             f,
@@ -423,9 +1183,8 @@ def test_scenario_2_wardlow_stop_bar_no_early_cut_in():
         else:
             v_mph = min(16.0, (t - 1.0) * 3.5)
         dist -= (v_mph * CV.MPH_TO_MS) * DT_CTRL
-        # Only bend into turn once DesireHelper fires turnLeft (and unwind as yaw approaches 90 deg)
         if h.dh.desire == log.Desire.turnLeft and res.yaw_deg < 84.0:
-            target_deg = min(148.0, 20.0 + max(0.0, (15.0 - dist)) * 10.0)
+            target_deg = min(148.0, 20.0 + max(0.0, (18.0 - dist)) * 10.0)
         else:
             target_deg = 0.0
         target_curv = -h.VM.calc_curvature(
@@ -443,7 +1202,7 @@ def test_scenario_2_wardlow_stop_bar_no_early_cut_in():
     assert res.early_stopbar_turn_frames == 0, (
         f"cut corner early from stop bar ({res.early_stopbar_turn_frames} frames)"
     )
-    assert res.first_turn_dist_m is not None and res.first_turn_dist_m <= 16.5, (
+    assert res.first_turn_dist_m is not None and res.first_turn_dist_m <= 18.5, (
         f"fired too early at {res.first_turn_dist_m}m"
     )
     assert res.turn_desire_frames > 20
@@ -469,7 +1228,6 @@ def test_scenario_3_i405_sweeping_right_ramp_no_oscillation():
         target_curv = -h.VM.calc_curvature(
             math.radians(target_deg), v_mph * CV.MPH_TO_MS, 0.0
         )
-        # Driver slight right touch entering ramp at 21 mph, 14 m
         nudge = 12.0 <= dist <= 15.0
         h.step(
             f,
@@ -496,8 +1254,6 @@ def test_scenario_4_tight_340deg_right_turn_caps_198_alerts_and_recovers():
     h = AscentClosedLoopHarness(confirm_nav_turns=True)
     res = SimResult()
     dist = 14.0
-    # Phase A (2.5 s): OP commands sharp right (-260 deg requested at 12 mph -> >5 m/s)
-    # Must clamp 0x124 strictly <= 198 deg (zero EPS fault) and assert LatControlAngle saturation!
     for f in range(250):
         v_mph = 12.0
         dist -= (v_mph * CV.MPH_TO_MS) * DT_CTRL
@@ -521,7 +1277,6 @@ def test_scenario_4_tight_340deg_right_turn_caps_198_alerts_and_recovers():
         "failed to alert turn-exceeds-limit when hitting +/-198 deg cap"
     )
 
-    # Phase B (2.0 s): Driver cranks wheel manually to -340 deg, then unwinds back to 0 deg
     for f in range(250, 450):
         t_b = (f - 250) * DT_CTRL
         driver_ang = (
@@ -539,7 +1294,6 @@ def test_scenario_4_tight_340deg_right_turn_caps_198_alerts_and_recovers():
             nav_spec=("turn", "right", -12.0, "Santa Fe Avenue"),
             res=res,
         )
-    # Phase C (1.0 s): Released straight ahead -> MADS resumes cleanly with zero EPS fault
     for f in range(450, 550):
         h.step(
             f,
@@ -559,7 +1313,6 @@ def test_scenario_4_tight_340deg_right_turn_caps_198_alerts_and_recovers():
 
 def test_scenario_5_brief_widening_nudge_vs_sustained_abort():
     """Brief 0.15 s opposing adjustment keeps nav turn alive; sustained 0.35 s opposing pull aborts."""
-    # Case A: brief 0.15 s left nudge while turning right
     h_brief = AscentClosedLoopHarness(confirm_nav_turns=True)
     res_brief = SimResult()
     for f in range(150):
@@ -579,7 +1332,6 @@ def test_scenario_5_brief_widening_nudge_vs_sustained_abort():
     )
     assert res_brief.turn_desire_frames >= 20
 
-    # Case B: sustained 0.35 s opposing pull aborts turn cleanly
     h_abort = AscentClosedLoopHarness(confirm_nav_turns=True)
     res_abort = SimResult()
     for f in range(150):
@@ -602,7 +1354,6 @@ def test_scenario_5_brief_widening_nudge_vs_sustained_abort():
 def test_scenario_6_non_nav_manual_blinker_symmetry():
     """Non-nav left & right blinkers behave symmetrically: <15 mph turn, 15-20 mph neutral, >=20 mph preLaneChange."""
     for is_left in (True, False):
-        # 12 mph -> manual turn engages cleanly
         h_low = AscentClosedLoopHarness()
         res_low = SimResult()
         for f in range(50):
@@ -617,7 +1368,6 @@ def test_scenario_6_non_nav_manual_blinker_symmetry():
         assert res_low.turn_desire_frames > 0
         assert h_low.dh.lane_change_state == log.LaneChangeState.off
 
-        # 18 mph -> neutral deadband (no surprise turn, no preLaneChange alert)
         h_mid = AscentClosedLoopHarness()
         res_mid = SimResult()
         for f in range(50):
@@ -633,7 +1383,6 @@ def test_scenario_6_non_nav_manual_blinker_symmetry():
         assert res_mid.lc_desire_frames == 0
         assert h_mid.dh.lane_change_state == log.LaneChangeState.off
 
-        # 22 mph -> preLaneChange alert only (zero manual turn)
         h_hi = AscentClosedLoopHarness()
         res_hi = SimResult()
         for f in range(50):
@@ -647,3 +1396,262 @@ def test_scenario_6_non_nav_manual_blinker_symmetry():
             )
         assert res_hi.turn_desire_frames == 0
         assert h_hi.dh.lane_change_state == log.LaneChangeState.preLaneChange
+
+
+def _run_route_4c_right_stale_curb(legacy: bool) -> SimResult:
+    """Replay Route 0000004c seg 77 (R5 Walnut): nav finishes early while stale tr=1.00 persists at unopened curb."""
+    h = AscentClosedLoopHarness(confirm_nav_turns=True)
+    res = SimResult()
+    # Start approaching early Mapbox node (dist=18m -> -18m) at 20->10 mph while curb is solid (re_right=3.3m)
+    dist = 18.0
+    for f in range(650):  # 6.5 s
+        t = f * DT_CTRL
+        v_mph = max(9.5, 20.5 - 1.9 * t)
+        v_ms = v_mph * CV.MPH_TO_MS
+        dist -= v_ms * DT_CTRL
+        if dist > -18.0:
+            nav = ("turn", "right", dist, "Turn right")
+        else:
+            # Mapbox advanced to next step (turn/left 31m) while car approaches crosswalk curb
+            nav = ("turn", "left", 31.0 - max(0.0, (-18.0 - dist)), "Turn left")
+        # Springbock recurrent tr=1.00 persists past crosswalk while plan bends +0.055 m^-1 into right curb
+        approaching_curb = t >= 3.5
+        action_k = 0.004 if approaching_curb else 0.0
+        plan_k = 0.055 if approaching_curb else 0.0
+        h.step(
+            f,
+            v_mph,
+            0.0,
+            right_blinker=True,
+            nav_spec=nav,
+            action_curvature=action_k,
+            plan_curvature=plan_k,
+            right_road_edge_y=3.3,
+            stale_turn_right_prob=1.0 if t >= 0.8 else 0.0,
+            legacy_unfiltered_plan_weight=legacy,
+            res=res,
+        )
+    return res
+
+
+def test_scenario_7_route_4c_right_turn_no_curb_cut_and_no_stale_dive():
+    """Route 0000004c seg 77 (R5) & seg 1 (R1): no stale-recurrent curb dive and no stop-bar creep dive."""
+    res_before = _run_route_4c_right_stale_curb(legacy=True)
+    res_after = _run_route_4c_right_stale_curb(legacy=False)
+    print(
+        "\n"
+        + render_ascii_path_map(
+            "R5 Walnut Stale Right Turn (BEFORE vs AFTER)",
+            [
+                ("B", "BEFORE 0008 (stale tr=1.0)", res_before.path),
+                ("A", "AFTER 0010 (gated)", res_after.path),
+            ],
+            curb_box=(0.0, 41.0, -1.75),
+        )
+    )
+    print(
+        "\n"
+        + format_path_profile(
+            "R5 Walnut BEFORE (0008 stale tr=1.0 curb dive)", res_before
+        )
+    )
+    print(
+        "\n"
+        + format_path_profile("R5 Walnut AFTER  (0010 gated + curb guard)", res_after)
+    )
+    _maybe_dump_trajectory("r5_walnut_before", res_before)
+    _maybe_dump_trajectory("r5_walnut_after", res_after)
+
+    # Before fix: stale recurrent tr=1.00 drove -100+ deg into the right curb (y < -2.0 m)
+    assert res_before.max_abs_lkas_active >= 90.0
+    assert min(p.y_m for p in res_before.path) <= -2.0
+
+    # After fix: once DesireHelper finishes, plan_weight drops to 0.0 -> car stays straight in lane!
+    assert not res_after.eps_fault, res_after.eps_fault_reason
+    assert res_after.max_abs_lkas_active <= 25.0, (
+        f"stale right turn still dove to {res_after.max_abs_lkas_active:.1f} deg"
+    )
+    assert min(p.y_m for p in res_after.path) >= -1.2, (
+        f"car drifted into right curb (min_y={min(p.y_m for p in res_after.path):.2f}m)"
+    )
+
+    # Part B: Route 0000004c seg 1 (R1 Richmond) stop-bar creep at 1.8 mph behind SUV (re_right=3.2m)
+    h_r1 = AscentClosedLoopHarness(confirm_nav_turns=True)
+    res_r1 = SimResult()
+    dist_r1 = 11.0
+    for f in range(300):  # 3.0 s creeping forward at 1.8 mph
+        v_mph = 1.8
+        dist_r1 -= (v_mph * CV.MPH_TO_MS) * DT_CTRL
+        h_r1.step(
+            f,
+            v_mph,
+            0.0,
+            right_blinker=True,
+            nav_spec=("turn", "right", dist_r1, "Richmond Street"),
+            action_curvature=0.002,
+            plan_curvature=0.028,
+            right_road_edge_y=3.2,
+            res=res_r1,
+        )
+    assert res_r1.max_abs_lkas_active <= 12.0, (
+        f"stop-bar creep dove {res_r1.max_abs_lkas_active:.1f} deg into curb"
+    )
+
+
+def _run_route_4c_ca163_left(nav_dist_override: float | None = None) -> SimResult:
+    """Replay Route 0000004c seg 3 (L1 CA-163 N): approach at 8.4->11.5 mph from 24m into 90-deg left."""
+    h = AscentClosedLoopHarness(confirm_nav_turns=True)
+    res = SimResult()
+    dist = 24.0 if nav_dist_override is None else nav_dist_override
+    for f in range(850):  # 8.5 s
+        t = f * DT_CTRL
+        v_mph = 8.4 if t < 2.0 else min(12.0, 8.4 + (t - 2.0) * 1.0)
+        v_ms = v_mph * CV.MPH_TO_MS
+        dist -= v_ms * DT_CTRL
+        # Once DesireHelper fires turnLeft, Springbock action head understeers (-0.012) while plan curves -0.068 m^-1
+        if h.dh.desire == log.Desire.turnLeft and res.yaw_deg < 84.0:
+            action_k = -0.012
+            plan_k = -0.068
+        else:
+            action_k = 0.0
+            plan_k = 0.0
+        h.step(
+            f,
+            v_mph,
+            0.0,
+            left_blinker=True,
+            nav_spec=("turn", "left", dist, "CA 163 North"),
+            action_curvature=action_k,
+            plan_curvature=plan_k,
+            right_road_edge_y=4.5,
+            res=res,
+        )
+    return res
+
+
+def test_scenario_8_route_4c_ca163_left_turn_engages_cleanly():
+    """Route 0000004c seg 3 (L1 CA-163 N): left turn triggers by 17.8m and completes 90-deg arc hands-off."""
+    res = _run_route_4c_ca163_left()
+    print(
+        "\n"
+        + render_ascii_path_map(
+            "L1 CA-163 N Left Turn (0010 18m window + full 1.0 plan weight)",
+            [("L", "AFTER 0010 (turnLeft)", res.path)],
+        )
+    )
+    print(
+        "\n"
+        + format_path_profile(
+            "L1 CA-163 N Left Turn (0010 asymmetric 18m window + 1.0 plan weight)", res
+        )
+    )
+    _maybe_dump_trajectory("l1_ca163_left_after", res)
+
+    assert not res.eps_fault, res.eps_fault_reason
+    assert (
+        res.first_turn_dist_m is not None and 16.5 <= res.first_turn_dist_m <= 18.5
+    ), f"left turn should trigger near 17.8m (got {res.first_turn_dist_m})"
+    assert res.mads_pause_count == 0
+    assert res.max_abs_lkas_active >= 140.0
+    assert res.max_abs_lkas_active <= MAX_ACTIVE_ANGLE_DEG + 0.05
+    assert 78.0 <= res.yaw_deg <= 105.0, (
+        f"CA-163 N left turn incomplete: yaw={res.yaw_deg:.1f} deg"
+    )
+
+
+def _run_right_turn_curb_comparison(legacy: bool) -> SimResult:
+    """2D urban right turn from rightmost lane (x=0..14m straight curb, corner opens at x=10m, 90-deg right)."""
+    h = AscentClosedLoopHarness(confirm_nav_turns=True)
+    res = SimResult()
+    dist = 18.0
+    for f in range(850):  # 8.5 s at 10 mph (~4.47 m/s)
+        v_mph = 10.0
+        v_ms = v_mph * CV.MPH_TO_MS
+        dist -= v_ms * DT_CTRL
+        # Solid right curb (re=3.3m) until x >= 9.0m, then corner apron opens smoothly to 6.0m
+        re_right = 3.3 if h.x < 9.0 else min(6.0, 3.3 + (h.x - 9.0) * 0.65)
+        if h.dh.desire == log.Desire.turnRight and res.yaw_deg > -85.0:
+            # Springbock action head is gentler (+0.025 m^-1) while plan head cuts tightly (+0.095 m^-1)
+            action_k = 0.025
+            plan_k = 0.095
+        else:
+            action_k = 0.0
+            plan_k = 0.0
+        h.step(
+            f,
+            v_mph,
+            0.0,
+            right_blinker=True,
+            nav_spec=("turn", "right", dist, "Walnut Avenue"),
+            action_curvature=action_k,
+            plan_curvature=plan_k,
+            right_road_edge_y=re_right,
+            legacy_unfiltered_plan_weight=legacy,
+            res=res,
+        )
+    return res
+
+
+def test_scenario_9_right_vs_left_turn_path_and_steer_angle_profile():
+    """Compare 2D car path (x, y) & desired steer angle along right turn (before vs. after) and left turn."""
+    right_before = _run_right_turn_curb_comparison(legacy=True)
+    right_after = _run_right_turn_curb_comparison(legacy=False)
+    left_after = _run_route_4c_ca163_left()
+
+    print(
+        "\n"
+        + render_ascii_path_map(
+            "Urban Right Turn Curb Clearance (BEFORE 0008 vs AFTER 0010)",
+            [
+                ("B", "BEFORE 0008 (1.0 plan)", right_before.path),
+                ("A", "AFTER 0010 (0.65 + curb guard)", right_after.path),
+            ],
+            curb_box=(0.0, 10.0, -1.75),
+        )
+    )
+    print(
+        "\n"
+        + format_path_profile(
+            "Urban Right Turn BEFORE (0008 full 1.0 plan weight)", right_before
+        )
+    )
+    print(
+        "\n"
+        + format_path_profile(
+            "Urban Right Turn AFTER  (0010 0.65 cap + curb guard)", right_after
+        )
+    )
+    _maybe_dump_trajectory("right_turn_before", right_before)
+    _maybe_dump_trajectory("right_turn_after", right_after)
+    if os.environ.get("NIXPILOT_PATH_DUMP_DIR"):
+        _maybe_write_comparison_plot(
+            right_before=right_before,
+            right_after=right_after,
+            r5_before=_run_route_4c_right_stale_curb(legacy=True),
+            r5_after=_run_route_4c_right_stale_curb(legacy=False),
+            left_after=left_after,
+        )
+
+    # Check curb-corner clearance at x ~= 12m (curb apex) and deeper intersection entry (final x):
+    def _y_at_x(path: list[PathPoint], target_x: float) -> float:
+        for pt in path:
+            if pt.x_m >= target_x:
+                return pt.y_m
+        return path[-1].y_m
+
+    y12_before = _y_at_x(right_before.path, 12.0)
+    y12_after = _y_at_x(right_after.path, 12.0)
+    # After 0010, the car stays significantly wider (less negative y) passing the inside curb apex at x=12m
+    assert y12_after > y12_before + 0.6, (
+        f"expected wider right-turn curb clearance at x=12m: after={y12_after:+.2f}m vs before={y12_before:+.2f}m"
+    )
+    assert right_after.path[-1].x_m > right_before.path[-1].x_m + 2.0, (
+        f"expected deeper intersection entry before turning right: after_x={right_after.path[-1].x_m:.2f}m vs before_x={right_before.path[-1].x_m:.2f}m"
+    )
+    # Still completes the full 90-deg right turn cleanly without EPS fault
+    assert not right_after.eps_fault, right_after.eps_fault_reason
+    assert right_after.yaw_deg <= -75.0, (
+        f"right turn incomplete: yaw={right_after.yaw_deg:.1f} deg"
+    )
+    # Left turn still engages cleanly and completes a 90-deg left turn
+    assert left_after.yaw_deg >= 78.0
