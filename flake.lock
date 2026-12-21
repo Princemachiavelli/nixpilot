@@ -109,6 +109,25 @@
         "type": "github"
       }
     },
+    "jetlink": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797641547,
+        "narHash": "sha256-/qyiXamPQFfrbr9Jk8m44H/lF7gx5bCuojpuX0bGMa0=",
+        "ref": "refs/tags/v0.11.2",
+        "rev": "c4261f1b319141aee654194625a6d95c15c33667",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/zoompilot/jetlink"
+      },
+      "original": {
+        "ref": "refs/tags/v0.11.2",
+        "rev": "c4261f1b319141aee654194625a6d95c15c33667",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/zoompilot/jetlink"
+      }
+    },
     "jetpack-nixos": {
       "inputs": {
         "cuda-legacy": "cuda-legacy",
@@ -329,6 +348,7 @@
         "agnos-builder-mainline": "agnos-builder-mainline",
         "agnos-kernel": "agnos-kernel",
         "flake-parts": "flake-parts",
+        "jetlink": "jetlink",
         "jetpack-nixos": "jetpack-nixos",
         "msgq": "msgq",
         "nixpkgs": "nixpkgs",

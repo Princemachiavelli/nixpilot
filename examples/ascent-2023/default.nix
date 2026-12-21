@@ -129,21 +129,9 @@ in
         experimentalLongitudinal = false;
         earlyE2e = false;
 
-        # Multi-profile NixOS specialisations bundled into one immutable closure:
-        # - Same-kernel (AGNOS 4.9): `base`, `sng`, `long` live-switch in ~7s
-        # - Cross-kernel (Linux 7.3): `mainline-pix*` flashes boot_<slot> + arms 2-boot rollback
+        # Multi-profile NixOS specialisations bundled into one immutable closure
+        # (Linux 7.3 `agnos-mainline` + CAMSS PIX; `base` remains the AGNOS 4.9 root fallback):
         profiles = {
-          sng = {
-            openpilot = opOf stacks.example-ascent-2023-sng;
-            experimentalLongitudinal = false;
-            earlyE2e = false;
-            blendful = true;
-          };
-          long = {
-            openpilot = opOf stacks.example-ascent-2023-long;
-            experimentalLongitudinal = true;
-            earlyE2e = false;
-          };
           mainline-pix = {
             kernel = "agnos-mainline";
             camera = "camss-pix";
@@ -171,6 +159,8 @@ in
             blendful = true;
             vasm = true;
             visionSigns = true;
+            jetlink = true;
+            jetlinkMode = "ios";
           };
           mainline-pix-long = {
             kernel = "agnos-mainline";

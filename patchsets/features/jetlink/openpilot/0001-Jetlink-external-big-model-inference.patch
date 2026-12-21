@@ -1,0 +1,498 @@
+From: nixpilot <nixpilot@localhost>
+Subject: [PATCH] Jetlink external big-model inference integration (API v3)
+
+Integrates zoompilot/jetlink (v0.11.2, API 3) per docs/porting.md:
+- common/params_keys.h: JetlinkLink, JetlinkProgress, JetlinkSpec,
+  JetlinkChargePhone, JetlinkFetch, Offroad_JetlinkUnavailable
+- selfdrive/selfdrived/alerts_offroad.json: Offroad_JetlinkUnavailable
+- openpilot/jetlink_adapter.py: stdlib-only top-level adapter with
+  early-warp camera_clients() and _NoJetlink fallback
+- system/manager/process.py & process_config.py: RestartingPythonProcess
+  for jetlinkd
+- selfdrive/modeld/modeld.py: HOOKS.prepare / HOOKS.attach before
+  config_realtime_process, frame_drop_ratio, HOOKS.handed_over
+- selfdrive/selfdrived/selfdrived.py: jetlink_swaps tracker, settling
+  window, exclude jetlinkd from processNotRunning
+- system/hardware/hardwared.py: shutdown_step with 30s cap and
+  Offroad_JetlinkUnavailable alert
+- selfdrive/ui/ui_state.py & mici developer settings: home chestnut icon
+  wired to Jetlink status + off/usb/ios mode toggle (gating ADB)
+
+diff --git a/openpilot/common/params_keys.h b/openpilot/common/params_keys.h
+--- a/openpilot/common/params_keys.h
++++ b/openpilot/common/params_keys.h
+@@ -62,6 +62,11 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
+     {"IsRhdDetected", {PERSISTENT, BOOL}},
+     {"IsReleaseBranch", {CLEAR_ON_MANAGER_START, BOOL}},
+     {"IsTestedBranch", {CLEAR_ON_MANAGER_START, BOOL}},
++    {"JetlinkChargePhone", {PERSISTENT, BOOL, "0"}},
++    {"JetlinkFetch", {CLEAR_ON_MANAGER_START, JSON}},
++    {"JetlinkLink", {PERSISTENT, INT, "0"}},
++    {"JetlinkProgress", {CLEAR_ON_MANAGER_START, JSON}},
++    {"JetlinkSpec", {PERSISTENT, JSON}},
+     {"JoystickDebugMode", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
+     {"LanguageSetting", {PERSISTENT, STRING, "en"}},
+     {"LastAthenaPingTime", {CLEAR_ON_MANAGER_START, INT}},
+@@ -98,6 +103,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
+     {"Offroad_CarUnrecognized", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, JSON}},
+     {"Offroad_ChestnutBranch", {CLEAR_ON_MANAGER_START, JSON}},
+     {"Offroad_ChestnutModelError", {CLEAR_ON_MANAGER_START, JSON}},
++    {"Offroad_JetlinkUnavailable", {CLEAR_ON_MANAGER_START, JSON}},
+     {"Offroad_ChestnutNotDetected", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, JSON}},
+     {"Offroad_ChestnutOverheated", {CLEAR_ON_MANAGER_START, JSON}},
+     {"Offroad_ChestnutPcieUnavailable", {CLEAR_ON_MANAGER_START, JSON}},
+diff --git a/openpilot/jetlink_adapter.py b/openpilot/jetlink_adapter.py
+new file mode 100644
+--- /dev/null
++++ b/openpilot/jetlink_adapter.py
+@@ -0,0 +1,95 @@
++import functools
++import os
++
++API = 3              # the jetlink.openpilot API this adapter is written to
++OWNER = 'jetlinkd'   # manager's name for the gadget owner
++
++
++def _adapter_class():
++  from jetlink.openpilot.stock import Stock
++
++  class Adapter(Stock):
++    """Stock openpilot 0.11 adapter with early-warp VisionIPC camera clients."""
++
++    def camera_clients(self):
++      import time
++      from msgq.visionipc import VisionIpcClient
++      from openpilot.cereal.visionipc import VisionStreamType
++      available = VisionIpcClient.available_streams('camerad', False)
++      if not available:
++        return None
++      kinds = [VisionStreamType.VISION_STREAM_WIDE_ROAD]
++      if VisionStreamType.VISION_STREAM_NARROW_ROAD in available:
++        kinds.insert(0, VisionStreamType.VISION_STREAM_NARROW_ROAD)
++      clients = [VisionIpcClient('camerad', kind, True) for kind in kinds]
++      end = time.monotonic() + 5.0
++      for client in clients:
++        while not client.connect(False):
++          if time.monotonic() > end:
++            return None
++          time.sleep(0.05)
++      return clients[0], clients[-1]
++
++  return Adapter
++
++
++def adapter():
++  return _adapter_class()()
++
++
++def owner_config():
++  return _adapter_class().owner_config()
++
++
++def main():
++  _adapter_class().main()
++
++
++def link_on() -> bool:
++  """The Jetlink setting, read as a file, so it works with no jetlink at all."""
++  prefix = os.environ.get('OPENPILOT_PREFIX', '')
++  root = os.environ.get('PARAMS_ROOT') or ('/data/params' if os.path.isfile('/AGNOS') else
++                                           os.path.expanduser(f'~/.comma{prefix}/params'))
++  try:
++    with open(os.path.join(root, os.environ.get('OPENPILOT_PREFIX', 'd'), 'JetlinkLink')) as f:
++      return f.read().strip() not in ('', '0')
++  except OSError:
++    return False
++
++
++def _cloudlog():
++  from openpilot.common.swaglog import cloudlog
++  return cloudlog
++
++
++class _NoJetlink:
++  """The hooks with no usable jetlink checkout: the link off on every one."""
++  def __init__(self, why): self._why = why
++  def should_run(self, started, params, CP): return False
++  def status(self): return None
++  def reason(self): return self._why if link_on() else None
++  def prepare(self, chestnut): return False
++  def attach(self, model, small, cam_w, cam_h): return model
++  def handed_over(self, model): return False
++  def state(self, model): return 'none'
++  def shutdown_step(self, should_shutdown, reason=''): return should_shutdown
++  def runtime(self): return None
++  def swap_events(self, tick_s): return None
++
++
++@functools.cache
++def hooks():
++  """What every hook line calls, one per process. Never raises."""
++  try:
++    from jetlink.openpilot.hooks import Hooks
++    return Hooks(API, adapter, link_on=link_on, log=_cloudlog)
++  except Exception as e:
++    try:
++      from jetlink.openpilot.hooks import Off
++    except Exception:
++      return _NoJetlink(f"jetlink is missing: {e}")
++    return Off(str(e), link_on=link_on)
++
++
++def should_run(started, params, CP) -> bool:
++  return hooks().should_run(started, params, CP)
+diff --git a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/modeld.py
+--- a/openpilot/selfdrive/modeld/modeld.py
++++ b/openpilot/selfdrive/modeld/modeld.py
+@@ -22,6 +22,7 @@ import pickle
+ import threading
+ import time
+ import numpy as np
++from openpilot import jetlink_adapter
+ import openpilot.cereal.messaging as messaging
+ from openpilot.cereal import log
+ from opendbc.car.structs import car
+@@ -390,8 +391,9 @@ class ModelState:
+ def main(demo=False):
+   cloudlog.warning("modeld init")
+ 
++  HOOKS = jetlink_adapter.hooks()
+   # a cable is a chestnut on its way, unless a USB host is on it
+-  CHESTNUT = chestnut_compiled() and (chestnut_present() or (cable_connected() and not usb_host_connected()))
++  CHESTNUT = chestnut_compiled() and (chestnut_present() or (cable_connected() and not usb_host_connected() and not jetlink_adapter.link_on()))
+   if CHESTNUT:
+     from tinygrad.runtime.ops_amd import AMDDevice
+     AMDDevice.wait_timeout_ms = 3000
+@@ -453,6 +455,10 @@ def main(demo=False):
+   params.put_bool("ChestnutLoading", False)
+   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
+ 
++  # before going realtime: the GPU thread it starts would inherit SCHED_FIFO 54 on core 7
++  if HOOKS.prepare(CHESTNUT):
++    # the joining model drives as small_model until the big model is ready
++    model = HOOKS.attach(model, small_model, cam_w, cam_h)
+   config_realtime_process(7, 54)
+ 
+   # messaging
+@@ -543,6 +549,7 @@ def main(demo=False):
+     run_count = run_count + 1
+ 
+     frame_drop_ratio = frames_dropped / (1 + frames_dropped)
++    model.frame_drop_ratio = frame_drop_ratio
+ 
+     bufs = {name: buf_extra if 'big' in name else buf_main for name in model.vision_input_names}
+     transforms = {name: model_transform_extra if 'big' in name else model_transform_main for name in model.vision_input_names}
+@@ -561,6 +568,8 @@ def main(demo=False):
+       send_chestnut = (chestnut_state is not None and
+                        run_count % round(ModelConstants.MODEL_RUN_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
+       model_output = model.run(bufs, transforms, inputs, chestnut_state.send if send_chestnut else None)
++      if HOOKS.handed_over(model):
++        run_count = 0
+     except Exception:
+       if not model.chestnut:
+         raise
+diff --git a/openpilot/selfdrive/selfdrived/alerts_offroad.json b/openpilot/selfdrive/selfdrived/alerts_offroad.json
+--- a/openpilot/selfdrive/selfdrived/alerts_offroad.json
++++ b/openpilot/selfdrive/selfdrived/alerts_offroad.json
+@@ -43,6 +43,10 @@
+     "text": "Chestnut USB link is slow. Check the USB cable. The current speed is %1.",
+     "severity": 0
+   },
++  "Offroad_JetlinkUnavailable": {
++    "text": "Jetlink unavailable: %1",
++    "severity": 0
++  },
+   "Offroad_UnregisteredHardware": {
+     "text": "Device not registered. This device failed to register with comma.ai, so it won't connect or upload to comma.ai servers and receives no support. If you purchased it at comma.ai/shop, open a ticket at comma.ai/support.",
+     "severity": 1
+diff --git a/openpilot/selfdrive/selfdrived/selfdrived.py b/openpilot/selfdrive/selfdrived/selfdrived.py
+--- a/openpilot/selfdrive/selfdrived/selfdrived.py
++++ b/openpilot/selfdrive/selfdrived/selfdrived.py
+@@ -3,6 +3,7 @@ import os
+ import time
+ import threading
+ 
++from openpilot import jetlink_adapter
+ import openpilot.cereal.messaging as messaging
+ 
+ from openpilot.cereal import log
+@@ -71,6 +72,7 @@ class SelfdriveD:
+     self.big_model_active = False
+     self.big_model_failed = False
+     self.big_model_ready_t = 0.
++    self.jetlink_swaps = jetlink_adapter.hooks().swap_events(DT_CTRL)
+ 
+     # Setup sockets
+     self.pm = messaging.PubMaster(['selfdriveState', 'onroadEvents'])
+@@ -162,6 +164,12 @@ class SelfdriveD:
+     if self.big_model_loading:
+       self.events.add(EventName.bigModelLoading)
+ 
++    if self.jetlink_swaps is not None:
++      model_ok = self.sm.alive['modelV2'] and self.sm.valid['modelV2']
++      flags = self.jetlink_swaps.update(model_ok, model_ok and self.sm['modelV2'].big, self.enabled)
++      if flags.no_entry:
++        self.events.add(EventName.bigModelLoading)
++
+     big_active = self.chestnut_active
+     chestnut_present = self.sm['deviceState'].chestnutPresent
+     model_unavailable = big_active is True and self.sm.seen['modelV2'] and not self.sm.alive['modelV2']
+@@ -361,7 +369,7 @@ class SelfdriveD:
+     if self.big_model_active and big_failed:
+       self.events.add(EventName.bigModelFailed)
+ 
+-    not_running = {p.name for p in self.sm['managerState'].processes if not p.running and p.shouldBeRunning}
++    not_running = {p.name for p in self.sm['managerState'].processes if not p.running and p.shouldBeRunning} - {jetlink_adapter.OWNER}
+     if self.sm.recv_frame['managerState'] and len(not_running):
+       if not_running != self.not_running_prev:
+         cloudlog.event("process_not_running", not_running=not_running, error=True)
+@@ -390,7 +398,8 @@ class SelfdriveD:
+     has_disable_events = self.events.contains(ET.NO_ENTRY) and (self.events.contains(ET.SOFT_DISABLE) or self.events.contains(ET.IMMEDIATE_DISABLE))
+     no_system_errors = (not has_disable_events) or (len(self.events) == num_events)
+     warmup_sec = 5.
+-    big_model_settling = self.big_model_loading or time.monotonic() < self.big_model_ready_t + warmup_sec
++    big_model_settling = self.big_model_loading or time.monotonic() < self.big_model_ready_t + warmup_sec \
++      or (self.jetlink_swaps is not None and self.jetlink_swaps.settling)
+     if not self.sm.all_checks() and no_system_errors and not big_model_settling:  # the load holds modelV2 and friends back on purpose
+       if not self.sm.all_alive():
+         self.events.add(EventName.commIssue)
+diff --git a/openpilot/selfdrive/ui/mici/layouts/settings/developer.py b/openpilot/selfdrive/ui/mici/layouts/settings/developer.py
+--- a/openpilot/selfdrive/ui/mici/layouts/settings/developer.py
++++ b/openpilot/selfdrive/ui/mici/layouts/settings/developer.py
+@@ -1,4 +1,5 @@
+ from collections.abc import Callable
++from openpilot import jetlink_adapter
+ from openpilot.common.time_helpers import system_time_valid
+ from openpilot.system.ui.widgets.scroller import NavScroller
+ from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigToggle, BigParamControl, BigCircleParamControl, GreyBigButton
+@@ -8,6 +9,9 @@ from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callba
+ from openpilot.selfdrive.ui.ui_state import ui_state
+ from openpilot.selfdrive.ui.widgets.ssh_key import SshKeyFetcher
+ 
++JETLINK_MODES = ((0, "off"), (1, "usb"), (2, "ios"))
++JETLINK_MODE_LABELS = dict(JETLINK_MODES)
++
+ 
+ class AlphaLongConfirmPage(NavScroller):
+   def __init__(self, on_confirm: Callable[[], None]):
+@@ -84,6 +88,11 @@ class DeveloperLayoutMici(NavScroller):
+     self._debug_mode_toggle = BigParamControl("ui debug mode", "ShowDebugInfo",
+                                               toggle_callback=lambda checked: (gui_app.set_show_touches(checked), gui_app.set_show_fps(checked)),
+                                               description="Show touch locations and the UI frame rate.")
++    self._jetlink_btn = BigButton("jetlink", self._jetlink_value_text(),
++                                  icon=gui_app.texture("icons_mici/chestnut_green.png", 54, 40),
++                                  description="Run large driving models over USB-C on an external host (off / usb / ios).")
++    self._jetlink_btn.set_click_callback(self._on_jetlink_cycle)
++    self._jetlink_btn.set_enabled(lambda: ui_state.is_offroad())
+ 
+     self._scroller.add_widgets([
+       self._adb_toggle,
+@@ -95,6 +104,7 @@ class DeveloperLayoutMici(NavScroller):
+       self._alpha_long_toggle,
+       self._debug_mode_toggle,
+       self._navigation_toggle,
++      self._jetlink_btn,
+     ])
+ 
+     # Toggle lists
+@@ -117,7 +127,10 @@ class DeveloperLayoutMici(NavScroller):
+ 
+     # Disable toggles that require offroad
+     for item in onroad_blocked_toggles:
+-      item.set_enabled(lambda: ui_state.is_offroad())
++      if item is self._adb_toggle:
++        item.set_enabled(lambda: ui_state.is_offroad() and not (ui_state.jetlink_status is not None and ui_state.jetlink_status.holds_port))
++      else:
++        item.set_enabled(lambda: ui_state.is_offroad())
+ 
+     # Disable toggles that require not engaged
+     for item in engaged_blocked_toggles:
+@@ -132,6 +144,7 @@ class DeveloperLayoutMici(NavScroller):
+   def _update_state(self):
+     super()._update_state()
+     self._ssh_fetcher.update()
++    self._jetlink_btn.set_value(self._jetlink_value_text())
+ 
+   def show_event(self):
+     super().show_event()
+@@ -159,6 +172,27 @@ class DeveloperLayoutMici(NavScroller):
+     for key, item in self._refresh_toggles:
+       item.set_checked(ui_state.params.get_bool(key))
+ 
++  def _jetlink_mode(self) -> int:
++    try:
++      val = int(ui_state.params.get("JetlinkLink") or 0)
++    except (TypeError, ValueError):
++      val = 0
++    return val if val in JETLINK_MODE_LABELS else 0
++
++  def _jetlink_value_text(self) -> str:
++    label = JETLINK_MODE_LABELS.get(self._jetlink_mode(), "off")
++    st = ui_state.jetlink_status
++    if st is not None and st.shown and st.phase not in ("off", label):
++      return f"{label} · {st.phase}"
++    return label
++
++  def _on_jetlink_cycle(self):
++    modes = [m for m, _ in JETLINK_MODES]
++    nxt = modes[(modes.index(self._jetlink_mode()) + 1) % len(modes)]
++    ui_state.params.put("JetlinkLink", nxt, block=True)
++    ui_state.jetlink_status = jetlink_adapter.hooks().status()
++    self._jetlink_btn.set_value(self._jetlink_value_text())
++
+   def _on_joystick_debug_mode(self, state: bool):
+     ui_state.params.put_bool("JoystickDebugMode", state, block=True)
+     ui_state.params.put_bool("LongitudinalManeuverMode", False, block=True)
+diff --git a/openpilot/selfdrive/ui/ui_state.py b/openpilot/selfdrive/ui/ui_state.py
+--- a/openpilot/selfdrive/ui/ui_state.py
++++ b/openpilot/selfdrive/ui/ui_state.py
+@@ -3,6 +3,7 @@ import time
+ import threading
+ from collections.abc import Callable
+ from enum import Enum
++from openpilot import jetlink_adapter
+ from openpilot.cereal import messaging, log
+ from opendbc.car.structs import car
+ from openpilot.common.filter_simple import FirstOrderFilter
+@@ -112,6 +113,7 @@ class UIState:
+     self.usb_disconnected_ts: float | None = None
+     self.usb_unknown: bool = False
+     self.chestnut_state = ChestnutState.DISCONNECTED
++    self.jetlink_status = None
+     self.started: bool = False
+     self.ignition: bool = False
+     self.recording_audio: bool = False
+@@ -228,6 +230,22 @@ class UIState:
+ 
+   def _update_chestnut_state(self) -> None:
+     detected = self.sm["deviceState"].chestnutPresent
++    jl = self.jetlink_status
++    if not detected and jl is not None and jl.shown:
++      model_seen = self.received_since_started("modelV2")
++      running_big = model_seen and self.sm.alive["modelV2"] and self.sm["modelV2"].big
++      icon = jl.icon(self.started, model_seen, running_big, jl.running)
++      self.chestnut_state = {
++        "disconnected": ChestnutState.DISCONNECTED,
++        "uncompiled": ChestnutState.UNCOMPILED,
++        "loading": ChestnutState.LOADING,
++        "waiting": ChestnutState.READY,
++        "ready": ChestnutState.READY,
++        "active": ChestnutState.ACTIVE,
++        "failed": ChestnutState.FAILED,
++      }.get(icon, ChestnutState.DISCONNECTED)
++      self.usb_unknown = False
++      return
+     if not self.started:
+       self.chestnut_present = detected
+       self.chestnut_state = (ChestnutState.FAILED if self.chestnut_alert else
+@@ -270,6 +288,7 @@ class UIState:
+     self.chestnut_active = self.params.get("ChestnutActive")
+     self.chestnut_loading = self.params.get_bool("ChestnutLoading")
+     self.chestnut_alert = any(self.params.get(k) is not None for k, a in OFFROAD_ALERTS.items() if k.startswith("Offroad_Chestnut") and a["severity"] >= 0)
++    self.jetlink_status = jetlink_adapter.hooks().status()
+     now = time.monotonic()
+     if cable_connected():
+       self.usb_disconnected_ts = None
+diff --git a/openpilot/system/hardware/hardwared.py b/openpilot/system/hardware/hardwared.py
+--- a/openpilot/system/hardware/hardwared.py
++++ b/openpilot/system/hardware/hardwared.py
+@@ -9,6 +9,7 @@ import threading
+ import time
+ from collections import OrderedDict, namedtuple
+ 
++from openpilot import jetlink_adapter
+ import openpilot.cereal.messaging as messaging
+ from openpilot.cereal import log
+ from openpilot.cereal.services import SERVICE_LIST
+@@ -37,6 +38,7 @@ TEMP_TAU = 5.   # 5s time constant
+ DISCONNECT_TIMEOUT = 5.  # wait 5 seconds before going offroad after disconnect so you get an alert
+ PANDA_STATES_TIMEOUT = round(1000 / SERVICE_LIST['pandaStates'].frequency * 1.5)  # 1.5x the expected pandaState frequency
+ ONROAD_CYCLE_TIME = 1  # seconds to wait offroad after requesting an onroad cycle
++JETLINK_SHUTDOWN_CAP_S = 30.
+ 
+ class Chestnut:
+   # flash before going onroad, modeld ignores chestnut until the product string matches
+@@ -237,6 +239,8 @@ def hardware_thread(end_event, hw_queue) -> None:
+   chestnut = Chestnut()
+   chestnut_status = ChestnutStatus()
+   branch = get_short_branch()
++  jetlink_hooks = jetlink_adapter.hooks()
++  shutdown_since: float | None = None
+ 
+   while not end_event.is_set():
+     sm.update(PANDA_STATES_TIMEOUT)
+@@ -349,6 +353,7 @@ def hardware_thread(end_event, hw_queue) -> None:
+     startup_conditions["device_temp_engageable"] = thermal_status < ThermalStatus.overheated
+ 
+     startup_conditions["not_flashing_chestnut"] = not chestnut.flashing
++    startup_conditions["not_powering_off"] = shutdown_since is None
+ 
+     # if the temperature enters the danger zone, go offroad to cool down
+     onroad_conditions["device_temp_good"] = thermal_status < ThermalStatus.critical
+@@ -356,6 +361,9 @@ def hardware_thread(end_event, hw_queue) -> None:
+     show_alert = (not onroad_conditions["device_temp_good"] or not startup_conditions["device_temp_engageable"]) and onroad_conditions["ignition"]
+     set_offroad_alert_if_changed("Offroad_TemperatureTooHigh", show_alert, extra_text=extra_text)
+ 
++    jetlink_reason = jetlink_hooks.reason()
++    set_offroad_alert_if_changed("Offroad_JetlinkUnavailable", jetlink_reason is not None, extra_text=jetlink_reason)
++
+     if show_alert:
+       msg.deviceState.fanSpeedPercentDesired = 100
+ 
+@@ -426,7 +434,13 @@ def hardware_thread(end_event, hw_queue) -> None:
+     msg.deviceState.somPowerDrawW = som_power_draw
+ 
+     # Check if we need to shut down
+-    if power_monitor.should_shutdown(onroad_conditions["ignition"], in_car, off_ts, started_seen):
++    should_shutdown = power_monitor.should_shutdown(onroad_conditions["ignition"], in_car, off_ts, started_seen)
++    if should_shutdown and shutdown_since is None:
++      shutdown_since = time.monotonic()
++    elif not should_shutdown:
++      shutdown_since = None
++    capped = shutdown_since is not None and time.monotonic() - shutdown_since > JETLINK_SHUTDOWN_CAP_S
++    if jetlink_hooks.shutdown_step(should_shutdown, f"offroad since {off_ts}") or capped:
+       cloudlog.warning(f"shutting device down, offroad since {off_ts}")
+       params.put_bool("DoShutdown", True, block=True)
+ 
+diff --git a/openpilot/system/manager/process.py b/openpilot/system/manager/process.py
+--- a/openpilot/system/manager/process.py
++++ b/openpilot/system/manager/process.py
+@@ -174,6 +174,14 @@ class PythonProcess(ManagerProcess):
+     self.shutting_down = False
+ 
+ 
++class RestartingPythonProcess(PythonProcess):
++  """Starts its process again after it dies; upstream's start() leaves a dead one dead."""
++  def start(self) -> None:
++    if self.proc is not None and self.proc.exitcode is not None:
++      self.stop()   # reaps it, so the start below runs it again
++    super().start()
++
++
+ class DaemonProcess(ManagerProcess):
+   """Python process that has to stay running across manager restart.
+   This is used for athena so you don't lose SSH access when restarting manager."""
+diff --git a/openpilot/system/manager/process_config.py b/openpilot/system/manager/process_config.py
+--- a/openpilot/system/manager/process_config.py
++++ b/openpilot/system/manager/process_config.py
+@@ -2,10 +2,11 @@ import os
+ import operator
+ import platform
+ 
++from openpilot import jetlink_adapter
+ from opendbc.car.structs import car
+ from openpilot.common.params import Params
+ from openpilot.common.hardware import PC, COMMA_HARDWARE
+-from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
++from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess, RestartingPythonProcess
+ 
+ WEBCAM = os.getenv("USE_WEBCAM") is not None
+ 
+@@ -117,6 +118,7 @@ procs = [
+   PythonProcess("tombstoned", "openpilot.system.tombstoned", always_run, enabled=not PC),
+   PythonProcess("updated", "openpilot.system.updated.updated", only_offroad, enabled=not PC),
+   PythonProcess("uploader", "openpilot.system.loggerd.uploader", always_run),
++  RestartingPythonProcess(jetlink_adapter.OWNER, "openpilot.jetlink_adapter", jetlink_adapter.should_run),
+ 
+   # debug procs
+   PythonProcess("webrtcd", "openpilot.system.webrtc.webrtcd", or_(livestream, notcar)),

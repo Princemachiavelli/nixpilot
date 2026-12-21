@@ -296,6 +296,28 @@ let
   # Keep vendored tinygrad patches unchanged so cached qcom-gpu openpilot-qcom-models-msm hash is preserved.
   mainlinePixTinygrad = patchesIn ./mainline-pix/tinygrad;
 
+  # Minimal comma-side Jetlink checkout (zoompilot/jetlink v0.11.2, docs/porting.md) patched for Linux 7.3 mainline.
+  jetlinkCommaSrc =
+    let
+      patched = pkgs.applyPatches {
+        name = "jetlink-comma-patched";
+        src = inputs.jetlink;
+        patches = patchesIn ./features/jetlink/jetlink;
+      };
+    in
+    pkgs.runCommand "jetlink-comma-src" { passthru = { inherit (inputs.jetlink) rev; }; } ''
+      mkdir -p $out
+      cp -r ${patched}/jetlink ${patched}/LICENSE ${patched}/pyproject.toml ${patched}/README.md $out/
+    '';
+
+  jetlinkSubmodules = {
+    jetlink = {
+      path = "jetlink_repo";
+      src = jetlinkCommaSrc;
+      repo = "zoompilot/jetlink";
+    };
+  };
+
   ascentOpenpilotPatches =
     upstreamOpenpilotFixes
     ++ patchesIn ./features/mapd/openpilot
@@ -304,7 +326,8 @@ let
     ++ patchesIn ./features/subaru-gen2-mads/openpilot
     ++ patchesIn ./features/early-e2e/openpilot
     ++ patchesIn ./features/blendful/openpilot
-    ++ patchesIn ./features/mici-hud-polish/openpilot;
+    ++ patchesIn ./features/mici-hud-polish/openpilot
+    ++ patchesIn ./features/jetlink/openpilot;
 
   ascentOpendbcBasePatches = elkoledAngleLkas ++ upstreamOpendbcSubaruFixes;
 in
@@ -408,12 +431,13 @@ in
   };
 
   # --- Personal vehicle examples (see examples/ascent-2023/ and patchsets/vehicles/) ---
-  # Subaru Ascent 2023: elkoled angle LKAS stack + typed vehicle constants & FW/quirk patches + mapd.
+  # Subaru Ascent 2023: elkoled angle LKAS stack + typed vehicle constants & FW/quirk patches + mapd + Jetlink.
   example-ascent-2023 = mkPatchset {
     kind = "vehicle";
     inherit (exampleAscent) fork;
     vehicle = vehicles.ascent-2023;
     bootstrapNix = true;
+    extraSubmodules = jetlinkSubmodules;
     openpilot.patches = ascentOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
     opendbc.patches = ascentOpendbcBasePatches;
@@ -426,6 +450,7 @@ in
     vehicle = vehicles.ascent-2023;
     baseDevicePatchset = "example-ascent-2023";
     bootstrapNix = true;
+    extraSubmodules = jetlinkSubmodules;
     openpilot.patches = ascentOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
     opendbc = {
@@ -442,6 +467,7 @@ in
     vehicle = vehicles.ascent-2023;
     baseDevicePatchset = "example-ascent-2023";
     bootstrapNix = true;
+    extraSubmodules = jetlinkSubmodules;
     openpilot.patches = ascentOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
     opendbc = {
@@ -450,7 +476,7 @@ in
     };
   };
 
-  # Subaru Ascent 2023 on suburbazine Linux 7.3 mainline (agnos-mainline + camss-pix, mici only) + mapd.
+  # Subaru Ascent 2023 on suburbazine Linux 7.3 mainline (agnos-mainline + camss-pix, mici only) + mapd + Jetlink.
   example-ascent-2023-mainline-pix = mkPatchset {
     kind = "vehicle";
     inherit (exampleAscent) fork;
@@ -458,6 +484,7 @@ in
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";
+    extraSubmodules = jetlinkSubmodules;
     openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;
@@ -474,6 +501,7 @@ in
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";
+    extraSubmodules = jetlinkSubmodules;
     openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;
@@ -494,6 +522,7 @@ in
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";
+    extraSubmodules = jetlinkSubmodules;
     openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;

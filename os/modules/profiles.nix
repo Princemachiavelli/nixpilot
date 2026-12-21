@@ -92,6 +92,23 @@ in
             default = null;
             description = "Enable or disable nixpilot.visionSigns (DSP speed-limit & STOP sign detection) in this profile.";
           };
+          jetlink = mkOption {
+            type = types.nullOr types.bool;
+            default = null;
+            description = "Enable or disable nixpilot.jetlink (external big-model inference over USB-C / iOS) in this profile.";
+          };
+          jetlinkMode = mkOption {
+            type = types.nullOr (
+              types.enum [
+                "off"
+                "usb"
+                "ios"
+                "wifi"
+              ]
+            );
+            default = null;
+            description = "Override nixpilot.jetlink.mode (off, usb, ios, wifi) for this profile.";
+          };
           extraConfig = mkOption {
             type = types.attrs;
             default = { };
@@ -125,7 +142,12 @@ in
           // lib.optionalAttrs (p.wifiAp != null) { wifiAp.enable = lib.mkForce p.wifiAp; }
           // lib.optionalAttrs (p.dsp != null) { dsp.enable = lib.mkForce p.dsp; }
           // lib.optionalAttrs (p.vasm != null) { vasm.enable = lib.mkForce p.vasm; }
-          // lib.optionalAttrs (p.visionSigns != null) { visionSigns.enable = lib.mkForce p.visionSigns; };
+          // lib.optionalAttrs (p.visionSigns != null) { visionSigns.enable = lib.mkForce p.visionSigns; }
+          // lib.optionalAttrs (p.jetlink != null || p.jetlinkMode != null) {
+            jetlink =
+              lib.optionalAttrs (p.jetlink != null) { enable = lib.mkForce p.jetlink; }
+              // lib.optionalAttrs (p.jetlinkMode != null) { mode = lib.mkForce p.jetlinkMode; };
+          };
         }
         p.extraConfig
       ];

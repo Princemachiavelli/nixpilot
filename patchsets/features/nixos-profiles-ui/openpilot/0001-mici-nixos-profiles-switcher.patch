@@ -51,7 +51,7 @@ index 0000000..eceb270
 +  "long": "openpilot long + AHB (no AEB)",
 +  "mainline-pix": "7.3.7 · CAMSS PIX + LKAS",
 +  "mainline-pix-sng": "7.3.7 · Gen2 SNG + AEB",
-+  "mainline-pix-sng-e2e": "7.3.7 · SNG + Early E2E Nav",
++  "mainline-pix-sng-e2e": "7.3.7 · SNG + Early E2E + Jetlink",
 +  "mainline-pix-long": "7.3.7 · openpilot long (no AEB)",
 +}
 +

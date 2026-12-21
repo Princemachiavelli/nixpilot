@@ -24,6 +24,7 @@ in
     dsp = ../os/modules/dsp.nix;
     hardware = ../os/modules/hardware.nix;
     isolation = ../os/modules/isolation.nix;
+    jetlink = ../os/modules/jetlink.nix;
     mapd = ../os/modules/mapd.nix;
     nav-bridge = ../os/modules/nav-bridge.nix;
     profiles = ../os/modules/profiles.nix;

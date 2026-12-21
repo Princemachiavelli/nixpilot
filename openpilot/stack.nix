@@ -99,6 +99,9 @@ in
           cp -r ${s.src} $out/${s.path}
           chmod -R u+w $out/${s.path}
         '') (lib.attrValues ps.extraSubmodules)}
+        if [ -d "$out/jetlink_repo/jetlink" ]; then
+          ln -sfn jetlink_repo/jetlink "$out/jetlink"
+        fi
       '';
 
       # Method (0) source tree for deploy.sh: bundles static aarch64 tailscaled + boot hook on all
@@ -246,6 +249,7 @@ in
         # the submodule paths of SConstruct (submodule_python_paths)
         PYTHONPATH = lib.concatMapStringsSep ":" (d: "${tree}${d}") [
           ""
+          "/jetlink_repo"
           "/msgq_repo"
           "/opendbc_repo"
           "/rednose_repo"

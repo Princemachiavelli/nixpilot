@@ -1,0 +1,154 @@
+diff --git a/jetlink/comma/jetlink-root.sh b/jetlink/comma/jetlink-root.sh
+--- a/jetlink/comma/jetlink-root.sh	2026-12-21 13:26:42.495442798 -0800
++++ b/jetlink/comma/jetlink-root.sh	2026-12-21 13:26:42.498469899 -0800
+@@ -171,6 +171,33 @@
+   exit 1
+ }
+ 
++# Mainline Linux USB-C role switch (/sys/class/usb_role/*/role), when present.
++mainline_role_switch() {
++  local cand
++  for cand in /sys/class/usb_role/a600000.usb-role-switch/role /sys/class/usb_role/*/role; do
++    if [[ -e "$cand" ]]; then
++      echo "$cand"
++      return 0
++    fi
++  done
++  return 1
++}
++
++ensure_mainline_device_role() {
++  local rf
++  rf=$(mainline_role_switch) || return 1
++  echo device > "$rf" 2>/dev/null || return 1
++  local _
++  for _ in $(seq 1 25); do
++    shopt -s nullglob
++    local udcs=(/sys/class/udc/*)
++    shopt -u nullglob
++    [[ ${#udcs[@]} -gt 0 ]] && return 0
++    sleep 0.1
++  done
++  return 0
++}
++
+ # -- the gadget's network, iOS only -------------------------------------------
+ 
+ net_present() {
+@@ -317,6 +344,11 @@
+   # $STATUS_FILE for the openpilot side to read.
+   trap 'fail "line $LINENO: $BASH_COMMAND failed"' ERR
+ 
++  modprobe libcomposite 2>/dev/null || true
++  modprobe usb_f_fs 2>/dev/null || true
++  if [[ $ios -eq 1 ]]; then
++    modprobe usb_f_ncm 2>/dev/null || true
++  fi
+   mountpoint -q "$CONFIGFS" || mount -t configfs none "$CONFIGFS" 2>/dev/null || true
+   mountpoint -q "$CONFIGFS" || fail "no configfs at $CONFIGFS; this kernel cannot configure a USB gadget"
+ 
+@@ -332,6 +364,12 @@
+   shopt -s nullglob
+   udcs=("/sys/class/udc"/*)
+   shopt -u nullglob
++  if [[ ${#udcs[@]} -eq 0 ]]; then
++    ensure_mainline_device_role || true
++    shopt -s nullglob
++    udcs=("/sys/class/udc"/*)
++    shopt -u nullglob
++  fi
+   [[ ${#udcs[@]} -gt 0 ]] || fail "no USB device controller in /sys/class/udc; this device cannot act as a USB gadget"
+ 
+   # refuse to fight another gadget for the controller rather than unbinding it
+@@ -549,9 +587,23 @@
+ # for a phone whose link went down once it charged.
+ cmd_port() {
+   case "${1:-}" in
+-    hold) force_voter "$POWER_ROLE_VOTER" 1 "to hold the port" || exit 1 ;;
++    hold)
++      if [[ -d "$POWER_ROLE_VOTER" ]]; then
++        force_voter "$POWER_ROLE_VOTER" 1 "to hold the port" || exit 1
++      elif mainline_role_switch >/dev/null 2>&1; then
++        ensure_mainline_device_role || exit 1
++      else
++        force_voter "$POWER_ROLE_VOTER" 1 "to hold the port" || exit 1
++      fi ;;
+     # letting go applies the voters' own result, which is dual role
+-    off) release_voter "$POWER_ROLE_VOTER" || exit 1 ;;
++    off)
++      if [[ -d "$POWER_ROLE_VOTER" ]]; then
++        release_voter "$POWER_ROLE_VOTER" || exit 1
++      elif rf=$(mainline_role_switch); then
++        put none "$rf" "could not release USB role ($rf)" || exit 1
++      else
++        release_voter "$POWER_ROLE_VOTER" || exit 1
++      fi ;;
+     # the kernel sends the DR_Swap and waits 100 ms for it; a refusal, or PD not
+     # ready yet, is a failed write
+     device) put device "$DUAL_ROLE/data_role" "the far end did not take the host role ($DUAL_ROLE/data_role)" || exit 1 ;;
+@@ -573,8 +625,22 @@
+   case "${1:-}" in
+     apply) udc_set Y 1 || exit 1 ;;
+     restore) udc_set N 0 || exit 1 ;;
+-    start) put peripheral "$UDC_GLUE/mode" "could not start the USB device controller ($UDC_GLUE/mode)" || exit 1 ;;
+-    stop) put none "$UDC_GLUE/mode" "could not stop the USB device controller ($UDC_GLUE/mode)" || exit 1 ;;
++    start)
++      if [[ -e "$UDC_GLUE/mode" ]]; then
++        put peripheral "$UDC_GLUE/mode" "could not start the USB device controller ($UDC_GLUE/mode)" || exit 1
++      elif mainline_role_switch >/dev/null 2>&1; then
++        ensure_mainline_device_role || exit 1
++      else
++        put peripheral "$UDC_GLUE/mode" "could not start the USB device controller ($UDC_GLUE/mode)" || exit 1
++      fi ;;
++    stop)
++      if [[ -e "$UDC_GLUE/mode" ]]; then
++        put none "$UDC_GLUE/mode" "could not stop the USB device controller ($UDC_GLUE/mode)" || exit 1
++      elif rf=$(mainline_role_switch); then
++        put none "$rf" "could not stop the USB device controller ($rf)" || exit 1
++      else
++        put none "$UDC_GLUE/mode" "could not stop the USB device controller ($UDC_GLUE/mode)" || exit 1
++      fi ;;
+     *) usage ;;
+   esac
+ }
+@@ -584,9 +650,12 @@
+ udc_set() {
+   local failed=0 knob
+   for knob in "$PE_PARAMS/usb_compliance_mode" "$UDC_GLUE/usb_compliance_mode"; do
++    [[ -e "$knob" ]] || continue
+     put "$1" "$knob" "could not set $knob" || failed=1
+   done
+-  put "$2" "$FFS_LOG_OFF" "could not set $FFS_LOG_OFF" || failed=1
++  if [[ -e "$FFS_LOG_OFF" ]]; then
++    put "$2" "$FFS_LOG_OFF" "could not set $FFS_LOG_OFF" || failed=1
++  fi
+   return $failed
+ }
+ 
+@@ -635,6 +704,7 @@
+   [[ -e "$SYSCTL_PREV" ]] && had=$(cat "$SYSCTL_PREV" 2>/dev/null)
+   for pair in "${VM_SYSCTLS[@]}"; do
+     key=${pair%%=*}
++    [[ -e "$PROC_SYS/${key//.//}" ]] || continue
+     if [[ $'\n'"$had" == *$'\n'"$key="* || $'\n'"$had" == *$'\n'"${key%_bytes}_ratio="* ]]; then
+       continue
+     fi
+@@ -658,7 +728,9 @@
+       echo "jetlink: could not record the previous sysctls in $SYSCTL_PREV" >&2
+   fi
+   for pair in "${VM_SYSCTLS[@]}"; do
+-    sysctl_write "${pair%%=*}" "${pair#*=}" || failed=1
++    key=${pair%%=*}
++    [[ -e "$PROC_SYS/${key//.//}" ]] || continue
++    sysctl_write "$key" "${pair#*=}" || failed=1
+   done
+   return $failed
+ }
+@@ -692,6 +764,7 @@
+ # the limit to 0 and on gives the charger its own limit back; either is safe
+ # to repeat. A reboot clears it.
+ cmd_draw() {
++  [[ -d "$USB_ICL_VOTER" ]] || return 0
+   case "${1:-}" in
+     off) force_voter "$USB_ICL_VOTER" 0 "to stop drawing from the port" || exit 1 ;;
+     on) release_voter "$USB_ICL_VOTER" || exit 1 ;;

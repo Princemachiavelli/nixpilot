@@ -402,7 +402,7 @@ let
       os.chmod(out, 0o600)
   '';
 
-  openpilotPythonPath = "${lib.optionalString pkgs.stdenv.hostPlatform.isAarch64 "${qcomDcacheFlush.pkg}:"}${cfg.openpilot}:${cfg.openpilot}/msgq_repo:${cfg.openpilot}/opendbc_repo:${cfg.openpilot}/rednose_repo:${cfg.openpilot}/teleoprtc_repo:${cfg.openpilot}/tinygrad_repo";
+  openpilotPythonPath = "${lib.optionalString pkgs.stdenv.hostPlatform.isAarch64 "${qcomDcacheFlush.pkg}:"}${cfg.openpilot}:${cfg.openpilot}/jetlink_repo:${cfg.openpilot}/msgq_repo:${cfg.openpilot}/opendbc_repo:${cfg.openpilot}/rednose_repo:${cfg.openpilot}/teleoprtc_repo:${cfg.openpilot}/tinygrad_repo";
 
   nixpilotPython = pkgs.writeShellScriptBin "nixpilot-python" ''
     export PATH="${cfg.python}/bin:$PATH"

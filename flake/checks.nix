@@ -14,6 +14,7 @@ in
       patchsets,
       stacks,
       osFor,
+      nixosFor,
       pandaRenodeTest,
       flatten,
       ...
@@ -659,6 +660,56 @@ in
             echo "OK: AGNOS 4.9 + Mainline /dev/fastrpc-cdsp NixOS evaluation and ELF checks passed" | tee $out
           '';
 
+      # Host unit & conformance tests for Jetlink (adapter, modeld seam, fallback, mainline jetlink-root.sh)
+      jetlinkTest =
+        pkgs.runCommand "jetlink-test"
+          {
+            nativeBuildInputs = [
+              pkgs.bash
+              hostTestPython
+            ];
+          }
+          ''
+            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            export PYTHONPATH="$host:$host/jetlink_repo:$host/opendbc_repo:$host/msgq_repo"
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir=/tmp/pytest-cache \
+              "${../tests/host/test_jetlink.py}" 2>&1 | tee $out
+          '';
+
+      # NixOS profile & specialisation check for Ascent 2023:
+      # - Unused AGNOS 4.9 specialisations (`sng`, `long`) are removed
+      # - Main profile (`mainline-pix-sng-e2e`) enables Jetlink (`ios`), disables competing `usbGadget`,
+      #   and installs dnsmasq + iptables; sibling profile (`mainline-pix-sng`) keeps usbGadget enabled.
+      jetlinkNixosCheck =
+        let
+          ascentSys = nixosFor stacks.example-ascent-2023;
+          specs = ascentSys.config.specialisation;
+          e2eCfg = specs.mainline-pix-sng-e2e.configuration;
+          sngCfg = specs.mainline-pix-sng.configuration;
+        in
+        assert !(specs ? sng);
+        assert !(specs ? long);
+        assert specs ? mainline-pix;
+        assert specs ? mainline-pix-sng;
+        assert specs ? mainline-pix-sng-e2e;
+        assert specs ? mainline-pix-long;
+        assert e2eCfg.nixpilot.jetlink.enable;
+        assert e2eCfg.nixpilot.jetlink.mode == "ios";
+        assert !e2eCfg.nixpilot.usbGadget.enable;
+        assert e2eCfg.nixpilot.params.force.JetlinkLink == 2;
+        assert e2eCfg.systemd.services ? nixpilot-jetlink-prep;
+        assert !sngCfg.nixpilot.jetlink.enable;
+        assert sngCfg.nixpilot.usbGadget.enable;
+        pkgs.runCommand "jetlink-nixos-check" { } ''
+          cat <<'EOF' > $out
+          specialisations: ${lib.concatStringsSep ", " (lib.sort lib.lessThan (lib.attrNames specs))}
+          mainline-pix-sng-e2e: jetlink=${lib.boolToString e2eCfg.nixpilot.jetlink.enable} mode=${e2eCfg.nixpilot.jetlink.mode} usbGadget=${lib.boolToString e2eCfg.nixpilot.usbGadget.enable}
+          mainline-pix-sng:     jetlink=${lib.boolToString sngCfg.nixpilot.jetlink.enable} usbGadget=${lib.boolToString sngCfg.nixpilot.usbGadget.enable}
+          EOF
+          cat $out
+        '';
+
       # Upstream core openpilot host unit tests (state machine, alerts, longcontrol, following distance, leads, cruise speed, navd)
       openpilotCoreTests =
         pkgs.runCommand "openpilot-core-tests"
@@ -1012,6 +1063,8 @@ in
           mapd-profiles-test = mapdProfilesTest;
           dsp-vision-test = dspVisionTest;
           dsp-vision-nixos-check = dspVisionNixosCheck;
+          jetlink-test = jetlinkTest;
+          jetlink-nixos-check = jetlinkNixosCheck;
           openpilot-core-tests = openpilotCoreTests;
           panda-fw-determinism = pandaFwDeterminismCheck;
         };

@@ -9,6 +9,7 @@
     ./comma-system.nix
     ./dsp.nix
     ./hardware.nix
+    ./jetlink.nix
     ./mapd.nix
     ./nav-bridge.nix
     ./profiles.nix

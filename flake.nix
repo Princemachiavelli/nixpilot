@@ -120,6 +120,11 @@
     tribuchet = {
       url = "github:Princemachiavelli/tribuchet/feat/custom-features-and-sandbox-paths";
     };
+    # Jetlink (zoompilot/jetlink v0.11.2): external big-model inference over USB-C / iOS CDC-NCM.
+    jetlink = {
+      url = "git+https://github.com/zoompilot/jetlink?ref=refs/tags/v0.11.2&rev=c4261f1b319141aee654194625a6d95c15c33667&shallow=1";
+      flake = false;
+    };
     # JetPack 7 BYOK mainline kernel support for Jetson Orin NX (anduril/jetpack-nixos#581).
     jetpack-nixos = {
       url = "github:Princemachiavelli/jetpack-nixos/6df1c72730069e8ee16417d287ce15efc5fdf15c";
