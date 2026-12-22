@@ -1,0 +1,213 @@
+From: nixpilot <nixpilot@users.noreply.github.com>
+Subject: [PATCH] power: supply: qcom_smbx: expose typec_power_role and typec_cc_orientation sysfs controls
+
+Allow userspace (e.g. Jetlink port role control on direct USB-C to USB-C
+cables with iPhones/Macs/Jetsons) to force PMI8998's Type-C CC state
+machine into Sink-only (UFP / Rd) mode via TYPE_C_INTRPT_ENB_SOFTWARE_CTRL
+(UFP_EN_CMD_BIT) and release back to DRP ("dual"), matching AGNOS 4.9's
+DISABLE_POWER_ROLE_SWITCH voter behavior. Also expose typec_cc_orientation
+(0/1/2) for CC attach inspection.
+
+---
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -23,6 +23,8 @@
+ #include <linux/power_supply.h>
+ #include <linux/property.h>
+ #include <linux/regmap.h>
++#include <linux/string.h>
++#include <linux/sysfs.h>
+ #include <linux/types.h>
+ #include <linux/usb/role.h>
+ #include <linux/usb/typec_mux.h>
+@@ -445,6 +447,7 @@
+ 	bool try_source;
+ 	bool no_otg_vbus;
+ 	bool otg_enabled;
++	u8 forced_typec_role;
+ };
+ 
+ static enum power_supply_property smb_properties[] = {
+@@ -979,7 +982,7 @@
+ 			      TYPEC_ORIENTATION_REVERSE :
+ 			      TYPEC_ORIENTATION_NORMAL;
+ 
+-		if (is_dfp) {
++		if (is_dfp && chip->forced_typec_role != UFP_EN_CMD_BIT) {
+ 			u8 dfp_mode = status[1] & DFP_TYPEC_MASK;
+ 			bool can_source_vbus = !chip->no_otg_vbus ||
+ 					       READ_ONCE(allow_otg_vbus);
+@@ -1052,6 +1055,117 @@
+ 	return IRQ_HANDLED;
+ }
+ 
++static int smb_set_typec_power_role(struct smb_chip *chip, u8 cmd)
++{
++	u8 try_src = (cmd == UFP_EN_CMD_BIT || !chip->try_source) ?
++		     0 : EN_TRY_SOURCE_MODE_BIT;
++	int rc;
++
++	mutex_lock(&chip->typec_lock);
++
++	if (cmd == UFP_EN_CMD_BIT) {
++		smb_set_otg(chip, false);
++		if (chip->current_role == USB_ROLE_HOST && chip->role_sw) {
++			if (usb_role_switch_set_role(chip->role_sw,
++						     USB_ROLE_NONE) == 0)
++				WRITE_ONCE(chip->current_role, USB_ROLE_NONE);
++		}
++	}
++
++	rc = regmap_update_bits(chip->regmap, chip->base + TYPE_C_CFG_2,
++				EN_TRY_SOURCE_MODE_BIT, try_src);
++	if (rc < 0)
++		goto out;
++
++	rc = regmap_update_bits(chip->regmap,
++				chip->base + TYPE_C_INTRPT_ENB_SOFTWARE_CTRL,
++				TYPEC_POWER_ROLE_CMD_MASK, cmd);
++	if (rc < 0)
++		goto out;
++
++	chip->forced_typec_role = cmd;
++	dev_info(chip->dev, "Type-C power role -> %s\n",
++		 cmd == UFP_EN_CMD_BIT ? "sink" :
++		 cmd == DFP_EN_CMD_BIT ? "source" : "dual");
++
++out:
++	mutex_unlock(&chip->typec_lock);
++	if (!rc)
++		mod_delayed_work(system_wq, &chip->typec_work,
++				 msecs_to_jiffies(20));
++	return rc;
++}
++
++static ssize_t typec_power_role_show(struct device *dev,
++				     struct device_attribute *attr, char *buf)
++{
++	struct smb_chip *chip = dev_get_drvdata(dev);
++	const char *mode;
++
++	mutex_lock(&chip->typec_lock);
++	if (chip->forced_typec_role == UFP_EN_CMD_BIT)
++		mode = "sink";
++	else if (chip->forced_typec_role == DFP_EN_CMD_BIT)
++		mode = "source";
++	else
++		mode = "dual";
++	mutex_unlock(&chip->typec_lock);
++
++	return sysfs_emit(buf, "%s\n", mode);
++}
++
++static ssize_t typec_power_role_store(struct device *dev,
++				      struct device_attribute *attr,
++				      const char *buf, size_t count)
++{
++	struct smb_chip *chip = dev_get_drvdata(dev);
++	u8 cmd;
++	int rc;
++
++	if (sysfs_streq(buf, "sink") || sysfs_streq(buf, "ufp"))
++		cmd = UFP_EN_CMD_BIT;
++	else if (sysfs_streq(buf, "source") || sysfs_streq(buf, "dfp"))
++		cmd = DFP_EN_CMD_BIT;
++	else if (sysfs_streq(buf, "dual") || sysfs_streq(buf, "drp") ||
++		 sysfs_streq(buf, "off"))
++		cmd = 0;
++	else
++		return -EINVAL;
++
++	rc = smb_set_typec_power_role(chip, cmd);
++	return rc < 0 ? rc : count;
++}
++static DEVICE_ATTR_RW(typec_power_role);
++
++static ssize_t typec_cc_orientation_show(struct device *dev,
++					 struct device_attribute *attr,
++					 char *buf)
++{
++	struct smb_chip *chip = dev_get_drvdata(dev);
++	unsigned int stat = 0;
++	int rc, cc = 0;
++
++	rc = regmap_read(chip->regmap, chip->base + TYPE_C_STATUS_4, &stat);
++	if (rc < 0)
++		return rc;
++
++	if (stat & CC_ATTACHED_BIT)
++		cc = (stat & CC_ORIENTATION_BIT) ? 2 : 1;
++
++	return sysfs_emit(buf, "%d\n", cc);
++}
++static DEVICE_ATTR_RO(typec_cc_orientation);
++
++static struct attribute *smb_typec_attrs[] = {
++	&dev_attr_typec_power_role.attr,
++	&dev_attr_typec_cc_orientation.attr,
++	NULL,
++};
++
++static const struct attribute_group smb_typec_group = {
++	.attrs = smb_typec_attrs,
++};
++
+ static const struct power_supply_desc smb_psy_desc = {
+ 	.name = "pmi8998_charger",
+ 	.type = POWER_SUPPLY_TYPE_USB,
+@@ -1221,6 +1335,13 @@
+ 		return dev_err_probe(chip->dev, rc,
+ 				     "Couldn't configure TYPE_C_CFG_3\n");
+ 
++	rc = regmap_update_bits(chip->regmap,
++				chip->base + TYPE_C_INTRPT_ENB_SOFTWARE_CTRL,
++				TYPEC_POWER_ROLE_CMD_MASK, 0);
++	if (rc < 0)
++		return dev_err_probe(chip->dev, rc,
++				     "Couldn't reset Type-C power role\n");
++
+ 	rc = regmap_update_bits(chip->regmap, chip->base + OTG_CURRENT_LIMIT_CFG,
+ 				OTG_CURRENT_LIMIT_MASK,
+ 				OTG_CURRENT_LIMIT_1500MA);
+@@ -1260,6 +1381,13 @@
+ 
+ 	mutex_lock(&chip->typec_lock);
+ 	smb_set_otg(chip, false);
++	regmap_update_bits(chip->regmap,
++			   chip->base + TYPE_C_INTRPT_ENB_SOFTWARE_CTRL,
++			   TYPEC_POWER_ROLE_CMD_MASK, 0);
++	if (chip->try_source)
++		regmap_update_bits(chip->regmap, chip->base + TYPE_C_CFG_2,
++				   EN_TRY_SOURCE_MODE_BIT,
++				   EN_TRY_SOURCE_MODE_BIT);
+ 	mutex_unlock(&chip->typec_lock);
+ }
+ 
+@@ -1513,6 +1641,13 @@
+ 
+ 	platform_set_drvdata(pdev, chip);
+ 
++	if (chip->role_sw) {
++		rc = devm_device_add_group(chip->dev, &smb_typec_group);
++		if (rc < 0)
++			return dev_err_probe(chip->dev, rc,
++					     "Couldn't add Type-C sysfs group\n");
++	}
++
+ 	/* Initialise charger state */
+ 	schedule_delayed_work(&chip->status_change_work, 0);
+ 	if (chip->role_sw)
+ 		schedule_delayed_work(&chip->typec_work, 0);
+@@ -1527,6 +1662,13 @@
+ 	cancel_delayed_work_sync(&chip->typec_work);
+ 	mutex_lock(&chip->typec_lock);
+ 	smb_set_otg(chip, false);
++	regmap_update_bits(chip->regmap,
++			   chip->base + TYPE_C_INTRPT_ENB_SOFTWARE_CTRL,
++			   TYPEC_POWER_ROLE_CMD_MASK, 0);
++	if (chip->try_source)
++		regmap_update_bits(chip->regmap, chip->base + TYPE_C_CFG_2,
++				   EN_TRY_SOURCE_MODE_BIT,
++				   EN_TRY_SOURCE_MODE_BIT);
+ 	mutex_unlock(&chip->typec_lock);
+ }

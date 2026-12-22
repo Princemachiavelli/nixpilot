@@ -117,7 +117,10 @@ in
         )
       ))
       ++ otgPatches
-      ++ [ ./patches/ath-user-regd-linux73.patch ];
+      ++ [
+        ./patches/qcom-smbx-typec-force-sink.patch
+        ./patches/ath-user-regd-linux73.patch
+      ];
     # Board DTS and out-of-tree drivers from agnos-builder#779 (matches build_kernel.sh),
     # plus Nix-managed USB-C dual-role OTG DTS fragment.
     postPatch = ''

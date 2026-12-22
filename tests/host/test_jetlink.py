@@ -143,3 +143,93 @@ def test_jetlink_root_sh_mainline_compat(tmp_path: Path):
     # Verify restore put dirty_ratio and socket buffers back
     assert (proc_sys / "vm" / "dirty_ratio").read_text().strip() == "20"
     assert (proc_sys / "net" / "core" / "wmem_max").read_text().strip() == "212992"
+
+    # Mainline qcom-smbx typec_power_role hold/off (forces Sink/Rd on direct C-to-C, restores dual)
+    typec_pr = tmp_path / "typec_power_role"
+    typec_pr.write_text("dual\n")
+    port_env = {**env, "JETLINK_TYPEC_POWER_ROLE": str(typec_pr)}
+    r = subprocess.run(
+        ["bash", str(script), "port", "hold"],
+        env=port_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r.returncode == 0, f"port hold failed: {r.stderr}"
+    assert typec_pr.read_text().strip() == "sink"
+
+    r = subprocess.run(
+        ["bash", str(script), "port", "off"],
+        env=port_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r.returncode == 0, f"port off failed: {r.stderr}"
+    assert typec_pr.read_text().strip() == "dual"
+
+
+def test_jetlink_port_mainline_role_hold_and_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from jetlink.comma import gadget, port
+
+    usb_role = tmp_path / "role"
+    usb_role.write_text("host\n")
+    typec_pr = tmp_path / "typec_power_role"
+    typec_pr.write_text("dual\n")
+    cc_orient = tmp_path / "typec_cc_orientation"
+    cc_orient.write_text("2\n")
+
+    monkeypatch.setattr(port, "POWER_ROLE", tmp_path / "missing_pr")
+    monkeypatch.setattr(port, "DATA_ROLE", tmp_path / "missing_dr")
+    monkeypatch.setattr(port, "MAINLINE_USB_ROLE", usb_role)
+    monkeypatch.setattr(port, "MAINLINE_TYPEC_ROLE", typec_pr)
+    monkeypatch.setattr(gadget, "CC_ORIENTATION", tmp_path / "missing_cc")
+    monkeypatch.setattr(gadget, "MAINLINE_CC_ORIENTATION", cc_orient)
+    monkeypatch.setattr(gadget, "host_attached", lambda: False)
+    monkeypatch.setattr(port, "chestnut_attached", lambda _ids: False)
+
+    calls: list[str] = []
+
+    def fake_run_script(cmd: str) -> bool:
+        calls.append(cmd)
+        if cmd == "hold":
+            typec_pr.write_text("sink\n")
+        elif cmd == "off":
+            typec_pr.write_text("dual\n")
+        return True
+
+    monkeypatch.setattr(port, "run_script", fake_run_script)
+
+    assert port.power_role() == "source"
+    assert port.data_role() == "dfp"
+    assert gadget.cc_orientation() == 2
+
+    p = port.Port(chestnut_ids=set())
+    p.update(now=10.0)  # clears prior hold -> 'off', starts host timer at 10.0
+    assert calls == ["off"]
+
+    # Simulate an iPhone power-cycle blip (< UNPLUGGED=1.5s) at 12.4s -> 12.9s
+    usb_role.write_text("none\n")
+    p.update(now=12.4)
+    usb_role.write_text("host\n")
+    p.update(now=12.9)
+    assert calls == ["off"]
+
+    # At 13.1s (3.1s since initial host attach), Port must hold sink despite blip
+    p.update(now=13.1)
+    assert calls == ["off", "hold"]
+    assert p.held is True
+
+    # Phone reattaches as host -> comma becomes device/sink
+    usb_role.write_text("device\n")
+    p.update(now=14.0)
+    assert p.held is True and p.settled is False
+
+    # Unplug for > RELEASE_AFTER (5.0s) -> releases hold back to dual
+    usb_role.write_text("none\n")
+    p.update(now=20.0)
+    p.update(now=25.5)
+    assert calls == ["off", "hold", "off"]
+    assert p.held is False

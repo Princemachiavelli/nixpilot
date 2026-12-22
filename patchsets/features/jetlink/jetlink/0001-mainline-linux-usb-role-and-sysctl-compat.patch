@@ -1,14 +1,56 @@
-diff --git a/jetlink/comma/jetlink-root.sh b/jetlink/comma/jetlink-root.sh
---- a/jetlink/comma/jetlink-root.sh	2026-12-21 13:26:42.495442798 -0800
-+++ b/jetlink/comma/jetlink-root.sh	2026-12-21 13:26:42.498469899 -0800
-@@ -171,6 +171,33 @@
+diff -ruN a/jetlink/comma/gadget.py b/jetlink/comma/gadget.py
+--- a/jetlink/comma/gadget.py	2026-12-21 17:41:13.449108073 -0800
++++ b/jetlink/comma/gadget.py	2026-12-21 17:41:13.827106793 -0800
+@@ -154,6 +154,7 @@
+ # root owns and every build rewrites
+ LENDER_STATUS = Path("/dev/shm/jetlink-lender")
+ CC_ORIENTATION = Path('/sys/class/power_supply/usb/typec_cc_orientation')
++MAINLINE_CC_ORIENTATION = Path('/sys/class/power_supply/pmi8998-charger/device/typec_cc_orientation')
+ # the owner's pid while it has released the gadget on purpose so the Jetson can
+ # sleep. Presence comes from this, not the UDC; a marker whose writer is dead is
+ # a leftover from a kill
+@@ -307,8 +308,9 @@
+   cable with a live host behind it (it cannot say what kind). A legacy A-to-C
+   cable's pull-up rides on the host's VBUS and reads the same. None where the
+   kernel does not say."""
++  raw = read(CC_ORIENTATION) or read(MAINLINE_CC_ORIENTATION)
+   try:
+-    return int(read(CC_ORIENTATION))
++    return int(raw)
+   except ValueError:
+     return None
+ 
+diff -ruN a/jetlink/comma/jetlink-root.sh b/jetlink/comma/jetlink-root.sh
+--- a/jetlink/comma/jetlink-root.sh	2026-12-21 17:41:13.441739635 -0800
++++ b/jetlink/comma/jetlink-root.sh	2026-12-21 17:41:13.826905101 -0800
+@@ -171,6 +171,53 @@
    exit 1
  }
  
-+# Mainline Linux USB-C role switch (/sys/class/usb_role/*/role), when present.
++# Mainline Linux USB-C role switch (/sys/class/usb_role/*/role) and PMI8998
++# Type-C power-role override (typec_power_role), when present.
 +mainline_role_switch() {
++  if [[ -n "${JETLINK_USB_ROLE:-}" ]]; then
++    [[ -e "$JETLINK_USB_ROLE" ]] && { echo "$JETLINK_USB_ROLE"; return 0; }
++    return 1
++  fi
 +  local cand
 +  for cand in /sys/class/usb_role/a600000.usb-role-switch/role /sys/class/usb_role/*/role; do
++    if [[ -e "$cand" ]]; then
++      echo "$cand"
++      return 0
++    fi
++  done
++  return 1
++}
++
++mainline_typec_power_role() {
++  if [[ -n "${JETLINK_TYPEC_POWER_ROLE:-}" ]]; then
++    [[ -e "$JETLINK_TYPEC_POWER_ROLE" ]] && { echo "$JETLINK_TYPEC_POWER_ROLE"; return 0; }
++    return 1
++  fi
++  local cand
++  for cand in /sys/class/power_supply/pmi8998-charger/device/typec_power_role /sys/bus/platform/drivers/qcom-smbx-charger/*/typec_power_role; do
 +    if [[ -e "$cand" ]]; then
 +      echo "$cand"
 +      return 0
@@ -35,7 +77,7 @@ diff --git a/jetlink/comma/jetlink-root.sh b/jetlink/comma/jetlink-root.sh
  # -- the gadget's network, iOS only -------------------------------------------
  
  net_present() {
-@@ -317,6 +344,11 @@
+@@ -317,6 +364,11 @@
    # $STATUS_FILE for the openpilot side to read.
    trap 'fail "line $LINENO: $BASH_COMMAND failed"' ERR
  
@@ -47,7 +89,7 @@ diff --git a/jetlink/comma/jetlink-root.sh b/jetlink/comma/jetlink-root.sh
    mountpoint -q "$CONFIGFS" || mount -t configfs none "$CONFIGFS" 2>/dev/null || true
    mountpoint -q "$CONFIGFS" || fail "no configfs at $CONFIGFS; this kernel cannot configure a USB gadget"
  
-@@ -332,6 +364,12 @@
+@@ -332,6 +384,12 @@
    shopt -s nullglob
    udcs=("/sys/class/udc"/*)
    shopt -u nullglob
@@ -60,14 +102,17 @@ diff --git a/jetlink/comma/jetlink-root.sh b/jetlink/comma/jetlink-root.sh
    [[ ${#udcs[@]} -gt 0 ]] || fail "no USB device controller in /sys/class/udc; this device cannot act as a USB gadget"
  
    # refuse to fight another gadget for the controller rather than unbinding it
-@@ -549,9 +587,23 @@
+@@ -549,9 +607,29 @@
  # for a phone whose link went down once it charged.
  cmd_port() {
    case "${1:-}" in
 -    hold) force_voter "$POWER_ROLE_VOTER" 1 "to hold the port" || exit 1 ;;
 +    hold)
++      local pr
 +      if [[ -d "$POWER_ROLE_VOTER" ]]; then
 +        force_voter "$POWER_ROLE_VOTER" 1 "to hold the port" || exit 1
++      elif pr=$(mainline_typec_power_role); then
++        put sink "$pr" "to hold the port as Type-C sink ($pr)" || exit 1
 +      elif mainline_role_switch >/dev/null 2>&1; then
 +        ensure_mainline_device_role || exit 1
 +      else
@@ -76,17 +121,20 @@ diff --git a/jetlink/comma/jetlink-root.sh b/jetlink/comma/jetlink-root.sh
      # letting go applies the voters' own result, which is dual role
 -    off) release_voter "$POWER_ROLE_VOTER" || exit 1 ;;
 +    off)
++      local pr
 +      if [[ -d "$POWER_ROLE_VOTER" ]]; then
 +        release_voter "$POWER_ROLE_VOTER" || exit 1
-+      elif rf=$(mainline_role_switch); then
-+        put none "$rf" "could not release USB role ($rf)" || exit 1
++      elif pr=$(mainline_typec_power_role); then
++        put dual "$pr" "to restore Type-C dual role ($pr)" || exit 1
++      elif mainline_role_switch >/dev/null 2>&1; then
++        :
 +      else
 +        release_voter "$POWER_ROLE_VOTER" || exit 1
 +      fi ;;
      # the kernel sends the DR_Swap and waits 100 ms for it; a refusal, or PD not
      # ready yet, is a failed write
      device) put device "$DUAL_ROLE/data_role" "the far end did not take the host role ($DUAL_ROLE/data_role)" || exit 1 ;;
-@@ -573,8 +625,22 @@
+@@ -573,8 +651,22 @@
    case "${1:-}" in
      apply) udc_set Y 1 || exit 1 ;;
      restore) udc_set N 0 || exit 1 ;;
@@ -111,7 +159,7 @@ diff --git a/jetlink/comma/jetlink-root.sh b/jetlink/comma/jetlink-root.sh
      *) usage ;;
    esac
  }
-@@ -584,9 +650,12 @@
+@@ -584,9 +676,12 @@
  udc_set() {
    local failed=0 knob
    for knob in "$PE_PARAMS/usb_compliance_mode" "$UDC_GLUE/usb_compliance_mode"; do
@@ -125,7 +173,7 @@ diff --git a/jetlink/comma/jetlink-root.sh b/jetlink/comma/jetlink-root.sh
    return $failed
  }
  
-@@ -635,6 +704,7 @@
+@@ -635,6 +730,7 @@
    [[ -e "$SYSCTL_PREV" ]] && had=$(cat "$SYSCTL_PREV" 2>/dev/null)
    for pair in "${VM_SYSCTLS[@]}"; do
      key=${pair%%=*}
@@ -133,7 +181,7 @@ diff --git a/jetlink/comma/jetlink-root.sh b/jetlink/comma/jetlink-root.sh
      if [[ $'\n'"$had" == *$'\n'"$key="* || $'\n'"$had" == *$'\n'"${key%_bytes}_ratio="* ]]; then
        continue
      fi
-@@ -658,7 +728,9 @@
+@@ -658,7 +754,9 @@
        echo "jetlink: could not record the previous sysctls in $SYSCTL_PREV" >&2
    fi
    for pair in "${VM_SYSCTLS[@]}"; do
@@ -144,7 +192,7 @@ diff --git a/jetlink/comma/jetlink-root.sh b/jetlink/comma/jetlink-root.sh
    done
    return $failed
  }
-@@ -692,6 +764,7 @@
+@@ -692,6 +790,7 @@
  # the limit to 0 and on gives the charger its own limit back; either is safe
  # to repeat. A reboot clears it.
  cmd_draw() {
@@ -152,3 +200,89 @@ diff --git a/jetlink/comma/jetlink-root.sh b/jetlink/comma/jetlink-root.sh
    case "${1:-}" in
      off) force_voter "$USB_ICL_VOTER" 0 "to stop drawing from the port" || exit 1 ;;
      on) release_voter "$USB_ICL_VOTER" || exit 1 ;;
+diff -ruN a/jetlink/comma/port.py b/jetlink/comma/port.py
+--- a/jetlink/comma/port.py	2026-12-21 17:41:13.445461889 -0800
++++ b/jetlink/comma/port.py	2026-12-21 17:41:13.827028352 -0800
+@@ -91,6 +91,9 @@
+ USB_PSY = Path('/sys/class/power_supply/usb')
+ TYPEC_MODE = USB_PSY / 'typec_mode'
+ CHARGER = USB_PSY / 'real_type'
++# Mainline Linux Type-C role switch (qcom-smbx-charger -> dwc3)
++MAINLINE_USB_ROLE = Path('/sys/class/usb_role/a600000.usb-role-switch/role')
++MAINLINE_TYPEC_ROLE = Path('/sys/class/power_supply/pmi8998-charger/device/typec_power_role')
+ # dwc3's glue for usb0: 'peripheral' while the device side is on
+ UDC_MODE = Path('/sys/devices/platform/soc/a600000.ssusb/mode')
+ USB_DEVICES = Path('/sys/bus/usb/devices')
+@@ -125,13 +128,19 @@
+ 
+ 
+ def power_role() -> str | None:
+-  """'source', 'sink' or 'none' from the policy engine, or None without one."""
+-  return gadget.read(POWER_ROLE) or None
++  """'source', 'sink' or 'none' from the policy engine, or mainline usb_role."""
++  role = gadget.read(POWER_ROLE)
++  if role:
++    return role
++  return {'host': 'source', 'device': 'sink', 'none': 'none'}.get(gadget.read(MAINLINE_USB_ROLE))
+ 
+ 
+ def data_role() -> str | None:
+   """'dfp' (the comma is the host), 'ufp' (the device) or 'none'."""
+-  return gadget.read(DATA_ROLE) or None
++  role = gadget.read(DATA_ROLE)
++  if role:
++    return role
++  return {'host': 'dfp', 'device': 'ufp', 'none': 'none'}.get(gadget.read(MAINLINE_USB_ROLE))
+ 
+ 
+ def thermal_zones() -> list[Path]:
+@@ -215,6 +224,7 @@
+     self.role_since = 0.0
+     self.roles: tuple[str | None, str | None] = (None, None)   # power and data
+     self.roles_since = 0.0
++    self.host_since: float | None = None   # survives < UNPLUGGED OTG reset blips
+     # something is on the port, or was until less than UNPLUGGED ago. Set at
+     # the start, so the first empty port is looked at too
+     self.plugged = True
+@@ -282,7 +292,9 @@
+       # the comma is the host, which only a chestnut should make it. The
+       # source is held at sink; a sink is asked over USB PD. A source that is
+       # the device got there by a swap, and is what charging a phone looks like
+-      hosted = now - self.roles_since
++      if self.host_since is None:
++        self.host_since = self.roles_since
++      hosted = now - self.host_since
+       if not self.settled and hosted >= SWAP_AFTER and now >= self.next_ask:
+         if self.asks == 0 and chestnut_attached(self.chestnut_ids):
+           self.settled = True
+@@ -292,15 +304,21 @@
+           self._ask_for_a_host(now)
+     elif role == 'sink' or not self.plugged:
+       self.settled = False     # a host, or the plug is gone
++      self.host_since = None
+ 
+   def _note(self, role: str, data: str | None) -> None:
++    typec = gadget.read(TYPEC_MODE)
++    if not typec:
++      ml = gadget.read(MAINLINE_TYPEC_ROLE)
++      typec = f"mainline({ml})" if ml else 'unknown'
+     gadget.log.info("jetlink: USB-C port %s, %s; USB PD contract %s; Type-C %s; charger detection %s",
+                     role, {'dfp': 'host', 'ufp': 'device'}.get(data, 'no data role'),
+-                    gadget.read(CONTRACT) or 'unknown', gadget.read(TYPEC_MODE) or 'unknown',
++                    gadget.read(CONTRACT) or 'unknown', typec,
+                     gadget.read(CHARGER) or 'unknown')
+ 
+   def _unplugged(self) -> None:
+     self.plugged = False
++    self.host_since = None
+     self.asks = 0            # the next plug is asked afresh
+     self.charge_asked = self.charging = self.said_hot = False
+     self.temp = None
+@@ -384,6 +402,7 @@
+     # settled stays set if the hold did not happen, so this plug is not tried every cycle
+     self.held = run_script('hold')
+     self.settled = True
++    self.host_since = None
+ 
+   def _release(self) -> None:
+     if self.settled:
