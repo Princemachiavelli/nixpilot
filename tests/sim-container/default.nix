@@ -11,6 +11,7 @@
 # the aarch64 build, the hardware units. The container uses the kernel of the PC.
 {
   pkgs,
+  npPkgs,
   lib,
   os,
   stack,
@@ -49,6 +50,7 @@ let
         ./openpilot.nix
       ];
       nixpilot = {
+        basePkgs = npPkgs;
         inherit commaUserspace python;
         openpilot = tree;
       };

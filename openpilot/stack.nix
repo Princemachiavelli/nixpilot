@@ -1,6 +1,8 @@
 {
   pkgs,
   pkgsDevice,
+  npPkgs,
+  npPkgsDevice,
   pkgsArm64,
   lib,
   python,
@@ -49,7 +51,7 @@ in
         inherit (comps.openpilot.src) rev;
       };
       # StarPilot's vendored runtime programs (frpc, hev-socks5-tunnel, hostapd, BlueALSA, PulseAudio) for the device
-      bundles = pkgsDevice.callPackage ../pkgs/starpilot/bundles.nix { src = srcs.openpilot; };
+      bundles = npPkgsDevice.callPackage ../pkgs/starpilot/bundles.nix { src = srcs.openpilot; };
 
       # openpilot without submodules, .gitmodules points the changed submodules to the forks
       openpilot-tree = pkgs.runCommand "openpilot-tree-${psName}" { nativeBuildInputs = [ pkgs.git ]; } ''
@@ -110,7 +112,7 @@ in
         cp -r ${openpilot-tree} $out
         chmod -R u+w $out
         mkdir -p $out/.nixpilot
-        install -m 755 ${pkgsDevice.tailscale-static}/bin/tailscaled $out/.nixpilot/tailscaled
+        install -m 755 ${npPkgsDevice.tailscale-static}/bin/tailscaled $out/.nixpilot/tailscaled
         install -m 755 ${./deploy/bootstrap-tailscale.sh} $out/.nixpilot/bootstrap-tailscale.sh
         ${lib.optionalString ps.bootstrapNix ''
           install -m 755 ${pkgsDevice.pkgsStatic.nix}/bin/nix $out/.nixpilot/nix
@@ -233,16 +235,17 @@ in
         {
           minimal ? true,
         }:
-        pkgs.callPackage ./build.nix (
+        npPkgs.callPackage ./build.nix (
           openpilotArgs
           // {
             name = "openpilot-host-${psName}${lib.optionalString minimal "-minimal"}";
+            armGcc = npPkgs.gcc-arm-embedded;
             inherit minimal;
           }
         );
       # Environment for running openpilot from a host build tree on the PC: the Python paths of SConstruct
       # and the libraries that tinygrad loads. runPython also has ffmpeg and ffprobe (comma-deps-ffmpeg).
-      runPython = pkgs.python312.withPackages (withExtra opPackages.all);
+      runPython = npPkgs.python312.withPackages (withExtra opPackages.all);
       hostEnvVars = tree: {
         OPENPILOT_TREE = "${tree}";
         NIXPILOT_PATCHSET = psName;
@@ -322,15 +325,15 @@ in
         src = panda-src;
         nativeBuildInputs = [
           pkgs.scons
-          pkgs.gcc-arm-embedded
+          npPkgs.gcc-arm-embedded
           pkgs.git
           pkgs.removeReferencesTo
           python
         ];
         disallowedReferences = [
-          pkgs.gcc-arm-embedded
+          npPkgs.gcc-arm-embedded
         ]
-        ++ (pkgs.gcc-arm-embedded.passthru.unwrappedPaths or [ ]);
+        ++ (npPkgs.gcc-arm-embedded.passthru.unwrappedPaths or [ ]);
 
         postPatch = ''
           patchShebangs board/crypto/sign.py
@@ -375,7 +378,7 @@ in
           for e in board/obj/*/*.elf; do install -Dm644 $e $out/elf/$(basename $(dirname $e))/$(basename $e); done
           find $out/elf -type f -exec remove-references-to ${
             lib.concatMapStringsSep " " (p: "-t ${p}") (
-              [ pkgs.gcc-arm-embedded ] ++ (pkgs.gcc-arm-embedded.passthru.unwrappedPaths or [ ])
+              [ npPkgs.gcc-arm-embedded ] ++ (npPkgs.gcc-arm-embedded.passthru.unwrappedPaths or [ ])
             )
           } {} +
           runHook postInstall
@@ -513,9 +516,9 @@ in
 
       deviceKernelHeaders =
         {
-          agnos = pkgsDevice.agnosKernelHeaders;
-          vamos = pkgsDevice.vamosKernelHeaders;
-          agnos-mainline = pkgsDevice.agnosMainlineKernelHeaders;
+          agnos = npPkgsDevice.agnosKernelHeaders;
+          vamos = npPkgsDevice.vamosKernelHeaders;
+          agnos-mainline = npPkgsDevice.agnosMainlineKernelHeaders;
         }
         .${ps.deviceKernel};
 
@@ -530,11 +533,12 @@ in
             overrideCar = true;
           }
         else
-          (pkgsDevice.callPackage ./build.nix (
+          (npPkgsDevice.callPackage ./build.nix (
             openpilotArgs
             // {
               name = "openpilot-device-${psName}";
               device = true;
+              armGcc = npPkgs.gcc-arm-embedded;
               buildPlatformBuild = openpilot-host { };
               agnosKernelHeaders = deviceKernelHeaders;
               mainlineKernel = ps.deviceKernel != "agnos";
@@ -624,9 +628,9 @@ in
       nixBranchArgs = {
         name = psName;
         tree = openpilot-device;
-        python = pkgsDevice.python312.withPackages (withExtra opPackages.run);
+        python = npPkgsDevice.python312.withPackages (withExtra opPackages.run);
         nix = pkgsDevice.pkgsStatic.nix;
-        tailscale = pkgsDevice.tailscale-static;
+        tailscale = npPkgsDevice.tailscale-static;
         inherit nixpilotRev;
         cache =
           ps.nixCache

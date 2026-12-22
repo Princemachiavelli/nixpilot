@@ -159,11 +159,11 @@ in
       type = lib.types.package;
       default =
         if resolvedMode == "mainline" then
-          pkgs.nixpilot-dsp-vision-mainline
+          config.nixpilot.pkgs.nixpilot-dsp-vision-mainline
         else
-          pkgs.nixpilot-dsp-vision-agnos;
+          config.nixpilot.pkgs.nixpilot-dsp-vision-agnos;
       defaultText = lib.literalExpression ''
-        if resolvedMode == "mainline" then pkgs.nixpilot-dsp-vision-mainline else pkgs.nixpilot-dsp-vision-agnos
+        if resolvedMode == "mainline" then config.nixpilot.pkgs.nixpilot-dsp-vision-mainline else config.nixpilot.pkgs.nixpilot-dsp-vision-agnos
       '';
       description = "Standalone DSP vision package (V-ASM + Speed/STOP sign DLCs, SNPE 1.61 runtime, and libvasm_prep).";
     };
@@ -186,7 +186,7 @@ in
         ];
       }
       (lib.mkIf (resolvedMode == "mainline") {
-        environment.systemPackages = [ pkgs.qcom-fastrpc ];
+        environment.systemPackages = [ config.nixpilot.pkgs.qcom-fastrpc ];
 
         # Mainline FastRPC character devices accessible to the `gpu` group (comma is in `gpu`)
         services.udev.extraRules = ''
@@ -230,7 +230,7 @@ in
           wantedBy = [ "multi-user.target" ];
           environment = {
             # cdsprpcd loads libcdsp_default_listener.so.1 dynamically via dlopen()
-            LD_LIBRARY_PATH = "${pkgs.qcom-fastrpc}/lib";
+            LD_LIBRARY_PATH = "${config.nixpilot.pkgs.qcom-fastrpc}/lib";
             ADSP_LIBRARY_PATH = "${cfg.package}/starpilot/assets/vision_models;${cfg.package}/starpilot/assets/vision_models/vasm;/dsp/cdsp;/usr/lib/dsp";
             DSP_LIBRARY_PATH = "${cfg.package}/starpilot/assets/vision_models;${cfg.package}/starpilot/assets/vision_models/vasm;/dsp/cdsp;/usr/lib/dsp";
           };
@@ -238,7 +238,7 @@ in
             User = "comma";
             Group = "gpu";
             Nice = 5;
-            ExecStart = "${pkgs.qcom-fastrpc}/bin/cdsprpcd";
+            ExecStart = "${config.nixpilot.pkgs.qcom-fastrpc}/bin/cdsprpcd";
             Restart = "on-failure";
             RestartSec = "3s";
           };

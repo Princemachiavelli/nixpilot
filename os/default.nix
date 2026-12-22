@@ -16,9 +16,9 @@
 {
   pkgs,
   pkgsDevice,
+  npPkgsDevice,
   lib,
   nixpkgs,
-  overlay,
   agnos-builder,
   agnos-builder-mainline,
   agnos-kernel,
@@ -44,7 +44,7 @@ let
         "${openpilotSrc.src or openpilotSrc}/openpilot/common/hardware/comma/agnos.json";
   };
   vendor = pkgsDevice.callPackage ./agnos/vendor.nix { inherit reference; };
-  python = pkgsDevice.python312.withPackages opPackages.run;
+  python = npPkgsDevice.python312.withPackages opPackages.run;
   commaUserspaceFor =
     {
       mainline ? false,
@@ -151,16 +151,16 @@ let
     );
 
   boot-img = bootImgForSpec {
-    kernel = pkgsDevice.agnosKernel;
+    kernel = npPkgsDevice.agnosKernel;
     kernelType = "agnos";
   };
   vamos-boot-img = bootImgForSpec {
-    kernel = pkgsDevice.vamosKernel;
+    kernel = npPkgsDevice.vamosKernel;
     kernelType = "vamos";
     device = osDevice;
   };
   agnos-mainline-boot-img = bootImgForSpec {
-    kernel = pkgsDevice.agnosMainlineKernel;
+    kernel = npPkgsDevice.agnosMainlineKernel;
     kernelType = "agnos-mainline";
     device = "mici";
   };
@@ -187,8 +187,8 @@ let
           {
             nixpkgs.buildPlatform = pkgs.stdenv.hostPlatform.system;
             nixpkgs.hostPlatform = pkgsDevice.stdenv.hostPlatform.system;
-            nixpkgs.overlays = [ overlay ];
             nixpilot = {
+              basePkgs = lib.mkDefault npPkgsDevice;
               inherit
                 vendor
                 python

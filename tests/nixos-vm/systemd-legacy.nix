@@ -3,6 +3,7 @@
 # Verifies current NixOS modules against systemd 257 without running the 4.9 kernel itself.
 {
   pkgs,
+  npPkgs,
   os,
   stack,
 }:
@@ -25,6 +26,7 @@ pkgs.testers.runNixOSTest {
         ../../os/modules/isolation.nix
       ];
       nixpilot = {
+        basePkgs = npPkgs;
         inherit commaUserspace python;
         openpilot = tree;
         systemd = "257";

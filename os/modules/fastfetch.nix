@@ -1,12 +1,11 @@
 # Fastfetch system-info wrapper and /etc/fastfetch/config.jsonc for comma devices.
 {
   config,
-  pkgs,
   ...
 }:
 let
   cfg = config.nixpilot;
-  fastfetchPkg = pkgs.callPackage ../../pkgs/nixpilot-fastfetch {
+  fastfetchPkg = cfg.pkgs.callPackage ../../pkgs/nixpilot-fastfetch {
     inherit (cfg) openpilot python;
     systemdVersion = config.systemd.package.version;
     profile = cfg.profile or "base";

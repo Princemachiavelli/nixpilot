@@ -35,6 +35,8 @@
   # openpilot built for the build platform, required when cross-compiling. The code generators import
   # its compiled Python modules (msgq, params).
   buildPlatformBuild ? null,
+  # arm-none-eabi-gcc for the panda firmware (passed from nixpilotPkgs scope)
+  armGcc ? buildPackages.gcc-arm-embedded,
   # LFS files: path in the tree -> fetched file. Replaces the pointer files.
   lfsFiles ? { },
 }:
@@ -57,10 +59,6 @@ let
   };
 
   canExecute = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
-
-  # arm-none-eabi-gcc for the panda firmware: the same nixpkgs version as panda-fw.
-  # buildPackages: the callPackage argument would be the host platform variant.
-  armGcc = buildPackages.gcc-arm-embedded;
 
   # Build-time paths in the output, not runtime dependencies: header paths in the debug info (compiler,
   # libstdc++ of gcc, glibc), interpreters of build scripts, generator inputs and the compile database

@@ -9,23 +9,9 @@
 }:
 let
   cfg = config.nixpilot;
-  alsaUtils = pkgs.alsa-utils.override {
-    alsa-plugins = pkgs.runCommand "empty-alsa-plugins" { } "mkdir -p $out/lib/alsa-lib";
-    withPipewireLib = false;
-  };
-  # Mainline SDM845 firmware subset (~4.8 MiB) from linux-firmware: WCN3990 Wi-Fi, Adreno 630 GPU, QCA BT,
-  # plus the device-signed Adreno 630 zap shader (a630_zap.*, 29 KiB) from AGNOS so drm/msm initializes the 3D GPU.
-  # Modem, ADSP, and Venus firmware come from the device's /firmware/image partition.
-  mainlineFirmware = pkgs.runCommand "agnos-mainline-sdm845-firmware" { } ''
-    mkdir -p $out/lib/firmware/ath10k/WCN3990/hw1.0 $out/lib/firmware/qcom $out/lib/firmware/qca
-    cp -aL ${pkgs.linux-firmware}/lib/firmware/ath10k/WCN3990/hw1.0/{board-2.bin,firmware-5.bin,wlanmdsp.mbn} \
-      $out/lib/firmware/ath10k/WCN3990/hw1.0/
-    cp -aL ${pkgs.linux-firmware}/lib/firmware/qcom/a630_* $out/lib/firmware/qcom/
-    cp -aL ${pkgs.linux-firmware}/lib/firmware/qca/crbtfw21.tlv* ${pkgs.linux-firmware}/lib/firmware/qca/crnv21.bin* \
-      $out/lib/firmware/qca/
-    cp -aL ${cfg.vendor}/lib/firmware/a630_zap.* $out/lib/firmware/
-    cp -aL ${pkgs.wireless-regdb}/lib/firmware/regulatory.db* $out/lib/firmware/
-  '';
+  npPkgs = cfg.pkgs;
+  fwPkgs = cfg.firmwarePkgs;
+  alsaUtils = npPkgs.alsa-utils-minimal;
 
   mainlineBootInit = pkgs.writeShellScript "nixpilot-mainline-boot" (
     builtins.readFile ./scripts/mainline-boot.sh
@@ -39,7 +25,7 @@ let
 in
 {
   config = lib.mkIf (cfg.kernel == "agnos-mainline") {
-    boot.kernelPackages = pkgs.agnosMainlineKernelPackagesFor cfg.camera;
+    boot.kernelPackages = npPkgs.agnosMainlineKernelPackagesFor cfg.camera;
 
     system.activationScripts.agnosHardwareMainline = lib.stringAfter [ "agnosHardware" ] ''
       # Point firmware_class.path directly at /firmware/image so pd-mapper (modemuw.jsn / adspua.jsn),
@@ -48,7 +34,7 @@ in
       if [ -e /sys/module/firmware_class/parameters/path ]; then
         echo -n "/firmware/image" > /sys/module/firmware_class/parameters/path
       fi
-      mkdir -p /lib && ln -sfn ${mainlineFirmware}/lib/firmware /lib/firmware
+      mkdir -p /lib && ln -sfn ${fwPkgs.mainlineFirmware}/lib/firmware /lib/firmware
     '';
 
     # Mainline Linux device permissions and symlinks (replaces boot.sh setup_devices & uevent-helper;
@@ -71,7 +57,7 @@ in
       SUBSYSTEM=="block", ENV{ID_PART_ENTRY_NAME}=="?*", SYMLINK+="block/bootdevice/by-name/$env{ID_PART_ENTRY_NAME}"
       SUBSYSTEM=="backlight", KERNEL=="panel0-backlight", ACTION=="add|change", RUN+="${pkgs.coreutils}/bin/chmod 0666 /sys$devpath/brightness /sys$devpath/bl_power"
       SUBSYSTEM=="leds", ACTION=="add", RUN+="${pkgs.coreutils}/bin/chgrp -f video /sys$devpath/brightness", RUN+="${pkgs.coreutils}/bin/chmod -f 0664 /sys$devpath/brightness"
-      SUBSYSTEM=="sound", KERNEL=="controlC0", ACTION=="add", RUN+="${pkgs.runtimeShell} -c 'PATH=${alsaUtils}/bin:${pkgs.coreutils}/bin ${cfg.commaUserspace}/comma/sound/init_audio.sh'"
+      SUBSYSTEM=="sound", KERNEL=="controlC0", ACTION=="add", RUN+="${pkgs.runtimeShell} -c 'PATH=${alsaUtils}/bin:${pkgs.coreutils}/bin ${fwPkgs.commaUserspace}/comma/sound/init_audio.sh'"
     '';
 
     # Native NixOS mounts replacing boot.sh's mount_* functions on mainline Linux 7.3.
@@ -183,7 +169,7 @@ in
       "input"
       "i2c"
     ];
-    environment.etc."asound.conf".source = "${cfg.commaUserspace}/etc/asound.conf";
+    environment.etc."asound.conf".source = "${fwPkgs.commaUserspace}/etc/asound.conf";
     networking.networkmanager.wifi.powersave = false;
     nixpilot.extraEnv = lib.mkIf (cfg.camera == "camss-pix") {
       CAMSS_MODE = cfg.cameraMode;
@@ -192,10 +178,10 @@ in
     # Open-source mainline Qualcomm QRTR daemons (rmtfs, tqftpserv, pd-mapper, qrtr),
     # UFS BSG-capable abctl (commaUserspace.bin), and mainline hardware diagnostics.
     environment.systemPackages = [
-      cfg.commaUserspace.bin
+      fwPkgs.commaUserspace.bin
       pkgs.qrtr
-      pkgs.tqftpserv
-      pkgs.pd-mapper
+      npPkgs.tqftpserv
+      npPkgs.pd-mapper
       pkgs.rmtfs
       pkgs.qbootctl
       pkgs.libgpiod
@@ -277,7 +263,7 @@ in
           ConditionPathExists = "/firmware/image";
         };
         serviceConfig = {
-          ExecStart = "${pkgs.tqftpserv}/bin/tqftpserv";
+          ExecStart = "${npPkgs.tqftpserv}/bin/tqftpserv";
           StateDirectory = "tqftpserv";
           Restart = "always";
           RestartSec = 1;
@@ -297,7 +283,7 @@ in
           ConditionPathExists = "/firmware/image";
         };
         serviceConfig = {
-          ExecStart = "${pkgs.pd-mapper}/bin/pd-mapper";
+          ExecStart = "${npPkgs.pd-mapper}/bin/pd-mapper";
           Restart = "always";
           RestartSec = 1;
         };

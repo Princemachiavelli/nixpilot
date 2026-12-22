@@ -8,6 +8,7 @@
 #   - Live gear-shift safety gating (`drive` -> `reverse` -> `drive`) and opt-in `NIXPILOT_VISION_SLC=1`
 {
   pkgs,
+  npPkgs,
   os,
   stack,
 }:
@@ -25,7 +26,7 @@ let
   mockDspVision =
     pkgs.runCommand "nixpilot-dsp-vision-vm-mock" { nativeBuildInputs = [ pkgs.python3 ]; }
       ''
-        cp -a ${pkgs.nixpilot-dsp-vision-agnos} $out
+        cp -a ${npPkgs.nixpilot-dsp-vision-agnos} $out
         chmod -R u+w $out
         cat > $out/starpilot/assets/vision_models/vasm/dsp_runner <<EOF
         #!${pkgs.python3}/bin/python3
@@ -137,6 +138,7 @@ pkgs.testers.runNixOSTest {
         ../../os/modules/vision-signs.nix
       ];
       nixpilot = {
+        basePkgs = npPkgs;
         inherit commaUserspace python;
         openpilot = tree;
         dsp.package = mockDspVision;

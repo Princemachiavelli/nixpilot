@@ -7,6 +7,7 @@
 {
   pkgs,
   pkgsDevice,
+  npPkgsDevice,
   pkgsKvm,
   os,
 }:
@@ -93,7 +94,7 @@ in
     baseline =
       system:
       pkgsKvm.callPackage ./baseline {
-        inherit (pkgsDevice) agnosKernel;
+        inherit (npPkgsDevice) agnosKernel;
         agnosSystemImg = os.reference.system;
         kernel = system.config.boot.kernelPackages.kernel;
         systemImg = os.system-img system;

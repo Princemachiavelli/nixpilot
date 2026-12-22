@@ -23,7 +23,7 @@ let
       osFor,
       nixosFor,
       osBranchWith,
-      pkgsDevice,
+      npPkgsDevice,
     }:
     lib.mapAttrs (
       name: b:
@@ -38,7 +38,7 @@ let
           boot = vms.boot sys;
           stock-install = vms.stock-install {
             branch = b.nix-branch-vm;
-            kernel = pkgsDevice.agnosKernel;
+            kernel = npPkgsDevice.agnosKernel;
           };
           ab-update =
             let
@@ -51,7 +51,7 @@ let
               system = sys;
               osBranch = osBranchWith b b.nix-branch-vm m;
               manifest = m;
-              kernel = pkgsDevice.agnosKernel;
+              kernel = npPkgsDevice.agnosKernel;
             };
         }
         // lib.optionalAttrs includeBaseline {
@@ -119,7 +119,8 @@ in
   perSystem =
     {
       pkgs,
-      pkgsDevice,
+      npPkgs,
+      npPkgsDevice,
       stacks,
       patchsets,
       osFor,
@@ -146,7 +147,7 @@ in
             osFor
             nixosFor
             osBranchWith
-            pkgsDevice
+            npPkgsDevice
             ;
         };
 
@@ -165,14 +166,14 @@ in
             systemd-257 = upstreamTcg.boot (upstreamOs.nixosWith upstreamDev [ { nixpilot.systemd = "257"; } ]);
             # Type 2: x86_64 NixOS VM on Linux 6.1 testing comma-system + systemd-legacy + isolation
             nixos-systemd-257 = import ../tests/nixos-vm/systemd-legacy.nix {
-              inherit pkgs;
+              inherit pkgs npPkgs;
               os = upstreamOs;
               stack = stacks.upstream;
             };
             # Type 2: x86_64 NixOS VM testing standalone V-ASM (emulated dsp_runner + libvasm_prep)
             # and Vision Speed/STOP Signs (live VisionIPC + OpenCV ONNX + cereal)
             nixos-dsp-vision = import ../tests/nixos-vm/dsp-vision.nix {
-              inherit pkgs;
+              inherit pkgs npPkgs;
               os = osFor.example-ascent-2023-mainline-pix-sng;
               stack = stacks.example-ascent-2023-mainline-pix-sng;
             };
@@ -190,7 +191,7 @@ in
   # Images are the x86_64-linux cross-compiled ones (no native arm64 rebuild of openpilot or kernels).
   flake.legacyPackages.aarch64-linux.vms = withSystem "x86_64-linux" (
     {
-      pkgsDevice,
+      npPkgsDevice,
       stacks,
       patchsets,
       osFor,
@@ -209,7 +210,7 @@ in
           osFor
           nixosFor
           osBranchWith
-          pkgsDevice
+          npPkgsDevice
           ;
       };
 

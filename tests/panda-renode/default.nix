@@ -3,7 +3,7 @@
 # and runs its self-tests; the host link is the panda's USB device over Renode's USB/IP server (127.0.0.1 in the
 # sandbox, usbip.py is the client); the three FDCANs are on one emulated CAN bus.
 #
-# Renode with fixes (overlays/patches/renode-fixes.patch). Models that the firmware needs and Renode does not have:
+# Renode with fixes (pkgs/patches/renode-fixes.patch). Models that the firmware needs and Renode does not have:
 # panda.repl, panda-replace.repl, panda.resc. Faults that the emulation causes (test.py ALLOWED_FAULTS):
 # - REGISTER_DIVERGENT: Renode's models (RCC, GPIO, timers, DMA, RAMECC, SAI) do not keep all the bits that the
 #   firmware writes, and the register check reads them back

@@ -7,10 +7,12 @@
 }:
 let
   cfg = config.nixpilot;
+  npPkgs = cfg.pkgs;
+  fwPkgs = cfg.firmwarePkgs;
 in
 {
   config = lib.mkIf (cfg.kernel == "agnos") {
-    boot.kernelPackages = pkgs.linuxPackagesFor pkgs.agnosKernel;
+    boot.kernelPackages = pkgs.linuxPackagesFor npPkgs.agnosKernel;
 
     # systemd 258 mounts cgroup2 with nsdelegate, which 4.9 does not have (EINVAL: "Failed to mount API filesystems",
     # PID 1 freezes); it uses a mount that is already there. AGNOS' init mounts it the same way.
@@ -38,11 +40,11 @@ in
       if [ -e /sys/module/firmware_class/parameters/path ]; then
         echo -n "/firmware/image" > /sys/module/firmware_class/parameters/path
       fi
-      mkdir -p /lib && ln -sfn ${cfg.vendor}/lib/firmware /lib/firmware
+      mkdir -p /lib && ln -sfn ${fwPkgs.vendor}/lib/firmware /lib/firmware
     '';
 
-    hardware.firmware = [ cfg.vendor ];
-    environment.systemPackages = [ cfg.vendor.bin ];
+    hardware.firmware = [ fwPkgs.vendor ];
+    environment.systemPackages = [ fwPkgs.vendor.bin ];
 
     nixpilot.units = {
       boot = "local-fs.target";

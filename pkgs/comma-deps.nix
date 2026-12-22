@@ -101,12 +101,16 @@ in
       INCLUDE_DIR = DIR
       LIB_DIR = DIR'';
   };
-  comma-deps-json11 = mk {
-    name = "json11";
-    module = "json11";
-    inherit (pkgs.json11) version;
-    paths = [ pkgs.json11 ];
-  };
+  comma-deps-json11 =
+    let
+      json11 = pkgs.callPackage ./json11.nix { };
+    in
+    mk {
+      name = "json11";
+      module = "json11";
+      inherit (json11) version;
+      paths = [ json11 ];
+    };
   # capnp and capnpc-c++ run on the build platform: openpilot.nix takes BIN_DIR of the build Python's package
   comma-deps-capnproto = mk {
     name = "capnproto";

@@ -44,7 +44,7 @@ in
   perSystem =
     {
       pkgs,
-      pkgsDevice,
+      npPkgsDevice,
       osFor,
       nixosFor,
       nixosWithModelsFor,
@@ -74,33 +74,33 @@ in
         )
         // {
           # Downstream AGNOS 4.9 kernel, boot image, Qualcomm blobs, and comma userspace
-          agnos-kernel = pkgsDevice.agnosKernel;
+          agnos-kernel = npPkgsDevice.agnosKernel;
           agnos-boot-img = osFor.upstream.boot-img;
           agnos-vendor = osFor.upstream.vendor;
           agnos-comma-userspace = osFor.upstream.commaUserspace;
 
           # vamOS mainline kernel (Linux 7.3) with selectable camera paths and boot image
-          vamos-kernel = pkgsDevice.vamosKernel;
-          vamos-kernel-spectra = pkgsDevice.vamosKernelFor "spectra";
-          vamos-kernel-camss = pkgsDevice.vamosKernelFor "camss";
-          vamos-spectra-camera = (pkgsDevice.vamosKernelPackagesFor "spectra").spectra-camera;
+          vamos-kernel = npPkgsDevice.vamosKernel;
+          vamos-kernel-spectra = npPkgsDevice.vamosKernelFor "spectra";
+          vamos-kernel-camss = npPkgsDevice.vamosKernelFor "camss";
+          vamos-spectra-camera = (npPkgsDevice.vamosKernelPackagesFor "spectra").spectra-camera;
           vamos-boot-img = osFor.upstream.vamos-boot-img;
 
           # agnos-mainline kernel (commaai/agnos-builder#779, Linux 7.3 for comma four)
-          agnos-mainline-kernel = pkgsDevice.agnosMainlineKernel;
-          agnos-mainline-kernel-camss-pix = pkgsDevice.agnosMainlineKernelFor "camss-pix";
+          agnos-mainline-kernel = npPkgsDevice.agnosMainlineKernel;
+          agnos-mainline-kernel-camss-pix = npPkgsDevice.agnosMainlineKernelFor "camss-pix";
           agnos-mainline-boot-img = osFor.upstream.agnos-mainline-boot-img;
           agnos-mainline-boot-img-dsp = osFor.upstream.bootImgForSpec {
-            kernel = pkgsDevice.agnosMainlineKernel;
+            kernel = npPkgsDevice.agnosMainlineKernel;
             kernelType = "agnos-mainline";
             device = "mici";
             enableDsp = true;
           };
 
           # Standalone Hexagon v65 CDSP runtime & vision models (V-ASM + Speed/STOP signs)
-          inherit (pkgsDevice) qcom-fastrpc;
-          dsp-vision-agnos = pkgsDevice.nixpilot-dsp-vision-agnos;
-          dsp-vision-mainline = pkgsDevice.nixpilot-dsp-vision-mainline;
+          inherit (npPkgsDevice) qcom-fastrpc;
+          dsp-vision-agnos = npPkgsDevice.nixpilot-dsp-vision-agnos;
+          dsp-vision-mainline = npPkgsDevice.nixpilot-dsp-vision-mainline;
 
           # Stock AGNOS comparison: comma's release (upstream pin) vs StarPilot's
           agnos-reference-diff = pkgs.callPackage ../os/agnos/reference-diff.nix {

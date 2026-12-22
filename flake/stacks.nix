@@ -7,7 +7,7 @@
 {
   perSystem =
     {
-      pkgsDevice,
+      npPkgsDevice,
       opPackages,
       stacks,
       osFor,
@@ -39,7 +39,7 @@
         )
         // {
           # Runtime Python 3.12 environment for the comma device (aarch64, cross-compiled)
-          openpilot-device-python = pkgsDevice.python312.withPackages opPackages.run;
+          openpilot-device-python = npPkgsDevice.python312.withPackages opPackages.run;
         };
 
       legacyPackages = {

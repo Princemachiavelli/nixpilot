@@ -17,8 +17,9 @@ let
     RT_PATH = "${pkgs.stdenv.cc.cc.lib}/lib/libgcc_s.so.1";
   };
 
+  npPkgs = cfg.pkgs;
   qcomDcacheFlush = lib.optionalAttrs pkgs.stdenv.hostPlatform.isAarch64 {
-    pkg = pkgs.callPackage ../../pkgs/qcom-dcache-flush.nix { };
+    pkg = npPkgs.qcom-dcache-flush;
   };
 
   migrateNetplanWifi = pkgs.writeScript "migrate-netplan-wifi" ''
@@ -185,6 +186,25 @@ in
   ];
 
   options.nixpilot = {
+    basePkgs = lib.mkOption {
+      type = lib.types.raw;
+      default =
+        pkgs.nixpilot
+          or (throw "nixpilot.basePkgs must be set (via nixpilot.lib.mkNixpilotPkgs pkgs or the ad-hoc pkgs.nixpilot overlay)");
+      internal = true;
+      description = "Base nixpilot package scope (`pkgs/scope.nix`) before applying `nixpilot.pkgsExtensions`.";
+    };
+    pkgsExtensions = lib.mkOption {
+      type = lib.types.listOf (lib.types.functionTo (lib.types.functionTo lib.types.attrs));
+      default = [ ];
+      description = "List of `.overrideScope` extensions (`final: prev: { ... }`) applied to `nixpilot.pkgs` without a global nixpkgs overlay.";
+    };
+    pkgs = lib.mkOption {
+      type = lib.types.raw;
+      readOnly = true;
+      default = lib.foldl' (s: ext: s.overrideScope ext) cfg.basePkgs cfg.pkgsExtensions;
+      description = "Resolved nixpilot package scope (`lib.makeScope`) with `nixpilot.pkgsExtensions` applied.";
+    };
     commaUserspace = lib.mkOption {
       type = lib.types.package;
       description = "comma's scripts and units";
@@ -501,6 +521,7 @@ in
     # --- network and remote access (AGNOS: NetworkManager, avahi, ssh started by ssh-param-watcher)
     networking.networkmanager = {
       enable = lib.mkDefault true;
+      package = lib.mkDefault npPkgs.networkmanager;
       wifi.scanRandMacAddress = false;
       # Store connection profiles directly on /data so they survive A/B slot swaps without
       # symlinking /etc/NetworkManager/system-connections (NixOS's tmpfiles rule follows keyfile.path).

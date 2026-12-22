@@ -16,18 +16,19 @@
 }:
 let
   cfg = config.nixpilot.mapd;
+  npPkgs = config.nixpilot.pkgs;
   s = cfg.settings;
 
   resolvedOsmData =
     if cfg.osmData != null then
       cfg.osmData
     else if cfg.tiles != null then
-      pkgs.buildPackages.nixpilotOsmTiles {
+      npPkgs.osmTiles {
         name = if cfg.region != null then cfg.region else "custom";
         inherit (cfg) tiles;
       }
     else if cfg.region != null then
-      pkgs.buildPackages.nixpilotOsmData cfg.region
+      npPkgs.osmData cfg.region
     else
       null;
 in
@@ -37,7 +38,7 @@ in
 
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.pkgsStatic.nixpilot-mapd;
+      default = npPkgs.nixpilot-mapd-static;
       description = "Static aarch64 mapd binary built for upstream commaai/msgq (NUM_READERS=25).";
     };
 

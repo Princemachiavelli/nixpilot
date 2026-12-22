@@ -3,6 +3,7 @@
   perSystem =
     {
       pkgs,
+      npPkgs,
       python,
       config,
       ...
@@ -15,7 +16,7 @@
           python
           config.treefmt.build.wrapper
           pkgs.scons
-          pkgs.gcc-arm-embedded
+          npPkgs.gcc-arm-embedded
           pkgs.cppcheck
           pkgs.gcovr
           pkgs.ruff

@@ -7,7 +7,8 @@ in
   perSystem =
     {
       pkgs,
-      pkgsDevice,
+      npPkgs,
+      npPkgsDevice,
       python,
       opPackages,
       vehicles,
@@ -71,9 +72,9 @@ in
       # Boot image check for every valid (kernel, device) pair in os/modules/compat.nix:
       # verifies Android boot header, signature trailer, cmdline, kernel format, and exact appended DTBs.
       kernelPkgFor = {
-        agnos = pkgsDevice.agnosKernel;
-        vamos = pkgsDevice.vamosKernel;
-        agnos-mainline = pkgsDevice.agnosMainlineKernel;
+        agnos = npPkgsDevice.agnosKernel;
+        vamos = npPkgsDevice.vamosKernel;
+        agnos-mainline = npPkgsDevice.agnosMainlineKernel;
       };
 
       bootImgChecks = lib.concatMapAttrs (
@@ -370,7 +371,7 @@ in
         pkgs.runCommand "blendful-test"
           {
             nativeBuildInputs = [
-              (pkgs.python312.withPackages (ps: [
+              (npPkgs.python312.withPackages (ps: [
                 ps.numpy
                 ps.pycapnp
                 ps.setproctitle
@@ -389,7 +390,7 @@ in
         pkgs.runCommand "early-e2e-test"
           {
             nativeBuildInputs = [
-              (pkgs.python312.withPackages (ps: [
+              (npPkgs.python312.withPackages (ps: [
                 ps.numpy
                 ps.pycapnp
                 ps.pytest
@@ -406,7 +407,7 @@ in
           '';
 
       # Closed-loop 2D lateral maneuver & LatControlAngle suite against empirical 2023 Subaru Ascent EPS plant
-      hostTestPython = pkgs.python312.withPackages (
+      hostTestPython = npPkgs.python312.withPackages (
         ps:
         opPackages.run ps
         ++ [
@@ -574,7 +575,7 @@ in
           ''
             host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
             export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
-            export MAPD_BIN="${pkgs.nixpilot-mapd}/bin/mapd"
+            export MAPD_BIN="${npPkgs.nixpilot-mapd}/bin/mapd"
             export HOME="$TMPDIR"
             pytest -v -o cache_dir=/tmp/pytest-cache \
               "${../tests/host/test_mapd_and_profiles_ui.py}" 2>&1 | tee $out
@@ -588,7 +589,7 @@ in
           }
           ''
             host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
-            dsp="${pkgs.nixpilot-dsp-vision-agnos}"
+            dsp="${npPkgs.nixpilot-dsp-vision-agnos}"
             export PYTHONPATH="$dsp:$host:$host/opendbc_repo:$host/msgq_repo"
             export VASM_DAEMON_PATH="${../pkgs/nixpilot-vasm/vasm_daemon.py}"
             export VISION_SIGNS_DAEMON_PATH="${../pkgs/nixpilot-vision-signs/vision_signs_daemon.py}"
@@ -640,8 +641,8 @@ in
             nativeBuildInputs = [ pkgs.binutils ];
           }
           ''
-            agnos="${pkgsDevice.nixpilot-dsp-vision-agnos}"
-            mainline="${pkgsDevice.nixpilot-dsp-vision-mainline}"
+            agnos="${npPkgsDevice.nixpilot-dsp-vision-agnos}"
+            mainline="${npPkgsDevice.nixpilot-dsp-vision-mainline}"
 
             # Verify AGNOS 4.9 SNPE runtime preserves /run/opengl-driver/lib RPATH and DSP6 skel ELF
             readelf -d "$agnos/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -q "/run/opengl-driver/lib"

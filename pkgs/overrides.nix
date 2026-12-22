@@ -145,10 +145,10 @@ in
   });
 
   # not in nixpkgs: openpilot's JSON library (comma-deps-json11, UPSTREAM.md)
-  json11 = final.callPackage ../pkgs/json11.nix { };
+  json11 = final.callPackage ./json11.nix { };
 
   # not in nixpkgs: Qualcomm Protection Domain mapper over QRTR (linux-msm/pd-mapper, for mainline kernels)
-  pd-mapper = final.callPackage ../pkgs/pd-mapper.nix { };
+  pd-mapper = final.callPackage ./pd-mapper.nix { };
 
   # agnos-builder#779: support /readonly/vendor/firmware_mnt/image/ and /readonly/vendor/firmware/ paths
   # and serve wlanmdsp.mbn from /lib/firmware/ath10k/WCN3990/hw1.0/wlanmdsp.mbn (linux-firmware).

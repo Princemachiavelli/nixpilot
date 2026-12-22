@@ -1,6 +1,6 @@
 # systemd 258 (or 257) in current NixOS, for the AGNOS 4.9 kernel (GOAL.md, "systemd vs Linux 4.9"): systemd 258 removed
-# cgroup v1 and needs Linux 5.4, 260 needs 5.10. The packages are pkgs.systemd258 (with the 4.9 fallback patches)
-# and pkgs.systemd257 (overlays/default.nix). 258 is the default: its VM tests pass with the same failed units as 257
+# cgroup v1 and needs Linux 5.4, 260 needs 5.10. The packages are npPkgs.systemd258 (with the 4.9 fallback patches)
+# and npPkgs.systemd257 (pkgs/scope.nix). 258 is the default: its VM tests pass with the same failed units as 257
 # (only the units that need the device).
 #
 # The current NixOS modules list upstream units that 257 or 258 does not have: skip them. The list comes
@@ -9,7 +9,6 @@
 {
   config,
   lib,
-  pkgs,
   ...
 }:
 {
@@ -26,8 +25,8 @@
   };
 
   config = lib.mkMerge [
-    (lib.mkIf (config.nixpilot.systemd == "257") { systemd.package = pkgs.systemd257; })
-    (lib.mkIf (config.nixpilot.systemd == "258") { systemd.package = pkgs.systemd258; })
+    (lib.mkIf (config.nixpilot.systemd == "257") { systemd.package = config.nixpilot.pkgs.systemd257; })
+    (lib.mkIf (config.nixpilot.systemd == "258") { systemd.package = config.nixpilot.pkgs.systemd258; })
     # units of 259 and newer
     (lib.mkIf (config.nixpilot.systemd != "nixpkgs") {
       systemd.suppressedSystemUnits = [

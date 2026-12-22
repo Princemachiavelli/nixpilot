@@ -180,15 +180,15 @@ in
   };
 
   config = {
-    system.systemBuilderCommands = lib.optionalString (cfg.bootImg != null) ''
-      ln -s ${cfg.bootImg} $out/nixpilot-boot.img
+    system.systemBuilderCommands = lib.optionalString (cfg.firmwarePkgs.bootImg != null) ''
+      ln -s ${cfg.firmwarePkgs.bootImg} $out/nixpilot-boot.img
       cat > $out/nixpilot-meta <<EOF
       kernel=${cfg.kernel}
       camera=${cfg.camera}
       device=${cfg.device}
       profile=${cfg.profile}
       rev=${cfg.nixpilotRev}
-      boot_img=${cfg.bootImg}
+      boot_img=${cfg.firmwarePkgs.bootImg}
       EOF
     '';
 

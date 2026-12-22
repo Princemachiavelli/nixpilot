@@ -1,11 +1,10 @@
 # CPU powersave / core-offlining override CLI (`nixpilot-powersave`) and udev/systemd enforcement hooks.
 {
   config,
-  pkgs,
   ...
 }:
 let
-  nixpilotPowersave = pkgs.callPackage ../../pkgs/nixpilot-powersave { };
+  nixpilotPowersave = config.nixpilot.pkgs.nixpilot-powersave;
 in
 {
   environment.systemPackages = [ nixpilotPowersave ];

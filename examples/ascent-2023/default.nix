@@ -7,7 +7,7 @@
 _:
 let
   baseNixosModule =
-    { pkgs, ... }:
+    { config, ... }:
     {
       nixpilot = {
         splashImage = ./duckpilot-splash.png;
@@ -106,7 +106,7 @@ let
         };
       };
 
-      environment.systemPackages = [ pkgs.subarulink ];
+      environment.systemPackages = [ config.nixpilot.pkgs.subarulink ];
     };
 in
 {

@@ -8,12 +8,36 @@
 }:
 let
   cfg = config.nixpilot;
+  npPkgs = cfg.pkgs;
+  fwPkgs = cfg.firmwarePkgs;
   compat = import ../compat.nix;
   isMainline = cfg.kernel != "agnos";
-  alsaUtils = pkgs.alsa-utils.override {
-    alsa-plugins = pkgs.runCommand "empty-alsa-plugins" { } "mkdir -p $out/lib/alsa-lib";
-    withPipewireLib = false;
-  };
+  alsaUtils = npPkgs.alsa-utils-minimal;
+
+  # Machine-config-bound firmware & device-artifact scope (analogous to jetpack-nixos's
+  # `config.hardware.nvidia-jetpack.firmwarePkgs`), customizable per machine via
+  # `nixpilot.firmwarePkgsExtensions` without global nixpkgs overlays.
+  baseFirmwarePkgs = lib.makeScope npPkgs.newScope (fwSelf: {
+    inherit (cfg) vendor commaUserspace bootImg;
+
+    # Mainline SDM845 firmware subset (~4.8 MiB) from linux-firmware: WCN3990 Wi-Fi, Adreno 630 GPU, QCA BT,
+    # plus the device-signed Adreno 630 zap shader (a630_zap.*, 29 KiB) from AGNOS so drm/msm initializes the 3D GPU.
+    mainlineFirmware = pkgs.runCommand "agnos-mainline-sdm845-firmware" { } ''
+      mkdir -p $out/lib/firmware/ath10k/WCN3990/hw1.0 $out/lib/firmware/qcom $out/lib/firmware/qca
+      cp -aL ${pkgs.linux-firmware}/lib/firmware/ath10k/WCN3990/hw1.0/{board-2.bin,firmware-5.bin,wlanmdsp.mbn} \
+        $out/lib/firmware/ath10k/WCN3990/hw1.0/
+      cp -aL ${pkgs.linux-firmware}/lib/firmware/qcom/a630_* $out/lib/firmware/qcom/
+      cp -aL ${pkgs.linux-firmware}/lib/firmware/qca/crbtfw21.tlv* ${pkgs.linux-firmware}/lib/firmware/qca/crnv21.bin* \
+        $out/lib/firmware/qca/
+      cp -aL ${fwSelf.vendor}/lib/firmware/a630_zap.* $out/lib/firmware/
+      cp -aL ${pkgs.wireless-regdb}/lib/firmware/regulatory.db* $out/lib/firmware/
+    '';
+
+    # Spectra ICP firmware only (avoids dangling /firmware/image symlink in full vendor tree).
+    cameraFirmware = pkgs.runCommand "agnos-camera-firmware" { } ''
+      install -Dm444 ${fwSelf.vendor}/lib/firmware/CAMERA_ICP.elf $out/lib/firmware/CAMERA_ICP.elf
+    '';
+  });
 in
 {
   imports = [
@@ -25,8 +49,8 @@ in
     ./agnos-mainline.nix
   ];
 
-  # "vamos": the mainline kernel of vamOS (its 7.2 patches on nixpkgs 7.3, overlays/kernels/vamos.nix) with nixpkgs'
-  # systemd. "agnos-mainline": the suburbazine Linux 7.3 mainline port (commaai/agnos-builder#779, overlays/kernels/
+  # "vamos": the mainline kernel of vamOS (its 7.2 patches on nixpkgs 7.3, pkgs/kernels/vamos.nix) with nixpkgs'
+  # systemd. "agnos-mainline": the suburbazine Linux 7.3 mainline port (commaai/agnos-builder#779, pkgs/kernels/
   # agnos-mainline.nix), mici only. Mainline kernels use msm DRM + Mesa freedreno instead of the KGSL blobs.
   options.nixpilot.kernel = lib.mkOption {
     type = lib.types.enum (lib.attrNames compat);
@@ -69,6 +93,17 @@ in
     type = lib.types.package;
     description = "Qualcomm blobs (os/agnos/vendor.nix)";
   };
+  options.nixpilot.firmwarePkgsExtensions = lib.mkOption {
+    type = lib.types.listOf (lib.types.functionTo (lib.types.functionTo lib.types.attrs));
+    default = [ ];
+    description = "List of `.overrideScope` extensions (`final: prev: { ... }`) applied to `nixpilot.firmwarePkgs` for per-machine firmware/bootImg/userspace overrides.";
+  };
+  options.nixpilot.firmwarePkgs = lib.mkOption {
+    type = lib.types.raw;
+    readOnly = true;
+    default = lib.foldl' (s: ext: s.overrideScope ext) baseFirmwarePkgs cfg.firmwarePkgsExtensions;
+    description = "Machine-config-bound package scope (`lib.makeScope`) containing vendor blobs, commaUserspace, mainlineFirmware, cameraFirmware, and bootImg.";
+  };
   options.nixpilot.nixpilotRev = lib.mkOption {
     type = lib.types.str;
     default = "unknown";
@@ -105,9 +140,9 @@ in
           lib.concatStringsSep " " (
             map toString [
               cfg.openpilot
-              cfg.commaUserspace
+              fwPkgs.commaUserspace
               cfg.python
-              cfg.vendor
+              fwPkgs.vendor
               config.boot.kernelPackages.kernel
               config.system.nixos.version
               # the OS layer: an image with another systemd or another /etc is another version (the updater compares it)
@@ -184,7 +219,7 @@ in
 
       # --- Qualcomm userspace: GL/EGL for the UI
       hardware.graphics.enable = true;
-      hardware.graphics.package = if cfg.kernel == "agnos" then cfg.vendor else pkgs.mesa-freedreno;
+      hardware.graphics.package = if cfg.kernel == "agnos" then fwPkgs.vendor else npPkgs.mesa-freedreno;
 
       # --- comma units shared by all kernels (systemd-pstore.service natively replaces agnos-debug.service)
       nixpilot.units = {

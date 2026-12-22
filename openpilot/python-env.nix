@@ -1,5 +1,5 @@
 # Python packages for building and running openpilot (pyproject.toml of openpilot and its submodules).
-# Package changes against nixpkgs are in overlays/default.nix.
+# Package changes against nixpkgs are in pkgs/scope.nix.
 rec {
   # comma's prebuilt native dependencies that openpilot uses at runtime (libraries, raylib for the UI)
   commaDepsRun = p: [
