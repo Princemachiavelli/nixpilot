@@ -52,11 +52,11 @@ let
     }:
     pkgsDevice.callPackage ./agnos/comma-userspace.nix {
       inherit
-        reference
         python
         mainline
         splashImage
         ;
+      reference = if mainline then null else reference;
       agnos-builder-mainline = if mainline then agnos-builder-mainline else null;
     };
   commaUserspace = commaUserspaceFor { };
@@ -190,11 +190,12 @@ let
             nixpilot = {
               basePkgs = lib.mkDefault npPkgsDevice;
               inherit
-                vendor
                 python
                 openpilot
                 nixpilotRev
                 ;
+              agnosBuilderMainline = agnos-builder-mainline;
+              vendor = lib.mkIf (config.nixpilot.kernel != "agnos-mainline") vendor;
               commaUserspace = lib.mkDefault (commaUserspaceFor {
                 mainline = config.nixpilot.kernel == "agnos-mainline";
                 inherit (config.nixpilot) splashImage;

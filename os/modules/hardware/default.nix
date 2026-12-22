@@ -21,7 +21,8 @@ let
     inherit (cfg) vendor commaUserspace bootImg;
 
     # Mainline SDM845 firmware subset (~4.8 MiB) from linux-firmware: WCN3990 Wi-Fi, Adreno 630 GPU, QCA BT,
-    # plus the device-signed Adreno 630 zap shader (a630_zap.*, 29 KiB) from AGNOS so drm/msm initializes the 3D GPU.
+    # plus the device-signed Adreno 630 zap shader (a630_zap.*, 29 KiB) from agnos-builder-mainline (no stock
+    # AGNOS rootfs tarball required) so drm/msm initializes the 3D GPU.
     mainlineFirmware = pkgs.runCommand "agnos-mainline-sdm845-firmware" { } ''
       mkdir -p $out/lib/firmware/ath10k/WCN3990/hw1.0 $out/lib/firmware/qcom $out/lib/firmware/qca
       cp -aL ${pkgs.linux-firmware}/lib/firmware/ath10k/WCN3990/hw1.0/{board-2.bin,firmware-5.bin,wlanmdsp.mbn} \
@@ -29,7 +30,12 @@ let
       cp -aL ${pkgs.linux-firmware}/lib/firmware/qcom/a630_* $out/lib/firmware/qcom/
       cp -aL ${pkgs.linux-firmware}/lib/firmware/qca/crbtfw21.tlv* ${pkgs.linux-firmware}/lib/firmware/qca/crnv21.bin* \
         $out/lib/firmware/qca/
-      cp -aL ${fwSelf.vendor}/lib/firmware/a630_zap.* $out/lib/firmware/
+      cp -aL ${
+        if cfg.agnosBuilderMainline != null then
+          "${cfg.agnosBuilderMainline}/userspace/root/usr/lib/firmware/a630_zap.*"
+        else
+          "${fwSelf.vendor}/lib/firmware/a630_zap.*"
+      } $out/lib/firmware/
       cp -aL ${pkgs.wireless-regdb}/lib/firmware/regulatory.db* $out/lib/firmware/
     '';
 
@@ -89,9 +95,16 @@ in
     default = "auto";
     description = "CAMSS_MODE runtime ISP backend for camss-pix camerad (auto, pix, gpu, or cpu fallback)";
   };
+  options.nixpilot.agnosBuilderMainline = lib.mkOption {
+    type = lib.types.nullOr lib.types.path;
+    default = null;
+    internal = true;
+    description = "agnos-builder-mainline git source tree (supplies a630_zap.* and mainline scripts without stock AGNOS rootfs)";
+  };
   options.nixpilot.vendor = lib.mkOption {
-    type = lib.types.package;
-    description = "Qualcomm blobs (os/agnos/vendor.nix)";
+    type = lib.types.nullOr lib.types.package;
+    default = null;
+    description = "Qualcomm blobs (os/agnos/vendor.nix); unused on agnos-mainline";
   };
   options.nixpilot.firmwarePkgsExtensions = lib.mkOption {
     type = lib.types.listOf (lib.types.functionTo (lib.types.functionTo lib.types.attrs));
@@ -138,17 +151,20 @@ in
       + builtins.substring 0 12 (
         builtins.hashString "sha256" (
           lib.concatStringsSep " " (
-            map toString [
-              cfg.openpilot
-              fwPkgs.commaUserspace
-              cfg.python
-              fwPkgs.vendor
-              config.boot.kernelPackages.kernel
-              config.system.nixos.version
-              # the OS layer: an image with another systemd or another /etc is another version (the updater compares it)
-              config.systemd.package
-              config.system.build.etc
-            ]
+            map toString (
+              [
+                cfg.openpilot
+                fwPkgs.commaUserspace
+                cfg.python
+                config.boot.kernelPackages.kernel
+                config.system.nixos.version
+                # the OS layer: an image with another systemd or another /etc is another version (the updater compares it)
+                config.systemd.package
+                config.system.build.etc
+              ]
+              ++ lib.optional (cfg.kernel != "agnos-mainline") fwPkgs.vendor
+              ++ lib.optional (cfg.kernel == "agnos-mainline") fwPkgs.mainlineFirmware
+            )
           )
         )
       );
@@ -170,6 +186,10 @@ in
           message = "nixpilot.device = \"${cfg.device}\" is not supported by nixpilot.kernel = \"${cfg.kernel}\" (supported devices: ${
             lib.concatStringsSep ", " compat.${cfg.kernel}.devices
           })";
+        }
+        {
+          assertion = cfg.kernel == "agnos-mainline" || cfg.vendor != null;
+          message = "nixpilot.vendor must be set when nixpilot.kernel = \"${cfg.kernel}\"";
         }
       ];
     }

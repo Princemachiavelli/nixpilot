@@ -7,11 +7,12 @@
   pkgsHostTarget,
   buildPackages,
   python,
-  reference,
+  reference ? null,
   mainline ? false,
   agnos-builder-mainline ? null,
   splashImage ? null,
 }:
+assert (!mainline) -> reference != null;
 assert mainline -> agnos-builder-mainline != null;
 let
   targetBash = pkgsHostTarget.bash;
@@ -37,35 +38,41 @@ stdenv.mkDerivation {
 
   installPhase = ''
         runHook preInstall
-        mkdir -p $out/lib/systemd $bin/bin
-        cp -a ${reference}/rootfs/usr/comma $out/comma
-        cp -a ${reference}/rootfs/usr/lib/systemd/system $out/lib/systemd/system
-        chmod -R u+w $out
-        # Unused prebuilt Ubuntu binaries (123 MiB, unpatched for Nix glibc); Native NixOS launches
-        # openpilot directly from /nix/store and manages OS updates via NixOS/flash.sh.
-        rm -rf $out/comma/agnos-apps $out/comma/setup $out/comma/reset $out/comma/updater
-        ${lib.optionalString mainline ''
-          # Overlay mainline Linux 7.3 userspace scripts, systemd units, UFS BSG abctl, and asound.conf
-          # from commaai/agnos-builder#779 (excluding LFS pointers like agnos-apps.tar.xz).
-          # boot.service, wifi.service, and uevent-helper.service are replaced by native NixOS units
-          # in os/modules/hardware.nix on agnos-mainline.
-          for f in brightnessd.py comma.sh lte/lte.sh magic.py power_drop_monitor.py \
-                   power_monitor.py sound/init_audio.sh; do
-            install -Dm755 ${agnos-builder-mainline}/userspace/root/usr/comma/$f $out/comma/$f
-          done
-          for u in lte.service magic.service power_drop_monitor.service \
-                   serial-getty@ttyMSM0.service; do
-            install -Dm644 ${agnos-builder-mainline}/userspace/root/usr/lib/systemd/system/$u $out/lib/systemd/system/$u
-          done
-          rm -f $out/lib/systemd/system/{boot,wifi,uevent-helper,ultimate_provisioning}.service
-          install -Dm755 ${agnos-builder-mainline}/userspace/root/usr/sbin/abctl $bin/bin/abctl
-          sed -i -e '1s|^#!/usr/bin/python3$|#!${python}/bin/python3|' \
-                 -e 's|^RETRIES = 7 << 51$|RETRIES = 3 << 51|' \
-                 $bin/bin/abctl
-          install -Dm644 ${agnos-builder-mainline}/userspace/root/etc/asound.conf $out/etc/asound.conf
-          sed -i -e 's|/usr/sbin/halt|/run/current-system/sw/bin/halt|g' \
-                 $out/comma/power_drop_monitor.py
-        ''}
+        mkdir -p $out/lib/systemd/system $bin/bin
+        ${
+          if mainline then
+            ''
+              # Mainline Linux 7.3: source comma scripts, systemd units, UFS BSG abctl, and asound.conf
+              # directly from the small agnos-builder-mainline git tree (no 1+ GiB stock AGNOS rootfs
+              # reference.nix download or unpack required).
+              cp -a ${agnos-builder-mainline}/userspace/root/usr/comma $out/comma
+              cp -a ${agnos-builder-mainline}/userspace/root/usr/lib/systemd/system/*.service \
+                    ${agnos-builder-mainline}/userspace/root/usr/lib/systemd/system/*.path \
+                    $out/lib/systemd/system/
+              chmod -R u+w $out
+              rm -rf $out/comma/agnos-apps* $out/comma/setup $out/comma/reset $out/comma/updater \
+                     $out/comma/wlan $out/comma/boot.sh $out/comma/wifi.sh $out/comma/uevent_helper.sh \
+                     $out/comma/ultimate_provisioning.sh $out/comma/apt_setup.sh $out/comma/apt_teardown.sh \
+                     $out/comma/avahi-publish-service.sh $out/comma/debug.py $out/comma/test_agnos.py
+              rm -f $out/lib/systemd/system/{boot,wifi,uevent-helper,ultimate_provisioning}.service
+              install -Dm755 ${agnos-builder-mainline}/userspace/root/usr/sbin/abctl $bin/bin/abctl
+              sed -i -e '1s|^#!/usr/bin/python3$|#!${python}/bin/python3|' \
+                     -e 's|^RETRIES = 7 << 51$|RETRIES = 3 << 51|' \
+                     $bin/bin/abctl
+              install -Dm644 ${agnos-builder-mainline}/userspace/root/etc/asound.conf $out/etc/asound.conf
+              sed -i -e 's|/usr/sbin/halt|/run/current-system/sw/bin/halt|g' \
+                     $out/comma/power_drop_monitor.py
+            ''
+          else
+            ''
+              cp -a ${reference}/rootfs/usr/comma $out/comma
+              cp -a ${reference}/rootfs/usr/lib/systemd/system/* $out/lib/systemd/system/
+              chmod -R u+w $out
+              # Unused prebuilt Ubuntu binaries (123 MiB, unpatched for Nix glibc); Native NixOS launches
+              # openpilot directly from /nix/store and manages OS updates via NixOS/flash.sh.
+              rm -rf $out/comma/agnos-apps $out/comma/setup $out/comma/reset $out/comma/updater
+            ''
+        }
         # Replaced on all kernels by native services.avahi.extraServiceFiles and systemd-pstore.service
         rm -f $out/lib/systemd/system/avahi-ssh-publish.service $out/lib/systemd/system/agnos-debug.service
         # Rewrite Ubuntu, /usr/local/venv, and /usr/comma paths in units to Nix store / system profile paths
@@ -87,25 +94,33 @@ stdenv.mkDerivation {
         sed -i -e "s|/usr/comma/bg.png|$out/comma/bg.png|g" $out/comma/magic.py
         sed -i -e "s|/usr/comma/|$out/comma/|g" \
                -e "s|/usr/local/venv/bin/python|${python}/bin/python|g" \
-               $out/comma/boot.sh $out/comma/comma.sh
+               $out/comma/comma.sh
         if [ -f $out/comma/shims/pip ]; then
           sed -i -e "s|/usr/local/venv/bin/pip|${python}/bin/pip|g" $out/comma/shims/pip
         fi
 
-        # NixOS root is read-write ext4 (not read-only with /usr/default/home); mounting tmpfs over /var would hide
-        # /var/empty (breaking sshd) and /var/lib/nixos, and /usr/default/home does not exist.
-        sed -i -e 's#^run_init mount_var$#\# nixpilot: /var lives on rw rootfs#' \
-               -e 's#^run_init mount_home$#\# nixpilot: /home lives on rw rootfs#' \
-               -e 's#^  mount -t tmpfs -o rw,nosuid,nodev,size=150M,nr_inodes=1M,mode=1777 tmpfs /tmp$#  mountpoint -q /tmp || mount -t tmpfs -o rw,nosuid,nodev,size=150M,nr_inodes=1M,mode=1777 tmpfs /tmp#' \
-               $out/comma/boot.sh
+        ${lib.optionalString (!mainline) ''
+          sed -i -e "s|/usr/comma/|$out/comma/|g" \
+                 -e "s|/usr/local/venv/bin/python|${python}/bin/python|g" \
+                 $out/comma/boot.sh
+          # NixOS root is read-write ext4 (not read-only with /usr/default/home); mounting tmpfs over /var would hide
+          # /var/empty (breaking sshd) and /var/lib/nixos, and /usr/default/home does not exist.
+          sed -i -e 's#^run_init mount_var$#\# nixpilot: /var lives on rw rootfs#' \
+                 -e 's#^run_init mount_home$#\# nixpilot: /home lives on rw rootfs#' \
+                 -e 's#^  mount -t tmpfs -o rw,nosuid,nodev,size=150M,nr_inodes=1M,mode=1777 tmpfs /tmp$#  mountpoint -q /tmp || mount -t tmpfs -o rw,nosuid,nodev,size=150M,nr_inodes=1M,mode=1777 tmpfs /tmp#' \
+                 $out/comma/boot.sh
 
-        # Qualcomm modem/Wi-Fi daemons live in /run/current-system/sw/bin (from agnos-vendor) on NixOS
-        sed -i -e 's|/usr/bin/irsc_util|/run/current-system/sw/bin/irsc_util|g' \
-               -e 's|/usr/sbin/rmt_storage|/run/current-system/sw/bin/rmt_storage|g' \
-               -e 's|/usr/sbin/tftp_server|/run/current-system/sw/bin/tftp_server|g' \
-               -e 's|/usr/bin/pdmappersvc|/run/current-system/sw/bin/pdmappersvc|g' \
-               -e 's|/usr/sbin/cnss_daemon|/run/current-system/sw/bin/cnss_daemon|g' \
-               $out/comma/wifi.sh
+          # Qualcomm modem/Wi-Fi daemons live in /run/current-system/sw/bin (from agnos-vendor) on NixOS
+          sed -i -e 's|/usr/bin/irsc_util|/run/current-system/sw/bin/irsc_util|g' \
+                 -e 's|/usr/sbin/rmt_storage|/run/current-system/sw/bin/rmt_storage|g' \
+                 -e 's|/usr/sbin/tftp_server|/run/current-system/sw/bin/tftp_server|g' \
+                 -e 's|/usr/bin/pdmappersvc|/run/current-system/sw/bin/pdmappersvc|g' \
+                 -e 's|/usr/sbin/cnss_daemon|/run/current-system/sw/bin/cnss_daemon|g' \
+                 $out/comma/wifi.sh
+
+          # Use POSIX uname -n instead of hostname (avoids extra inetutils dependency)
+          sed -i 's|$(hostname)|$(uname -n)|g' $out/comma/avahi-publish-service.sh
+        ''}
 
         # NixOS uses sshd.service rather than Ubuntu's ssh.service
         sed -i -e 's|systemctl start ssh$|systemctl start sshd|' \
@@ -114,9 +129,6 @@ stdenv.mkDerivation {
 
         # ppp's chat binary lives in /run/current-system/sw/bin on NixOS
         sed -i 's|/usr/sbin/chat|/run/current-system/sw/bin/chat|g' $out/comma/modem.py
-
-        # Use POSIX uname -n instead of hostname (avoids extra inetutils dependency)
-        sed -i 's|$(hostname)|$(uname -n)|g' $out/comma/avahi-publish-service.sh
 
         ${lib.optionalString (splashImage != null) ''
           # Optional custom boot splash image (overrides stock AGNOS /usr/comma/bg.png).
