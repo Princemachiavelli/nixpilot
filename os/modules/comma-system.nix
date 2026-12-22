@@ -988,6 +988,9 @@ in
     systemd.services = lib.mkMerge [
       (lib.mapAttrs (_: target: { wantedBy = [ target ]; }) cfg.units)
       {
+        # openpilot's hardwared + magic.py own display brightness; systemd-backlight@ stalls
+        # sysinit.target for ~5s waiting for DSI panel probe only to be overwritten immediately.
+        "systemd-backlight@".enable = false;
         # set_ssh.sh starts sshd when the SshEnabled param is set; order after boot.service so /data is mounted
         sshd = {
           aliases = [ "ssh.service" ];
