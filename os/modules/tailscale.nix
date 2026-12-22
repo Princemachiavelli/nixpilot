@@ -40,19 +40,16 @@ in
       inherit (cfg) authKeyFile extraUpFlags;
     };
 
-    # Do not block boot on NetworkManager-wait-online (tailscaled reconnects automatically once Wi-Fi
-    # or LTE comes up), order after boot.service without requiring it so VM tests without /data pass,
-    # and order after time-sync.target so cold boots avoid pre-NTP x509 cert warnings.
+    # Do not block boot on NetworkManager-wait-online or chronyd: nixpilot-rtc-offset already
+    # restores wall clock from PM8998 rtc0 before network.target so tailscaled starts in parallel
+    # with chronyd without pre-NTP x509 cert warnings.
     systemd.services.tailscaled = {
       after = lib.mkForce [
         "network.target"
         "boot.service"
-        "time-sync.target"
+        "nixpilot-rtc-offset.service"
       ];
-      wants = lib.mkForce [
-        "network.target"
-        "time-sync.target"
-      ];
+      wants = lib.mkForce [ "network.target" ];
       serviceConfig.ExecStartPre = [ "${pkgs.coreutils}/bin/mkdir -p /data/tailscale" ];
     };
 

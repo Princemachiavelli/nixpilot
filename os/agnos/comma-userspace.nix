@@ -84,6 +84,12 @@ stdenv.mkDerivation {
                -e 's#^run_init mount_home$#\# nixpilot: /home lives on rw rootfs#' \
                -e 's#^  mount -t tmpfs -o rw,nosuid,nodev,size=150M,nr_inodes=1M,mode=1777 tmpfs /tmp$#  mountpoint -q /tmp || mount -t tmpfs -o rw,nosuid,nodev,size=150M,nr_inodes=1M,mode=1777 tmpfs /tmp#' \
                $out/comma/boot.sh
+        ${lib.optionalString mainline ''
+          # Mainline boot.sh polls ALSA SEC_MI2S for 5s before udev probes the sound card, blocking
+          # boot.service (and every unit after it) by ~4.5s. Run start_sound detached so boot.service
+          # finishes in <1s while our controlC0 udev rule + background start_sound still init audio.
+          sed -i 's#^run_init start_sound$#(start_sound) >/dev/null 2>\&1 \&#' $out/comma/boot.sh
+        ''}
 
         # Qualcomm modem/Wi-Fi daemons live in /run/current-system/sw/bin (from agnos-vendor) on NixOS
         sed -i -e 's|/usr/bin/irsc_util|/run/current-system/sw/bin/irsc_util|g' \

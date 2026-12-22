@@ -634,6 +634,7 @@ let
         [[ "$rtc_now" =~ ^[0-9]+$ ]] || exit 0
         mkdir -p /data/nixpilot
         printf '%s %s\n' "$rtc_now" "$now" > "$STATE.tmp"
+        sync "$STATE.tmp" 2>/dev/null || true
         mv -f "$STATE.tmp" "$STATE"
         if [ -d /var/lib/systemd/timesync ]; then
           touch /var/lib/systemd/timesync/clock 2>/dev/null || true
@@ -907,8 +908,8 @@ in
       mkdir -p /usr/local /data /persist /cache /config /firmware /dsp /system /rwtmp /etc/NetworkManager
       ln -sfn ${cfg.commaUserspace}/comma /usr/comma
       ln -sfn ${cfg.python} /usr/local/venv
-      [ -L /etc/NetworkManager/system-connections ] || rm -rf /etc/NetworkManager/system-connections
-      ln -sfn /data/etc/NetworkManager/system-connections /etc/NetworkManager/system-connections
+      # Remove legacy symlink now that NetworkManager uses keyfile.path=/data/etc/NetworkManager/system-connections directly
+      [ -L /etc/NetworkManager/system-connections ] && rm -f /etc/NetworkManager/system-connections || true
     '';
 
     systemd.tmpfiles.rules = [
@@ -1026,8 +1027,14 @@ in
             RestrictSUIDSGID = lib.mkForce false;
           };
         };
-        chronyd = lib.mkIf (config.services.chrony.enable && ((config.nixpilot.kernel or "agnos") == "agnos")) {
+        chronyd = lib.mkIf config.services.chrony.enable {
           serviceConfig = {
+            # If a default route already exists when chronyd starts (e.g. live switch), bring
+            # `offline`-marked sources online immediately; otherwise keep them offline until
+            # NM dispatcher or /etc/ppp/ip-up triggers `chronyc onoffline && chronyc burst 4/4`.
+            ExecStartPost = [ "-${config.services.chrony.package}/bin/chronyc onoffline" ];
+          }
+          // lib.optionalAttrs ((config.nixpilot.kernel or "agnos") == "agnos") {
             # Linux 4.9 compatibility (systemd 5.x sandboxing directives fail on AGNOS 4.9)
             ProcSubset = lib.mkForce null;
             ProtectProc = lib.mkForce "default";
@@ -1183,6 +1190,9 @@ in
     networking.networkmanager = {
       enable = lib.mkDefault true;
       wifi.scanRandMacAddress = false;
+      # Store connection profiles directly on /data so they survive A/B slot swaps without
+      # symlinking /etc/NetworkManager/system-connections (NixOS's tmpfiles rule follows keyfile.path).
+      settings.keyfile.path = "/data/etc/NetworkManager/system-connections";
       # Never tear down an interface (or drop IPv6 link-local) when IPv4 DHCP has no lease.
       settings."connection-keep-link-up" = {
         "match-device" = "*";
@@ -1207,7 +1217,7 @@ in
             case "$2" in
               up|dhcp4-change|dhcp6-change|connectivity-change)
                 ${config.services.chrony.package}/bin/chronyc onoffline >/dev/null 2>&1 || true
-                ${config.services.chrony.package}/bin/chronyc burst 2/4 >/dev/null 2>&1 || true
+                ${config.services.chrony.package}/bin/chronyc burst 4/4 >/dev/null 2>&1 || true
                 ;;
             esac
           '';
@@ -1229,13 +1239,7 @@ in
     # instant chronyc bursts without restarting the daemon.
     services.chrony = {
       enable = lib.mkDefault true;
-      servers = lib.mkDefault [
-        "216.239.35.0" # time.google.com
-        "162.159.200.1" # time.cloudflare.com
-        "129.134.26.123" # time.facebook.com
-        "194.58.200.20" # ntp.se
-      ];
-      serverOption = lib.mkDefault "iburst";
+      servers = lib.mkDefault [ ];
       initstepslew.enabled = lib.mkDefault false;
       makestep = {
         enable = lib.mkDefault true;
@@ -1244,7 +1248,13 @@ in
       };
       enableRTCTrimming = lib.mkDefault false;
       extraConfig = ''
-        pool 2.nixos.pool.ntp.org iburst maxsources 2
+        # Literal anycast IPs (no DNS stall on cold boot); `offline` preserves `iburst` until
+        # NM dispatcher or /etc/ppp/ip-up runs `chronyc onoffline && chronyc burst 4/4`.
+        server 216.239.35.0 iburst offline
+        server 162.159.200.1 iburst offline
+        server 129.134.26.123 iburst offline
+        server 194.58.200.20 iburst offline
+        pool 2.nixos.pool.ntp.org iburst offline maxsources 2
         minsources 2
         rtcsync
       '';
@@ -1260,7 +1270,7 @@ in
           for _ in $(${pkgs.coreutils}/bin/seq 1 25); do
             if ${pkgs.iproute2}/bin/ip route show default 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q '^default '; then
               ${config.services.chrony.package}/bin/chronyc onoffline >/dev/null 2>&1 || true
-              ${config.services.chrony.package}/bin/chronyc burst 2/4 >/dev/null 2>&1 || true
+              ${config.services.chrony.package}/bin/chronyc burst 4/4 >/dev/null 2>&1 || true
               exit 0
             fi
             ${pkgs.coreutils}/bin/sleep 0.2

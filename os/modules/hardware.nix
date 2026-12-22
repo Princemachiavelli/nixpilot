@@ -349,7 +349,6 @@ in
       nixpilot.units = {
         boot = "local-fs.target";
         agnos-debug = "multi-user.target";
-        ultimate_provisioning = "multi-user.target";
         lte = "multi-user.target";
         modem = "multi-user.target";
         magic = "multi-user.target";
@@ -360,6 +359,8 @@ in
         uevent-helper = "multi-user.target";
         adb-param-watcher = "multi-user.target";
       };
+      # Only run agnos-debug.service (Python pstore collector) when a crash dump actually exists.
+      systemd.services.agnos-debug.unitConfig.ConditionDirectoryNotEmpty = "/sys/fs/pstore";
       systemd.paths.adb-param-watcher.wantedBy = [ "multi-user.target" ];
 
       # Qualcomm userspace daemons (abctl, cnss_daemon, irsc_util, pdmappersvc, rmt_storage, tftp_server on 4.9/vamos;
