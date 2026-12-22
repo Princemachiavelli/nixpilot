@@ -447,24 +447,27 @@ in
           };
         };
         # NixOS's default wpa_supplicant.service enables Linux 5.x sandboxing (ProtectProc=invisible,
-        # IPAddressDeny=any, RootDirectory) which fails on the AGNOS 4.9 kernel; match stock AGNOS.
-        wpa_supplicant = lib.mkForce {
-          description = "WPA supplicant";
-          before = [ "network.target" ];
-          after = [ "dbus.service" ];
-          wants = [ "network.target" ];
-          wantedBy = [ "multi-user.target" ];
-          aliases = [ "dbus-fi.w1.wpa_supplicant1.service" ];
-          serviceConfig = {
-            Type = "dbus";
-            BusName = "fi.w1.wpa_supplicant1";
-            ExecStart = ''${pkgs.wpa_supplicant}/bin/wpa_supplicant -u -s -O "DIR=/run/wpa_supplicant GROUP=netdev"'';
-            ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
-            Group = "netdev";
-            RuntimeDirectory = "wpa_supplicant";
-            RuntimeDirectoryMode = "0750";
-          };
-        };
+        # IPAddressDeny=any, RootDirectory) which fails on the AGNOS 4.9 kernel; match stock AGNOS
+        # (omitted when NetworkManager uses the iwd backend on mainline).
+        wpa_supplicant = lib.mkIf (config.networking.networkmanager.wifi.backend != "iwd") (
+          lib.mkForce {
+            description = "WPA supplicant";
+            before = [ "network.target" ];
+            after = [ "dbus.service" ];
+            wants = [ "network.target" ];
+            wantedBy = [ "multi-user.target" ];
+            aliases = [ "dbus-fi.w1.wpa_supplicant1.service" ];
+            serviceConfig = {
+              Type = "dbus";
+              BusName = "fi.w1.wpa_supplicant1";
+              ExecStart = ''${pkgs.wpa_supplicant}/bin/wpa_supplicant -u -s -O "DIR=/run/wpa_supplicant GROUP=netdev"'';
+              ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
+              Group = "netdev";
+              RuntimeDirectory = "wpa_supplicant";
+              RuntimeDirectoryMode = "0750";
+            };
+          }
+        );
         nixpilot-remote-log = lib.mkIf cfg.remoteLog.enable {
           description = "Stream systemd journal live over UDP to a remote collector";
           after = [

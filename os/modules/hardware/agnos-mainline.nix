@@ -230,7 +230,17 @@ in
       "i2c"
     ];
     environment.etc."asound.conf".source = "${fwPkgs.commaUserspace}/etc/asound.conf";
-    networking.networkmanager.wifi.powersave = false;
+    networking.networkmanager.wifi = {
+      backend = lib.mkDefault "iwd";
+      powersave = false;
+    };
+    networking.wireless.iwd.settings =
+      lib.mkIf (config.networking.networkmanager.wifi.backend == "iwd")
+        {
+          # Keep kernel wlan0 interface name (no recreate race with wifi-ap.nix) and use nl80211 EAPOL.
+          DriverQuirks.DefaultInterface = "*";
+          General.ControlPortOverNL80211 = true;
+        };
     nixpilot.extraEnv = lib.mkIf (cfg.camera == "camss-pix") {
       CAMSS_MODE = cfg.cameraMode;
     };

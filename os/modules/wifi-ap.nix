@@ -265,6 +265,14 @@ in
   config = lib.mkIf cfg.enable {
     networking.networkmanager.unmanaged = [ "interface-name:${cfg.interface}" ];
 
+    # Prevent iwd from claiming or deleting the virtual hostapd AP interface (ap0).
+    systemd.services.iwd = lib.mkIf config.networking.wireless.iwd.enable {
+      serviceConfig.ExecStart = lib.mkForce [
+        ""
+        "${config.networking.wireless.iwd.package}/libexec/iwd -I ${cfg.interface}"
+      ];
+    };
+
     systemd.services.nixpilot-wifi-ap = {
       description = "nixpilot local Wi-Fi AP (hostapd on ${cfg.interface})";
       wantedBy = [ "multi-user.target" ];

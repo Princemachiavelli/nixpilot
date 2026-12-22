@@ -1,0 +1,72 @@
+From: Nixpilot <nixpilot@local>
+Subject: [PATCH] hardware: read Wi-Fi SSID and RSSI via iw (nl80211) before wpa_supplicant
+
+Query `iw dev wlan0 link` (kernel nl80211) for Wi-Fi signal strength and
+connected SSID, falling back to the raw /run/wpa_supplicant/wlan0 socket
+when `iw` is unavailable. Works identically across wpa_supplicant, iwd,
+NetworkManager, and systemd-networkd with zero D-Bus/jeepney dependency.
+
+diff -ruN a/openpilot/common/hardware/comma/hardware.py b/openpilot/common/hardware/comma/hardware.py
+--- a/openpilot/common/hardware/comma/hardware.py	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/common/hardware/comma/hardware.py	2026-12-22 09:52:58.506228235 -0800
+@@ -55,6 +55,29 @@
+     model = f.read().strip('\x00')
+   return model.split('comma ')[-1]
+ 
++def wifi_link_info(iface: str = "wlan0", timeout: float = 0.2) -> tuple[str, int | None]:
++  """Query connected Wi-Fi SSID and RSSI (dBm) directly from nl80211 via `iw` (backend-agnostic:
++  works with both wpa_supplicant and iwd without D-Bus)."""
++  try:
++    out = subprocess.check_output(["iw", "dev", iface, "link"], text=True, stderr=subprocess.DEVNULL, timeout=timeout)
++  except Exception:
++    return "", None
++  ssid = ""
++  rssi = None
++  for line in out.splitlines():
++    s = line.strip()
++    if s.startswith("SSID: "):
++      ssid = s[6:]
++    elif s.startswith("signal: "):
++      parts = s.split()
++      if len(parts) >= 2:
++        try:
++          rssi = int(float(parts[1]))
++        except ValueError:
++          pass
++  return ssid, rssi
++
++
+ def wpa_supplicant_cmd(cmd: str, timeout: float = 0.2) -> dict[str, str]:
+   with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+     sock.settimeout(timeout)
+@@ -211,11 +234,13 @@
+       elif network_type == NetworkType.ethernet:
+         network_strength = NetworkStrength.great
+       elif network_type == NetworkType.wifi:
+-        rssi = wpa_supplicant_cmd("SIGNAL_POLL").get("RSSI")
+-        if rssi is not None:
+-          dbm = int(rssi)
+-          if -100 < dbm <= 0:
+-            network_strength = self.parse_strength(120 + max(-100, min(-20, dbm)))
++        _, dbm = wifi_link_info()
++        if dbm is None:
++          rssi = wpa_supplicant_cmd("SIGNAL_POLL").get("RSSI")
++          if rssi is not None:
++            dbm = int(rssi)
++        if dbm is not None and -100 < dbm <= 0:
++          network_strength = self.parse_strength(120 + max(-100, min(-20, dbm)))
+       else:  # Cellular
+         network_strength = self.parse_strength(self.get_modem_state().get('signal_quality', 0))
+     except Exception:
+@@ -231,7 +256,9 @@
+       return Params().get_bool("GsmMetered")
+     try:
+       if network_type == NetworkType.wifi:
+-        ssid = wpa_supplicant_cmd("STATUS").get("ssid", "")
++        ssid, _ = wifi_link_info()
++        if not ssid:
++          ssid = wpa_supplicant_cmd("STATUS").get("ssid", "")
+         if ssid:
+           # wpa_supplicant escapes non-printable bytes as \xNN; NM keyfile stores ASCII SSIDs as a literal and others as a byte;byte; list
+           ssid_bytes = ssid.encode().decode('unicode_escape').encode('latin-1')
+Binary files a/openpilot/common/hardware/comma/__pycache__/hardware.cpython-312.pyc and b/openpilot/common/hardware/comma/__pycache__/hardware.cpython-312.pyc differ
