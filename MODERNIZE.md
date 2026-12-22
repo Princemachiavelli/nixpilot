@@ -546,3 +546,34 @@ Ordered by impact, risk, and upstream readiness:
 | **P2** | **Prototype & test `ModemManager` (QMI) vs `modem.py` ECM/QMI** | ~100 LOC + device test | Eliminates `pppd`/serial dial-up & route delay if `lpa`/`qcomgpsd` coexist cleanly |
 | **P3** | **Upgrade `acados` + drop `qpOASES`** (upstream PR + MPC numerical regression test) | ~80 LOC + Nix | Modern CMake/C11, drops `qpOASES` & `-z noexecstack` hacks |
 | **P4** | **V-ASM / Vision Signs → `tinygrad` Adreno 630 GPU** (or Orin NX offload) | Model export + benchmark | Long-term replacement for EOL SNPE 1.61 once `.onnx` weights are available |
+
+---
+
+## 4. Implementation Status
+
+All agreed P0–P3 items (plus `commaai/openpilot#37752` replacing NetworkManager with `systemd-networkd` Varlink + `wpa_supplicant`) are implemented on `main` as individual commits while preserving stock AGNOS 4.9 and unpatched fork (`upstream`/`starpilot`/`sunnypilot`) compatibility:
+
+| Item | Commit | Summary & Verification |
+|---|---|---|
+| **2.1 Mainline `brightnessd` (`max_brightness_percent`)** | `b288394` | Added `max_brightness_percent` (`30..100`) sysfs attr to `panel-dwo-240x536` (`pkgs/kernels/patches/panel-dwo-max-brightness-percent.patch`). Cross-aarch64 Linux `7.3.7-mici` `camss-pix` kernel built cleanly. (Also applicable to upstream `agnos-builder#779` and `vamOS`.) |
+| **2.5 Drop `reference.nix` on `agnos-mainline`** | `15ac574` | `os/agnos/comma-userspace.nix` sources scripts, units, and `a630_zap.*` directly from `agnos-builder-mainline`. Verified zero `agnos-reference` / `agnos-vendor` in `os-system-img-mainline-pix` closure. |
+| **1.4 Upgrade `pycapnp` → `2.3.0`** | `aee60b8` | Bumped `pkgs/python/default.nix` from `2.1.0` → `2.3.0` (adds `jinja2` dep). Verified native + cross builds and 50,000-message `log.capnp` soak test (+0 KiB RSS delta). |
+| **2.2 Migrate `abctl` → `qbootctl`** | `f4f79c0` | Replaced Python `abctl` on mainline with `pkgs.qbootctl` + `abctl` compatibility shim in `agnos-mainline.nix`; updated `comma-system.nix` and `os/image/flash.sh`. |
+| **1.3 Replace `inputs` 0.5 → `evdev`** | `6985972` | `patchsets/modernize/openpilot/0001-joystick-replace-inputs-with-evdev.patch` ports `joystick_control.py` to Linux `evdev` (`EVIOCGABS` axis bounds), moves dep to optional `tools`, and drops custom `inputs 0.5` package. |
+| **1.1 Replace `json11` → `nlohmann/json`** | `bdeeb05` | `patchsets/modernize/openpilot/0002-replace-json11-with-nlohmann-json.patch` ports all 14 C++ files (`swaglog`, `replay`, `cabana`, `jotpluggler`) to header-only `nlohmann/json 3.12.0`. Full host + cross-aarch64 builds verified. |
+| **2.3 Wi-Fi `iw` nl80211 status (and `iwd` evaluation)** | `1c48577` | `patchsets/modernize/openpilot/0003-hardware-wifi-status-via-iw-nl80211.patch` queries Wi-Fi SSID/RSSI via kernel `iw dev wlan0 link` (zero D-Bus). Evaluated `iwd` (`src/ap.c`): lacks 802.11ac/VHT80 and configurable `beacon_int`, so `hostapd` is still required for `ap0`; superseded on mainline by `74b1391`. |
+| **2.4 Cellular Quectel CDC-ECM (`usb0`)** | `8621ba0` | Added `nixpilot.cellularMode` (`"ecm"` default on mainline, `"ppp"` on 4.9) + `os/agnos/patch_modem_ecm.py` switching Quectel EG25-G to `AT+QCFG="usbnet",1` (`cdc_ether`, route-metric 1000) while preserving `/dev/shm/modem` + `/dev/shm/modem.lock` for `lpa.py` & `qcomgpsd.py`. |
+| **1.2 Upgrade `acados` → `v0.6.2` & drop `qpOASES`** | `248b235` | Upgraded `pkgs/acados/default.nix` to `v0.6.2` (`blasfeo` `0a3df868`, `hpipm` `802bbac2`, `t_renderer v0.2.1`, `-DACADOS_WITH_QPOASES=OFF`, dropping old C/CMake compat flags). `0004-acados-upgrade-drop-qpoases.patch` updates `long_mpc.py` (`N_horizon`, `code_gen_options`, stage `1..N-1` `Zl`, scalar `time_tot`) and `SConscript`. Verified host + device builds, zero `qpOASES`, and live `LongitudinalMpc` solves (`0.063–0.074 ms`, `status=0`). |
+| **#37752 Replace NetworkManager with `systemd-networkd` Varlink + `wpa_supplicant`** | `74b1391` | `patchsets/modernize/openpilot-networkd/0001-replace-networkmanager-with-networkd-wpa-supplicant.patch` replaces D-Bus NetworkManager/`jeepney` in `wifi_manager.py` with a zero-dependency `NetworkdVarlink` JSON client (`/run/systemd/netif/io.systemd.Network`), direct `wpa_supplicant` Unix socket (`/run/wpa_supplicant/wlan0`), `hostapd` tethering, and `/data/etc/wifi_metered.json`. `agnos-mainline.nix` switches to `systemd-networkd` (also replacing `dnsmasq` on `ap0` and adding `migrate-wifi-to-wpa.py` + `nixpilot-chrony-burst`), leaving **zero** `NetworkManager`, `iwd`, or `ppp` in the mainline closure. |
+| **1.5 DSP Vision Models (SNPE 1.61)** | Deferred | No changes now; kept as long-term P4 once `.onnx` weights are available. |
+
+### On-Device Verification Checklist (comma 4)
+
+1. **OLED burn-in (`brightnessd`):** verify `/sys/class/backlight/panel0-backlight/max_brightness_percent` exists, reads `100`, and `systemctl status brightnessd.service` stays active.
+2. **A/B slots (`qbootctl`):** verify `abctl --boot_slot` and `qbootctl -c` return the active slot cleanly.
+3. **Networking (`systemd-networkd` + `wpa_supplicant` + `ap0`):**
+   - Verify `migrate-wifi-to-wpa.py` imported saved Wi-Fi credentials into `/data/etc/wpa_supplicant/wpa_supplicant-wlan0.conf` and `wlan0` auto-connects with DHCP (`networkctl status wlan0`).
+   - Verify openpilot Settings → Network lists scanned Wi-Fi networks, shows IPv4 from `NetworkdVarlink`, connects/forgets, toggles metered, and starts/stops `hostapd` tethering.
+   - Verify `ap0` serves 5 GHz VHT80 + `networkd` DHCP (`10.42.0.10–50`, no default gateway) simultaneously with `wlan0` STA.
+4. **Cellular ECM (`cdc_ether`):** verify `AT+QCFG="usbnet"` is `1`, `networkctl status` shows the `cdc_ether` interface at route-metric `1000`, `hardware.py` reports `cell4G` when Wi-Fi is disconnected, and `lpa.py` + `qcomgpsd` continue working over `/dev/modem_at0`.
+5. **Longitudinal MPC (`acados v0.6.2`):** verify `controlsd` / `plannerd` longitudinal solve times on ARM64 and normal lead-following behavior.
