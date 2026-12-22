@@ -1,0 +1,2757 @@
+From: nixpilot modernization <modernize@nixpilot>
+Subject: [PATCH] wifi_manager: replace NetworkManager/D-Bus with systemd-networkd Varlink + wpa_supplicant
+
+Implements commaai/openpilot#37752 without D-Bus or jeepney:
+
+- Replace D-Bus NetworkManager client in `wifi_manager.py` with a zero-dependency
+  `NetworkdVarlink` JSON client (`/run/systemd/netif/io.systemd.Network`) and a
+  direct `wpa_supplicant` Unix datagram control socket client
+  (`/run/wpa_supplicant/wlan0`) plus `hostapd` + transient networkd `.network`
+  tethering.
+- Persist per-SSID metered overrides in `/data/etc/wifi_metered.json` and read
+  it first in `hardware.py:get_network_metered()` (retaining `.nmconnection`
+  fallback for stock AGNOS).
+- Remove `networkmanager.py` and drop `jeepney` from `pyproject.toml`.
+- Update `test_handle_state_change.py` to test `NetworkdVarlink`, `wpa_supplicant`
+  parsing, and state transitions without `jeepney`.
+
+---
+diff -ruN a/openpilot/common/hardware/comma/hardware.py b/openpilot/common/hardware/comma/hardware.py
+--- a/openpilot/common/hardware/comma/hardware.py	2026-12-22 10:51:16.114427560 -0800
++++ b/openpilot/common/hardware/comma/hardware.py	2026-12-22 10:51:16.115684271 -0800
+@@ -260,6 +260,18 @@
+         if not ssid:
+           ssid = wpa_supplicant_cmd("STATUS").get("ssid", "")
+         if ssid:
++          # Check systemd-networkd/wpa_supplicant per-SSID metered map first (zero NetworkManager/D-Bus)
++          try:
++            metered_path = Path("/data/etc/wifi_metered.json")
++            if metered_path.exists():
++              metered_val = json.loads(metered_path.read_text()).get(ssid, 0)
++              if metered_val == 1:
++                return True
++              if metered_val == 2:
++                return False
++          except Exception:
++            pass
++          # Fallback: legacy NetworkManager keyfiles on stock AGNOS
+           # wpa_supplicant escapes non-printable bytes as \xNN; NM keyfile stores ASCII SSIDs as a literal and others as a byte;byte; list
+           ssid_bytes = ssid.encode().decode('unicode_escape').encode('latin-1')
+           ssid_keyfile_list = ';'.join(str(b) for b in ssid_bytes) + ';'
+Binary files a/openpilot/common/hardware/comma/__pycache__/hardware.cpython-314.pyc and b/openpilot/common/hardware/comma/__pycache__/hardware.cpython-314.pyc differ
+diff -ruN a/openpilot/system/ui/lib/networkmanager.py b/openpilot/system/ui/lib/networkmanager.py
+--- a/openpilot/system/ui/lib/networkmanager.py	2026-12-22 10:51:16.112946997 -0800
++++ b/openpilot/system/ui/lib/networkmanager.py	1969-12-31 16:00:00.000000000 -0800
+@@ -1,64 +0,0 @@
+-from enum import IntEnum
+-
+-
+-# NetworkManager device states
+-class NMDeviceState(IntEnum):
+-  # https://networkmanager.dev/docs/api/1.46/nm-dbus-types.html#NMDeviceState
+-  UNKNOWN = 0
+-  UNMANAGED = 10
+-  UNAVAILABLE = 20
+-  DISCONNECTED = 30
+-  PREPARE = 40
+-  CONFIG = 50
+-  NEED_AUTH = 60
+-  IP_CONFIG = 70
+-  IP_CHECK = 80
+-  SECONDARIES = 90
+-  ACTIVATED = 100
+-  DEACTIVATING = 110
+-  FAILED = 120
+-
+-
+-class NMDeviceStateReason(IntEnum):
+-  # https://networkmanager.dev/docs/api/1.46/nm-dbus-types.html#NMDeviceStateReason
+-  NONE = 0
+-  UNKNOWN = 1
+-  IP_CONFIG_UNAVAILABLE = 5
+-  NO_SECRETS = 7
+-  SUPPLICANT_DISCONNECT = 8
+-  SUPPLICANT_TIMEOUT = 11
+-  CONNECTION_REMOVED = 38
+-  USER_REQUESTED = 39
+-  SSID_NOT_FOUND = 53
+-  NEW_ACTIVATION = 60
+-
+-
+-# NetworkManager constants
+-NM = "org.freedesktop.NetworkManager"
+-NM_PATH = '/org/freedesktop/NetworkManager'
+-NM_IFACE = 'org.freedesktop.NetworkManager'
+-NM_ACCESS_POINT_IFACE = 'org.freedesktop.NetworkManager.AccessPoint'
+-NM_SETTINGS_PATH = '/org/freedesktop/NetworkManager/Settings'
+-NM_SETTINGS_IFACE = 'org.freedesktop.NetworkManager.Settings'
+-NM_CONNECTION_IFACE = 'org.freedesktop.NetworkManager.Settings.Connection'
+-NM_ACTIVE_CONNECTION_IFACE = 'org.freedesktop.NetworkManager.Connection.Active'
+-NM_WIRELESS_IFACE = 'org.freedesktop.NetworkManager.Device.Wireless'
+-NM_PROPERTIES_IFACE = 'org.freedesktop.DBus.Properties'
+-NM_DEVICE_IFACE = 'org.freedesktop.NetworkManager.Device'
+-NM_IP4_CONFIG_IFACE = 'org.freedesktop.NetworkManager.IP4Config'
+-
+-NM_DEVICE_TYPE_WIFI = 2
+-NM_DEVICE_TYPE_MODEM = 8
+-
+-# https://developer.gnome.org/NetworkManager/1.26/nm-dbus-types.html#NM80211ApFlags
+-NM_802_11_AP_FLAGS_NONE = 0x0
+-NM_802_11_AP_FLAGS_PRIVACY = 0x1
+-NM_802_11_AP_FLAGS_WPS = 0x2
+-
+-# https://developer.gnome.org/NetworkManager/1.26/nm-dbus-types.html#NM80211ApSecurityFlags
+-NM_802_11_AP_SEC_PAIR_WEP40 = 0x00000001
+-NM_802_11_AP_SEC_PAIR_WEP104 = 0x00000002
+-NM_802_11_AP_SEC_GROUP_WEP40 = 0x00000010
+-NM_802_11_AP_SEC_GROUP_WEP104 = 0x00000020
+-NM_802_11_AP_SEC_KEY_MGMT_PSK = 0x00000100
+-NM_802_11_AP_SEC_KEY_MGMT_802_1X = 0x00000200
+Binary files a/openpilot/system/ui/lib/__pycache__/wifi_manager.cpython-314.pyc and b/openpilot/system/ui/lib/__pycache__/wifi_manager.cpython-314.pyc differ
+Binary files a/openpilot/system/ui/lib/tests/__pycache__/test_handle_state_change.cpython-314.pyc and b/openpilot/system/ui/lib/tests/__pycache__/test_handle_state_change.cpython-314.pyc differ
+diff -ruN a/openpilot/system/ui/lib/tests/test_handle_state_change.py b/openpilot/system/ui/lib/tests/test_handle_state_change.py
+--- a/openpilot/system/ui/lib/tests/test_handle_state_change.py	2026-12-22 10:51:16.113070698 -0800
++++ b/openpilot/system/ui/lib/tests/test_handle_state_change.py	2026-12-22 10:51:16.115792612 -0800
+@@ -1,905 +1,191 @@
+-"""Tests for WifiManager._handle_state_change.
++"""Tests for WifiManager (systemd-networkd Varlink + wpa_supplicant backend)."""
++import json
++import os
++import socket
++import tempfile
++import threading
++from pathlib import Path
+ 
+-Tests the state machine in isolation by constructing a WifiManager with mocked
+-DBus, then calling _handle_state_change directly with NM state transitions.
+-"""
+-import queue
+-import unittest
+-from jeepney.low_level import MessageType
+-
+-from openpilot.common.parameterized import parameterized
+ from openpilot.common.test import Mocker, OpenpilotTestCase
+-from openpilot.system.ui.lib.networkmanager import NMDeviceState, NMDeviceStateReason
+-from openpilot.system.ui.lib.wifi_manager import WifiManager, WifiState, ConnectStatus
++from openpilot.system.ui.lib.wifi_manager import (
++  ConnectStatus,
++  MeteredType,
++  NetworkdVarlink,
++  SecurityType,
++  WifiManager,
++  WifiState,
++  decode_wpa_ssid,
++  encode_wpa_ssid_hex,
++  parse_scan_results,
++  parse_security_type,
++  rssi_to_strength,
++)
+ 
+ 
+ def _make_wm(mocker: Mocker, connections=None):
+-  """Create a WifiManager with only the fields _handle_state_change touches."""
+-  mocker.patch.object(WifiManager, '_initialize')
++  mocker.patch.object(WifiManager, "_initialize")
+   wm = WifiManager.__new__(WifiManager)
+-  wm._exit = True  # prevent stop() from doing anything in __del__
+-  wm._conn_monitor = mocker.MagicMock()
++  wm._iface = "wlan0"
++  wm._exit = True
++  wm._tethering_active = False
++  wm._tethering_ssid = "weedle-1234"
+   wm._connections = dict(connections or {})
+   wm._wifi_state = WifiState()
+   wm._user_epoch = 0
++  wm._ipv4_address = ""
++  wm._current_network_metered = MeteredType.UNKNOWN
++  wm._pending_save_id = None
++  wm._pending_save_ssid = None
++  wm._switching = False
+   wm._callback_queue = []
+   wm._need_auth = []
+   wm._activated = []
++  wm._forgotten = []
++  wm._networks_updated = []
++  wm._disconnected = []
++  wm._wpa_cmd = None
++  wm._wpa_mon = None
++  wm._networkd = mocker.MagicMock()
++  wm._networkd.get_ipv4_address.return_value = "192.168.4.26"
++  wm._wpa_request = mocker.MagicMock(return_value="OK")
++  wm._parse_status = mocker.MagicMock(return_value={"wpa_state": "COMPLETED", "ssid": "Home"})
++  wm._init_connections = mocker.MagicMock()
+   wm._update_networks = mocker.MagicMock()
+-  wm._update_active_connection_info = mocker.MagicMock()
+-  wm._get_active_wifi_connection = mocker.MagicMock(return_value=(None, None))
+   return wm
+ 
+ 
+-def fire(wm: WifiManager, new_state: int, prev_state: int = NMDeviceState.UNKNOWN,
+-         reason: int = NMDeviceStateReason.NONE) -> None:
+-  """Feed a state change into the handler."""
+-  wm._handle_state_change(new_state, prev_state, reason)
+-
+-
+-def fire_wpa_connect(wm: WifiManager) -> None:
+-  """WPA handshake then IP negotiation through ACTIVATED, as seen on device."""
+-  fire(wm, NMDeviceState.NEED_AUTH)
+-  fire(wm, NMDeviceState.PREPARE, prev_state=NMDeviceState.NEED_AUTH)
+-  fire(wm, NMDeviceState.CONFIG)
+-  fire(wm, NMDeviceState.IP_CONFIG)
+-  fire(wm, NMDeviceState.IP_CHECK)
+-  fire(wm, NMDeviceState.SECONDARIES)
+-  fire(wm, NMDeviceState.ACTIVATED)
+-
+-
+-# ---------------------------------------------------------------------------
+-# Basic transitions
+-# ---------------------------------------------------------------------------
+-
+-class TestDisconnected(OpenpilotTestCase):
+-  def test_generic_disconnect_clears_state(self, mocker):
+-    wm = _make_wm(mocker)
+-    wm._wifi_state = WifiState(ssid="Net", status=ConnectStatus.CONNECTED)
+-
+-    fire(wm, NMDeviceState.DISCONNECTED, reason=NMDeviceStateReason.UNKNOWN)
+-
+-    assert wm._wifi_state.ssid is None
+-    assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-    wm._update_networks.assert_not_called()
+-
+-  def test_new_activation_is_noop(self, mocker):
+-    """NEW_ACTIVATION means NM is about to connect to another network — don't clear."""
+-    wm = _make_wm(mocker)
+-    wm._wifi_state = WifiState(ssid="OldNet", status=ConnectStatus.CONNECTED)
+-
+-    fire(wm, NMDeviceState.DISCONNECTED, reason=NMDeviceStateReason.NEW_ACTIVATION)
+-
+-    assert wm._wifi_state.ssid == "OldNet"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTED
+-
+-  def test_connection_removed_keeps_other_connecting(self, mocker):
+-    """Forget A while connecting to B: CONNECTION_REMOVED for A must not clear B."""
+-    wm = _make_wm(mocker, connections={"B": "/path/B"})
+-    wm._set_connecting("B")
+-
+-    fire(wm, NMDeviceState.DISCONNECTED, reason=NMDeviceStateReason.CONNECTION_REMOVED)
+-
+-    assert wm._wifi_state.ssid == "B"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-  def test_connection_removed_clears_when_forgotten(self, mocker):
+-    """Forget A: A is no longer in _connections, so state should clear."""
+-    wm = _make_wm(mocker, connections={})
+-    wm._wifi_state = WifiState(ssid="A", status=ConnectStatus.CONNECTED)
+-
+-    fire(wm, NMDeviceState.DISCONNECTED, reason=NMDeviceStateReason.CONNECTION_REMOVED)
+-
+-    assert wm._wifi_state.ssid is None
+-    assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-
+-
+-class TestDeactivating(OpenpilotTestCase):
+-  def test_deactivating_noop_for_non_connection_removed(self, mocker):
+-    """DEACTIVATING with non-CONNECTION_REMOVED reason is a no-op."""
+-    wm = _make_wm(mocker)
+-    wm._wifi_state = WifiState(ssid="Net", status=ConnectStatus.CONNECTED)
+-
+-    fire(wm, NMDeviceState.DEACTIVATING, reason=NMDeviceStateReason.USER_REQUESTED)
+-
+-    assert wm._wifi_state.ssid == "Net"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTED
+-
+-  @parameterized.expand([
+-    (ConnectStatus.CONNECTED, True),
+-    (ConnectStatus.CONNECTING, False),
+-  ], names=("status", "expected_clears"))
+-  def test_deactivating_connection_removed(self, mocker, status, expected_clears):
+-    """DEACTIVATING(CONNECTION_REMOVED) clears CONNECTED but preserves CONNECTING.
+-
+-    CONNECTED: forgetting the current network. The forgotten callback fires between
+-    DEACTIVATING and DISCONNECTED — must clear here so the UI doesn't flash "connected"
+-    after the eager _network_forgetting flag resets.
+-
+-    CONNECTING: forget A while connecting to B. DEACTIVATING fires for A's removal,
+-    but B's CONNECTING state must be preserved.
+-    """
+-    wm = _make_wm(mocker, connections={"B": "/path/B"})
+-    wm._wifi_state = WifiState(ssid="B" if status == ConnectStatus.CONNECTING else "A", status=status)
+-
+-    fire(wm, NMDeviceState.DEACTIVATING, reason=NMDeviceStateReason.CONNECTION_REMOVED)
+-
+-    if expected_clears:
+-      assert wm._wifi_state.ssid is None
+-      assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-    else:
+-      assert wm._wifi_state.ssid == "B"
+-      assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-
+-class TestPrepareConfig(OpenpilotTestCase):
+-  def test_user_initiated_skips_dbus_lookup(self, mocker):
+-    """User called _set_connecting('B') — PREPARE must not overwrite via DBus.
+-
+-    Reproduced on device: rapidly tap A then B. PREPARE's DBus lookup returns A's
+-    stale conn_path, overwriting ssid to A for 1-2 frames. UI shows the "connecting"
+-    indicator briefly jump to the wrong network row then back.
+-    """
+-    wm = _make_wm(mocker, connections={"A": "/path/A", "B": "/path/B"})
+-    wm._set_connecting("B")
+-    wm._get_active_wifi_connection.return_value = ("/path/A", {})
+-
+-    fire(wm, NMDeviceState.PREPARE)
+-
+-    assert wm._wifi_state.ssid == "B"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-    wm._get_active_wifi_connection.assert_not_called()
+-
+-  @parameterized.expand([NMDeviceState.PREPARE, NMDeviceState.CONFIG], names=("state",))
+-  def test_auto_connect_looks_up_ssid(self, mocker, state):
+-    """Auto-connection (ssid=None): PREPARE and CONFIG must look up ssid from NM."""
+-    wm = _make_wm(mocker, connections={"AutoNet": "/path/auto"})
+-    wm._get_active_wifi_connection.return_value = ("/path/auto", {})
+-
+-    fire(wm, state)
+-
+-    assert wm._wifi_state.ssid == "AutoNet"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-  def test_auto_connect_dbus_fails(self, mocker):
+-    """Auto-connection but DBus returns None: ssid stays None, status CONNECTING."""
+-    wm = _make_wm(mocker)
+-
+-    fire(wm, NMDeviceState.PREPARE)
+-
+-    assert wm._wifi_state.ssid is None
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-  def test_auto_connect_conn_path_not_in_connections(self, mocker):
+-    """DBus returns a conn_path that doesn't match any known connection."""
+-    wm = _make_wm(mocker, connections={"Other": "/path/other"})
+-    wm._get_active_wifi_connection.return_value = ("/path/unknown", {})
+-
+-    fire(wm, NMDeviceState.PREPARE)
+-
+-    assert wm._wifi_state.ssid is None
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-
+-class TestNeedAuth(OpenpilotTestCase):
+-  def test_wrong_password_fires_callback(self, mocker):
+-    """NEED_AUTH+SUPPLICANT_DISCONNECT from CONFIG = real wrong password."""
+-    wm = _make_wm(mocker)
+-    cb = mocker.MagicMock()
+-    wm.add_callbacks(need_auth=cb)
+-    wm._set_connecting("SecNet")
+-
+-    fire(wm, NMDeviceState.NEED_AUTH, prev_state=NMDeviceState.CONFIG,
+-         reason=NMDeviceStateReason.SUPPLICANT_DISCONNECT)
+-
+-    assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-    assert len(wm._callback_queue) == 1
+-    wm.process_callbacks()
+-    cb.assert_called_once_with("SecNet")
+-
+-  def test_failed_no_secrets_fires_callback(self, mocker):
+-    """FAILED+NO_SECRETS = wrong password (weak/gone network).
+-
+-    Confirmed on device: also fires when a hotspot turns off during connection.
+-    NM can't complete the WPA handshake (AP vanished) and reports NO_SECRETS
+-    rather than SSID_NOT_FOUND. The need_auth callback fires, so the UI shows
+-    "wrong password" — a false positive, but same signal path.
+-
+-    Real device sequence (new connection, hotspot turned off immediately):
+-      PREPARE → CONFIG → NEED_AUTH(CONFIG, NONE) → PREPARE(NEED_AUTH) → CONFIG
+-      → NEED_AUTH(CONFIG, NONE) → FAILED(NEED_AUTH, NO_SECRETS) → DISCONNECTED(FAILED, NONE)
+-    """
+-    wm = _make_wm(mocker)
++class TestWpaParsing(OpenpilotTestCase):
++  def test_decode_utf8_and_escapes(self):
++    assert decode_wpa_ssid(r"Shane\xe2\x80\x99s iPhone") == "Shane\u2019s iPhone"
++    assert decode_wpa_ssid(r'My\\"Net"') == 'My\\"Net"'
++    assert bytes.fromhex(encode_wpa_ssid_hex("Café 🚀")).decode("utf-8") == "Café 🚀"
++
++  def test_security_and_rssi(self):
++    assert parse_security_type("[ESS]") == SecurityType.OPEN
++    assert parse_security_type("[WPA2-PSK-CCMP][ESS]") == SecurityType.WPA2
++    assert parse_security_type("[WPA2-PSK+SAE-CCMP][ESS]") == SecurityType.WPA3
++    assert parse_security_type("[WPA2-EAP-CCMP][ESS]") == SecurityType.UNSUPPORTED
++    assert rssi_to_strength(-20) == 100
++    assert rssi_to_strength(-60) == 60
++    assert rssi_to_strength(-100) == 20
++
++  def test_parse_scan_results_dedup_strongest(self):
++    raw = (
++      "bssid / frequency / signal level / flags / ssid\n"
++      "aa:bb:cc:dd:ee:01\t5180\t-75\t[WPA2-PSK-CCMP][ESS]\tHome\n"
++      "aa:bb:cc:dd:ee:02\t2437\t-45\t[WPA2-PSK+SAE-CCMP][ESS]\tHome\n"
++      "aa:bb:cc:dd:ee:03\t2412\t-60\t[ESS]\tGuest\n"
++    )
++    nets = {n.ssid: n for n in parse_scan_results(raw)}
++    assert set(nets.keys()) == {"Home", "Guest"}
++    assert nets["Home"].strength == rssi_to_strength(-45)
++    assert nets["Home"].security_type == SecurityType.WPA3
++    assert nets["Guest"].security_type == SecurityType.OPEN
++
++
++class TestNetworkdVarlink(OpenpilotTestCase):
++  def test_describe_link_and_ipv4(self):
++    with tempfile.TemporaryDirectory() as td:
++      sock_path = os.path.join(td, "io.systemd.Network")
++      srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
++      srv.bind(sock_path)
++      srv.listen(2)
++
++      def serve():
++        conn, _ = srv.accept()
++        with conn:
++          req = json.loads(conn.recv(4096).split(b"\0", 1)[0].decode())
++          assert req["method"] == "io.systemd.Network.Link.Describe"
++          assert req["parameters"]["InterfaceName"] == "wlan0"
++          resp = {
++            "parameters": {
++              "Interface": {
++                "Name": "wlan0",
++                "OperationalState": "routable",
++                "Addresses": [
++                  {"Family": 10, "AddressString": "fe80::1"},
++                  {"Family": 2, "AddressString": "192.168.4.26"},
++                ],
++              }
++            }
++          }
++          conn.sendall(json.dumps(resp).encode() + b"\0")
++
++      t = threading.Thread(target=serve, daemon=True)
++      t.start()
++      try:
++        client = NetworkdVarlink(socket_path=sock_path)
++        assert client.get_ipv4_address("wlan0") == "192.168.4.26"
++      finally:
++        t.join(timeout=2.0)
++        srv.close()
++
++
++class TestWpaStateMachine(OpenpilotTestCase):
++  def test_connected_persists_volatile_and_renews_dhcp(self, mocker):
++    wm = _make_wm(mocker, connections={"Home": "0"})
+     cb = mocker.MagicMock()
+-    wm.add_callbacks(need_auth=cb)
+-    wm._set_connecting("WeakNet")
++    wm.add_callbacks(activated=cb)
++    wm._set_connecting("Home")
++    wm._pending_save_id = "0"
++    wm._pending_save_ssid = "Home"
+ 
+-    fire(wm, NMDeviceState.FAILED, reason=NMDeviceStateReason.NO_SECRETS)
++    wm._handle_wpa_event("<3>CTRL-EVENT-CONNECTED - Connection to aa:bb:cc:dd:ee:ff completed [id=0 id_str=]")
+ 
+-    assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-    assert len(wm._callback_queue) == 1
++    assert wm.wifi_state == WifiState(ssid="Home", status=ConnectStatus.CONNECTED)
++    assert wm.ipv4_address == "192.168.4.26"
++    wm._wpa_request.assert_any_call("SAVE_CONFIG")
++    wm._networkd.renew.assert_called_once_with("wlan0")
+     wm.process_callbacks()
+-    cb.assert_called_once_with("WeakNet")
+-
+-  def test_need_auth_then_failed_no_double_fire(self, mocker):
+-    """Real device sends NEED_AUTH(SUPPLICANT_DISCONNECT) then FAILED(NO_SECRETS) back-to-back.
++    cb.assert_called_once()
+ 
+-    The first clears ssid, so the second must not fire a duplicate callback.
+-    Real device sequence: NEED_AUTH(CONFIG, SUPPLICANT_DISCONNECT) → FAILED(NEED_AUTH, NO_SECRETS)
+-    """
+-    wm = _make_wm(mocker)
++  def test_wrong_key_fires_need_auth_and_removes_volatile(self, mocker):
++    wm = _make_wm(mocker, connections={"BadNet": "1"})
+     cb = mocker.MagicMock()
+     wm.add_callbacks(need_auth=cb)
+-    wm._set_connecting("BadPass")
++    wm._set_connecting("BadNet")
++    wm._pending_save_id = "1"
++    wm._pending_save_ssid = "BadNet"
+ 
+-    fire(wm, NMDeviceState.NEED_AUTH, prev_state=NMDeviceState.CONFIG,
+-         reason=NMDeviceStateReason.SUPPLICANT_DISCONNECT)
+-    assert len(wm._callback_queue) == 1
+-
+-    fire(wm, NMDeviceState.FAILED, prev_state=NMDeviceState.NEED_AUTH,
+-         reason=NMDeviceStateReason.NO_SECRETS)
+-    assert len(wm._callback_queue) == 1  # no duplicate
++    wm._handle_wpa_event('<3>CTRL-EVENT-SSID-TEMP-DISABLED id=1 ssid="BadNet" auth_failures=1 duration=10 reason=WRONG_KEY')
+ 
++    assert wm.wifi_state == WifiState(ssid=None, status=ConnectStatus.DISCONNECTED)
++    wm._wpa_request.assert_any_call("REMOVE_NETWORK 1")
++    wm._wpa_request.assert_any_call("ENABLE_NETWORK all")
+     wm.process_callbacks()
+-    cb.assert_called_once_with("BadPass")
++    cb.assert_called_once_with("BadNet")
+ 
+-  def test_no_ssid_no_callback(self, mocker):
+-    """If ssid is None when NEED_AUTH fires, no callback enqueued."""
+-    wm = _make_wm(mocker)
+-    cb = mocker.MagicMock()
+-    wm.add_callbacks(need_auth=cb)
+-
+-    fire(wm, NMDeviceState.NEED_AUTH, reason=NMDeviceStateReason.SUPPLICANT_DISCONNECT)
+-
+-    assert len(wm._callback_queue) == 0
+-
+-  def test_interrupted_auth_ignored(self, mocker):
+-    """Switching A->B: NEED_AUTH from A (prev=DISCONNECTED) must not fire callback.
+-
+-    Reproduced on device: rapidly switching between two saved networks can trigger a
+-    rare false "wrong password" dialog for the previous network, even though both have
+-    correct passwords. The stale NEED_AUTH has prev_state=DISCONNECTED (not CONFIG).
+-    """
+-    wm = _make_wm(mocker)
++  def test_stale_wrong_key_for_previous_ssid_ignored(self, mocker):
++    wm = _make_wm(mocker, connections={"A": "0", "B": "1"})
+     cb = mocker.MagicMock()
+     wm.add_callbacks(need_auth=cb)
+     wm._set_connecting("A")
+     wm._set_connecting("B")
+ 
+-    fire(wm, NMDeviceState.NEED_AUTH, prev_state=NMDeviceState.DISCONNECTED,
+-         reason=NMDeviceStateReason.SUPPLICANT_DISCONNECT)
+-
+-    assert wm._wifi_state.ssid == "B"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-    assert len(wm._callback_queue) == 0
+-
+-
+-class TestPassthroughStates(OpenpilotTestCase):
+-  """NEED_AUTH (generic), IP_CONFIG, IP_CHECK, SECONDARIES, FAILED (generic) are no-ops."""
+-
+-  @parameterized.expand([
+-    NMDeviceState.NEED_AUTH,
+-    NMDeviceState.IP_CONFIG,
+-    NMDeviceState.IP_CHECK,
+-    NMDeviceState.SECONDARIES,
+-    NMDeviceState.FAILED,
+-  ], names=("state",))
+-  def test_passthrough_is_noop(self, mocker, state):
+-    wm = _make_wm(mocker)
+-    wm._set_connecting("Net")
+-
+-    fire(wm, state, reason=NMDeviceStateReason.NONE)
+-
+-    assert wm._wifi_state.ssid == "Net"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-    assert len(wm._callback_queue) == 0
+-
+-
+-class TestActivated(OpenpilotTestCase):
+-  def test_sets_connected(self, mocker):
+-    """ACTIVATED sets status to CONNECTED and fires callback."""
+-    wm = _make_wm(mocker, connections={"MyNet": "/path/mynet"})
+-    cb = mocker.MagicMock()
+-    wm.add_callbacks(activated=cb)
+-    wm._set_connecting("MyNet")
+-    wm._get_active_wifi_connection.return_value = ("/path/mynet", {})
+-
+-    fire(wm, NMDeviceState.ACTIVATED)
++    wm._handle_wpa_event('<3>CTRL-EVENT-SSID-TEMP-DISABLED id=0 ssid="A" auth_failures=1 duration=10 reason=WRONG_KEY')
+ 
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTED
+-    assert wm._wifi_state.ssid == "MyNet"
+-    assert len(wm._callback_queue) == 1
++    assert wm.wifi_state == WifiState(ssid="B", status=ConnectStatus.CONNECTING)
+     wm.process_callbacks()
+-    cb.assert_called_once()
+-
+-  def test_conn_path_none_still_connected(self, mocker):
+-    """ACTIVATED but DBus returns None: status CONNECTED, ssid unchanged."""
+-    wm = _make_wm(mocker)
+-    wm._set_connecting("MyNet")
+-
+-    fire(wm, NMDeviceState.ACTIVATED)
+-
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTED
+-    assert wm._wifi_state.ssid == "MyNet"
+-
+-  def test_activated_side_effects(self, mocker):
+-    """ACTIVATED persists the volatile connection to disk and updates active connection info."""
+-    wm = _make_wm(mocker, connections={"Net": "/path/net"})
+-    wm._set_connecting("Net")
+-    wm._get_active_wifi_connection.return_value = ("/path/net", {})
+-
+-    fire(wm, NMDeviceState.ACTIVATED)
+-
+-    wm._conn_monitor.send_and_get_reply.assert_called_once()
+-    wm._update_active_connection_info.assert_called_once()
+-    wm._update_networks.assert_not_called()
+-
+-
+-# ---------------------------------------------------------------------------
+-# Thread races: _set_connecting on main thread vs _handle_state_change on monitor thread.
+-# Uses side_effect on the DBus mock to simulate _set_connecting running mid-handler.
+-# The epoch counter detects that a user action occurred during the slow DBus call
+-# and discards the stale update.
+-# ---------------------------------------------------------------------------
+-# The deterministic fixes (skip DBus lookup when ssid already set, prev_state guard
+-# on NEED_AUTH, DEACTIVATING clears CONNECTED on CONNECTION_REMOVED, CONNECTION_REMOVED
+-# guard) shrink these race windows significantly. The epoch counter closes the
+-# remaining gaps.
+-
+-class TestThreadRaces(OpenpilotTestCase):
+-  def test_prepare_race_user_tap_during_dbus(self, mocker):
+-    """User taps B while PREPARE's DBus call is in flight for auto-connect.
+-
+-    Monitor thread reads wifi_state (ssid=None), starts DBus call.
+-    Main thread: _set_connecting("B"). Monitor thread writes back stale ssid from DBus.
+-    """
+-    wm = _make_wm(mocker, connections={"A": "/path/A", "B": "/path/B"})
+-
+-    def user_taps_b_during_dbus(*args, **kwargs):
+-      wm._set_connecting("B")
+-      return ("/path/A", {})
+-
+-    wm._get_active_wifi_connection.side_effect = user_taps_b_during_dbus
+-
+-    fire(wm, NMDeviceState.PREPARE)
+-
+-    assert wm._wifi_state.ssid == "B"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-  def test_activated_race_user_tap_during_dbus(self, mocker):
+-    """User taps B right as A finishes connecting (ACTIVATED handler running).
+-
+-    Monitor thread reads wifi_state (A, CONNECTING), starts DBus call.
+-    Main thread: _set_connecting("B"). Monitor thread writes (A, CONNECTED), losing B.
+-    """
+-    wm = _make_wm(mocker, connections={"A": "/path/A", "B": "/path/B"})
+-    wm._set_connecting("A")
+-
+-    def user_taps_b_during_dbus(*args, **kwargs):
+-      wm._set_connecting("B")
+-      return ("/path/A", {})
+-
+-    wm._get_active_wifi_connection.side_effect = user_taps_b_during_dbus
+-
+-    fire(wm, NMDeviceState.ACTIVATED)
+-
+-    assert wm._wifi_state.ssid == "B"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-  def test_init_wifi_state_race_user_tap_during_dbus(self, mocker):
+-    """User taps B while _init_wifi_state's DBus calls are in flight.
+-
+-    _init_wifi_state runs from set_active(True) or worker error paths. It does
+-    2 DBus calls (device State property + _get_active_wifi_connection) then
+-    unconditionally writes _wifi_state. If the user taps a network during those
+-    calls, _set_connecting("B") is overwritten with stale NM ground truth.
+-    """
+-    wm = _make_wm(mocker, connections={"A": "/path/A", "B": "/path/B"})
+-    wm._wifi_device = "/dev/wifi0"
+-    wm._router_main = mocker.MagicMock()
+-
+-    state_reply = mocker.MagicMock()
+-    state_reply.body = [('u', NMDeviceState.ACTIVATED)]
+-    wm._router_main.send_and_get_reply.return_value = state_reply
+-
+-    def user_taps_b_during_dbus(*args, **kwargs):
+-      wm._set_connecting("B")
+-      return ("/path/A", {})
+-
+-    wm._get_active_wifi_connection.side_effect = user_taps_b_during_dbus
+-
+-    wm._init_wifi_state()
+-
+-    assert wm._wifi_state.ssid == "B"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-
+-# ---------------------------------------------------------------------------
+-# Full sequences (NM signal order from real devices)
+-# ---------------------------------------------------------------------------
+-
+-class TestFullSequences(OpenpilotTestCase):
+-  def test_normal_connect(self, mocker):
+-    """User connects to saved network: full happy path.
+-
+-    Real device sequence (switching from another connected network):
+-      DEACTIVATING(ACTIVATED, NEW_ACTIVATION) → DISCONNECTED(DEACTIVATING, NEW_ACTIVATION)
+-      PREPARE → CONFIG → NEED_AUTH(CONFIG, NONE) → PREPARE(NEED_AUTH, NONE) → CONFIG
+-      → IP_CONFIG → IP_CHECK → SECONDARIES → ACTIVATED
+-    """
+-    wm = _make_wm(mocker, connections={"Home": "/path/home"})
+-    wm._get_active_wifi_connection.return_value = ("/path/home", {})
+-
+-    wm._set_connecting("Home")
+-    fire(wm, NMDeviceState.PREPARE)
+-    fire(wm, NMDeviceState.CONFIG)
+-    fire(wm, NMDeviceState.NEED_AUTH)  # WPA handshake (reason=NONE)
+-    fire(wm, NMDeviceState.PREPARE, prev_state=NMDeviceState.NEED_AUTH)
+-    fire(wm, NMDeviceState.CONFIG)
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-    fire(wm, NMDeviceState.IP_CONFIG)
+-    fire(wm, NMDeviceState.IP_CHECK)
+-    fire(wm, NMDeviceState.SECONDARIES)
+-    fire(wm, NMDeviceState.ACTIVATED)
+-
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTED
+-    assert wm._wifi_state.ssid == "Home"
+-
+-  def test_wrong_password_then_retry(self, mocker):
+-    """Wrong password → NEED_AUTH → FAILED → NM auto-reconnects to saved network.
+-
+-    Confirmed on device: wrong password for Shane's iPhone, NM auto-connected to unifi.
+-
+-    Real device sequence (switching from a connected network):
+-      DEACTIVATING(ACTIVATED, NEW_ACTIVATION) → DISCONNECTED(DEACTIVATING, NEW_ACTIVATION)
+-      → PREPARE → CONFIG → NEED_AUTH(CONFIG, NONE)              ← WPA handshake
+-      → PREPARE(NEED_AUTH, NONE) → CONFIG
+-      → NEED_AUTH(CONFIG, SUPPLICANT_DISCONNECT)                 ← wrong password
+-      → FAILED(NEED_AUTH, NO_SECRETS)                            ← NM gives up
+-      → DISCONNECTED(FAILED, NONE)
+-      → PREPARE → CONFIG → NEED_AUTH(CONFIG, NONE) → PREPARE(NEED_AUTH) → CONFIG
+-      → IP_CONFIG → IP_CHECK → SECONDARIES → ACTIVATED          ← auto-reconnect to other saved network
+-    """
+-    wm = _make_wm(mocker, connections={"Sec": "/path/sec"})
+-    cb = mocker.MagicMock()
+-    wm.add_callbacks(need_auth=cb)
+-
+-    wm._set_connecting("Sec")
+-    fire(wm, NMDeviceState.PREPARE)
+-    fire(wm, NMDeviceState.CONFIG)
+-    fire(wm, NMDeviceState.NEED_AUTH)  # WPA handshake (reason=NONE)
+-    fire(wm, NMDeviceState.PREPARE, prev_state=NMDeviceState.NEED_AUTH)
+-    fire(wm, NMDeviceState.CONFIG)
+-
+-    fire(wm, NMDeviceState.NEED_AUTH, prev_state=NMDeviceState.CONFIG,
+-         reason=NMDeviceStateReason.SUPPLICANT_DISCONNECT)
+-    assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-    assert len(wm._callback_queue) == 1
+-
+-    # FAILED(NO_SECRETS) follows but ssid is already cleared — no double-fire
+-    fire(wm, NMDeviceState.FAILED, reason=NMDeviceStateReason.NO_SECRETS)
+-    assert len(wm._callback_queue) == 1
+-
+-    fire(wm, NMDeviceState.DISCONNECTED, prev_state=NMDeviceState.FAILED)
+-
+-    # Retry
+-    wm._callback_queue.clear()
+-    wm._set_connecting("Sec")
+-    wm._get_active_wifi_connection.return_value = ("/path/sec", {})
+-    fire(wm, NMDeviceState.PREPARE)
+-    fire(wm, NMDeviceState.CONFIG)
+-    fire_wpa_connect(wm)
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTED
+-
+-  def test_switch_saved_networks(self, mocker):
+-    """Switch from A to B (both saved): NM signal sequence from real device.
+-
+-    Real device sequence:
+-      DEACTIVATING(ACTIVATED, NEW_ACTIVATION) → DISCONNECTED(DEACTIVATING, NEW_ACTIVATION)
+-      → PREPARE → CONFIG → NEED_AUTH(CONFIG, NONE) → PREPARE(NEED_AUTH, NONE) → CONFIG
+-      → IP_CONFIG → IP_CHECK → SECONDARIES → ACTIVATED
+-    """
+-    wm = _make_wm(mocker, connections={"A": "/path/A", "B": "/path/B"})
+-    wm._wifi_state = WifiState(ssid="A", status=ConnectStatus.CONNECTED)
+-    wm._get_active_wifi_connection.return_value = ("/path/B", {})
++    cb.assert_not_called()
+ 
++  def test_disconnect_ignored_while_switching(self, mocker):
++    wm = _make_wm(mocker, connections={"A": "0", "B": "1"})
+     wm._set_connecting("B")
++    wm._switching = True
+ 
+-    fire(wm, NMDeviceState.DEACTIVATING, prev_state=NMDeviceState.ACTIVATED,
+-         reason=NMDeviceStateReason.NEW_ACTIVATION)
+-    fire(wm, NMDeviceState.DISCONNECTED, prev_state=NMDeviceState.DEACTIVATING,
+-         reason=NMDeviceStateReason.NEW_ACTIVATION)
+-    assert wm._wifi_state.ssid == "B"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-    fire(wm, NMDeviceState.PREPARE)
+-    fire(wm, NMDeviceState.CONFIG)
+-    fire_wpa_connect(wm)
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTED
+-    assert wm._wifi_state.ssid == "B"
+-
+-  def test_rapid_switch_no_false_wrong_password(self, mocker):
+-    """Switch A→B quickly: A's interrupted NEED_AUTH must NOT show wrong password.
+-
+-    NOTE: The late NEED_AUTH(DISCONNECTED, SUPPLICANT_DISCONNECT) is common when rapidly
+-    switching between networks with wrong/new passwords. Less common when switching between
+-    saved networks with correct passwords. Not guaranteed — some switches skip it and go
+-    straight from DISCONNECTED to PREPARE. The prev_state is consistently DISCONNECTED
+-    for stale signals, so the prev_state guard reliably distinguishes them.
+-
+-    Worst-case signal sequence this protects against:
+-      DEACTIVATING(NEW_ACTIVATION) → DISCONNECTED(NEW_ACTIVATION)
+-      → NEED_AUTH(DISCONNECTED, SUPPLICANT_DISCONNECT)  ← A's stale auth failure
+-      → PREPARE → CONFIG → ... → ACTIVATED  ← B connects
+-    """
+-    wm = _make_wm(mocker, connections={"A": "/path/A", "B": "/path/B"})
+-    cb = mocker.MagicMock()
+-    wm.add_callbacks(need_auth=cb)
+-    wm._wifi_state = WifiState(ssid="A", status=ConnectStatus.CONNECTED)
+-    wm._get_active_wifi_connection.return_value = ("/path/B", {})
+-
+-    wm._set_connecting("B")
++    wm._handle_wpa_event("<3>CTRL-EVENT-DISCONNECTED bssid=aa:bb:cc:dd:ee:ff reason=3 locally_generated=1")
+ 
+-    fire(wm, NMDeviceState.DEACTIVATING, prev_state=NMDeviceState.ACTIVATED,
+-         reason=NMDeviceStateReason.NEW_ACTIVATION)
+-    fire(wm, NMDeviceState.DISCONNECTED, prev_state=NMDeviceState.DEACTIVATING,
+-         reason=NMDeviceStateReason.NEW_ACTIVATION)
+-    fire(wm, NMDeviceState.NEED_AUTH, prev_state=NMDeviceState.DISCONNECTED,
+-         reason=NMDeviceStateReason.SUPPLICANT_DISCONNECT)
+-
+-    assert wm._wifi_state.ssid == "B"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-    assert len(wm._callback_queue) == 0
+-
+-    fire(wm, NMDeviceState.PREPARE)
+-    fire(wm, NMDeviceState.CONFIG)
+-    fire_wpa_connect(wm)
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTED
+-
+-  def test_forget_while_connecting(self, mocker):
+-    """Forget the network we're currently connecting to (not yet ACTIVATED).
+-
+-    Confirmed on device: connected to unifi, tapped Shane's iPhone, then forgot
+-    Shane's iPhone while at CONFIG. NM auto-connected to unifi afterward.
+-
+-    Real device sequence (switching then forgetting mid-connection):
+-      DEACTIVATING(ACTIVATED, NEW_ACTIVATION) → DISCONNECTED(DEACTIVATING, NEW_ACTIVATION)
+-      → PREPARE → CONFIG → NEED_AUTH(CONFIG, NONE) → PREPARE(NEED_AUTH) → CONFIG
+-      → DEACTIVATING(CONFIG, CONNECTION_REMOVED)                ← forget at CONFIG
+-      → DISCONNECTED(DEACTIVATING, CONNECTION_REMOVED)
+-      → PREPARE → CONFIG → ... → ACTIVATED                     ← NM auto-connects to other saved network
+-
+-    Note: DEACTIVATING fires from CONFIG (not ACTIVATED). wifi_state.status is
+-    CONNECTING, so the DEACTIVATING handler is a no-op. DISCONNECTED clears state
+-    (ssid removed from _connections by ConnectionRemoved), then PREPARE recovers
+-    via DBus lookup for the auto-connect.
+-    """
+-    wm = _make_wm(mocker, connections={"A": "/path/A", "Other": "/path/other"})
+-    wm._get_active_wifi_connection.return_value = ("/path/other", {})
++    assert wm.wifi_state == WifiState(ssid="B", status=ConnectStatus.CONNECTING)
+ 
++  def test_connected_race_discarded_when_user_switches(self, mocker):
++    wm = _make_wm(mocker, connections={"A": "0", "B": "1"})
+     wm._set_connecting("A")
+ 
+-    fire(wm, NMDeviceState.PREPARE)
+-    fire(wm, NMDeviceState.CONFIG)
+-    assert wm._wifi_state.ssid == "A"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-    # User forgets A: ConnectionRemoved processed first, then state changes
+-    del wm._connections["A"]
+-
+-    fire(wm, NMDeviceState.DEACTIVATING, prev_state=NMDeviceState.CONFIG,
+-         reason=NMDeviceStateReason.CONNECTION_REMOVED)
+-    assert wm._wifi_state.ssid == "A"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING  # DEACTIVATING preserves CONNECTING
+-
+-    fire(wm, NMDeviceState.DISCONNECTED, prev_state=NMDeviceState.DEACTIVATING,
+-         reason=NMDeviceStateReason.CONNECTION_REMOVED)
+-    assert wm._wifi_state.ssid is None
+-    assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-
+-    # NM auto-connects to another saved network
+-    fire(wm, NMDeviceState.PREPARE)
+-    assert wm._wifi_state.ssid == "Other"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-    fire(wm, NMDeviceState.CONFIG)
+-    fire_wpa_connect(wm)
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTED
+-    assert wm._wifi_state.ssid == "Other"
+-
+-  def test_forget_connected_network(self, mocker):
+-    """Forget the currently connected network (not switching to another).
+-
+-    Real device sequence:
+-      DEACTIVATING(ACTIVATED, CONNECTION_REMOVED) → DISCONNECTED(DEACTIVATING, CONNECTION_REMOVED)
+-
+-    ConnectionRemoved signal may or may not have been processed before state changes.
+-    Either way, state must clear — we're forgetting what we're connected to, not switching.
+-    """
+-    wm = _make_wm(mocker, connections={"A": "/path/A"})
+-    wm._wifi_state = WifiState(ssid="A", status=ConnectStatus.CONNECTED)
+-
+-    fire(wm, NMDeviceState.DEACTIVATING, prev_state=NMDeviceState.ACTIVATED,
+-         reason=NMDeviceStateReason.CONNECTION_REMOVED)
+-    assert wm._wifi_state.ssid is None
+-    assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-
+-    # DISCONNECTED follows — harmless since state is already cleared
+-    fire(wm, NMDeviceState.DISCONNECTED, prev_state=NMDeviceState.DEACTIVATING,
+-         reason=NMDeviceStateReason.CONNECTION_REMOVED)
+-    assert wm._wifi_state.ssid is None
+-    assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-
+-  def test_forget_A_connect_B(self, mocker):
+-    """Forget A while connecting to B: full signal sequence.
+-
+-    Real device sequence:
+-      DEACTIVATING(ACTIVATED, CONNECTION_REMOVED) → DISCONNECTED(DEACTIVATING, CONNECTION_REMOVED)
+-      → PREPARE → CONFIG → NEED_AUTH(CONFIG, NONE) → PREPARE(NEED_AUTH, NONE) → CONFIG
+-      → IP_CONFIG → IP_CHECK → SECONDARIES → ACTIVATED
+-
+-    Signal order:
+-      1. User: _set_connecting("B"), forget("A") removes A from _connections
+-      2. NewConnection for B arrives → _connections["B"] = ...
+-      3. DEACTIVATING(CONNECTION_REMOVED) — no-op
+-      4. DISCONNECTED(CONNECTION_REMOVED) — B is in _connections, must not clear
+-      5. PREPARE → CONFIG → NEED_AUTH → PREPARE → CONFIG → ... → ACTIVATED
+-    """
+-    wm = _make_wm(mocker, connections={"A": "/path/A"})
+-    wm._wifi_state = WifiState(ssid="A", status=ConnectStatus.CONNECTED)
+-
+-    wm._set_connecting("B")
+-    del wm._connections["A"]
+-    wm._connections["B"] = "/path/B"
+-
+-    fire(wm, NMDeviceState.DEACTIVATING, prev_state=NMDeviceState.ACTIVATED,
+-         reason=NMDeviceStateReason.CONNECTION_REMOVED)
+-    assert wm._wifi_state.ssid == "B"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-    fire(wm, NMDeviceState.DISCONNECTED, prev_state=NMDeviceState.DEACTIVATING,
+-         reason=NMDeviceStateReason.CONNECTION_REMOVED)
+-    assert wm._wifi_state.ssid == "B"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-    wm._get_active_wifi_connection.return_value = ("/path/B", {})
+-    fire(wm, NMDeviceState.PREPARE)
+-    fire(wm, NMDeviceState.CONFIG)
+-    fire_wpa_connect(wm)
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTED
+-    assert wm._wifi_state.ssid == "B"
+-
+-  def test_forget_A_connect_B_late_new_connection(self, mocker):
+-    """Forget A, connect B: NewConnection for B arrives AFTER DISCONNECTED.
+-
+-    This is the worst-case race: B isn't in _connections when DISCONNECTED fires,
+-    so the guard can't protect it and state clears. PREPARE must recover by doing
+-    the DBus lookup (ssid is None at that point).
+-
+-    Signal order:
+-      1. User: _set_connecting("B"), forget("A") removes A from _connections
+-      2. DEACTIVATING(CONNECTION_REMOVED) — B NOT in _connections, should be no-op
+-      3. DISCONNECTED(CONNECTION_REMOVED) — B STILL NOT in _connections, clears state
+-      4. NewConnection for B arrives late → _connections["B"] = ...
+-      5. PREPARE (ssid=None, so DBus lookup recovers) → CONFIG → ACTIVATED
+-    """
+-    wm = _make_wm(mocker, connections={"A": "/path/A"})
+-    wm._wifi_state = WifiState(ssid="A", status=ConnectStatus.CONNECTED)
+-
+-    wm._set_connecting("B")
+-    del wm._connections["A"]
+-
+-    fire(wm, NMDeviceState.DEACTIVATING, prev_state=NMDeviceState.ACTIVATED,
+-         reason=NMDeviceStateReason.CONNECTION_REMOVED)
+-    assert wm._wifi_state.ssid == "B"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-    fire(wm, NMDeviceState.DISCONNECTED, prev_state=NMDeviceState.DEACTIVATING,
+-         reason=NMDeviceStateReason.CONNECTION_REMOVED)
+-    # B not in _connections yet, so state clears — this is the known edge case
+-    assert wm._wifi_state.ssid is None
+-    assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-
+-    # NewConnection arrives late
+-    wm._connections["B"] = "/path/B"
+-    wm._get_active_wifi_connection.return_value = ("/path/B", {})
+-
+-    # PREPARE recovers: ssid is None so it looks up from DBus
+-    fire(wm, NMDeviceState.PREPARE)
+-    assert wm._wifi_state.ssid == "B"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-    fire(wm, NMDeviceState.CONFIG)
+-    fire_wpa_connect(wm)
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTED
+-    assert wm._wifi_state.ssid == "B"
+-
+-  def test_auto_connect(self, mocker):
+-    """NM auto-connects (no user action, ssid starts None)."""
+-    wm = _make_wm(mocker, connections={"AutoNet": "/path/auto"})
+-    wm._get_active_wifi_connection.return_value = ("/path/auto", {})
+-
+-    fire(wm, NMDeviceState.PREPARE)
+-    assert wm._wifi_state.ssid == "AutoNet"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-    fire(wm, NMDeviceState.CONFIG)
+-    fire_wpa_connect(wm)
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTED
+-    assert wm._wifi_state.ssid == "AutoNet"
+-
+-  def test_network_lost_during_connection(self, mocker):
+-    """Hotspot turned off while connecting (before ACTIVATED).
+-
+-    Confirmed on device: started new connection to Shane's iPhone, immediately
+-    turned off the hotspot. NM can't complete WPA handshake and reports
+-    FAILED(NO_SECRETS) — same signal as wrong password (false positive).
+-
+-    Real device sequence:
+-      PREPARE → CONFIG → NEED_AUTH(CONFIG, NONE) → PREPARE(NEED_AUTH) → CONFIG
+-      → NEED_AUTH(CONFIG, NONE) → FAILED(NEED_AUTH, NO_SECRETS) → DISCONNECTED(FAILED, NONE)
+-
+-    Note: no DEACTIVATING, no SUPPLICANT_DISCONNECT. The NEED_AUTH(CONFIG, NONE) is the
+-    normal WPA handshake (not an error). NM gives up with NO_SECRETS because the AP
+-    vanished mid-handshake.
+-    """
+-    wm = _make_wm(mocker, connections={"Hotspot": "/path/hs"})
+-    cb = mocker.MagicMock()
+-    wm.add_callbacks(need_auth=cb)
+-
+-    wm._set_connecting("Hotspot")
+-    fire(wm, NMDeviceState.PREPARE)
+-    fire(wm, NMDeviceState.CONFIG)
+-    fire(wm, NMDeviceState.NEED_AUTH)  # WPA handshake (reason=NONE)
+-    fire(wm, NMDeviceState.PREPARE, prev_state=NMDeviceState.NEED_AUTH)
+-    fire(wm, NMDeviceState.CONFIG)
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-    # Second NEED_AUTH(CONFIG, NONE) — NM retries handshake, AP vanishing
+-    fire(wm, NMDeviceState.NEED_AUTH)
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING
+-
+-    # NM gives up — reports NO_SECRETS (same as wrong password)
+-    fire(wm, NMDeviceState.FAILED, prev_state=NMDeviceState.NEED_AUTH,
+-         reason=NMDeviceStateReason.NO_SECRETS)
+-    assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-    assert len(wm._callback_queue) == 1
+-
+-    fire(wm, NMDeviceState.DISCONNECTED, prev_state=NMDeviceState.FAILED)
+-    assert wm._wifi_state.ssid is None
+-    assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-
+-    wm.process_callbacks()
+-    cb.assert_called_once_with("Hotspot")
+-
+-  @unittest.expectedFailure  # "TODO: FAILED(SSID_NOT_FOUND) should emit error for UI"
+-  def test_ssid_not_found(self, mocker):
+-    """Network drops off while connected — hotspot turned off.
+-
+-    NM docs: SSID_NOT_FOUND (53) = "The WiFi network could not be found"
+-
+-    Confirmed on device: connected to Shane's iPhone, then turned off the hotspot.
+-    No DEACTIVATING fires — NM goes straight from ACTIVATED to FAILED(SSID_NOT_FOUND).
+-    NM retries connecting (PREPARE → CONFIG → ... → FAILED(CONFIG, SSID_NOT_FOUND))
+-    before finally giving up with DISCONNECTED.
+-
+-    NOTE: turning off a hotspot during initial connection (before ACTIVATED) typically
+-    produces FAILED(NO_SECRETS) instead of SSID_NOT_FOUND (see test_failed_no_secrets).
+-
+-    Real device sequence (hotspot turned off while connected):
+-      FAILED(ACTIVATED, SSID_NOT_FOUND) → DISCONNECTED(FAILED, NONE)
+-      → PREPARE → CONFIG → NEED_AUTH(CONFIG, NONE) → PREPARE(NEED_AUTH) → CONFIG
+-      → NEED_AUTH(CONFIG, NONE) → PREPARE(NEED_AUTH) → CONFIG
+-      → FAILED(CONFIG, SSID_NOT_FOUND) → DISCONNECTED(FAILED, NONE)
+-
+-    The UI error callback mechanism is intentionally deferred — for now just clear state.
+-    """
+-    wm = _make_wm(mocker, connections={"GoneNet": "/path/gone"})
+-    cb = mocker.MagicMock()
+-    wm.add_callbacks(need_auth=cb)
++    def user_taps_b():
++      wm._set_connecting("B")
++      return {"wpa_state": "COMPLETED", "ssid": "A"}
+ 
+-    wm._set_connecting("GoneNet")
+-    fire(wm, NMDeviceState.PREPARE)
+-    fire(wm, NMDeviceState.CONFIG)
+-    fire(wm, NMDeviceState.FAILED, reason=NMDeviceStateReason.SSID_NOT_FOUND)
+-
+-    assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-    assert wm._wifi_state.ssid is None
+-
+-  def test_failed_then_disconnected_clears_state(self, mocker):
+-    """After FAILED, NM always transitions to DISCONNECTED to clean up.
+-
+-    NM docs: FAILED (120) = "failed to connect, cleaning up the connection request"
+-    Full sequence: ... → FAILED(reason) → DISCONNECTED(NONE)
+-    """
+-    wm = _make_wm(mocker)
+-    wm._set_connecting("Net")
+-
+-    fire(wm, NMDeviceState.FAILED, reason=NMDeviceStateReason.NONE)
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTING  # FAILED(NONE) is a no-op
+-
+-    fire(wm, NMDeviceState.DISCONNECTED, reason=NMDeviceStateReason.NONE)
+-    assert wm._wifi_state.ssid is None
+-    assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-
+-  def test_user_requested_disconnect(self, mocker):
+-    """User explicitly disconnects from the network.
+-
+-    NM docs: USER_REQUESTED (39) = "Device disconnected by user or client"
+-    Expected sequence: DEACTIVATING(USER_REQUESTED) → DISCONNECTED(USER_REQUESTED)
+-    """
+-    wm = _make_wm(mocker)
+-    wm._wifi_state = WifiState(ssid="MyNet", status=ConnectStatus.CONNECTED)
+-
+-    fire(wm, NMDeviceState.DEACTIVATING, reason=NMDeviceStateReason.USER_REQUESTED)
+-    fire(wm, NMDeviceState.DISCONNECTED, reason=NMDeviceStateReason.USER_REQUESTED)
+-
+-    assert wm._wifi_state.ssid is None
+-    assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
+-
+-
+-# ---------------------------------------------------------------------------
+-# Worker error recovery: DBus errors in activate/connect re-sync with NM
+-# ---------------------------------------------------------------------------
+-# Verified on device: when ActivateConnection returns UnknownConnection error,
+-# NM emits no state signals. The worker error path is the only recovery point.
+-
+-class TestWorkerErrorRecovery(OpenpilotTestCase):
+-  """Worker threads re-sync with NM via _init_wifi_state on DBus errors,
+-  preserving actual NM state instead of blindly clearing to DISCONNECTED."""
+-
+-  def _mock_init_restores(self, wm, mocker, ssid, status):
+-    """Replace _init_wifi_state with a mock that simulates NM reporting the given state."""
+-    mock = mocker.MagicMock(
+-      side_effect=lambda: setattr(wm, '_wifi_state', WifiState(ssid=ssid, status=status))
+-    )
+-    wm._init_wifi_state = mock
+-    return mock
++    wm._parse_status.side_effect = user_taps_b
++    wm._handle_wpa_event("<3>CTRL-EVENT-CONNECTED - Connection to aa:bb:cc:dd:ee:ff completed")
+ 
+-  def test_activate_dbus_error_resyncs(self, mocker):
+-    """ActivateConnection returns DBus error while A is connected.
+-    NM rejects the request — no state signals emitted. Worker must re-read NM
+-    state to discover A is still connected, not clear to DISCONNECTED.
+-    """
+-    wm = _make_wm(mocker, connections={"A": "/path/A", "B": "/path/B"})
+-    wm._wifi_device = "/dev/wifi0"
+-    wm._nm = mocker.MagicMock()
+-    wm._wifi_state = WifiState(ssid="A", status=ConnectStatus.CONNECTED)
+-    wm._router_main = mocker.MagicMock()
+-
+-    error_reply = mocker.MagicMock()
+-    error_reply.header.message_type = MessageType.error
+-    wm._router_main.send_and_get_reply.return_value = error_reply
+-
+-    mock_init = self._mock_init_restores(wm, mocker, "A", ConnectStatus.CONNECTED)
+-
+-    wm.activate_connection("B", block=True)
+-
+-    mock_init.assert_called_once()
+-    assert wm._wifi_state.ssid == "A"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTED
+-
+-  def test_connect_to_network_dbus_error_resyncs(self, mocker):
+-    """AddAndActivateConnection2 returns DBus error while A is connected."""
+-    wm = _make_wm(mocker, connections={"A": "/path/A"})
+-    wm._wifi_device = "/dev/wifi0"
+-    wm._nm = mocker.MagicMock()
+-    wm._wifi_state = WifiState(ssid="A", status=ConnectStatus.CONNECTED)
+-    wm._router_main = mocker.MagicMock()
+-    wm._forgotten = []
+-
+-    error_reply = mocker.MagicMock()
+-    error_reply.header.message_type = MessageType.error
+-    wm._router_main.send_and_get_reply.return_value = error_reply
+-
+-    mock_init = self._mock_init_restores(wm, mocker, "A", ConnectStatus.CONNECTED)
+-
+-    # Run the request synchronously
+-    wm._requests = queue.Queue()
+-    wm.connect_to_network("B", "password123")
+-    wm._requests.get_nowait()()
+-
+-    mock_init.assert_called_once()
+-    assert wm._wifi_state.ssid == "A"
+-    assert wm._wifi_state.status == ConnectStatus.CONNECTED
++    assert wm.wifi_state == WifiState(ssid="B", status=ConnectStatus.CONNECTING)
+diff -ruN a/openpilot/system/ui/lib/wifi_manager.py b/openpilot/system/ui/lib/wifi_manager.py
+--- a/openpilot/system/ui/lib/wifi_manager.py	2026-12-22 10:51:16.112779735 -0800
++++ b/openpilot/system/ui/lib/wifi_manager.py	2026-12-22 10:51:16.115737051 -0800
+@@ -1,31 +1,20 @@
+ import atexit
++import json
++import os
+ import queue
++import re
++import socket
++import subprocess
++import tempfile
+ import threading
+ import time
+-import uuid
+-import subprocess
+ from collections.abc import Callable
+ from dataclasses import dataclass, replace
+ from enum import IntEnum
++from pathlib import Path
+ from typing import TYPE_CHECKING, Any
+ 
+-from jeepney import DBusAddress, new_method_call
+-from jeepney.bus_messages import MatchRule, message_bus
+-from jeepney.io.blocking import DBusConnection, open_dbus_connection as open_dbus_connection_blocking
+-from jeepney.io.threading import DBusRouter, open_dbus_connection as open_dbus_connection_threading
+-from jeepney.low_level import MessageType
+-from jeepney.wrappers import Properties
+-
+ from openpilot.common.swaglog import cloudlog
+-from openpilot.system.ui.lib.networkmanager import (NM, NM_WIRELESS_IFACE, NM_802_11_AP_SEC_PAIR_WEP40,
+-                                                    NM_802_11_AP_SEC_PAIR_WEP104, NM_802_11_AP_SEC_GROUP_WEP40,
+-                                                    NM_802_11_AP_SEC_GROUP_WEP104, NM_802_11_AP_SEC_KEY_MGMT_PSK,
+-                                                    NM_802_11_AP_SEC_KEY_MGMT_802_1X, NM_802_11_AP_FLAGS_NONE,
+-                                                    NM_802_11_AP_FLAGS_PRIVACY, NM_802_11_AP_FLAGS_WPS,
+-                                                    NM_PATH, NM_IFACE, NM_ACCESS_POINT_IFACE, NM_SETTINGS_PATH,
+-                                                    NM_SETTINGS_IFACE, NM_CONNECTION_IFACE, NM_DEVICE_IFACE,
+-                                                    NM_DEVICE_TYPE_WIFI, NM_ACTIVE_CONNECTION_IFACE,
+-                                                    NM_IP4_CONFIG_IFACE, NM_PROPERTIES_IFACE, NMDeviceState, NMDeviceStateReason)
+ 
+ if TYPE_CHECKING:
+   from openpilot.common.params import Params
+@@ -37,31 +26,21 @@
+ 
+ TETHERING_IP_ADDRESS = "192.168.43.1"
+ DEFAULT_TETHERING_PASSWORD = "swagswagcomma"
+-SIGNAL_QUEUE_SIZE = 10
+ SCAN_PERIOD_SECONDS = 5
+-
+-DEBUG = False
+-_dbus_call_idx = 0
++WIFI_INTERFACE = os.environ.get("OPENPILOT_WIFI_IFACE", "wlan0")
++WPA_CTRL_DIR = os.environ.get("OPENPILOT_WPA_CTRL_DIR", "/run/wpa_supplicant")
++NETWORKD_VARLINK_SOCK = os.environ.get("OPENPILOT_NETWORKD_VARLINK", "/run/systemd/netif/io.systemd.Network")
++METERED_PATH = Path(os.environ.get("OPENPILOT_WIFI_METERED_PATH", "/data/etc/wifi_metered.json"))
++TETHERING_PATH = Path(os.environ.get("OPENPILOT_WIFI_TETHERING_PATH", "/data/etc/wifi_tethering.json"))
++TETHERING_RUN_DIR = Path("/run/openpilot-tethering")
++TETHERING_NETWORK_FILE = Path("/run/systemd/network/10-wlan0-tether.network")
++TETHERING_UNIT = "openpilot-tethering.service"
+ 
+ 
+ def normalize_ssid(ssid: str) -> str:
+   return ssid.replace("’", "'")  # for iPhone hotspots
+ 
+ 
+-def _wrap_router(router):
+-  def _wrap(orig):
+-    def wrapper(msg, **kw):
+-      global _dbus_call_idx
+-      _dbus_call_idx += 1
+-      if DEBUG:
+-        h = msg.header.fields
+-        print(f"[DBUS #{_dbus_call_idx}] {h.get(6, '?')} {h.get(3, '?')} {msg.body}")
+-      return orig(msg, **kw)
+-    return wrapper
+-  router.send_and_get_reply = _wrap(router.send_and_get_reply)
+-  router.send = _wrap(router.send)
+-
+-
+ class SecurityType(IntEnum):
+   OPEN = 0
+   WPA = 1
+@@ -76,20 +55,10 @@
+   NO = 2
+ 
+ 
+-def get_security_type(flags: int, wpa_flags: int, rsn_flags: int) -> SecurityType:
+-  wpa_props = wpa_flags | rsn_flags
+-
+-  # obtained by looking at flags of networks in the office as reported by an Android phone
+-  supports_wpa = (NM_802_11_AP_SEC_PAIR_WEP40 | NM_802_11_AP_SEC_PAIR_WEP104 | NM_802_11_AP_SEC_GROUP_WEP40 |
+-                  NM_802_11_AP_SEC_GROUP_WEP104 | NM_802_11_AP_SEC_KEY_MGMT_PSK)
+-
+-  if (flags == NM_802_11_AP_FLAGS_NONE) or ((flags & NM_802_11_AP_FLAGS_WPS) and not (wpa_props & supports_wpa)):
+-    return SecurityType.OPEN
+-  elif (flags & NM_802_11_AP_FLAGS_PRIVACY) and (wpa_props & supports_wpa) and not (wpa_props & NM_802_11_AP_SEC_KEY_MGMT_802_1X):
+-    return SecurityType.WPA
+-  else:
+-    cloudlog.warning(f"Unsupported network! flags: {flags}, wpa_flags: {wpa_flags}, rsn_flags: {rsn_flags}")
+-    return SecurityType.UNSUPPORTED
++class ConnectStatus(IntEnum):
++  DISCONNECTED = 0
++  CONNECTING = 1
++  CONNECTED = 2
+ 
+ 
+ @dataclass(frozen=True)
+@@ -99,90 +68,316 @@
+   security_type: SecurityType
+   is_tethering: bool
+ 
+-  @classmethod
+-  def from_dbus(cls, ssid: str, aps: list["AccessPoint"], is_tethering: bool) -> "Network":
+-    # we only want to show the strongest AP for each Network/SSID
+-    strongest_ap = max(aps, key=lambda ap: ap.strength)
+-    security_type = get_security_type(strongest_ap.flags, strongest_ap.wpa_flags, strongest_ap.rsn_flags)
+ 
+-    return cls(
+-      ssid=ssid,
+-      strength=100 if is_tethering else strongest_ap.strength,
+-      security_type=security_type,
+-      is_tethering=is_tethering,
+-    )
++@dataclass(frozen=True)
++class WifiState:
++  ssid: str | None = None
++  status: ConnectStatus = ConnectStatus.DISCONNECTED
+ 
+ 
+-@dataclass(frozen=True)
+-class AccessPoint:
+-  ssid: str
+-  bssid: str
+-  strength: int
+-  flags: int
+-  wpa_flags: int
+-  rsn_flags: int
+-  ap_path: str
+-
+-  @classmethod
+-  def from_dbus(cls, ap_props: dict[str, tuple[str, Any]], ap_path: str) -> "AccessPoint":
+-    ssid = bytes(ap_props['Ssid'][1]).decode("utf-8", "replace")
+-    bssid = str(ap_props['HwAddress'][1])
+-    strength = int(ap_props['Strength'][1])
+-    flags = int(ap_props['Flags'][1])
+-    wpa_flags = int(ap_props['WpaFlags'][1])
+-    rsn_flags = int(ap_props['RsnFlags'][1])
++def decode_wpa_ssid(raw: str) -> str:
++  """Decode wpa_supplicant printf-escaped SSID strings (e.g. \xe2\x80\x99) into UTF-8."""
++  out = bytearray()
++  i = 0
++  n = len(raw)
++  while i < n:
++    if raw[i] == "\\" and i + 1 < n:
++      nxt = raw[i + 1]
++      if nxt == "x" and i + 3 < n:
++        try:
++          out.append(int(raw[i + 2:i + 4], 16))
++          i += 4
++          continue
++        except ValueError:
++          pass
++      elif nxt == "\\":
++        out.append(ord("\\"))
++        i += 2
++        continue
++      elif nxt == '"':
++        out.append(ord('"'))
++        i += 2
++        continue
++      elif nxt == "t":
++        out.append(ord("\t"))
++        i += 2
++        continue
++      elif nxt == "n":
++        out.append(ord("\n"))
++        i += 2
++        continue
++      elif nxt == "r":
++        out.append(ord("\r"))
++        i += 2
++        continue
++    out.extend(raw[i].encode("utf-8"))
++    i += 1
++  return out.decode("utf-8", "replace")
++
++
++def encode_wpa_ssid_hex(ssid: str) -> str:
++  return ssid.encode("utf-8").hex()
++
++
++def rssi_to_strength(dbm: int) -> int:
++  return max(0, min(100, 120 + max(-100, min(-20, dbm))))
++
++
++def parse_security_type(flags: str) -> SecurityType:
++  upper = flags.upper()
++  if "EAP" in upper or "802.1X" in upper:
++    return SecurityType.UNSUPPORTED
++  if "SAE" in upper:
++    return SecurityType.WPA3
++  if "WPA2-PSK" in upper or "RSN-PSK" in upper:
++    return SecurityType.WPA2
++  if "WPA-PSK" in upper or "WEP" in upper:
++    return SecurityType.WPA
++  return SecurityType.OPEN
++
++
++def parse_scan_results(raw: str, tethering_ssid: str = "") -> list[Network]:
++  """Parse wpa_supplicant SCAN_RESULTS output into deduplicated Network objects."""
++  best: dict[str, tuple[int, SecurityType]] = {}
++  for line in raw.splitlines():
++    if not line or line.startswith("bssid"):
++      continue
++    parts = line.split("\t")
++    if len(parts) < 5:
++      continue
++    try:
++      dbm = int(parts[2])
++    except ValueError:
++      continue
++    flags = parts[3]
++    ssid = decode_wpa_ssid(parts[4])
++    if not ssid or ssid.startswith("\x00"):
++      continue
++    strength = rssi_to_strength(dbm)
++    sec = parse_security_type(flags)
++    prev = best.get(ssid)
++    if prev is None or strength > prev[0]:
++      best[ssid] = (strength, sec)
+ 
+-    return cls(
++  return [
++    Network(
+       ssid=ssid,
+-      bssid=bssid,
+-      strength=strength,
+-      flags=flags,
+-      wpa_flags=wpa_flags,
+-      rsn_flags=rsn_flags,
+-      ap_path=ap_path,
++      strength=100 if ssid == tethering_ssid else strength,
++      security_type=sec,
++      is_tethering=ssid == tethering_ssid,
+     )
++    for ssid, (strength, sec) in best.items()
++  ]
+ 
+ 
+-class ConnectStatus(IntEnum):
+-  DISCONNECTED = 0
+-  CONNECTING = 1
+-  CONNECTED = 2
++class NetworkdVarlink:
++  """Minimal zero-dependency systemd-networkd Varlink JSON client over AF_UNIX."""
+ 
++  def __init__(self, socket_path: str = NETWORKD_VARLINK_SOCK, timeout: float = 2.0):
++    self._socket_path = socket_path
++    self._timeout = timeout
++
++  def call(self, method: str, parameters: dict[str, Any] | None = None) -> dict[str, Any]:
++    payload = json.dumps({"method": method, "parameters": parameters or {}}).encode("utf-8") + b"\0"
++    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
++      sock.settimeout(self._timeout)
++      sock.connect(self._socket_path)
++      sock.sendall(payload)
++      buf = bytearray()
++      while True:
++        chunk = sock.recv(65536)
++        if not chunk:
++          break
++        buf.extend(chunk)
++        if b"\0" in chunk:
++          break
++    if not buf:
++      raise OSError(f"Empty Varlink reply for {method}")
++    reply = json.loads(buf.split(b"\0", 1)[0].decode("utf-8"))
++    if "error" in reply:
++      raise PermissionError(reply["error"]) if "Permission" in reply["error"] else RuntimeError(reply["error"])
++    return reply.get("parameters", {})
+ 
+-@dataclass(frozen=True)
+-class WifiState:
+-  ssid: str | None = None
+-  status: ConnectStatus = ConnectStatus.DISCONNECTED
++  def describe_link(self, iface: str) -> dict[str, Any] | None:
++    try:
++      return self.call("io.systemd.Network.Link.Describe", {"InterfaceName": iface}).get("Interface")
++    except Exception:
++      return None
+ 
++  def get_ipv4_address(self, iface: str) -> str:
++    info = self.describe_link(iface)
++    if info is not None:
++      for addr in info.get("Addresses", []):
++        if addr.get("Family") == 2:  # AF_INET
++          ip_str = addr.get("AddressString", "")
++          if ip_str and not ip_str.startswith("127."):
++            return ip_str
++      return ""
+ 
+-class WifiManager:
+-  def __init__(self):
+-    self._networks: list[Network] = []  # an unsorted list of available Networks. a Network can be comprised of multiple APs
+-    self._active = True  # used to not run when not in settings
+-    self._exit = False
++    # Fallback on systems without systemd-networkd (e.g. desktop dev machines)
++    try:
++      out = subprocess.check_output(["ip", "-j", "-4", "addr", "show", "dev", iface],
++                                    text=True, stderr=subprocess.DEVNULL, timeout=1.0)
++      for link in json.loads(out):
++        for a in link.get("addr_info", []):
++          local = a.get("local", "")
++          if local and not local.startswith("127."):
++            return str(local)
++    except Exception:
++      pass
++    return ""
+ 
+-    # DBus connections
++  def _call_privileged(self, method: str, parameters: dict[str, Any] | None, fallback_cmd: list[str]) -> bool:
+     try:
+-      self._router_main = DBusRouter(open_dbus_connection_threading(bus="SYSTEM"))  # used by scanner / general method calls
+-      _wrap_router(self._router_main)
+-      self._conn_monitor = open_dbus_connection_blocking(bus="SYSTEM")  # used by state monitor thread
+-      self._nm = DBusAddress(NM_PATH, bus_name=NM, interface=NM_IFACE)
++      self.call(method, parameters)
++      return True
++    except PermissionError:
++      pass
+     except Exception:
+-      # missing, or too slow to answer: AGNOS runs D-Bus in the background, which can be starved or out of memory
+-      cloudlog.exception("Failed to connect to system D-Bus")
+-      self._exit = True
++      pass
++    try:
++      res = subprocess.run(["sudo", *fallback_cmd], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0)
++      return res.returncode == 0
++    except Exception:
++      return False
+ 
+-    # Store wifi device path
+-    self._wifi_device: str | None = None
++  def reload(self) -> bool:
++    return self._call_privileged("io.systemd.Network.Reload", {}, ["networkctl", "reload"])
+ 
+-    # State
+-    self._connections: dict[str, str] = {}  # ssid -> connection path, updated via NM signals
++  def reconfigure(self, iface: str) -> bool:
++    return self._call_privileged("io.systemd.Network.Link.Reconfigure", {"InterfaceName": iface}, ["networkctl", "reconfigure", iface])
++
++  def renew(self, iface: str) -> bool:
++    return self._call_privileged("io.systemd.Network.Link.Renew", {"InterfaceName": iface}, ["networkctl", "renew", iface])
++
++
++class WpaCtrl:
++  """Direct Unix datagram control-socket client for wpa_supplicant (no D-Bus)."""
++
++  def __init__(self, ctrl_path: str, timeout: float = 2.0):
++    self._ctrl_path = ctrl_path
++    self._timeout = timeout
++    self._lock = threading.Lock()
++    self._sock: socket.socket | None = None
++    self._local_path: str | None = None
++
++  def connect(self) -> None:
++    self.close()
++    fd, local_path = tempfile.mkstemp(prefix="wpa_ctrl_", dir="/tmp")
++    os.close(fd)
++    os.unlink(local_path)
++    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
++    sock.settimeout(self._timeout)
++    try:
++      sock.bind(local_path)
++      os.chmod(local_path, 0o660)
++      sock.connect(self._ctrl_path)
++    except Exception:
++      sock.close()
++      try:
++        os.unlink(local_path)
++      except OSError:
++        pass
++      raise
++    self._sock = sock
++    self._local_path = local_path
++
++  def request(self, cmd: str) -> str:
++    with self._lock:
++      if self._sock is None:
++        self.connect()
++      assert self._sock is not None
++      self._sock.sendall(cmd.encode("utf-8"))
++      while True:
++        data = self._sock.recv(16384).decode("utf-8", "replace")
++        # Skip any unsolicited event prefixed with "<N>"
++        if data.startswith("<") and ">" in data[:5]:
++          continue
++        return data
++
++  def attach(self) -> bool:
++    return self.request("ATTACH").strip() == "OK"
++
++  def recv_event(self, timeout: float = 1.0) -> str | None:
++    if self._sock is None:
++      return None
++    self._sock.settimeout(timeout)
++    try:
++      return self._sock.recv(4096).decode("utf-8", "replace").strip()
++    except TimeoutError:
++      return None
++
++  def close(self) -> None:
++    if self._sock is not None:
++      try:
++        self._sock.close()
++      except OSError:
++        pass
++      self._sock = None
++    if self._local_path is not None:
++      try:
++        os.unlink(self._local_path)
++      except OSError:
++        pass
++      self._local_path = None
++
++
++def _load_json_dict(path: Path) -> dict[str, Any]:
++  try:
++    if path.exists():
++      data = json.loads(path.read_text(encoding="utf-8"))
++      if isinstance(data, dict):
++        return data
++  except (OSError, json.JSONDecodeError):
++    pass
++  return {}
++
++
++def _save_json_dict(path: Path, data: dict[str, Any], mode: int = 0o644) -> None:
++  content = json.dumps(data, indent=2, sort_keys=True) + "\n"
++  try:
++    path.parent.mkdir(parents=True, exist_ok=True)
++    tmp = path.with_suffix(path.suffix + ".tmp")
++    tmp.write_text(content, encoding="utf-8")
++    os.chmod(tmp, mode)
++    os.replace(tmp, path)
++    return
++  except OSError:
++    pass
++  try:
++    subprocess.run(["sudo", "tee", str(path)], input=content, text=True,
++                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=3.0)
++    subprocess.run(["sudo", "chmod", f"{mode:o}", str(path)], check=False, timeout=3.0)
++  except Exception:
++    cloudlog.warning(f"Failed to persist {path}")
++
++
++class WifiManager:
++  def __init__(self, iface: str = WIFI_INTERFACE):
++    self._iface = iface
++    self._ctrl_path = os.path.join(WPA_CTRL_DIR, iface)
++    self._networkd = NetworkdVarlink()
++    self._wpa_cmd: WpaCtrl | None = None
++    self._wpa_mon: WpaCtrl | None = None
++
++    self._networks: list[Network] = []
++    self._active = True
++    self._exit = False
++
++    # Saved SSIDs -> wpa_supplicant network id (string)
++    self._connections: dict[str, str] = {}
+     self._wifi_state: WifiState = WifiState()
+     self._user_epoch: int = 0
+     self._ipv4_address: str = ""
+     self._current_network_metered: MeteredType = MeteredType.UNKNOWN
+-    self._tethering_password: str = ""
++    self._tethering_password: str = DEFAULT_TETHERING_PASSWORD
+     self._ipv4_forward = False
++    self._tethering_active = False
++
++    # Volatile network id awaiting first CTRL-EVENT-CONNECTED before SAVE_CONFIG
++    self._pending_save_id: str | None = None
++    self._pending_save_ssid: str | None = None
++    self._switching: bool = False
+ 
+     self._last_network_scan: float = 0.0
+     self._callback_queue: list[Callable] = []
+@@ -204,29 +399,24 @@
+     self._scan_thread = threading.Thread(target=self._network_scanner, daemon=True)
+     self._state_thread = threading.Thread(target=self._monitor_state, daemon=True)
+ 
+-    # one thread does the requests: starting one waits for it to run, which can take the UI a frame
+     self._requests: queue.Queue[Callable[[], None]] = queue.Queue()
+     threading.Thread(target=self._handle_requests, daemon=True).start()
+-    if not self._exit:
+-      self._initialize()
++    self._initialize()
+     atexit.register(self.stop)
+ 
+   def _initialize(self):
+     def worker():
+-      self._wait_for_wifi_device()
+-
+-      # TODO: wait for state thread to start before adding tethering connection, tiny race currently
+-      self._scan_thread.start()
+-      self._state_thread.start()
++      self._tethering_password = self._get_tethering_password()
++      self._tethering_active = self._check_tethering_unit_active()
++      self._wait_for_wpa_ctrl()
++      if self._exit:
++        return
+ 
+       self._init_connections()
+-      if Params is not None and self._tethering_ssid not in self._connections:
+-        self._add_tethering_connection()
+-
+       self._init_wifi_state()
+-
+-      self._tethering_password = self._get_tethering_password()
+-      cloudlog.debug("WifiManager initialized")
++      self._scan_thread.start()
++      self._state_thread.start()
++      cloudlog.debug("WifiManager initialized (systemd-networkd Varlink + wpa_supplicant)")
+ 
+     threading.Thread(target=worker, daemon=True).start()
+ 
+@@ -238,33 +428,90 @@
+       except Exception:
+         cloudlog.exception("WifiManager request failed")
+ 
++  def _wpa_request(self, cmd: str) -> str | None:
++    if self._wpa_cmd is None:
++      if not os.path.exists(self._ctrl_path):
++        return None
++      self._wpa_cmd = WpaCtrl(self._ctrl_path)
++    try:
++      return self._wpa_cmd.request(cmd)
++    except OSError:
++      self._wpa_cmd.close()
++      return None
++
++  def _wait_for_wpa_ctrl(self):
++    while not self._exit:
++      if self._tethering_active:
++        time.sleep(0.5)
++        continue
++      if os.path.exists(self._ctrl_path):
++        try:
++          cmd = WpaCtrl(self._ctrl_path)
++          cmd.connect()
++          if cmd.request("PING").strip() == "PONG":
++            self._wpa_cmd = cmd
++            return
++          cmd.close()
++        except OSError:
++          pass
++      time.sleep(1.0)
++
++  def _parse_status(self) -> dict[str, str]:
++    raw = self._wpa_request("STATUS")
++    if not raw:
++      return {}
++    out: dict[str, str] = {}
++    for line in raw.splitlines():
++      if "=" in line:
++        k, v = line.split("=", 1)
++        out[k.strip()] = v.strip()
++    return out
++
++  def _init_connections(self) -> None:
++    raw = self._wpa_request("LIST_NETWORKS")
++    if not raw:
++      return
++    conns: dict[str, str] = {}
++    for line in raw.splitlines():
++      if not line or line.startswith("network id"):
++        continue
++      parts = line.split("\t")
++      if len(parts) < 2:
++        continue
++      net_id = parts[0].strip()
++      ssid = decode_wpa_ssid(parts[1])
++      if ssid:
++        conns[ssid] = net_id
++    self._connections = conns
++
+   def _init_wifi_state(self, block: bool = True):
+     def worker():
+-      if self._wifi_device is None:
+-        cloudlog.warning("No WiFi device found")
+-        return
+-
+       epoch = self._user_epoch
++      if self._tethering_active:
++        if self._user_epoch == epoch:
++          self._wifi_state = WifiState(ssid=self._tethering_ssid, status=ConnectStatus.CONNECTED)
++          self._ipv4_address = self._networkd.get_ipv4_address(self._iface) or TETHERING_IP_ADDRESS
++          self._current_network_metered = MeteredType.UNKNOWN
++        return
+ 
+-      dev_addr = DBusAddress(self._wifi_device, bus_name=NM, interface=NM_DEVICE_IFACE)
+-      dev_state = self._router_main.send_and_get_reply(Properties(dev_addr).get('State')).body[0][1]
++      status_map = self._parse_status()
++      wpa_state = status_map.get("wpa_state", "")
++      ssid_raw = status_map.get("ssid", "")
++      ssid = decode_wpa_ssid(ssid_raw) if ssid_raw else None
+ 
+-      ssid: str | None = None
+-      status = ConnectStatus.DISCONNECTED
+-      if NMDeviceState.PREPARE <= dev_state <= NMDeviceState.SECONDARIES and dev_state != NMDeviceState.NEED_AUTH:
+-        status = ConnectStatus.CONNECTING
+-      elif dev_state == NMDeviceState.ACTIVATED:
++      if wpa_state == "COMPLETED" and ssid:
+         status = ConnectStatus.CONNECTED
++      elif wpa_state in ("ASSOCIATING", "ASSOCIATED", "4WAY_HANDSHAKE", "GROUP_HANDSHAKE", "AUTHENTICATING"):
++        status = ConnectStatus.CONNECTING
++      else:
++        status = ConnectStatus.DISCONNECTED
++        ssid = None
+ 
+-      conn_path, _ = self._get_active_wifi_connection()
+-      if conn_path:
+-        ssid = next((s for s, p in self._connections.items() if p == conn_path), None)
+-
+-      # Discard if user acted during DBus calls
+       if self._user_epoch != epoch:
+         return
+ 
+       self._wifi_state = WifiState(ssid=ssid, status=status)
++      self._update_active_connection_info()
+ 
+     if block:
+       worker()
+@@ -289,7 +536,6 @@
+ 
+   @property
+   def networks(self) -> list[Network]:
+-    # Sort by connected/connecting, then known, then strength, then alphabetically. This is a pure UI ordering and should not affect underlying state.
+     return sorted(self._networks, key=lambda n: (n.ssid != self._wifi_state.ssid, not self.is_connection_saved(n.ssid), -n.strength, n.ssid.lower()))
+ 
+   @property
+@@ -319,7 +565,6 @@
+     return self._tethering_password
+ 
+   def _set_connecting(self, ssid: str | None):
+-    # Called by user action, or sequentially from state change handler
+     self._user_epoch += 1
+     self._wifi_state = WifiState(ssid=ssid, status=ConnectStatus.DISCONNECTED if ssid is None else ConnectStatus.CONNECTING)
+ 
+@@ -328,380 +573,246 @@
+       self._callback_queue.append(lambda _cb=cb: _cb(*args))
+ 
+   def process_callbacks(self):
+-    # Call from UI thread to run any pending callbacks
+     to_run, self._callback_queue = self._callback_queue, []
+     for cb in to_run:
+       cb()
+ 
+   def set_active(self, active: bool):
+     self._active = active
+-
+-    # Update networks and WiFi state (to self-heal) immediately when activating for UI
+     if active:
+       self._init_wifi_state(block=False)
+       self._update_networks(block=False)
+ 
+   def _monitor_state(self):
+-    # Filter for signals
+-    rules = (
+-      MatchRule(
+-        type="signal",
+-        interface=NM_DEVICE_IFACE,
+-        member="StateChanged",
+-        path=self._wifi_device,
+-      ),
+-      MatchRule(
+-        type="signal",
+-        interface=NM_SETTINGS_IFACE,
+-        member="NewConnection",
+-        path=NM_SETTINGS_PATH,
+-      ),
+-      MatchRule(
+-        type="signal",
+-        interface=NM_SETTINGS_IFACE,
+-        member="ConnectionRemoved",
+-        path=NM_SETTINGS_PATH,
+-      ),
+-      MatchRule(
+-        type="signal",
+-        interface=NM_PROPERTIES_IFACE,
+-        member="PropertiesChanged",
+-        path=self._wifi_device,
+-      ),
+-    )
+-
+-    for rule in rules:
+-      self._conn_monitor.send_and_get_reply(message_bus.AddMatch(rule))
++    while not self._exit:
++      if self._tethering_active or not os.path.exists(self._ctrl_path):
++        if self._wpa_mon is not None:
++          self._wpa_mon.close()
++          self._wpa_mon = None
++        time.sleep(0.5)
++        continue
+ 
+-    with (self._conn_monitor.filter(rules[0], bufsize=SIGNAL_QUEUE_SIZE) as state_q,
+-          self._conn_monitor.filter(rules[1], bufsize=SIGNAL_QUEUE_SIZE) as new_conn_q,
+-          self._conn_monitor.filter(rules[2], bufsize=SIGNAL_QUEUE_SIZE) as removed_conn_q,
+-          self._conn_monitor.filter(rules[3], bufsize=SIGNAL_QUEUE_SIZE) as props_q):
+-      while not self._exit:
++      if self._wpa_mon is None:
+         try:
+-          self._conn_monitor.recv_messages(timeout=1)
+-        except TimeoutError:
++          mon = WpaCtrl(self._ctrl_path)
++          mon.connect()
++          if not mon.attach():
++            mon.close()
++            time.sleep(1.0)
++            continue
++          self._wpa_mon = mon
++        except OSError:
++          time.sleep(1.0)
+           continue
+ 
+-        # Connection added/removed
+-        while len(removed_conn_q):
+-          conn_path = removed_conn_q.popleft().body[0]
+-          self._connection_removed(conn_path)
+-        while len(new_conn_q):
+-          conn_path = new_conn_q.popleft().body[0]
+-          self._new_connection(conn_path)
+-
+-        # PropertiesChanged on wifi device (LastScan = scan complete)
+-        while len(props_q):
+-          iface, changed, _ = props_q.popleft().body
+-          if iface == NM_WIRELESS_IFACE and 'LastScan' in changed:
+-            self._update_networks()
+-
+-        # Device state changes
+-        while len(state_q):
+-          new_state, previous_state, change_reason = state_q.popleft().body
+-
+-          self._handle_state_change(new_state, previous_state, change_reason)
+-
+-  def _handle_state_change(self, new_state: int, prev_state: int, change_reason: int):
+-    # Thread safety: _wifi_state is read/written by both the monitor thread (this handler)
+-    # and the main thread (_set_connecting via connect/activate). PREPARE/CONFIG and ACTIVATED
+-    # have a read-then-write pattern with a slow DBus call in between — if _set_connecting
+-    # runs mid-call, the handler would overwrite the user's newer state with stale data.
+-    #
+-    # The _user_epoch counter solves this without locks. _set_connecting increments the epoch
+-    # on every user action. Handlers snapshot the epoch before their DBus call and compare
+-    # after: if it changed, a user action occurred during the call and the stale result is
+-    # discarded. Combined with deterministic fixes (skip DBus lookup when ssid already set,
+-    # DEACTIVATING clears CONNECTED on CONNECTION_REMOVED, CONNECTION_REMOVED guard),
+-    # all known race windows are closed.
+-
+-    # TODO: Handle (FAILED, SSID_NOT_FOUND) and emit for UI to show error
+-    #  Happens when network drops off after starting connection
+-
+-    if new_state == NMDeviceState.DISCONNECTED:
+-      if change_reason == NMDeviceStateReason.NEW_ACTIVATION:
+-        return
+-
+-      # Guard: forget A while connecting to B fires CONNECTION_REMOVED. Don't clear B's state
+-      # if B is still a known connection. If B hasn't arrived in _connections yet (late
+-      # NewConnection), state clears here but PREPARE recovers via DBus lookup.
+-      if (change_reason == NMDeviceStateReason.CONNECTION_REMOVED and self._wifi_state.ssid and
+-        self._wifi_state.ssid in self._connections):
+-        return
++      try:
++        event = self._wpa_mon.recv_event(timeout=1.0)
++      except OSError:
++        self._wpa_mon.close()
++        self._wpa_mon = None
++        continue
+ 
+-      self._set_connecting(None)
++      if event is None:
++        # Refresh IPv4 periodically while connected until DHCP lease arrives
++        if self._wifi_state.status == ConnectStatus.CONNECTED and not self._ipv4_address:
++          self._update_active_connection_info()
++        continue
+ 
+-    elif new_state in (NMDeviceState.PREPARE, NMDeviceState.CONFIG):
+-      epoch = self._user_epoch
++      self._handle_wpa_event(event)
+ 
+-      if self._wifi_state.ssid is not None:
+-        self._wifi_state = replace(self._wifi_state, status=ConnectStatus.CONNECTING)
+-        return
++  def _handle_wpa_event(self, event: str):
++    # Strip "<N>" log-level prefix emitted by wpa_supplicant
++    if event.startswith("<") and ">" in event[:5]:
++      event = event.split(">", 1)[1].strip()
+ 
+-      # Auto-connection when NetworkManager connects to known networks on its own (ssid=None): look up ssid from NM
+-      wifi_state = replace(self._wifi_state, status=ConnectStatus.CONNECTING)
++    if event.startswith("CTRL-EVENT-SCAN-RESULTS"):
++      self._update_networks(block=False)
++      return
+ 
+-      conn_path, _ = self._get_active_wifi_connection(self._conn_monitor)
++    if event.startswith("Trying to associate with") or event.startswith("Associated with"):
++      if self._wifi_state.status == ConnectStatus.DISCONNECTED:
++        m = re.search(r"SSID='([^']*)'", event)
++        ssid = decode_wpa_ssid(m.group(1)) if m else self._wifi_state.ssid
++        if ssid:
++          self._wifi_state = WifiState(ssid=ssid, status=ConnectStatus.CONNECTING)
++      return
+ 
+-      # Discard if user acted during DBus call
++    if event.startswith("CTRL-EVENT-CONNECTED"):
++      epoch = self._user_epoch
++      status_map = self._parse_status()
++      ssid_raw = status_map.get("ssid", "")
++      ssid = decode_wpa_ssid(ssid_raw) if ssid_raw else self._wifi_state.ssid
+       if self._user_epoch != epoch:
+         return
+ 
+-      if conn_path is None:
+-        cloudlog.warning("Failed to get active wifi connection during PREPARE/CONFIG state")
+-      else:
+-        wifi_state = replace(wifi_state, ssid=next((s for s, p in self._connections.items() if p == conn_path), None))
++      self._switching = False
++      # Persist volatile newly-added network once handshake succeeds
++      if self._pending_save_id is not None and (ssid is None or ssid == self._pending_save_ssid):
++        self._pending_save_id = None
++        self._pending_save_ssid = None
++        self._wpa_request("ENABLE_NETWORK all")
++        self._wpa_request("SAVE_CONFIG")
++        self._init_connections()
+ 
+-      self._wifi_state = wifi_state
++      self._wifi_state = WifiState(ssid=ssid, status=ConnectStatus.CONNECTED)
++      self._networkd.renew(self._iface)
++      self._update_active_connection_info()
++      self._enqueue_callbacks(self._activated)
++      return
+ 
+-    # BAD PASSWORD
+-    # - strong network rejects with NEED_AUTH+SUPPLICANT_DISCONNECT
+-    # - weak/gone network fails with FAILED+NO_SECRETS
+-    # TODO: sometimes on PC it's observed no future signals are fired if mouse is held down blocking wrong password dialog
+-    elif ((new_state == NMDeviceState.NEED_AUTH and change_reason == NMDeviceStateReason.SUPPLICANT_DISCONNECT
+-           and prev_state == NMDeviceState.CONFIG) or
+-          (new_state == NMDeviceState.FAILED and change_reason == NMDeviceStateReason.NO_SECRETS)):
+-
+-      # prev_state guard: real auth failures come from CONFIG (supplicant handshake).
+-      # Stale NEED_AUTH from a prior connection during network switching arrives with
+-      # prev_state=DISCONNECTED and must be ignored to avoid a false wrong-password callback.
+-      if self._wifi_state.ssid:
+-        self._enqueue_callbacks(self._need_auth, self._wifi_state.ssid)
++    is_wrong_key = (
++      ("CTRL-EVENT-SSID-TEMP-DISABLED" in event and ("reason=WRONG_KEY" in event or "reason=AUTH_FAILED" in event))
++      or "4-Way Handshake failed" in event
++      or ("CTRL-EVENT-AUTH-REJECT" in event and self._wifi_state.status == ConnectStatus.CONNECTING)
++    )
++    if is_wrong_key:
++      # Only fire wrong-password if we are actively connecting to an SSID (prevents stale signals after switch)
++      if self._wifi_state.ssid and self._wifi_state.status == ConnectStatus.CONNECTING:
++        failed_ssid = self._wifi_state.ssid
++        m = re.search(r'ssid="([^"]*)"', event)
++        if m and decode_wpa_ssid(m.group(1)) != failed_ssid:
++          return
++        self._switching = False
++        if self._pending_save_id is not None and self._pending_save_ssid == failed_ssid:
++          self._wpa_request(f"REMOVE_NETWORK {self._pending_save_id}")
++          self._pending_save_id = None
++          self._pending_save_ssid = None
++          self._wpa_request("ENABLE_NETWORK all")
++          self._init_connections()
++        self._enqueue_callbacks(self._need_auth, failed_ssid)
+         self._set_connecting(None)
++      return
+ 
+-    elif new_state in (NMDeviceState.NEED_AUTH, NMDeviceState.IP_CONFIG, NMDeviceState.IP_CHECK,
+-                       NMDeviceState.SECONDARIES, NMDeviceState.FAILED):
+-      pass
+-
+-    elif new_state == NMDeviceState.ACTIVATED:
+-      # Note that IP address from Ip4Config may not be propagated immediately and could take until the next scan results
+-      epoch = self._user_epoch
+-      wifi_state = replace(self._wifi_state, status=ConnectStatus.CONNECTED)
+-
+-      conn_path, _ = self._get_active_wifi_connection(self._conn_monitor)
+-
+-      # Discard if user acted during DBus call
+-      if self._user_epoch != epoch:
++    if event.startswith("CTRL-EVENT-DISCONNECTED"):
++      if self._tethering_active or self._switching:
+         return
+-
+-      if conn_path is None:
+-        cloudlog.warning("Failed to get active wifi connection during ACTIVATED state")
+-      else:
+-        wifi_state = replace(wifi_state, ssid=next((s for s, p in self._connections.items() if p == conn_path), None))
+-
+-      self._wifi_state = wifi_state
+-      self._enqueue_callbacks(self._activated)
+-      self._update_active_connection_info()
+-
+-      # Persist volatile connections (created by AddAndActivateConnection2) to disk
+-      if conn_path is not None:
+-        conn_addr = DBusAddress(conn_path, bus_name=NM, interface=NM_CONNECTION_IFACE)
+-        save_reply = self._conn_monitor.send_and_get_reply(new_method_call(conn_addr, 'Save'))
+-        if save_reply.header.message_type == MessageType.error:
+-          cloudlog.warning(f"Failed to persist connection to disk: {save_reply}")
+-
+-    elif new_state == NMDeviceState.DEACTIVATING:
+-      # Must clear state when forgetting the currently connected network so the UI
+-      # doesn't flash "connected" after the eager "forgetting..." state resets
+-      # (the forgotten callback fires between DEACTIVATING and DISCONNECTED).
+-      # Only clear CONNECTED — CONNECTING must be preserved for forget-A-connect-B.
+-      if change_reason == NMDeviceStateReason.CONNECTION_REMOVED and self._wifi_state.status == ConnectStatus.CONNECTED:
++      if self._wifi_state.status == ConnectStatus.CONNECTING and self._wifi_state.ssid in self._connections:
++        return
++      if self._wifi_state.status != ConnectStatus.DISCONNECTED:
++        self._ipv4_address = ""
++        self._current_network_metered = MeteredType.UNKNOWN
+         self._set_connecting(None)
++        self._enqueue_callbacks(self._disconnected)
+ 
+   def _network_scanner(self):
+     while not self._exit:
+-      if self._active:
++      if self._active and not self._tethering_active:
+         if time.monotonic() - self._last_network_scan > SCAN_PERIOD_SECONDS:
+           self._request_scan()
+           self._last_network_scan = time.monotonic()
+-      time.sleep(1 / 2.)
+-
+-  def _wait_for_wifi_device(self):
+-    while not self._exit:
+-      device_path = self._get_adapter(NM_DEVICE_TYPE_WIFI)
+-      if device_path is not None:
+-        self._wifi_device = device_path
+-        break
+-      time.sleep(1)
+-
+-  def _get_adapter(self, adapter_type: int) -> str | None:
+-    # Return the first NetworkManager device path matching adapter_type
+-    try:
+-      reply = self._router_main.send_and_get_reply(new_method_call(self._nm, 'GetDevices'))
+-      if reply.header.message_type == MessageType.error:
+-        # NetworkManager is not available, body holds an error string instead of device paths
+-        return None
+-      for device_path in reply.body[0]:
+-        dev_addr = DBusAddress(device_path, bus_name=NM, interface=NM_DEVICE_IFACE)
+-        dev_type = self._router_main.send_and_get_reply(Properties(dev_addr).get('DeviceType')).body[0][1]
+-        if dev_type == adapter_type:
+-          return str(device_path)
+-    except Exception as e:
+-      cloudlog.exception(f"Error getting adapter type {adapter_type}: {e}")
+-    return None
+-
+-  def _init_connections(self) -> None:
+-    settings_addr = DBusAddress(NM_SETTINGS_PATH, bus_name=NM, interface=NM_SETTINGS_IFACE)
+-    known_connections = self._router_main.send_and_get_reply(new_method_call(settings_addr, 'ListConnections')).body[0]
+-
+-    conns: dict[str, str] = {}
+-    for conn_path in known_connections:
+-      settings = self._get_connection_settings(conn_path)
+-
+-      if len(settings) == 0:
+-        cloudlog.warning(f'Failed to get connection settings for {conn_path}')
+-        continue
+-
+-      if "802-11-wireless" in settings:
+-        ssid = settings['802-11-wireless']['ssid'][1].decode("utf-8", "replace")
+-        if ssid != "":
+-          conns[ssid] = conn_path
+-    self._connections = conns
+-
+-  def _new_connection(self, conn_path: str):
+-    settings = self._get_connection_settings(conn_path)
+-
+-    if "802-11-wireless" in settings:
+-      ssid = settings['802-11-wireless']['ssid'][1].decode("utf-8", "replace")
+-      if ssid != "":
+-        self._connections[ssid] = conn_path
+-
+-  def _connection_removed(self, conn_path: str):
+-    self._connections = {ssid: path for ssid, path in self._connections.items() if path != conn_path}
+-
+-  def _get_active_connections(self, router: DBusConnection | DBusRouter | None = None):
+-    # Returns list of ActiveConnection
+-    if router is None:
+-      router = self._router_main
+-
+-    return router.send_and_get_reply(Properties(self._nm).get('ActiveConnections')).body[0][1]
+-
+-  def _get_active_wifi_connection(self, router: DBusConnection | DBusRouter | None = None) -> tuple[str | None, dict | None]:
+-    # Returns first Connection settings path and ActiveConnection props from ActiveConnections with Type 802-11-wireless
+-    if router is None:
+-      router = self._router_main
++      time.sleep(0.5)
+ 
+-    for active_conn in self._get_active_connections(router):
+-      conn_addr = DBusAddress(active_conn, bus_name=NM, interface=NM_ACTIVE_CONNECTION_IFACE)
+-      reply = router.send_and_get_reply(Properties(conn_addr).get_all())
+-
+-      if reply.header.message_type == MessageType.error:
+-        cloudlog.warning(f"Failed to get active connection properties for {active_conn}: {reply}")
+-        continue
++  def _request_scan(self):
++    self._wpa_request("SCAN")
+ 
+-      props = reply.body[0]
++  def _update_networks(self, block: bool = True):
++    if not self._active:
++      return
+ 
+-      conn_path = props.get('Connection', ('o', '/'))[1]
+-      if props.get('Type', ('s', ''))[1] == '802-11-wireless' and conn_path != '/':
+-        return conn_path, props
++    def worker():
++      with self._scan_lock:
++        if self._tethering_active:
++          self._networks = [Network(ssid=self._tethering_ssid, strength=100, security_type=SecurityType.WPA2, is_tethering=True)]
++          self._update_active_connection_info()
++          self._enqueue_callbacks(self._networks_updated, self.networks)
++          return
+ 
+-    return None, None
++        raw = self._wpa_request("SCAN_RESULTS")
++        if raw is None:
++          return
++        self._networks = parse_scan_results(raw, tethering_ssid=self._tethering_ssid)
++        self._update_active_connection_info()
++        self._enqueue_callbacks(self._networks_updated, self.networks)
+ 
+-  def _get_connection_settings(self, conn_path: str) -> dict:
+-    conn_addr = DBusAddress(conn_path, bus_name=NM, interface=NM_CONNECTION_IFACE)
+-    reply = self._router_main.send_and_get_reply(new_method_call(conn_addr, 'GetSettings'))
+-    if reply.header.message_type == MessageType.error:
+-      cloudlog.warning(f'Failed to get connection settings: {reply}')
+-      return {}
+-    return dict(reply.body[0])
++    if block:
++      worker()
++    else:
++      self._requests.put(worker)
+ 
+-  def _add_tethering_connection(self):
+-    connection = {
+-      'connection': {
+-        'type': ('s', '802-11-wireless'),
+-        'uuid': ('s', str(uuid.uuid4())),
+-        'id': ('s', 'Hotspot'),
+-        'autoconnect-retries': ('i', 0),
+-        'interface-name': ('s', 'wlan0'),
+-        'autoconnect': ('b', False),
+-      },
+-      '802-11-wireless': {
+-        'band': ('s', 'bg'),
+-        'mode': ('s', 'ap'),
+-        'ssid': ('ay', self._tethering_ssid.encode("utf-8")),
+-      },
+-      '802-11-wireless-security': {
+-        'group': ('as', ['ccmp']),
+-        'key-mgmt': ('s', 'wpa-psk'),
+-        'pairwise': ('as', ['ccmp']),
+-        'proto': ('as', ['rsn']),
+-        'psk': ('s', DEFAULT_TETHERING_PASSWORD),
+-      },
+-      'ipv4': {
+-        'method': ('s', 'shared'),
+-        'address-data': ('aa{sv}', [[
+-          ('address', ('s', TETHERING_IP_ADDRESS)),
+-          ('prefix', ('u', 24)),
+-        ]]),
+-        'gateway': ('s', TETHERING_IP_ADDRESS),
+-        'never-default': ('b', True),
+-      },
+-      'ipv6': {'method': ('s', 'ignore')},
+-    }
++  def _update_active_connection_info(self):
++    if self._tethering_active:
++      self._ipv4_address = self._networkd.get_ipv4_address(self._iface) or TETHERING_IP_ADDRESS
++      self._current_network_metered = MeteredType.UNKNOWN
++      return
+ 
+-    settings_addr = DBusAddress(NM_SETTINGS_PATH, bus_name=NM, interface=NM_SETTINGS_IFACE)
+-    self._router_main.send_and_get_reply(new_method_call(settings_addr, 'AddConnection', 'a{sa{sv}}', (connection,)))
++    if self._wifi_state.status == ConnectStatus.CONNECTED and self._wifi_state.ssid:
++      self._ipv4_address = self._networkd.get_ipv4_address(self._iface)
++      metered_map = _load_json_dict(METERED_PATH)
++      val = metered_map.get(self._wifi_state.ssid, 0)
++      if val == MeteredType.YES:
++        self._current_network_metered = MeteredType.YES
++      elif val == MeteredType.NO:
++        self._current_network_metered = MeteredType.NO
++      else:
++        self._current_network_metered = MeteredType.UNKNOWN
++    else:
++      self._ipv4_address = ""
++      self._current_network_metered = MeteredType.UNKNOWN
+ 
+   def connect_to_network(self, ssid: str, password: str, hidden: bool = False):
+     self._set_connecting(ssid)
++    self._switching = True
+ 
+     def worker():
+-      # Clear all connections that may already exist to the network we are connecting to
+-      self.forget_connection(ssid, block=True)
++      if self._tethering_active:
++        self._stop_tethering()
+ 
+-      connection = {
+-        'connection': {
+-          'type': ('s', '802-11-wireless'),
+-          'uuid': ('s', str(uuid.uuid4())),
+-          'id': ('s', f'openpilot connection {ssid}'),
+-          'autoconnect-retries': ('i', 0),
+-        },
+-        '802-11-wireless': {
+-          'ssid': ('ay', ssid.encode("utf-8")),
+-          'hidden': ('b', hidden),
+-          'mode': ('s', 'infrastructure'),
+-        },
+-        'ipv4': {
+-          'method': ('s', 'auto'),
+-          'dns-priority': ('i', 600),
+-        },
+-        'ipv6': {'method': ('s', 'ignore')},
+-      }
++      # Remove any prior saved profile for this SSID
++      if ssid in self._connections:
++        self.forget_connection(ssid, block=True)
++
++      net_id_raw = self._wpa_request("ADD_NETWORK")
++      if not net_id_raw or not net_id_raw.strip().isdigit():
++        cloudlog.warning(f"Failed to add wpa_supplicant network for {ssid}: {net_id_raw}")
++        self._switching = False
++        self._init_wifi_state()
++        return
+ 
+-      if password:
+-        connection['802-11-wireless-security'] = {
+-          'key-mgmt': ('s', 'wpa-psk'),
+-          'auth-alg': ('s', 'open'),
+-          'psk': ('s', password),
+-        }
+-
+-      # Volatile connection auto-deletes on disconnect (wrong password, user switches networks)
+-      # Persisted to disk on ACTIVATED via Save()
+-      if self._wifi_device is None:
+-        cloudlog.warning("No WiFi device found")
+-        # TODO: expose a failed connection state in the UI
++      net_id = net_id_raw.strip()
++      ok = self._wpa_request(f"SET_NETWORK {net_id} ssid {encode_wpa_ssid_hex(ssid)}")
++      if ok is None or ok.strip() != "OK":
++        self._wpa_request(f"REMOVE_NETWORK {net_id}")
++        self._switching = False
+         self._init_wifi_state()
+         return
+ 
+-      reply = self._router_main.send_and_get_reply(new_method_call(self._nm, 'AddAndActivateConnection2', 'a{sa{sv}}ooa{sv}',
+-                                                                   (connection, self._wifi_device, "/", {'persist': ('s', 'volatile')})))
++      if hidden:
++        self._wpa_request(f"SET_NETWORK {net_id} scan_ssid 1")
+ 
+-      if reply.header.message_type == MessageType.error:
+-        cloudlog.warning(f"Failed to add and activate connection for {ssid}: {reply}")
+-        # TODO: expose a failed connection state in the UI
+-        self._init_wifi_state()
++      if password:
++        escaped_psk = password.replace("\\", "\\\\").replace('"', '\\"')
++        res_psk = self._wpa_request(f'SET_NETWORK {net_id} psk "{escaped_psk}"')
++        if res_psk is None or res_psk.strip() != "OK":
++          self._wpa_request(f"REMOVE_NETWORK {net_id}")
++          self._switching = False
++          self._enqueue_callbacks(self._need_auth, ssid)
++          self._set_connecting(None)
++          return
++        # Prefer WPA2/WPA3 transition when supported by wpa_supplicant
++        if (self._wpa_request(f"SET_NETWORK {net_id} key_mgmt WPA-PSK SAE") or "").strip() == "OK":
++          self._wpa_request(f"SET_NETWORK {net_id} ieee80211w 1")
++      else:
++        self._wpa_request(f"SET_NETWORK {net_id} key_mgmt NONE")
++
++      self._pending_save_id = net_id
++      self._pending_save_ssid = ssid
++      self._connections[ssid] = net_id
++      self._wpa_request(f"SELECT_NETWORK {net_id}")
+ 
+     self._requests.put(worker)
+ 
+   def forget_connection(self, ssid: str, block: bool = False):
+     def worker():
+-      conn_path = self._connections.get(ssid, None)
+-      if conn_path is None:
++      net_id = self._connections.pop(ssid, None)
++      if net_id is None:
+         cloudlog.warning(f"Trying to forget unknown connection: {ssid}")
+       else:
+-        conn_addr = DBusAddress(conn_path, bus_name=NM, interface=NM_CONNECTION_IFACE)
+-        self._router_main.send_and_get_reply(new_method_call(conn_addr, 'Delete'))
++        if self._wifi_state.ssid == ssid and self._wifi_state.status == ConnectStatus.CONNECTED:
++          self._set_connecting(None)
++          self._ipv4_address = ""
++        self._wpa_request(f"REMOVE_NETWORK {net_id}")
++        self._wpa_request("SAVE_CONFIG")
++        self._init_connections()
+ 
+       self._enqueue_callbacks(self._forgotten, ssid)
+ 
+@@ -712,118 +823,133 @@
+ 
+   def activate_connection(self, ssid: str, block: bool = False):
+     self._set_connecting(ssid)
++    self._switching = True
+ 
+     def worker():
+-      conn_path = self._connections.get(ssid, None)
+-      if conn_path is None or self._wifi_device is None:
+-        cloudlog.warning(f"Failed to activate connection for {ssid}: conn_path={conn_path}, wifi_device={self._wifi_device}")
+-        # TODO: expose a failed connection state in the UI
++      if self._tethering_active and ssid != self._tethering_ssid:
++        self._stop_tethering()
++
++      net_id = self._connections.get(ssid)
++      if net_id is None:
++        cloudlog.warning(f"Failed to activate unknown connection: {ssid}")
++        self._switching = False
+         self._init_wifi_state()
+         return
+ 
+-      reply = self._router_main.send_and_get_reply(new_method_call(self._nm, 'ActivateConnection', 'ooo',
+-                                                                   (conn_path, self._wifi_device, "/")))
+-
+-      if reply.header.message_type == MessageType.error:
+-        cloudlog.warning(f"Failed to activate connection for {ssid}: {reply}")
+-        # TODO: expose a failed connection state in the UI
++      res = self._wpa_request(f"SELECT_NETWORK {net_id}")
++      if res is None or res.strip() != "OK":
++        cloudlog.warning(f"SELECT_NETWORK {net_id} failed for {ssid}: {res}")
++        self._switching = False
+         self._init_wifi_state()
++        return
++      # Re-enable other saved networks after selection so fallback roaming still works later
++      self._wpa_request("ENABLE_NETWORK all")
+ 
+     if block:
+       worker()
+     else:
+       self._requests.put(worker)
+ 
+-  def _deactivate_connection(self, ssid: str):
+-    for active_conn in self._get_active_connections():
+-      conn_addr = DBusAddress(active_conn, bus_name=NM, interface=NM_ACTIVE_CONNECTION_IFACE)
+-      reply = self._router_main.send_and_get_reply(Properties(conn_addr).get('SpecificObject'))
+-      if reply.header.message_type == MessageType.error:
+-        continue  # object gone (e.g. rapid connect/disconnect)
+-
+-      specific_obj_path = reply.body[0][1]
+-
+-      if specific_obj_path != "/":
+-        ap_addr = DBusAddress(specific_obj_path, bus_name=NM, interface=NM_ACCESS_POINT_IFACE)
+-        ap_reply = self._router_main.send_and_get_reply(Properties(ap_addr).get('Ssid'))
+-        if ap_reply.header.message_type == MessageType.error:
+-          continue  # AP gone (e.g. mode switch)
+-
+-        ap_ssid = bytes(ap_reply.body[0][1]).decode("utf-8", "replace")
+-
+-        if ap_ssid == ssid:
+-          self._router_main.send_and_get_reply(new_method_call(self._nm, 'DeactivateConnection', 'o', (active_conn,)))
+-          return
+-
+   def is_tethering_active(self) -> bool:
+-    # Check ssid, not connected_ssid, to also catch connecting state
+-    return self._wifi_state.ssid == self._tethering_ssid
++    return self._tethering_active or self._wifi_state.ssid == self._tethering_ssid
+ 
+   def is_connection_saved(self, ssid: str) -> bool:
+     return ssid in self._connections
+ 
+-  def set_tethering_password(self, password: str):
+-    def worker():
+-      conn_path = self._connections.get(self._tethering_ssid, None)
+-      if conn_path is None:
+-        cloudlog.warning('No tethering connection found')
+-        return
+-
+-      settings = self._get_connection_settings(conn_path)
+-      if len(settings) == 0:
+-        cloudlog.warning(f'Failed to get tethering settings for {conn_path}')
+-        return
+-
+-      settings['802-11-wireless-security']['psk'] = ('s', password)
++  def _check_tethering_unit_active(self) -> bool:
++    try:
++      res = subprocess.run(["systemctl", "is-active", "--quiet", TETHERING_UNIT], check=False, timeout=2.0)
++      return res.returncode == 0
++    except Exception:
++      return False
+ 
+-      conn_addr = DBusAddress(conn_path, bus_name=NM, interface=NM_CONNECTION_IFACE)
+-      reply = self._router_main.send_and_get_reply(new_method_call(conn_addr, 'Update', 'a{sa{sv}}', (settings,)))
+-      if reply.header.message_type == MessageType.error:
+-        cloudlog.warning(f'Failed to update tethering settings: {reply}')
+-        return
++  def _get_tethering_password(self) -> str:
++    data = _load_json_dict(TETHERING_PATH)
++    pw = str(data.get("password", "")).strip()
++    return pw if len(pw) >= 8 else DEFAULT_TETHERING_PASSWORD
+ 
++  def set_tethering_password(self, password: str):
++    def worker():
+       self._tethering_password = password
+-      if self.is_tethering_active():
+-        self.activate_connection(self._tethering_ssid, block=True)
++      _save_json_dict(TETHERING_PATH, {"password": password}, mode=0o600)
++      if self._tethering_active:
++        self._start_tethering()
+ 
+     self._requests.put(worker)
+ 
+-  def _get_tethering_password(self) -> str:
+-    conn_path = self._connections.get(self._tethering_ssid, None)
+-    if conn_path is None:
+-      cloudlog.warning('No tethering connection found')
+-      return ''
+-
+-    reply = self._router_main.send_and_get_reply(new_method_call(
+-      DBusAddress(conn_path, bus_name=NM, interface=NM_CONNECTION_IFACE),
+-      'GetSecrets', 's', ('802-11-wireless-security',)
+-    ))
+-
+-    if reply.header.message_type == MessageType.error:
+-      cloudlog.warning(f'Failed to get tethering password: {reply}')
+-      return ''
+-
+-    secrets = reply.body[0]
+-    if '802-11-wireless-security' not in secrets:
+-      return ''
+-
+-    return str(secrets['802-11-wireless-security'].get('psk', ('s', ''))[1])
+-
+   def set_ipv4_forward(self, enabled: bool):
+     self._ipv4_forward = enabled
+ 
++  def _start_tethering(self) -> None:
++    self._set_connecting(self._tethering_ssid)
++    self._tethering_active = True
++
++    # Stop wpa_supplicant STA on wlan0 cleanly before starting hostapd
++    subprocess.run(["sudo", "systemctl", "stop", f"wpa_supplicant-{self._iface}.service"], check=False, timeout=5.0)
++    subprocess.run(["sudo", "systemctl", "stop", TETHERING_UNIT], check=False, timeout=5.0)
++
++    hostapd_conf = (
++      f"interface={self._iface}\n"
++      f"driver=nl80211\n"
++      f"ssid={self._tethering_ssid}\n"
++      f"hw_mode=g\n"
++      f"channel=6\n"
++      f"ieee80211n=1\n"
++      f"wmm_enabled=1\n"
++      f"auth_algs=1\n"
++      f"wpa=2\n"
++      f"wpa_key_mgmt=WPA-PSK\n"
++      f"rsn_pairwise=CCMP\n"
++      f"wpa_passphrase={self._tethering_password}\n"
++    )
++    network_conf = (
++      f"[Match]\n"
++      f"Name={self._iface}\n\n"
++      f"[Network]\n"
++      f"Address={TETHERING_IP_ADDRESS}/24\n"
++      f"DHCPServer=yes\n"
++      f"IPMasquerade={'ipv4' if self._ipv4_forward else 'no'}\n"
++      f"ConfigureWithoutCarrier=yes\n\n"
++      f"[DHCPServer]\n"
++      f"EmitRouter=yes\n"
++      f"EmitDNS=yes\n"
++    )
++    subprocess.run(["sudo", "mkdir", "-p", str(TETHERING_RUN_DIR), "/run/systemd/network"], check=False, timeout=3.0)
++    conf_path = TETHERING_RUN_DIR / "hostapd.conf"
++    subprocess.run(["sudo", "tee", str(conf_path)], input=hostapd_conf, text=True,
++                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=3.0)
++    subprocess.run(["sudo", "chmod", "600", str(conf_path)], check=False, timeout=3.0)
++    subprocess.run(["sudo", "tee", str(TETHERING_NETWORK_FILE)], input=network_conf, text=True,
++                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=3.0)
++    subprocess.run(["sudo", "sysctl", f"net.ipv4.ip_forward={1 if self._ipv4_forward else 0}"],
++                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=3.0)
++
++    self._networkd.reload()
++    self._networkd.reconfigure(self._iface)
++    subprocess.run(
++      ["sudo", "systemd-run", f"--unit={TETHERING_UNIT}", "--collect", "hostapd", str(conf_path)],
++      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=5.0,
++    )
++    self._wifi_state = WifiState(ssid=self._tethering_ssid, status=ConnectStatus.CONNECTED)
++    self._ipv4_address = TETHERING_IP_ADDRESS
++    self._enqueue_callbacks(self._activated)
++
++  def _stop_tethering(self) -> None:
++    self._tethering_active = False
++    subprocess.run(["sudo", "systemctl", "stop", TETHERING_UNIT], check=False, timeout=5.0)
++    subprocess.run(["sudo", "rm", "-f", str(TETHERING_NETWORK_FILE)], check=False, timeout=3.0)
++    self._networkd.reload()
++    self._networkd.reconfigure(self._iface)
++    subprocess.run(["sudo", "systemctl", "start", f"wpa_supplicant-{self._iface}.service"], check=False, timeout=5.0)
++    self._set_connecting(None)
++    self._ipv4_address = ""
++
+   def set_tethering_active(self, active: bool):
+     def worker():
+       if active:
+-        self.activate_connection(self._tethering_ssid, block=True)
+-
+-        if not self._ipv4_forward:
+-          def disable_forward():
+-            cloudlog.warning("net.ipv4.ip_forward = 0")
+-            subprocess.run(["sudo", "sysctl", "net.ipv4.ip_forward=0"], check=False)
+-          threading.Timer(5, disable_forward).start()
++        self._start_tethering()
+       else:
+-        self._deactivate_connection(self._tethering_ssid)
++        self._stop_tethering()
+ 
+     self._requests.put(worker)
+ 
+@@ -831,123 +957,20 @@
+     def worker():
+       if self.is_tethering_active():
+         return
+-
+-      conn_path, _ = self._get_active_wifi_connection()
+-      if conn_path is None:
+-        cloudlog.warning('No active WiFi connection found')
+-        return
+-
+-      settings = self._get_connection_settings(conn_path)
+-
+-      if len(settings) == 0:
+-        cloudlog.warning(f'Failed to get connection settings for {conn_path}')
+-        return
+-
+-      settings['connection']['metered'] = ('i', int(metered))
+-
+-      conn_addr = DBusAddress(conn_path, bus_name=NM, interface=NM_CONNECTION_IFACE)
+-      reply = self._router_main.send_and_get_reply(new_method_call(conn_addr, 'Update', 'a{sa{sv}}', (settings,)))
+-      if reply.header.message_type == MessageType.error:
+-        cloudlog.warning(f'Failed to update metered settings: {reply}')
++      ssid = self._wifi_state.ssid
++      if not ssid:
++        cloudlog.warning("No active WiFi connection found")
++        return
++      data = _load_json_dict(METERED_PATH)
++      if metered == MeteredType.UNKNOWN:
++        data.pop(ssid, None)
++      else:
++        data[ssid] = int(metered)
++      _save_json_dict(METERED_PATH, data, mode=0o664)
++      self._current_network_metered = metered
+ 
+     self._requests.put(worker)
+ 
+-  def _request_scan(self):
+-    if self._wifi_device is None:
+-      cloudlog.warning("No WiFi device found")
+-      return
+-
+-    wifi_addr = DBusAddress(self._wifi_device, bus_name=NM, interface=NM_WIRELESS_IFACE)
+-    reply = self._router_main.send_and_get_reply(new_method_call(wifi_addr, 'RequestScan', 'a{sv}', ({},)))
+-
+-    if reply.header.message_type == MessageType.error:
+-      cloudlog.warning(f"Failed to request scan: {reply}")
+-
+-  def _update_networks(self, block: bool = True):
+-    if not self._active:
+-      return
+-
+-    def worker():
+-      with self._scan_lock:
+-        if self._wifi_device is None:
+-          cloudlog.warning("No WiFi device found")
+-          return
+-
+-        # NOTE: AccessPoints property may exclude hidden APs (use GetAllAccessPoints method if needed)
+-        wifi_addr = DBusAddress(self._wifi_device, NM, interface=NM_WIRELESS_IFACE)
+-        wifi_props_reply = self._router_main.send_and_get_reply(Properties(wifi_addr).get_all())
+-        if wifi_props_reply.header.message_type == MessageType.error:
+-          cloudlog.warning(f"Failed to get WiFi properties: {wifi_props_reply}")
+-          return
+-
+-        ap_paths = wifi_props_reply.body[0].get('AccessPoints', ('ao', []))[1]
+-
+-        aps: dict[str, list[AccessPoint]] = {}
+-
+-        for ap_path in ap_paths:
+-          ap_addr = DBusAddress(ap_path, NM, interface=NM_ACCESS_POINT_IFACE)
+-          ap_props = self._router_main.send_and_get_reply(Properties(ap_addr).get_all())
+-
+-          # some APs have been seen dropping off during iteration
+-          if ap_props.header.message_type == MessageType.error:
+-            cloudlog.warning(f"Failed to get AP properties for {ap_path}")
+-            continue
+-
+-          try:
+-            ap = AccessPoint.from_dbus(ap_props.body[0], ap_path)
+-            if ap.ssid == "":
+-              continue
+-
+-            if ap.ssid not in aps:
+-              aps[ap.ssid] = []
+-
+-            aps[ap.ssid].append(ap)
+-          except Exception:
+-            # catch all for parsing errors
+-            cloudlog.exception(f"Failed to parse AP properties for {ap_path}")
+-
+-        self._networks = [Network.from_dbus(ssid, ap_list, ssid == self._tethering_ssid) for ssid, ap_list in aps.items()]
+-        self._update_active_connection_info()
+-        self._enqueue_callbacks(self._networks_updated, self.networks)  # sorted
+-
+-    if block:
+-      worker()
+-    else:
+-      self._requests.put(worker)
+-
+-  def _update_active_connection_info(self):
+-    ipv4_address = ""
+-    metered = MeteredType.UNKNOWN
+-
+-    conn_path, props = self._get_active_wifi_connection()
+-
+-    if conn_path is not None and props is not None:
+-      # IPv4 address
+-      ip4config_path = props.get('Ip4Config', ('o', '/'))[1]
+-
+-      if ip4config_path != "/":
+-        ip4config_addr = DBusAddress(ip4config_path, bus_name=NM, interface=NM_IP4_CONFIG_IFACE)
+-        address_data = self._router_main.send_and_get_reply(Properties(ip4config_addr).get('AddressData')).body[0][1]
+-
+-        for entry in address_data:
+-          if 'address' in entry:
+-            ipv4_address = entry['address'][1]
+-            break
+-
+-      # Metered status
+-      settings = self._get_connection_settings(conn_path)
+-
+-      if len(settings) > 0:
+-        metered_prop = settings['connection'].get('metered', ('i', 0))[1]
+-
+-        if metered_prop == MeteredType.YES:
+-          metered = MeteredType.YES
+-        elif metered_prop == MeteredType.NO:
+-          metered = MeteredType.NO
+-
+-    self._ipv4_address = ipv4_address
+-    self._current_network_metered = metered
+-
+   def __del__(self):
+     self.stop()
+ 
+@@ -955,12 +978,10 @@
+     if not self._exit:
+       self._exit = True
+       if self._scan_thread.is_alive():
+-        self._scan_thread.join()
++        self._scan_thread.join(timeout=2.0)
+       if self._state_thread.is_alive():
+-        self._state_thread.join()
+-
+-      if self._router_main is not None:
+-        self._router_main.close()
+-        self._router_main.conn.close()
+-      if self._conn_monitor is not None:
+-        self._conn_monitor.close()
++        self._state_thread.join(timeout=2.0)
++      if self._wpa_cmd is not None:
++        self._wpa_cmd.close()
++      if self._wpa_mon is not None:
++        self._wpa_mon.close()
+diff -ruN a/pyproject.toml b/pyproject.toml
+--- a/pyproject.toml	2026-12-22 10:51:16.115524289 -0800
++++ b/pyproject.toml	2026-12-22 10:51:16.115628400 -0800
+@@ -41,7 +41,6 @@
+ 
+   # these should be removed
+   "setproctitle",
+-  "jeepney",
+   "zstandard",  # this can go once we're on Python 3.14+
+ 
+   # ui

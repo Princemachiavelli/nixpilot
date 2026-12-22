@@ -22,6 +22,27 @@ let
   mainlineWlanModemInit = pkgs.writeShellScript "nixpilot-wlan-modem-init" (
     builtins.readFile ./scripts/wlan-modem-init.sh
   );
+  migrateWifiToWpa = pkgs.writeScript "migrate-wifi-to-wpa" ''
+    #!${cfg.python}/bin/python3
+    ${builtins.readFile ../scripts/migrate-wifi-to-wpa.py}
+  '';
+  chronyRouteWatcher = pkgs.writeShellScript "nixpilot-chrony-burst" ''
+    set -u
+    trigger_burst() {
+      ${config.services.chrony.package}/bin/chronyc onoffline >/dev/null 2>&1 || true
+      ${config.services.chrony.package}/bin/chronyc burst 4/4 >/dev/null 2>&1 || true
+    }
+    if ${pkgs.iproute2}/bin/ip route show default 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q '^default '; then
+      trigger_burst
+    fi
+    exec ${pkgs.iproute2}/bin/ip -o monitor route | while IFS= read -r line; do
+      case "$line" in
+        default\ *|unicast\ default\ *)
+          trigger_burst
+          ;;
+      esac
+    done
+  '';
 
   # Compatibility shim translating legacy `abctl` flags to nixpkgs `qbootctl`
   # (keeps openpilot hardware.h, agnos.py, and flash.sh working without Python abctl).
@@ -207,6 +228,10 @@ in
       "d /data/etc/netplan 0755 root root -"
       "d /data/etc/NetworkManager 0755 root root -"
       "d /data/etc/NetworkManager/system-connections 0700 root root -"
+      "d /data/etc/wpa_supplicant 0750 root netdev -"
+      "f /data/etc/wifi_metered.json 0664 comma comma -"
+      "f /data/etc/wifi_tethering.json 0600 comma comma -"
+      "d /run/openpilot-tethering 0755 root root -"
       "f /data/etc/timezone 0644 root root -"
       "f /data/etc/localtime 0644 root root -"
       "d /data/persist 0755 root root -"
@@ -231,25 +256,67 @@ in
     ];
     environment.etc."asound.conf".source = "${fwPkgs.commaUserspace}/etc/asound.conf";
     nixpilot.cellularMode = lib.mkDefault "ecm";
-    networking.networkmanager.wifi = {
-      backend = lib.mkDefault "iwd";
-      powersave = false;
-    };
-    networking.wireless.iwd.settings =
-      lib.mkIf (config.networking.networkmanager.wifi.backend == "iwd")
-        {
-          # Keep kernel wlan0 interface name (no recreate race with wifi-ap.nix) and use nl80211 EAPOL.
-          DriverQuirks.DefaultInterface = "*";
-          General.ControlPortOverNL80211 = true;
+
+    # Replace NetworkManager + D-Bus Wi-Fi stack with systemd-networkd (Varlink) + wpa_supplicant
+    # Unix control socket + hostapd (commaai/openpilot#37752).
+    networking.networkmanager.enable = lib.mkForce false;
+    networking.useNetworkd = lib.mkDefault true;
+    systemd.network.wait-online.enable = lib.mkDefault false;
+    systemd.network.networks = {
+      "20-wlan0" = {
+        matchConfig.Name = "wlan0";
+        networkConfig = {
+          DHCP = "yes";
+          IgnoreCarrierLoss = "3s";
         };
+        dhcpV4Config.RouteMetric = 100;
+        ipv6AcceptRAConfig.RouteMetric = 100;
+        linkConfig.RequiredForOnline = "no";
+      };
+      "30-cellular-ecm" = lib.mkIf (cfg.cellularMode == "ecm") {
+        matchConfig.Driver = "cdc_ether";
+        networkConfig.DHCP = "yes";
+        dhcpV4Config.RouteMetric = 1000;
+        ipv6AcceptRAConfig.RouteMetric = 1000;
+        linkConfig.RequiredForOnline = "no";
+      };
+      "40-usb-tether" = {
+        matchConfig.Driver = "rndis_host cdc_ncm";
+        networkConfig.DHCP = "yes";
+        dhcpV4Config.RouteMetric = 200;
+        ipv6AcceptRAConfig.RouteMetric = 200;
+        linkConfig.RequiredForOnline = "no";
+      };
+      "50-wired" = {
+        matchConfig = {
+          Type = "ether";
+          Name = "eth* en*";
+        };
+        networkConfig.DHCP = "yes";
+        dhcpV4Config.RouteMetric = 150;
+        ipv6AcceptRAConfig.RouteMetric = 150;
+        linkConfig.RequiredForOnline = "no";
+      };
+      # Leave ConfigFS USB Ethernet gadget (usb-gadget.nix) and legacy ppp/wwan unmanaged.
+      "60-usb-gadget-unmanaged" = {
+        matchConfig = {
+          Name = "usb* ppp* wwan*";
+          Driver = "!cdc_ether !rndis_host !cdc_ncm";
+        };
+        linkConfig.Unmanaged = true;
+      };
+    };
+
     nixpilot.extraEnv = lib.mkIf (cfg.camera == "camss-pix") {
       CAMSS_MODE = cfg.cameraMode;
     };
 
     # Open-source mainline Qualcomm QRTR daemons (rmtfs, tqftpserv, pd-mapper, qrtr),
-    # qbootctl (+ abctl compat shim), and mainline hardware diagnostics.
+    # qbootctl (+ abctl compat shim), hostapd (for openpilot UI tethering), and hardware diagnostics.
     environment.systemPackages = [
       abctlCompat
+      pkgs.hostapd
+      pkgs.wpa_supplicant
       pkgs.qrtr
       npPkgs.tqftpserv
       npPkgs.pd-mapper
@@ -425,6 +492,49 @@ in
         pkgs.gawk
         pkgs.gnused
       ];
+
+      # Standalone wpa_supplicant on wlan0 with plain Unix control socket (/run/wpa_supplicant/wlan0,
+      # GROUP=netdev) — zero D-Bus dependency; openpilot WifiManager speaks directly to it.
+      wpa_supplicant-wlan0 = lib.mkIf (!config.networking.networkmanager.enable) {
+        description = "WPA supplicant for wlan0 (Unix control socket, no D-Bus)";
+        after = [
+          "boot.service"
+          "nixpilot-wlan-modem.service"
+        ];
+        wants = [ "nixpilot-wlan-modem.service" ];
+        before = [ "network.target" ];
+        wantedBy = [ "multi-user.target" ];
+        reloadIfChanged = true;
+        stopIfChanged = false;
+        serviceConfig = {
+          ExecStartPre = [
+            "-${migrateWifiToWpa}"
+            "${pkgs.bash}/bin/bash -c 'for _ in $(${pkgs.coreutils}/bin/seq 1 60); do [ -d /sys/class/net/wlan0 ] && exit 0; ${pkgs.coreutils}/bin/sleep 0.25; done; exit 0'"
+          ];
+          ExecStart = "${pkgs.wpa_supplicant}/bin/wpa_supplicant -i wlan0 -c /data/etc/wpa_supplicant/wpa_supplicant-wlan0.conf -s";
+          ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
+          RuntimeDirectory = "wpa_supplicant";
+          RuntimeDirectoryMode = "0750";
+          Group = "netdev";
+          Restart = "on-failure";
+          RestartSec = 2;
+        };
+      };
+
+      # Instant NTP burst whenever any interface (wlan0, ECM usb0, eth*, USB tether) installs a default route.
+      nixpilot-chrony-burst =
+        lib.mkIf (config.services.chrony.enable && !config.networking.networkmanager.enable)
+          {
+            description = "Trigger chronyd burst immediately when a default route appears";
+            after = [ "chronyd.service" ];
+            wants = [ "chronyd.service" ];
+            wantedBy = [ "multi-user.target" ];
+            serviceConfig = {
+              ExecStart = "${chronyRouteWatcher}";
+              Restart = "always";
+              RestartSec = 2;
+            };
+          };
     };
   };
 }

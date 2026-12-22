@@ -318,8 +318,10 @@ let
     };
   };
 
-  # Upstream-targeted modernization patchsets (MODERNIZE.md): evdev joystick, nlohmann/json, etc.
+  # Upstream-targeted modernization patchsets (MODERNIZE.md): evdev joystick, nlohmann/json, acados v0.6.2.
   modernizeOpenpilot = patchesIn ./modernize/openpilot;
+  # systemd-networkd Varlink + wpa_supplicant WifiManager (#37752) for agnos-mainline (no NetworkManager/D-Bus).
+  modernizeOpenpilotNetworkd = patchesIn ./modernize/openpilot-networkd;
 
   ascentOpenpilotPatches =
     upstreamOpenpilotFixes
@@ -430,7 +432,7 @@ in
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";
-    openpilot.patches = mainlinePixOpenpilot ++ modernizeOpenpilot;
+    openpilot.patches = mainlinePixOpenpilot ++ modernizeOpenpilot ++ modernizeOpenpilotNetworkd;
     msgq.patches = mainlinePixMsgq;
     tinygrad.patches = mainlinePixTinygrad;
   };
@@ -490,7 +492,7 @@ in
     osCamera = "camss-pix";
     osDevice = "mici";
     extraSubmodules = jetlinkSubmodules;
-    openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches;
+    openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches ++ modernizeOpenpilotNetworkd;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;
     tinygrad.patches = mainlinePixTinygrad;
@@ -507,7 +509,7 @@ in
     osCamera = "camss-pix";
     osDevice = "mici";
     extraSubmodules = jetlinkSubmodules;
-    openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches;
+    openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches ++ modernizeOpenpilotNetworkd;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;
     tinygrad.patches = mainlinePixTinygrad;
@@ -528,7 +530,7 @@ in
     osCamera = "camss-pix";
     osDevice = "mici";
     extraSubmodules = jetlinkSubmodules;
-    openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches;
+    openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches ++ modernizeOpenpilotNetworkd;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;
     tinygrad.patches = mainlinePixTinygrad;

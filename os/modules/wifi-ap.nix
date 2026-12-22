@@ -263,7 +263,9 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    networking.networkmanager.unmanaged = [ "interface-name:${cfg.interface}" ];
+    networking.networkmanager.unmanaged = lib.mkIf config.networking.networkmanager.enable [
+      "interface-name:${cfg.interface}"
+    ];
 
     # Prevent iwd from claiming or deleting the virtual hostapd AP interface (ap0).
     systemd.services.iwd = lib.mkIf config.networking.wireless.iwd.enable {
@@ -271,6 +273,24 @@ in
         ""
         "${config.networking.wireless.iwd.package}/libexec/iwd -I ${cfg.interface}"
       ];
+    };
+
+    # When systemd-networkd manages networking (agnos-mainline), let networkd serve DHCP on ap0
+    # directly (no default route / no DNS advertised) instead of running a separate dnsmasq daemon.
+    systemd.network.networks."25-nixpilot-wifi-ap" = lib.mkIf config.networking.useNetworkd {
+      matchConfig.Name = cfg.interface;
+      address = [ "${cfg.address}/${toString cfg.prefixLength}" ];
+      networkConfig = {
+        DHCPServer = true;
+        ConfigureWithoutCarrier = true;
+      };
+      dhcpServerConfig = {
+        PoolOffset = 10;
+        PoolSize = 40;
+        EmitRouter = false;
+        EmitDNS = false;
+      };
+      linkConfig.RequiredForOnline = "no";
     };
 
     systemd.services.nixpilot-wifi-ap = {
@@ -285,7 +305,7 @@ in
       };
     };
 
-    systemd.services.nixpilot-wifi-ap-dhcp = {
+    systemd.services.nixpilot-wifi-ap-dhcp = lib.mkIf (!config.networking.useNetworkd) {
       description = "nixpilot local Wi-Fi AP DHCP server (dnsmasq on ${cfg.interface})";
       wantedBy = [ "multi-user.target" ];
       after = [ "nixpilot-wifi-ap.service" ];

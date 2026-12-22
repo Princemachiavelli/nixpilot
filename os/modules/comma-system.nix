@@ -358,8 +358,8 @@ in
         "dialout"
         "systemd-journal"
         "netdev"
-        "networkmanager"
-      ];
+      ]
+      ++ lib.optional config.networking.networkmanager.enable "networkmanager";
       initialPassword = "comma";
       openssh.authorizedKeys.keys = cfg.sshKeys;
     };
@@ -408,7 +408,7 @@ in
             "network.target"
           ];
         };
-        NetworkManager = {
+        NetworkManager = lib.mkIf config.networking.networkmanager.enable {
           after = [ "boot.service" ];
           # Reload in-place via D-Bus instead of stopping NetworkManager on live NixOS switches so Wi-Fi/SSH never drops
           reloadIfChanged = true;
@@ -428,7 +428,7 @@ in
           serviceConfig = {
             # If a default route already exists when chronyd starts (e.g. live switch), bring
             # `offline`-marked sources online immediately; otherwise keep them offline until
-            # NM dispatcher or /etc/ppp/ip-up triggers `chronyc onoffline && chronyc burst 4/4`.
+            # NM dispatcher, nixpilot-chrony-burst, or /etc/ppp/ip-up triggers `chronyc onoffline && chronyc burst 4/4`.
             ExecStartPost = [ "-${config.services.chrony.package}/bin/chronyc onoffline" ];
           }
           // lib.optionalAttrs ((config.nixpilot.kernel or "agnos") == "agnos") {
@@ -448,26 +448,29 @@ in
         };
         # NixOS's default wpa_supplicant.service enables Linux 5.x sandboxing (ProtectProc=invisible,
         # IPAddressDeny=any, RootDirectory) which fails on the AGNOS 4.9 kernel; match stock AGNOS
-        # (omitted when NetworkManager uses the iwd backend on mainline).
-        wpa_supplicant = lib.mkIf (config.networking.networkmanager.wifi.backend != "iwd") (
-          lib.mkForce {
-            description = "WPA supplicant";
-            before = [ "network.target" ];
-            after = [ "dbus.service" ];
-            wants = [ "network.target" ];
-            wantedBy = [ "multi-user.target" ];
-            aliases = [ "dbus-fi.w1.wpa_supplicant1.service" ];
-            serviceConfig = {
-              Type = "dbus";
-              BusName = "fi.w1.wpa_supplicant1";
-              ExecStart = ''${pkgs.wpa_supplicant}/bin/wpa_supplicant -u -s -O "DIR=/run/wpa_supplicant GROUP=netdev"'';
-              ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
-              Group = "netdev";
-              RuntimeDirectory = "wpa_supplicant";
-              RuntimeDirectoryMode = "0750";
-            };
-          }
-        );
+        # (only needed when NetworkManager manages Wi-Fi with the wpa_supplicant D-Bus backend).
+        wpa_supplicant =
+          lib.mkIf
+            (config.networking.networkmanager.enable && config.networking.networkmanager.wifi.backend != "iwd")
+            (
+              lib.mkForce {
+                description = "WPA supplicant";
+                before = [ "network.target" ];
+                after = [ "dbus.service" ];
+                wants = [ "network.target" ];
+                wantedBy = [ "multi-user.target" ];
+                aliases = [ "dbus-fi.w1.wpa_supplicant1.service" ];
+                serviceConfig = {
+                  Type = "dbus";
+                  BusName = "fi.w1.wpa_supplicant1";
+                  ExecStart = ''${pkgs.wpa_supplicant}/bin/wpa_supplicant -u -s -O "DIR=/run/wpa_supplicant GROUP=netdev"'';
+                  ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
+                  Group = "netdev";
+                  RuntimeDirectory = "wpa_supplicant";
+                  RuntimeDirectoryMode = "0750";
+                };
+              }
+            );
         nixpilot-remote-log = lib.mkIf cfg.remoteLog.enable {
           description = "Stream systemd journal live over UDP to a remote collector";
           after = [

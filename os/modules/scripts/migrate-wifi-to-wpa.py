@@ -1,0 +1,198 @@
+# Migrate saved Wi-Fi client profiles from NetworkManager (/data/etc/NetworkManager/system-connections)
+# and stock AGNOS netplan (/data/etc/netplan) into /data/etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+# (plus per-SSID metered flags into /data/etc/wifi_metered.json) so saved networks connect
+# automatically on first boot after switching from NetworkManager to systemd-networkd + wpa_supplicant.
+import configparser
+import json
+import os
+import pathlib
+import re
+
+WPA_DIR = pathlib.Path("/data/etc/wpa_supplicant")
+WPA_CONF = WPA_DIR / "wpa_supplicant-wlan0.conf"
+NM_DIR = pathlib.Path("/data/etc/NetworkManager/system-connections")
+NETPLAN_DIR = pathlib.Path("/data/etc/netplan")
+METERED_FILE = pathlib.Path("/data/etc/wifi_metered.json")
+
+HEADER = (
+  "ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev\n"
+  "update_config=1\n"
+  "country=US\n"
+)
+
+
+def decode_nm_ssid(raw: str) -> bytes:
+  raw = raw.strip()
+  if raw and re.fullmatch(r"(?:\d+;)+", raw):
+    return bytes(int(tok) for tok in raw.split(";") if tok)
+  return raw.encode("utf-8")
+
+
+def parse_existing_ssids(text: str) -> set[bytes]:
+  ssids: set[bytes] = set()
+  for m in re.finditer(r"^\s*ssid=(.+)$", text, re.MULTILINE):
+    val = m.group(1).strip()
+    if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+      ssids.add(val[1:-1].encode("utf-8", "surrogateescape"))
+    elif re.fullmatch(r"[0-9a-fA-F]+", val) and len(val) % 2 == 0:
+      ssids.add(bytes.fromhex(val))
+  return ssids
+
+
+def quote_wpa_psk(psk: str) -> str:
+  if re.fullmatch(r"[0-9a-fA-F]{64}", psk):
+    return psk
+  escaped = psk.replace("\\", "\\\\").replace('"', '\\"')
+  return f'"{escaped}"'
+
+
+def format_network_block(ssid_bytes: bytes, psk: str | None, hidden: bool = False) -> str:
+  lines = ["\nnetwork={", f"\tssid={ssid_bytes.hex()}"]
+  if hidden:
+    lines.append("\tscan_ssid=1")
+  if psk:
+    lines.append(f"\tpsk={quote_wpa_psk(psk)}")
+    lines.append("\tkey_mgmt=WPA-PSK SAE")
+    lines.append("\tieee80211w=1")
+  else:
+    lines.append("\tkey_mgmt=NONE")
+  lines.append("}\n")
+  return "\n".join(lines)
+
+
+def collect_nm_profiles() -> tuple[list[tuple[bytes, str | None, bool]], dict[str, int]]:
+  profiles: list[tuple[bytes, str | None, bool]] = []
+  metered_map: dict[str, int] = {}
+  if not NM_DIR.is_dir():
+    return profiles, metered_map
+
+  for path in sorted(NM_DIR.glob("*.nmconnection")):
+    cp = configparser.ConfigParser(interpolation=None)
+    try:
+      cp.read_string(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, configparser.Error):
+      continue
+    if cp.get("connection", "type", fallback="").strip() not in ("wifi", "802-11-wireless"):
+      continue
+    wifi_sec = "wifi" if cp.has_section("wifi") else "802-11-wireless"
+    if not cp.has_section(wifi_sec):
+      continue
+    if cp.get(wifi_sec, "mode", fallback="infrastructure").strip() == "ap":
+      continue
+    raw_ssid = cp.get(wifi_sec, "ssid", fallback="")
+    if not raw_ssid:
+      continue
+    ssid_bytes = decode_nm_ssid(raw_ssid)
+    hidden = cp.get(wifi_sec, "hidden", fallback="false").strip().lower() == "true"
+
+    sec_name = "wifi-security" if cp.has_section("wifi-security") else "802-11-wireless-security"
+    psk = None
+    if cp.has_section(sec_name):
+      psk = cp.get(sec_name, "psk", fallback="").strip() or None
+
+    profiles.append((ssid_bytes, psk, hidden))
+
+    metered = cp.getint("connection", "metered", fallback=0)
+    if metered in (1, 2):
+      metered_map[ssid_bytes.decode("utf-8", "replace")] = metered
+
+  return profiles, metered_map
+
+
+def collect_netplan_profiles() -> list[tuple[bytes, str | None, bool]]:
+  profiles: list[tuple[bytes, str | None, bool]] = []
+  if not NETPLAN_DIR.is_dir():
+    return profiles
+
+  def unquote(v: str) -> str:
+    v = v.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in ('"', "'"):
+      return v[1:-1]
+    return v
+
+  for yf in sorted(NETPLAN_DIR.glob("*.yaml")):
+    try:
+      lines = yf.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+      continue
+    in_ap = False
+    ap_indent = None
+    ssid = None
+    mode = "infrastructure"
+    key_mgmt = None
+    psk = None
+    for line in lines:
+      if not line.strip() or line.lstrip().startswith("#"):
+        continue
+      indent = len(line) - len(line.lstrip())
+      s = line.strip()
+      if s == "access-points:":
+        in_ap = True
+        ap_indent = indent
+        continue
+      if in_ap and indent <= ap_indent:
+        in_ap = False
+      if in_ap and ssid is None and indent > ap_indent and s.endswith(":"):
+        ssid = unquote(s[:-1])
+        continue
+      if ":" in s:
+        k, v = s.split(":", 1)
+        k, v = k.strip(), unquote(v)
+        if k == "mode" and in_ap:
+          mode = v
+        elif k == "key-management" and in_ap:
+          key_mgmt = v
+        elif k == "password" and in_ap:
+          psk = v
+    if not ssid or mode == "ap":
+      continue
+    profiles.append((ssid.encode("utf-8"), psk if key_mgmt == "psk" and psk else None, False))
+
+  return profiles
+
+
+def main() -> None:
+  WPA_DIR.mkdir(parents=True, exist_ok=True)
+  os.chmod(WPA_DIR, 0o750)
+
+  if WPA_CONF.exists():
+    content = WPA_CONF.read_text(encoding="utf-8", errors="replace")
+    if "ctrl_interface=" not in content:
+      content = HEADER + "\n" + content
+  else:
+    content = HEADER
+
+  existing = parse_existing_ssids(content)
+  nm_profiles, nm_metered = collect_nm_profiles()
+  all_profiles = nm_profiles + collect_netplan_profiles()
+
+  added = []
+  for ssid_bytes, psk, hidden in all_profiles:
+    if not ssid_bytes or ssid_bytes in existing:
+      continue
+    existing.add(ssid_bytes)
+    added.append(format_network_block(ssid_bytes, psk, hidden))
+
+  if added or not WPA_CONF.exists():
+    WPA_CONF.write_text(content + "".join(added), encoding="utf-8")
+    os.chmod(WPA_CONF, 0o600)
+
+  if nm_metered:
+    current: dict[str, int] = {}
+    if METERED_FILE.exists():
+      try:
+        current = json.loads(METERED_FILE.read_text(encoding="utf-8"))
+      except (OSError, json.JSONDecodeError):
+        current = {}
+    changed = False
+    for ssid, val in nm_metered.items():
+      if ssid not in current:
+        current[ssid] = val
+        changed = True
+    if changed:
+      METERED_FILE.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+      os.chmod(METERED_FILE, 0o664)
+
+
+if __name__ == "__main__":
+  main()
