@@ -19,7 +19,34 @@ HEADER = (
   "update_config=1\n"
   "country=US\n"
   "sae_pwe=2\n"
+  "autoscan=exponential:3:30\n"
 )
+
+REQUIRED_GLOBALS = (
+  ("sae_pwe", "sae_pwe=2"),
+  ("autoscan", "autoscan=exponential:3:30"),
+)
+
+
+def ensure_globals(content: str) -> tuple[str, bool]:
+  """Idempotently inject required global directives before the first network={} block."""
+  missing = [
+    line
+    for key, line in REQUIRED_GLOBALS
+    if not re.search(rf"^\s*{re.escape(key)}=", content, re.MULTILINE)
+  ]
+  if not missing:
+    return content, False
+  block = "\n".join(missing) + "\n"
+  m = re.search(r"^\s*network\s*=", content, re.MULTILINE)
+  if m:
+    idx = m.start()
+    prefix = content[:idx]
+    if prefix and not prefix.endswith("\n"):
+      prefix += "\n"
+    return prefix + block + "\n" + content[idx:].lstrip("\n"), True
+  sep = "" if (not content or content.endswith("\n")) else "\n"
+  return content + sep + block, True
 
 
 def decode_nm_ssid(raw: str) -> bytes:
@@ -161,10 +188,14 @@ def main() -> None:
   WPA_DIR.mkdir(parents=True, exist_ok=True)
   os.chmod(WPA_DIR, 0o750)
 
+  globals_changed = False
   if WPA_CONF.exists():
     content = WPA_CONF.read_text(encoding="utf-8", errors="replace")
     if "ctrl_interface=" not in content:
       content = HEADER + "\n" + content
+      globals_changed = True
+    else:
+      content, globals_changed = ensure_globals(content)
   else:
     content = HEADER
 
@@ -179,7 +210,7 @@ def main() -> None:
     existing.add(ssid_bytes)
     added.append(format_network_block(ssid_bytes, psk, hidden, disabled))
 
-  if added or not WPA_CONF.exists():
+  if added or globals_changed or not WPA_CONF.exists():
     WPA_CONF.write_text(content + "".join(added), encoding="utf-8")
     os.chmod(WPA_CONF, 0o600)
 
