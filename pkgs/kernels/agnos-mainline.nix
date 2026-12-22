@@ -129,6 +129,8 @@ in
       chmod u+w arch/arm64/boot/dts/qcom/sdm845-comma-mici.dts
       echo '#include "sdm845-comma-mici-usb-otg.dtsi"' >> arch/arm64/boot/dts/qcom/sdm845-comma-mici.dts
       cp ${agnos-builder-mainline}/kernel/drivers/panel-*.c drivers/gpu/drm/panel/
+      chmod u+w drivers/gpu/drm/panel/panel-dwo-240x536.c
+      patch -p1 < ${./patches/panel-dwo-max-brightness-percent.patch}
       cp ${agnos-builder-mainline}/kernel/drivers/cam-*.c ${agnos-builder-mainline}/kernel/drivers/cam-*.h drivers/media/i2c/
       cp ${agnos-builder-mainline}/kernel/drivers/qcom-pmi8998-fg.c drivers/power/supply/
     '';
