@@ -22,15 +22,18 @@ in
     };
   });
 
-  # older than nixpkgs: upstream pins 2.1.0, 2.2 has a memory leak (cyclic references)
-  pycapnp = pyPrev.pycapnp.overridePythonAttrs (_o: rec {
-    version = "2.1.0";
+  # newer than nixpkgs (2.2.3): v2.3.0 fixes capnproto/pycapnp#406 (get_data_as_view leak)
+  # and #407 (from_dict cyclic-reference leak) that forced upstream openpilot to pin 2.1.0.
+  # Drop this override once nixpkgs updates pycapnp to >= 2.3.0.
+  pycapnp = pyPrev.pycapnp.overridePythonAttrs (o: rec {
+    version = "2.3.0";
     src = pkgs.fetchFromGitHub {
       owner = "capnproto";
       repo = "pycapnp";
       tag = "v${version}";
-      hash = "sha256-btgBT/CJzn0ex76cwPZgt2XUffcxZjDlGKZNlDRYci0=";
+      hash = "sha256-Hrr4LRPiQ6QYxA64t9bLwm93QCW/BdkrUKOxr40dfKY=";
     };
+    dependencies = (o.dependencies or [ ]) ++ [ pyFinal.jinja2 ];
     doCheck = false;
   });
 
