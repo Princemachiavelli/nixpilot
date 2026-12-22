@@ -1,0 +1,29 @@
+From: Nixpilot <nixpilot@local>
+Subject: [PATCH] power: supply: qcom_smbx: use system_dfl_wq instead of deprecated system_wq
+
+Linux 7.3 deprecates enqueuing work on system_wq and logs a runtime warning
+for smb_typec_work on boot. Switch both mod_delayed_work() calls to
+system_dfl_wq.
+
+---
+diff -ruN a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c	2026-12-22 12:21:42.081800683 -0800
++++ b/drivers/power/supply/qcom_smbx.c	2026-12-22 12:21:42.082172039 -0800
+@@ -1051,7 +1051,7 @@
+ {
+ 	struct smb_chip *chip = data;
+ 
+-	mod_delayed_work(system_wq, &chip->typec_work, msecs_to_jiffies(20));
++	mod_delayed_work(system_dfl_wq, &chip->typec_work, msecs_to_jiffies(20));
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -1091,7 +1091,7 @@
+ out:
+ 	mutex_unlock(&chip->typec_lock);
+ 	if (!rc)
+-		mod_delayed_work(system_wq, &chip->typec_work,
++		mod_delayed_work(system_dfl_wq, &chip->typec_work,
+ 				 msecs_to_jiffies(20));
+ 	return rc;
+ }

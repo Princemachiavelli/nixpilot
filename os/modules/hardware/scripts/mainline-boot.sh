@@ -8,6 +8,20 @@
 set +e
 shopt -s nullglob
 
+# 0. Ensure root-owned /data/{etc,persist} layout (kept out of systemd-tmpfiles because /data is comma-owned).
+if [ -d /data ]; then
+  install -d -m 0755 /data/etc /data/etc/netplan /data/etc/NetworkManager \
+    /data/persist /data/persist/hlos_rfs /data/persist/hlos_rfs/shared \
+    /data/persist/rfs /data/persist/rfs/shared /data/persist/rfs/msm \
+    /data/persist/rfs/msm/adsp /data/persist/rfs/msm/mpss
+  install -d -m 0700 /data/etc/NetworkManager/system-connections
+  install -d -m 0750 -o root -g netdev /data/etc/wpa_supplicant
+  [ -e /data/etc/wifi_metered.json ] || install -m 0664 -o comma -g comma /dev/null /data/etc/wifi_metered.json
+  [ -e /data/etc/wifi_tethering.json ] || install -m 0600 -o comma -g comma /dev/null /data/etc/wifi_tethering.json
+  [ -e /data/etc/timezone ] || touch /data/etc/timezone
+  [ -e /data/etc/localtime ] || touch /data/etc/localtime
+fi
+
 # 1. Load firmware-dependent mainline Qualcomm drivers and boot ADSP remoteproc
 #    (modem remoteproc 4080000.remoteproc is brought up by nixpilot-wlan-modem.service
 #    after tqftpserv/pd-mapper/rmtfs are listening).

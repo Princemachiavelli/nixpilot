@@ -141,6 +141,13 @@ in
       SUBSYSTEM=="sound", KERNEL=="controlC0", ACTION=="add", RUN+="${pkgs.runtimeShell} -c 'PATH=${alsaUtils}/bin:${pkgs.coreutils}/bin ${fwPkgs.commaUserspace}/comma/sound/init_audio.sh'"
     '';
 
+    # Run after 99-systemd.rules to clear SYSTEMD_WANTS for masked systemd-backlight@ on panel0-backlight.
+    services.udev.packages = [
+      (pkgs.writeTextDir "lib/udev/rules.d/99-zz-nixpilot-backlight.rules" ''
+        SUBSYSTEM=="backlight", KERNEL=="panel0-backlight", ENV{SYSTEMD_WANTS}=""
+      '')
+    ];
+
     # Native NixOS mounts replacing boot.sh's mount_* functions on mainline Linux 7.3.
     # Factory Qualcomm/comma GPT partitions use nofail + x-systemd.before=local-fs.target + 5s timeout
     # so real hardware mounts all partitions before local-fs.target while QEMU VM tests never hang.
@@ -220,28 +227,13 @@ in
       };
     };
 
+    # Only comma-owned paths under /data belong in tmpfiles (root-owned /data/{etc,persist}/*
+    # subdirs are created in mainline-boot.sh to avoid systemd-tmpfiles unsafe-path-transition warnings).
     systemd.tmpfiles.rules = [
       "d /data 0755 comma comma -"
       "D /data/tmp 0755 comma comma -"
       "d /data/ssh 0755 comma comma -"
-      "d /data/etc 0755 root root -"
-      "d /data/etc/netplan 0755 root root -"
-      "d /data/etc/NetworkManager 0755 root root -"
-      "d /data/etc/NetworkManager/system-connections 0700 root root -"
-      "d /data/etc/wpa_supplicant 0750 root netdev -"
-      "f /data/etc/wifi_metered.json 0664 comma comma -"
-      "f /data/etc/wifi_tethering.json 0600 comma comma -"
       "d /run/openpilot-tethering 0755 root root -"
-      "f /data/etc/timezone 0644 root root -"
-      "f /data/etc/localtime 0644 root root -"
-      "d /data/persist 0755 root root -"
-      "d /data/persist/hlos_rfs 0755 root root -"
-      "d /data/persist/hlos_rfs/shared 0755 root root -"
-      "d /data/persist/rfs 0755 root root -"
-      "d /data/persist/rfs/shared 0755 root root -"
-      "d /data/persist/rfs/msm 0755 root root -"
-      "d /data/persist/rfs/msm/adsp 0755 root root -"
-      "d /data/persist/rfs/msm/mpss 0755 root root -"
       "w- /sys/class/firmware/timeout - - - - 1"
     ];
 
@@ -269,21 +261,30 @@ in
           DHCP = "yes";
           IgnoreCarrierLoss = "3s";
         };
-        dhcpV4Config.RouteMetric = 100;
+        dhcpV4Config = {
+          RouteMetric = 100;
+          UseHostname = false;
+        };
         ipv6AcceptRAConfig.RouteMetric = 100;
         linkConfig.RequiredForOnline = "no";
       };
       "30-cellular-ecm" = lib.mkIf (cfg.cellularMode == "ecm") {
         matchConfig.Driver = "cdc_ether";
         networkConfig.DHCP = "yes";
-        dhcpV4Config.RouteMetric = 1000;
+        dhcpV4Config = {
+          RouteMetric = 1000;
+          UseHostname = false;
+        };
         ipv6AcceptRAConfig.RouteMetric = 1000;
         linkConfig.RequiredForOnline = "no";
       };
       "40-usb-tether" = {
         matchConfig.Driver = "rndis_host cdc_ncm";
         networkConfig.DHCP = "yes";
-        dhcpV4Config.RouteMetric = 200;
+        dhcpV4Config = {
+          RouteMetric = 200;
+          UseHostname = false;
+        };
         ipv6AcceptRAConfig.RouteMetric = 200;
         linkConfig.RequiredForOnline = "no";
       };
@@ -293,7 +294,10 @@ in
           Name = "eth* en*";
         };
         networkConfig.DHCP = "yes";
-        dhcpV4Config.RouteMetric = 150;
+        dhcpV4Config = {
+          RouteMetric = 150;
+          UseHostname = false;
+        };
         ipv6AcceptRAConfig.RouteMetric = 150;
         linkConfig.RequiredForOnline = "no";
       };
@@ -350,7 +354,10 @@ in
         conflicts = [ "shutdown.target" ];
         wantedBy = [ "sysinit.target" ];
         unitConfig.DefaultDependencies = false;
-        path = [ pkgs.kmod ];
+        path = [
+          pkgs.kmod
+          pkgs.coreutils
+        ];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;

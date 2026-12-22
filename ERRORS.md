@@ -19,44 +19,18 @@ once the new build is deployed:
 | `NetworkManager: Activation: (wifi) association took too long / no secrets` + `wpa_supplicant: RSNXE mismatch between Beacon/ProbeResp and EAPOL-Key msg 3/4 (Reason 17=IE_DIFFERENT)` | NM profile forced WPA2-PSK (`key-mgmt=wpa-psk`) against WPA2/WPA3-Transition Eero AP advertising RSNXE `f4 01 20` (SAE H2E) | `74b1391` + `sae_pwe=2` — standalone `wpa_supplicant-wlan0` uses `key_mgmt=WPA-PSK SAE`, `ieee80211w=1`, `sae_pwe=2` |
 | `polkit-agent-helper-1: pam_unix(polkit-1:auth): conversation failed` | Non-root `nmcli`/NM polkit auth prompt | `74b1391` — NM removed; `WifiManager` uses `networkd` Varlink + `wpa_supplicant` Unix socket |
 | `pppd: kernel does not support PPP filtering` / `Could not determine remote IP address: defaulting to 10.64.64.64` | Legacy serial `pppd` dial-up | `8621ba0` + `74b1391` — Quectel CDC-ECM (`cdc_ether`) + `systemd-networkd` DHCP; `pppd` removed from closure |
-| `brightnessd.py: max_brightness_percent sysfs attribute not present` | Missing sysfs attr in mainline `panel-dwo-240x536.c` | `b288394` — added `max_brightness_percent` (`30..100`) to `panel-dwo-240x536.c` |
+| `brightnessd.py: max_brightness_percent sysfs attribute not present` | Missing sysfs attr in mainline `panel-dwo-240x536.c` | `b56f6ad` + strict `git apply` — added `max_brightness_percent` (`30..100`) to `panel-dwo-240x536.c` |
+| `avahi-daemon`: mDNS port 5353 collision (`comma-2/3/4`) & `No NSS support for mDNS` | `services.resolved` had `MulticastDNS` enabled alongside `avahi-daemon` | Fixed in `comma-system.nix` (`MulticastDNS = "no"`, `avahi.nssmdns4 = true`) |
+| `systemd-tmpfiles`: 15x `Detected unsafe path transition /data -> /data/{etc,persist}` | Root-owned subdirs under `comma`-owned `/data` managed by tmpfiles | Fixed in `agnos-mainline.nix` + `mainline-boot.sh` (root-owned `/data/{etc,persist}` created in `boot.service`) |
+| `systemd[1]`: 6x `Unit systemd-backlight@backlight:panel0-backlight.service is masked` | `99-systemd.rules` still set `ENV{SYSTEMD_WANTS}` on backlight uevents | Fixed via `99-zz-nixpilot-backlight.rules` clearing `ENV{SYSTEMD_WANTS}=""` |
+| `systemd-networkd`: `Could not set hostname: Access denied` | DHCPv4 attempted to override static hostname | Fixed via `dhcpV4Config.UseHostname = false` |
+| `kernel: workqueue: work func smb_typec_work enqueued on deprecated workqueue` | `qcom_smbx.c` used Linux <7.3 `system_wq` | Fixed via `pkgs/kernels/patches/qcom-smbx-system-dfl-wq.patch` (`system_dfl_wq`, applied with `git apply`) |
 
 ---
 
-## 2. Outstanding Actionable Issues
+## 2. Remaining Outstanding Items
 
-### 2.1 `avahi-daemon` vs `systemd-resolved` mDNS Port 5353 Collision
-```
-avahi-daemon[595]: WARNING: No NSS support for mDNS detected, consider installing nss-mdns!
-avahi-daemon[595]: *** WARNING: Detected another IPv4/IPv6 mDNS stack running on this host. ***
-avahi-daemon[595]: Host name conflict, retrying with comma-2 / comma-3 / comma-4
-```
-- **Root cause:** Both `services.resolved` (with `MulticastDNS` enabled by default) and `services.avahi` bind UDP 5353, causing self-collisions and hostname renaming (`comma` -> `comma-4`).
-- **Fix:** Disable mDNS in `systemd-resolved` (`services.resolved.settings.Resolve.MulticastDNS = "no";`) in `os/modules/comma-system.nix` (or drop `avahi-daemon` and publish `_ssh._tcp` via `systemd-resolved` dnssd units).
-
-### 2.2 `systemd-tmpfiles` Unsafe Path Transitions under `/data` (13 warnings)
-```
-systemd-tmpfiles[443]: Detected unsafe path transition /data (owned by comma) → /data/etc (owned by root)
-systemd-tmpfiles[443]: Detected unsafe path transition /data (owned by comma) → /data/persist (owned by root)
-```
-- **Root cause:** `/data` is owned by `comma:comma` (required by stock AGNOS/openpilot), while `/data/etc/*` and `/data/persist/*` are root-owned. Modern `systemd-tmpfiles` refuses to traverse an unprivileged-owned directory into root-owned subdirectories.
-- **Fix:** Ensure `/data/etc/*` and `/data/persist/*` directories are created by a tiny `ExecStartPre` / activation step instead of `systemd.tmpfiles.rules` (or run tmpfiles rules only for `comma`-owned paths under `/data`).
-
-### 2.3 Masked `systemd-backlight@panel0-backlight.service` Udev Enqueue Noise (6+ warnings)
-```
-systemd[1]: sys-devices-...-panel0-backlight.device: Failed to enqueue SYSTEMD_WANTS job, ignoring: Unit systemd-backlight@backlight:panel0-backlight.service is masked.
-```
-- **Root cause:** Built-in `99-systemd.rules` adds `ENV{SYSTEMD_WANTS}+="systemd-backlight@..."` on every backlight uevent (boot + display wake/sleep). Masking the unit blocks execution but still logs a warning on every event.
-- **Fix:** Clear `ENV{SYSTEMD_WANTS}=""` (or `TAG-="systemd"`) for `SUBSYSTEM=="backlight", KERNEL=="panel0-backlight"` in `services.udev.extraRules`.
-
-### 2.4 `qcom_smbx` Deprecated Workqueue Warning (Linux 7.3)
-```
-kernel: workqueue: work func smb_typec_work enqueued on deprecated workqueue. Use system_{percpu|dfl}_wq instead.
-```
-- **Root cause:** Custom `qcom_smbx` Type-C/charger driver schedules `smb_typec_work` on `system_wq` (deprecated in Linux 7.3 in favor of `system_dfl_wq`).
-- **Fix:** Patch `schedule_work` / `system_wq` -> `system_dfl_wq` in the mainline `qcom_smbx` kernel driver (and upstream to `agnos-builder#779` / `vamOS`).
-
-### 2.5 Early GPU Firmware Load Race (`qcom/a630_sqe.fw`)
+### 2.1 Early GPU Firmware Load Race (`qcom/a630_sqe.fw`)
 ```
 msm_dpu ae01000.display-controller: Direct firmware load for qcom/a630_sqe.fw failed with error -2
 msm_dpu ae01000.display-controller: [drm:adreno_request_fw] *ERROR* failed to load a630_sqe.fw
@@ -64,11 +38,14 @@ msm_dpu ae01000.display-controller: [drm:adreno_request_fw] *ERROR* failed to lo
 - **Root cause:** Built-in `msm` DRM driver probes before `/lib/firmware` activation symlink is ready (subsequent open/load succeeds cleanly).
 - **Fix:** Either bundle `qcom/a630_sqe.fw` + `qcom/a630_gmu.bin` in `CONFIG_EXTRA_FIRMWARE` / initrd, or make `msm` a loadable module after `local-fs.target`.
 
-### 2.6 `dbus-broker-launch`: Duplicate `org.freedesktop.PolicyKit1`
+### 2.2 `dbus-broker-launch`: Duplicate `org.freedesktop.PolicyKit1`
 ```
 dbus-broker-launch[578]: Ignoring duplicate name 'org.freedesktop.PolicyKit1'
 ```
 - **Root cause:** `polkit` D-Bus service file is present in two directories searched by `dbus-broker-launch`. Benign; low priority.
+
+### 2.3 `systemd-networkd`: `Found matching .network file, based on potentially unpredictable interface name`
+- **Root cause:** Kernel cmdline passes `net.ifnames=0` so interfaces are named `wlan0`/`usb0`/`usb1`. Informational warning from `systemd-networkd` when matching `Name=wlan0` / `Name=usb*`; harmless.
 
 ---
 

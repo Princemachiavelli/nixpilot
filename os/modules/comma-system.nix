@@ -575,6 +575,7 @@ in
     networking.firewall.enable = false;
     services.avahi = {
       enable = true;
+      nssmdns4 = true;
       settings.publish = {
         disable-publishing = false;
         disable-user-service-publishing = false;
@@ -645,7 +646,12 @@ in
             ) >/dev/null 2>&1 &
           '';
         };
-    services.resolved.enable = true;
+    services.resolved = {
+      enable = true;
+      # avahi-daemon owns UDP 5353 mDNS; leaving resolved's mDNS responder enabled causes
+      # port 5353 collisions and self-conflicts (comma -> comma-2/3/4).
+      settings.Resolve.MulticastDNS = "no";
+    };
     services.openssh = {
       enable = true;
       startWhenNeeded = false;
