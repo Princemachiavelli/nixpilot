@@ -6,9 +6,11 @@ default 100) matching AGNOS's downstream qcom,dsi-display OLED burn-in clamp.
 brightnessd.py already probes this path first and previously exited immediately
 on mainline kernels, leaving OLED burn-in protection inactive.
 
---- a/drivers/gpu/drm/panel/panel-dwo-240x536.c
-+++ b/drivers/gpu/drm/panel/panel-dwo-240x536.c
-@@ -40,6 +40,7 @@ struct dwo_240x536 {
+---
+diff -ruN a/drivers/gpu/drm/panel/panel-dwo-240x536.c b/drivers/gpu/drm/panel/panel-dwo-240x536.c
+--- a/drivers/gpu/drm/panel/panel-dwo-240x536.c	2026-12-22 11:48:05.135023197 -0800
++++ b/drivers/gpu/drm/panel/panel-dwo-240x536.c	2026-12-22 11:48:05.135289660 -0800
+@@ -40,6 +40,7 @@
  	struct gpio_desc *reset_gpio;
  	struct dentry *debugfs_dir;
  	struct mutex lock;
@@ -16,7 +18,7 @@ on mainline kernels, leaving OLED burn-in protection inactive.
  	bool prepared;
  	bool display_off;
  };
-@@ -207,10 +208,11 @@ static int dwo_240x536_bl_update_status(struct backlight_device *bl)
+@@ -208,6 +209,7 @@
  {
  	struct dwo_240x536 *ctx = bl_get_data(bl);
  	u16 brightness = backlight_get_brightness(bl);
@@ -24,7 +26,7 @@ on mainline kernels, leaving OLED burn-in protection inactive.
  	int ret = 0;
  
  	mutex_lock(&ctx->lock);
- 
+@@ -215,6 +217,9 @@
  	if (!ctx->prepared)
  		goto out_unlock;
  
@@ -34,7 +36,7 @@ on mainline kernels, leaving OLED burn-in protection inactive.
  	if (ctx->display_off && brightness > 0) {
  		ret = mipi_dsi_dcs_set_display_on(ctx->dsi);
  		if (ret < 0)
-@@ -242,6 +244,49 @@ static const struct backlight_ops dwo_240x536_bl_ops = {
+@@ -242,6 +247,52 @@
  	.update_status = dwo_240x536_bl_update_status,
  };
  
@@ -87,15 +89,13 @@ on mainline kernels, leaving OLED burn-in protection inactive.
  static struct backlight_device *
  dwo_240x536_create_backlight(struct dwo_240x536 *ctx)
  {
-@@ -252,9 +297,18 @@ dwo_240x536_create_backlight(struct dwo_240x536 *ctx)
+@@ -252,9 +303,19 @@
  		.max_brightness = 255,
  		.power = BACKLIGHT_POWER_ON,
  	};
 +	struct backlight_device *bl;
 +	int ret;
- 
--	return devm_backlight_device_register(dev, "panel0-backlight", dev, ctx,
--					      &dwo_240x536_bl_ops, &props);
++
 +	bl = devm_backlight_device_register(dev, "panel0-backlight", dev, ctx,
 +					    &dwo_240x536_bl_ops, &props);
 +	if (IS_ERR(bl))
@@ -104,12 +104,14 @@ on mainline kernels, leaving OLED burn-in protection inactive.
 +	ret = devm_device_add_groups(&bl->dev, dwo_240x536_bl_groups);
 +	if (ret)
 +		return ERR_PTR(ret);
-+
+ 
+-	return devm_backlight_device_register(dev, "panel0-backlight", dev, ctx,
+-					      &dwo_240x536_bl_ops, &props);
 +	return bl;
  }
  
  static ssize_t dwo_240x536_mipi_cmd_read(struct file *file,
-@@ -392,6 +446,7 @@ static int dwo_240x536_probe(struct mipi_dsi_device *dsi)
+@@ -392,6 +453,7 @@
  		return PTR_ERR(ctx);
  
  	mutex_init(&ctx->lock);
