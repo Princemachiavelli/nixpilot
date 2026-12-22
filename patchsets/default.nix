@@ -327,6 +327,7 @@ let
     ++ patchesIn ./features/early-e2e/openpilot
     ++ patchesIn ./features/blendful/openpilot
     ++ patchesIn ./features/mici-hud-polish/openpilot
+    ++ patchesIn ./features/driver-ir-cap/openpilot
     ++ patchesIn ./features/jetlink/openpilot;
 
   ascentOpendbcBasePatches = elkoledAngleLkas ++ upstreamOpendbcSubaruFixes;

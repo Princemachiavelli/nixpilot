@@ -12,6 +12,7 @@ let
       nixpilot = {
         splashImage = ./duckpilot-splash.png;
         tailscale.enable = true;
+        driverCameraIrMaxPercent = 15;
 
         mapd = {
           enable = true;

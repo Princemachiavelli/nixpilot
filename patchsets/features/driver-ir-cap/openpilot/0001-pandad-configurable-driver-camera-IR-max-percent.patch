@@ -1,0 +1,52 @@
+From: nixpilot <nixpilot@users.noreply.github.com>
+Subject: [PATCH] pandad: add configurable DriverCameraIrMaxPercent cap (0-100)
+
+Register persistent integer param DriverCameraIrMaxPercent (default 100)
+and clamp pandad's driver-camera IR LED power to [0, DriverCameraIrMaxPercent],
+re-reading the param every 100 frames (~5 s) so it can be tuned live without
+restarting pandad.
+
+---
+diff -ruN a/openpilot/common/params_keys.h b/openpilot/common/params_keys.h
+--- a/openpilot/common/params_keys.h	2026-12-21 21:18:46.183819864 -0800
++++ b/openpilot/common/params_keys.h	2026-12-21 21:18:46.637498496 -0800
+@@ -29,6 +29,7 @@
+     {"CurrentBootlog", {PERSISTENT, STRING}},
+     {"CurrentRoute", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, STRING}},
+     {"DisableDriverCameraIR", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, BOOL}},
++    {"DriverCameraIrMaxPercent", {PERSISTENT, INT, "100"}},
+     {"DisableLogging", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, BOOL}},
+     {"DisablePowerDown", {PERSISTENT, BOOL}},
+     {"DisableUpdates", {PERSISTENT, BOOL}},
+diff -ruN a/openpilot/selfdrive/pandad/pandad.cc b/openpilot/selfdrive/pandad/pandad.cc
+--- a/openpilot/selfdrive/pandad/pandad.cc	2026-12-21 21:18:46.186819901 -0800
++++ b/openpilot/selfdrive/pandad/pandad.cc	2026-12-21 21:18:46.637585177 -0800
+@@ -262,6 +262,7 @@
+   static uint16_t prev_fan_speed = 999;
+   static int ir_pwr = 0;
+   static int prev_ir_pwr = 999;
++  static int max_ir_pct = 100;
+   static uint32_t prev_frame_id = UINT32_MAX;
+   static bool driver_view = false;
+   static bool not_car = false;
+@@ -326,6 +327,20 @@
+       ir_pwr = 0;
+     }
+ 
++    if (sm.frame % 100 == 0) {
++      std::string max_s = params.get("DriverCameraIrMaxPercent");
++      if (!max_s.empty()) {
++        try {
++          max_ir_pct = std::clamp(std::stoi(max_s), 0, 100);
++        } catch (...) {
++          max_ir_pct = 100;
++        }
++      } else {
++        max_ir_pct = 100;
++      }
++    }
++    ir_pwr = std::min(ir_pwr, max_ir_pct);
++
+     if (ir_pwr != prev_ir_pwr || sm.frame % 100 == 0) {
+       int16_t ir_panda = util::map_val(ir_pwr, 0, 100, 0, MAX_IR_PANDA_VAL);
+       panda->set_ir_pwr(ir_panda);

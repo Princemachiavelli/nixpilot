@@ -648,6 +648,11 @@ let
         printf '%s' '${if cfg.earlyE2e then "1" else "0"}' > /data/params/d/EarlyE2ENavEnabled || true
       fi
     ''}
+    ${lib.optionalString (cfg.driverCameraIrMaxPercent != null) ''
+      if [ -d /data/params/d ]; then
+        printf '%s' '${toString cfg.driverCameraIrMaxPercent}' > /data/params/d/DriverCameraIrMaxPercent || true
+      fi
+    ''}
 
     ${lib.optionalString (cfg.params.defaults != { }) (
       lib.concatStrings (
@@ -768,6 +773,11 @@ in
       type = lib.types.nullOr lib.types.bool;
       default = null;
       description = "When non-null, synchronize /data/params/d/EarlyE2ENavEnabled on launch (used by NixOS specialisations)";
+    };
+    driverCameraIrMaxPercent = lib.mkOption {
+      type = lib.types.nullOr (lib.types.ints.between 0 100);
+      default = null;
+      description = "When non-null, synchronize /data/params/d/DriverCameraIrMaxPercent (0-100) on launch to cap inside-camera IR LED intensity.";
     };
     extraEnv = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
