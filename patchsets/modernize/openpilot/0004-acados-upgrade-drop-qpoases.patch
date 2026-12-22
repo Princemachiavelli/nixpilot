@@ -1,0 +1,155 @@
+From: nixpilot modernization <modernize@nixpilot>
+Subject: [PATCH] longitudinal_mpc_lib: upgrade acados API and drop unused qpOASES
+
+long_mpc.py uses PARTIAL_CONDENSING_HPIPM exclusively; qpOASES is unused
+dead weight left over from the removed lateral MPC.
+
+- Update long_mpc.py to acados v0.6.x API (`ocp.name = MODEL_NAME`,
+  `ocp.solver_options.N_horizon`, `ocp.code_gen_options.{code_export_directory,json_file}`,
+  `AcadosOcpSolver.generate(ocp)`, stage `1..N-1` `Zl` slack weights since
+  stage 0 has `ns_0 = 0`, and scalar `get_stats('time_tot')`).
+- Stop copying, defining `-DACADOS_WITH_QPOASES`, and linking `libqpOASES_e`
+  in longitudinal_mpc_lib/SConscript, copy `libblasfeo.so.0` (modern BLASFEO
+  SONAME), include `long_expl_vde_adj.c` in `casadi_model`, drop unused
+  exact-Hessian files (skipped under GAUSS_NEWTON in acados v0.6.x), and
+  track `c_generated_code/acados_ocp_long.json`.
+
+---
+diff -ruN a/openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/long_mpc.py b/openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/long_mpc.py
+--- a/openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/long_mpc.py	2026-12-22 10:36:49.944187161 -0800
++++ b/openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/long_mpc.py	2026-12-22 10:36:49.944666986 -0800
+@@ -20,7 +20,7 @@
+ MODEL_NAME = 'long'
+ LONG_MPC_DIR = os.path.dirname(os.path.abspath(__file__))
+ EXPORT_DIR = os.path.join(LONG_MPC_DIR, "c_generated_code")
+-JSON_FILE = os.path.join(LONG_MPC_DIR, "acados_ocp_long.json")
++JSON_FILE = os.path.join(EXPORT_DIR, "acados_ocp_long.json")
+ 
+ LongitudinalPlanSource = log.LongitudinalPlan.LongitudinalPlanSource
+ MPC_SOURCES = (LongitudinalPlanSource.lead0, LongitudinalPlanSource.lead1)
+@@ -122,12 +122,13 @@
+ 
+ def gen_long_ocp():
+   ocp = AcadosOcp()
++  ocp.name = MODEL_NAME
+   ocp.model = gen_long_model()
+ 
+   Tf = T_IDXS[-1]
+ 
+   # set dimensions
+-  ocp.dims.N = N
++  ocp.solver_options.N_horizon = N
+ 
+   # set cost module
+   ocp.cost.cost_type = 'NONLINEAR_LS'
+@@ -210,7 +211,8 @@
+   ocp.solver_options.tf = Tf
+   ocp.solver_options.shooting_nodes = T_IDXS
+ 
+-  ocp.code_export_directory = EXPORT_DIR
++  ocp.code_gen_options.code_export_directory = EXPORT_DIR
++  ocp.code_gen_options.json_file = JSON_FILE
+   return ocp
+ 
+ 
+@@ -259,9 +261,9 @@
+     # causing issues with the C interface.
+     self.solver.cost_set(N, 'W', np.copy(W[:COST_E_DIM, :COST_E_DIM]))
+ 
+-    # Set L2 slack cost on lower bound constraints
++    # Set L2 slack cost on lower bound constraints (stage 0 has fixed x0 and ns_0 = 0)
+     Zl = np.array(constraint_cost_weights)
+-    for i in range(N):
++    for i in range(1, N):
+       self.solver.cost_set(i, 'Zl', Zl)
+ 
+   def set_weights(self, prev_accel_constraint=True, personality=log.LongitudinalPersonality.standard):
+@@ -371,7 +373,7 @@
+     self.solver.constraints_set(0, "ubx", self.x0)
+ 
+     self.solution_status = self.solver.solve()
+-    self.solve_time = float(self.solver.get_stats('time_tot')[0])
++    self.solve_time = float(self.solver.get_stats('time_tot'))
+ 
+     for i in range(N+1):
+       self.x_sol[i] = self.solver.get(i, 'x')
+@@ -394,4 +396,4 @@
+ 
+ if __name__ == "__main__":
+   ocp = gen_long_ocp()
+-  AcadosOcpSolver.generate(ocp, json_file=JSON_FILE)
++  AcadosOcpSolver.generate(ocp)
+diff -ruN a/openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/SConscript b/openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/SConscript
+--- a/openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/SConscript	2026-12-22 10:36:49.944441444 -0800
++++ b/openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/SConscript	2026-12-22 10:36:49.944735737 -0800
+@@ -5,24 +5,22 @@
+ casadi_model = [
+   f'{gen}/long_model/long_expl_ode_fun.c',
+   f'{gen}/long_model/long_expl_vde_forw.c',
++  f'{gen}/long_model/long_expl_vde_adj.c',
+ ]
+ 
+ casadi_cost_y = [
+   f'{gen}/long_cost/long_cost_y_fun.c',
+   f'{gen}/long_cost/long_cost_y_fun_jac_ut_xt.c',
+-  f'{gen}/long_cost/long_cost_y_hess.c',
+ ]
+ 
+ casadi_cost_e = [
+   f'{gen}/long_cost/long_cost_y_e_fun.c',
+   f'{gen}/long_cost/long_cost_y_e_fun_jac_ut_xt.c',
+-  f'{gen}/long_cost/long_cost_y_e_hess.c',
+ ]
+ 
+ casadi_cost_0 = [
+   f'{gen}/long_cost/long_cost_y_0_fun.c',
+   f'{gen}/long_cost/long_cost_y_0_fun_jac_ut_xt.c',
+-  f'{gen}/long_cost/long_cost_y_0_hess.c',
+ ]
+ 
+ casadi_constraints = [
+@@ -35,7 +33,7 @@
+ 
+ # extra generated files used to trigger a rebuild
+ generated_files = [
+-  'acados_ocp_long.json',
++  f'{gen}/acados_ocp_long.json',
+   f'{gen}/Makefile',
+ 
+   f'{gen}/main_long.c',
+@@ -45,8 +43,6 @@
+   f'{gen}/acados_sim_solver_long.c',
+   f'{gen}/acados_solver.pxd',
+ 
+-  f'{gen}/long_model/long_expl_vde_adj.c',
+-
+   f'{gen}/long_model/long_model.h',
+   f'{gen}/long_constraints/long_constraints.h',
+   f'{gen}/long_cost/long_cost.h',
+@@ -64,7 +60,7 @@
+ lenv = env.Clone()
+ copied_acados_libs = []
+ if arch != "Darwin":
+-  for lib in ["libacados.so", "libblasfeo.so", "libhpipm.so", "libqpOASES_e.so.3.1"]:
++  for lib in ["libacados.so", "libblasfeo.so", "libblasfeo.so.0", "libhpipm.so"]:
+     copied_acados_libs += lenv.Command(f"{gen}/{lib}", Dir(acados.LIB_DIR).File(lib), [Mkdir(Dir(gen)), Copy("$TARGET", "$SOURCE")])
+   lenv["RPATH"] += [lenv.Literal('\\$$ORIGIN')]
+ else:
+@@ -76,8 +72,6 @@
+                               f"cd {Dir('.').abspath} && python3 long_mpc.py")
+ lenv.Depends(generated_long, [msgq_python, common_python])
+ 
+-lenv["CFLAGS"].append("-DACADOS_WITH_QPOASES")
+-lenv["CXXFLAGS"].append("-DACADOS_WITH_QPOASES")
+ lenv["CCFLAGS"].append("-Wno-unused")
+ if arch != "Darwin":
+   lenv["LINKFLAGS"].append("-Wl,--disable-new-dtags")
+@@ -86,7 +80,7 @@
+   lenv["LINKFLAGS"].append(f"-Wl,-rpath,@loader_path/{acados_rel_path}")
+ lib_solver = lenv.SharedLibrary(f"{gen}/acados_ocp_solver_long",
+                                 build_files,
+-                                LIBS=['m', 'acados', 'hpipm', 'blasfeo', 'qpOASES_e'])
++                                LIBS=['m', 'acados', 'hpipm', 'blasfeo'])
+ 
+ # generate cython stuff
+ acados_ocp_solver_pyx = acados_template_dir.File('acados_ocp_solver_pyx.pyx')

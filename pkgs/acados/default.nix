@@ -1,9 +1,7 @@
-# acados as the comma-deps-acados wheel has it (commaai/dependencies acados/build.sh, removed there after
-# 0.2.2): the commit of build.sh with the commits of its submodules (BLASFEO, HPIPM, qpOASES_e), qpOASES on, the
-# BLASFEO target of comma's builds (the x86 wheel: X64_INTEL_HASWELL, which X64_AUTOMATIC selected on comma's
-# builder; on aarch64 ARMV8A_ARM_CORTEX_A57); the Python template (acados_template) and the template renderer
-# (t_renderer, Rust; the repository has no Cargo.lock, pkgs/acados/t_renderer-Cargo.lock: cargo generate-lockfile).
-# Not in nixpkgs (UPSTREAM.md); its blasfeo and hpipm are newer than the ones acados builds with.
+# acados v0.6.2 with its matching BLASFEO and HPIPM submodules and Rust t_renderer (v0.2.1),
+# built without qpOASES (openpilot's longitudinal MPC uses PARTIAL_CONDENSING_HPIPM exclusively).
+# BLASFEO targets match comma's builds: X64_INTEL_HASWELL on x86_64, ARMV8A_ARM_CORTEX_A57 on aarch64.
+# pkgs/acados/t_renderer-Cargo.lock is generated via `cargo generate-lockfile` (upstream has no Cargo.lock).
 {
   lib,
   stdenv,
@@ -12,33 +10,28 @@
   rustPlatform,
 }:
 let
-  rev = "8af9b0ad180940ef611884574a0b27a43504311d";
+  version = "0.6.2";
+  rev = "87c18f18fbcbf86527eb264de4898fb735f7929b";
   blasfeo = fetchFromGitHub {
     owner = "giaf";
     repo = "blasfeo";
-    rev = "edf92b396adddd9e548b9786f87ad290a0971329";
-    hash = "sha256-ttt21lpPsEfSiJnVzCaUw8g9h/BoLbNu4MR114F1Btg=";
+    rev = "0a3df8683c6bf9d98168d616e0c5d05938c9d51c";
+    hash = "sha256-FpayJmOPm3oC2jaO3SHLFYv5XkyWMjBVLc4UCYin+Lk=";
   };
   hpipm = fetchFromGitHub {
     owner = "giaf";
     repo = "hpipm";
-    rev = "7f8e8de828be86b6ae3d373e8e56f9f3b1fd45aa";
-    hash = "sha256-e2PZciO9xniTDjeW/uwz9mS5kiqymaptaoXpTWJjgeA=";
-  };
-  qpoases = fetchFromGitHub {
-    owner = "acados";
-    repo = "qpOASES";
-    rev = "77ce8944825d6857c606655ed60ced5ea30017a5";
-    hash = "sha256-SObuxPjT+nlv1MCbatksoTRt5xX7u9yHYFizaJd0Png=";
+    rev = "802bbac257037ca890f42107b24de12ba3b21808";
+    hash = "sha256-uEshQgHxPJHzdiGtpxQSOHd7RybqwEjM9vsGl7ulOX4=";
   };
   t_renderer = rustPlatform.buildRustPackage {
     pname = "t_renderer";
-    version = "0.1.0";
+    version = "0.2.1";
     src = fetchFromGitHub {
       owner = "acados";
       repo = "tera_renderer";
-      rev = "c41c5a03a03a42d3ac5084ddcd415502f7721b05";
-      hash = "sha256-7vH9Dbu+jptLWZsI9E7eHfAWOn0N2Qz6vkUkBDlpSDI=";
+      rev = "a480a64b0a2cc15d4b1e6146e986388709ac0716";
+      hash = "sha256-T1++D0J94Y0Ti++RjmI4jGzypAtd2c12nFelcSM1BDw=";
     };
     cargoLock.lockFile = ./t_renderer-Cargo.lock;
     postPatch = "cp ${./t_renderer-Cargo.lock} Cargo.lock";
@@ -53,41 +46,98 @@ let
 in
 stdenv.mkDerivation {
   pname = "acados";
-  version = "0-unstable-2023-07-04";
+  inherit version;
   strictDeps = true;
   src = fetchFromGitHub {
     owner = "acados";
     repo = "acados";
     inherit rev;
-    hash = "sha256-BMuwTjHXeLeLaudNAL3seF4ZxQY1siFomlDKRFXlTqE=";
+    hash = "sha256-/PhyTji0rhZzCJ69Uoz4SBIrzTI75jqvg5wM+YZZBDA=";
   };
   postUnpack = ''
-    for d in blasfeo:${blasfeo} hpipm:${hpipm} qpoases:${qpoases}; do
+    for d in blasfeo:${blasfeo} hpipm:${hpipm}; do
       rmdir $sourceRoot/external/''${d%%:*}
       cp -r ''${d#*:} $sourceRoot/external/''${d%%:*}
       chmod -R u+w $sourceRoot/external/''${d%%:*}
     done
   '';
+  postPatch = ''
+    # Out-of-tree CMake generates blasfeo_target.h in the build dir, not the source tree.
+    substituteInPlace external/blasfeo/kernel/armv8a/kernel_dgetrf_pivot_lib4.c \
+      --replace-fail '#include "../../include/blasfeo_target.h"' '#include <blasfeo_target.h>'
+  '';
   nativeBuildInputs = [ cmake ];
   cmakeFlags = [
-    "-DACADOS_WITH_QPOASES=ON"
+    "-DACADOS_WITH_QPOASES=OFF"
     "-DBLASFEO_TARGET=${blasfeoTarget}"
     "-DACADOS_INSTALL_DIR=${placeholder "out"}"
-    "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"
   ];
-  # as build.sh: old C that current compilers reject
   env = {
-    NIX_CFLAGS_COMPILE = "-Wno-implicit-function-declaration -Wno-incompatible-pointer-types";
-    # the BLASFEO assembly has no .note.GNU-stack: the linker marks libblasfeo.so with an executable stack, which
-    # glibc 2.41 and newer do not load with dlopen (the Python modules)
+    # Ensure libblasfeo.so marks a non-executable stack (glibc 2.41+ rejects dlopen on execstack).
     NIX_LDFLAGS = "-z noexecstack";
   };
   postInstall = ''
-    rm -f $out/lib/*.json
+    # Materialize libblasfeo.so.0 (the SONAME) as the real file so SConscript's Copy does not
+    # produce a dangling relative symlink to libblasfeo.so.0.1.4.3 inside c_generated_code/.
+    real_blasfeo=$(readlink -f $out/lib/libblasfeo.so)
+    cp "$real_blasfeo" "$TMPDIR/libblasfeo.so.0"
+    rm -f $out/lib/libblasfeo.so*
+    mv "$TMPDIR/libblasfeo.so.0" $out/lib/libblasfeo.so.0
+    ln -s libblasfeo.so.0 $out/lib/libblasfeo.so
+    install -Dm644 ../lib/link_libs.json $out/lib/link_libs.json
+    printf '%s\n' "${rev}" > $out/lib/git_commit_hash
     cp -r ../interfaces/acados_template/acados_template $out/acados_template
-    # as build.sh: Python 3 has f-strings, and a relative import of the package
-    find $out/acados_template -type f \( -name '*.py' -o -name '*.pyx' -o -name '*.pxd' \) -exec sed -i '/future.fstrings/d' {} +
-    sed -i 's/^from acados_template\.utils /from ..utils /' $out/acados_template/gnsf/check_reformulation.py
+    # Relative imports so acados_template works when nested under comma's `acados` package.
+    substituteInPlace $out/acados_template/acados_ocp_qp.py \
+      --replace-fail "from acados_template.acados_ocp_iterate import AcadosOcpIterate" \
+                     "from .acados_ocp_iterate import AcadosOcpIterate"
+    substituteInPlace $out/acados_template/gnsf.py \
+      --replace-fail "from acados_template import AcadosModel, AcadosOcpDims, AcadosSimDims" \
+                     "from . import AcadosModel, AcadosOcpDims, AcadosSimDims"
+    # Make matplotlib, scipy, and Deprecated optional so codegen needs only numpy + casadi.
+    substituteInPlace $out/acados_template/__init__.py \
+      --replace-fail \
+        "from .plot_utils import latexify_plot, plot_convergence, plot_contraction_rates, plot_trajectories, get_acados_colors, create_acados_cmap" \
+        $'try:\n    from .plot_utils import latexify_plot, plot_convergence, plot_contraction_rates, plot_trajectories, get_acados_colors, create_acados_cmap\nexcept ImportError:\n    pass'
+    cat > $out/acados_template/_compat.py <<'EOF'
+    import numpy as np
+
+    try:
+        from scipy.linalg import block_diag
+    except ImportError:
+        def block_diag(*arrs):
+            if not arrs:
+                return np.empty((0, 0))
+            mats = [np.atleast_2d(np.asarray(a)) for a in arrs]
+            rows = sum(m.shape[0] for m in mats)
+            cols = sum(m.shape[1] for m in mats)
+            out = np.zeros((rows, cols), dtype=np.result_type(*mats))
+            r = c = 0
+            for m in mats:
+                rr, cc = m.shape
+                out[r:r + rr, c:c + cc] = m
+                r += rr
+                c += cc
+            return out
+
+    try:
+        from deprecated.sphinx import deprecated
+    except ImportError:
+        def deprecated(*args, **kwargs):
+            return lambda f: f
+    EOF
+    substituteInPlace $out/acados_template/acados_ocp.py \
+      --replace-fail "from scipy.linalg import block_diag" "from ._compat import block_diag"
+    substituteInPlace $out/acados_template/acados_ocp_solver.py \
+      --replace-fail "import scipy.linalg" "from . import _compat as _scipy_linalg" \
+      --replace-fail "scipy.linalg.block_diag" "_scipy_linalg.block_diag"
+    find $out/acados_template -name '*.py' -exec sed -i 's/^from deprecated\.sphinx import deprecated$/from ._compat import deprecated/' {} +
+    # Defer AcadosOcpIterate import in the Cython wrapper so compiled solvers have zero runtime
+    # dependency on acados_template / scipy / deprecated.
+    substituteInPlace $out/acados_template/acados_ocp_solver_pyx.pyx \
+      --replace-fail "from acados_template.acados_ocp_iterate import AcadosOcpIterate" "" \
+      --replace-fail "def get_iterate(self, int iteration=-1) -> AcadosOcpIterate:" \
+                     $'def get_iterate(self, int iteration=-1):\n        from acados.acados_template.acados_ocp_iterate import AcadosOcpIterate'
     install -Dm755 ${lib.getExe t_renderer} $out/bin/t_renderer
   '';
   passthru = { inherit t_renderer; };

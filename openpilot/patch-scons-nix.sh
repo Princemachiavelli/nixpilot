@@ -13,6 +13,32 @@ if [ -f openpilot/common/esim/lpa.py ]; then
                     "subprocess.run(['sudo', 'systemctl', 'restart', 'lte.service'], capture_output=True)"
 fi
 
+# Backward-compat for unpatched forks (upstream/starpilot/sunnypilot) against acados v0.6.2 (no qpOASES).
+# Modernized patchsets apply patchsets/modernize/openpilot/0004-acados-upgrade-drop-qpoases.patch directly.
+mpc_dir=openpilot/selfdrive/controls/lib/longitudinal_mpc_lib
+if [ -f "$mpc_dir/SConscript" ] && grep -q 'libqpOASES_e' "$mpc_dir/SConscript"; then
+  substituteInPlace "$mpc_dir/SConscript" \
+    --replace-quiet "f'{gen}/long_model/long_expl_vde_forw.c'," $'f\'{gen}/long_model/long_expl_vde_forw.c\',\n  f\'{gen}/long_model/long_expl_vde_adj.c\',' \
+    --replace-quiet $'  f\'{gen}/long_model/long_expl_vde_adj.c\',\n\n' "" \
+    --replace-quiet "f'{gen}/long_cost/long_cost_y_hess.c'," "" \
+    --replace-quiet "f'{gen}/long_cost/long_cost_y_e_hess.c'," "" \
+    --replace-quiet "f'{gen}/long_cost/long_cost_y_0_hess.c'," "" \
+    --replace-quiet "'acados_ocp_long.json'," "f'{gen}/acados_ocp_long.json'," \
+    --replace-quiet '"libblasfeo.so", "libhpipm.so", "libqpOASES_e.so.3.1"' '"libblasfeo.so", "libblasfeo.so.0", "libhpipm.so"' \
+    --replace-quiet 'lenv["CFLAGS"].append("-DACADOS_WITH_QPOASES")' '' \
+    --replace-quiet 'lenv["CXXFLAGS"].append("-DACADOS_WITH_QPOASES")' '' \
+    --replace-quiet ", 'qpOASES_e'" ''
+fi
+if [ -f "$mpc_dir/long_mpc.py" ] && grep -q 'AcadosOcpSolver.generate(ocp, json_file=JSON_FILE)' "$mpc_dir/long_mpc.py"; then
+  substituteInPlace "$mpc_dir/long_mpc.py" \
+    --replace-quiet 'ocp.model = gen_long_model()' $'ocp.name = MODEL_NAME\n  ocp.model = gen_long_model()' \
+    --replace-quiet 'ocp.dims.N = N' 'ocp.solver_options.N_horizon = N' \
+    --replace-quiet 'ocp.code_export_directory = EXPORT_DIR' $'ocp.code_gen_options.code_export_directory = EXPORT_DIR\n  ocp.code_gen_options.json_file = "acados_ocp_long.json"' \
+    --replace-quiet $'    Zl = np.array(constraint_cost_weights)\n    for i in range(N):\n      self.solver.cost_set(i, '\''Zl'\'', Zl)' $'    Zl = np.array(constraint_cost_weights)\n    for i in range(1, N):\n      self.solver.cost_set(i, '\''Zl'\'', Zl)' \
+    --replace-quiet "float(self.solver.get_stats('time_tot')[0])" "float(self.solver.get_stats('time_tot'))" \
+    --replace-quiet 'AcadosOcpSolver.generate(ocp, json_file=JSON_FILE)' 'AcadosOcpSolver.generate(ocp)'
+fi
+
 # Platform & compiler from Nix stdenv rather than probing the build host.
 substituteInPlace SConstruct \
   --replace-fail "COMMA_HARDWARE = os.path.isfile('/AGNOS')" "COMMA_HARDWARE = $NIX_COMMA_HARDWARE" \
