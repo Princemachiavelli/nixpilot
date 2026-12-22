@@ -1,0 +1,1166 @@
+From: Nixpilot <nixpilot@local>
+Subject: [PATCH] common/tools: replace archived json11 with header-only nlohmann/json
+
+Dropbox archived json11 in 2017 and it is no longer maintained or packaged in
+most distributions. Replace all 14 C++ callers (swaglog + test_swaglog, replay,
+cabana, jotpluggler) with header-only nlohmann/json using exception-free
+nlohmann::json::parse(..., nullptr, false) and remove static libjson11.a
+linking from SConstruct and openpilot/common/SConscript.
+
+diff -ruN a/openpilot/common/SConscript b/openpilot/common/SConscript
+--- a/openpilot/common/SConscript	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/common/SConscript	2026-12-22 09:42:40.456554550 -0800
+@@ -8,12 +8,12 @@
+   'yuv.cc',
+ ]
+ 
+-_common = env.Library('common', common_libs, LIBS="json11")
++_common = env.Library('common', common_libs)
+ Export('_common')
+ 
+-params_python = env.SharedLibrary('params_c', 'params_c.cc', LIBS=[_common, 'json11'])
++params_python = env.SharedLibrary('params_c', 'params_c.cc', LIBS=[_common])
+ common_python = [params_python]
+ Export('common_python')
+ 
+ if GetOption('extras'):
+-  env.Program('tests/test_swaglog', 'tests/test_swaglog.cc', LIBS=[_common, 'json11', 'pthread'])
++  env.Program('tests/test_swaglog', 'tests/test_swaglog.cc', LIBS=[_common, 'pthread'])
+diff -ruN a/openpilot/common/swaglog.cc b/openpilot/common/swaglog.cc
+--- a/openpilot/common/swaglog.cc	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/common/swaglog.cc	2026-12-22 09:42:40.456838162 -0800
+@@ -12,7 +12,7 @@
+ #include <sys/socket.h>
+ #include <sys/un.h>
+ #include <unistd.h>
+-#include "json11/json11.hpp"
++#include "nlohmann/json.hpp"
+ #include "common/version.h"
+ #include "common/hardware/hw.h"
+ 
+@@ -25,9 +25,6 @@
+     addr.sun_family = AF_UNIX;
+     strncpy(addr.sun_path, Path::swaglog_ipc().c_str(), sizeof(addr.sun_path) - 1);
+ 
+-    // workaround for https://github.com/dropbox/json11/issues/38
+-    setlocale(LC_NUMERIC, "C");
+-
+     print_level = CLOUDLOG_WARNING;
+     if (const char* print_lvl = getenv("LOGPRINT")) {
+       if (strcmp(print_lvl, "debug") == 0) {
+@@ -39,7 +36,7 @@
+       }
+     }
+ 
+-    ctx_j = json11::Json::object{};
++    ctx_j = nlohmann::json::object();
+     if (char* dongle_id = getenv("DONGLE_ID")) {
+       ctx_j["dongle_id"] = dongle_id;
+     }
+@@ -77,13 +74,13 @@
+   int sock = -1;
+   struct sockaddr_un addr = {};
+   int print_level;
+-  json11::Json::object ctx_j;
++  nlohmann::json ctx_j;
+ };
+ 
+ static void cloudlog_common(int levelnum, const char* filename, int lineno, const char* func, char* msg_buf) {
+   static SwaglogState s;
+ 
+-  json11::Json::object log_j = json11::Json::object {
++  nlohmann::json log_j = {
+     {"ctx", s.ctx_j},
+     {"levelnum", levelnum},
+     {"filename", filename},
+@@ -95,7 +92,7 @@
+ 
+   std::string log_s;
+   log_s += (char)levelnum;
+-  ((json11::Json)log_j).dump(log_s);
++  log_s += log_j.dump();
+   s.log(levelnum, filename, lineno, func, msg_buf, log_s);
+ 
+   free(msg_buf);
+diff -ruN a/openpilot/common/tests/test_swaglog.cc b/openpilot/common/tests/test_swaglog.cc
+--- a/openpilot/common/tests/test_swaglog.cc	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/common/tests/test_swaglog.cc	2026-12-22 09:42:40.456956773 -0800
+@@ -10,7 +10,7 @@
+ #include "common/hardware/hw.h"
+ #include "common/swaglog.h"
+ #include "common/tests/native_test.h"
+-#include "json11/json11.hpp"
++#include "nlohmann/json.hpp"
+ 
+ void test_swaglog() {
+   setenv("MANAGER_DAEMON", "swaglog_test", 1);
+@@ -33,16 +33,15 @@
+   const int size = recv(sock, buffer, sizeof(buffer), 0);
+   CHECK(size > 1);
+   CHECK(buffer[0] == CLOUDLOG_DEBUG);
+-  std::string error;
+-  const auto message = json11::Json::parse(std::string(buffer + 1, size - 1), error);
+-  CHECK(error.empty());
+-  CHECK(message["levelnum"].int_value() == CLOUDLOG_DEBUG);
+-  CHECK(message["msg"].string_value() == "native-cpp-log");
+-  CHECK(message["funcname"].string_value() == "test_swaglog");
+-  CHECK(message["filename"].string_value().find("test_swaglog.cc") != std::string::npos);
+-  CHECK(message["ctx"]["daemon"].string_value() == "swaglog_test");
+-  CHECK(message["ctx"]["dongle_id"].string_value() == "test_dongle_id");
+-  CHECK(message["ctx"]["dirty"].bool_value() == false);
++  const auto message = nlohmann::json::parse(std::string(buffer + 1, size - 1), nullptr, false);
++  CHECK(!message.is_discarded());
++  CHECK(message.value("levelnum", -1) == CLOUDLOG_DEBUG);
++  CHECK(message.value("msg", std::string()) == "native-cpp-log");
++  CHECK(message.value("funcname", std::string()) == "test_swaglog");
++  CHECK(message.value("filename", std::string()).find("test_swaglog.cc") != std::string::npos);
++  CHECK(message["ctx"].value("daemon", std::string()) == "swaglog_test");
++  CHECK(message["ctx"].value("dongle_id", std::string()) == "test_dongle_id");
++  CHECK(message["ctx"].value("dirty", true) == false);
+ 
+   CHECK(close(sock) == 0);
+   CHECK(unlink(path.c_str()) == 0);
+diff -ruN a/openpilot/tools/cabana/routes.cc b/openpilot/tools/cabana/routes.cc
+--- a/openpilot/tools/cabana/routes.cc	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/tools/cabana/routes.cc	2026-12-22 09:42:40.457403296 -0800
+@@ -5,18 +5,17 @@
+ #include <ctime>
+ #include <thread>
+ 
+-#include "json11/json11.hpp"
++#include "nlohmann/json.hpp"
+ #include "tools/replay/py_tools.h"
+ 
+ namespace routes {
+ 
+ std::pair<bool, int> checkApiResponse(const std::string &result) {
+   if (result.empty()) return {false, 500};
+-  std::string err;
+-  auto doc = json11::Json::parse(result, err);
+-  if (!err.empty()) return {false, 500};
+-  if (doc.is_object() && doc["error"].is_string()) {
+-    return {false, doc["error"].string_value() == "unauthorized" ? 401 : 500};
++  auto doc = nlohmann::json::parse(result, nullptr, false);
++  if (doc.is_discarded()) return {false, 500};
++  if (doc.is_object() && doc.contains("error") && doc["error"].is_string()) {
++    return {false, doc["error"].get<std::string>() == "unauthorized" ? 401 : 500};
+   }
+   return {true, 0};
+ }
+@@ -58,11 +57,12 @@
+ 
+ std::vector<DeviceInfo> parseDevices(const std::string &json) {
+   std::vector<DeviceInfo> devices;
+-  std::string err;
+-  auto doc = json11::Json::parse(json, err);
+-  if (err.empty() && doc.is_array()) {
+-    for (const auto &device : doc.array_items()) {
+-      devices.push_back({device["dongle_id"].string_value()});
++  auto doc = nlohmann::json::parse(json, nullptr, false);
++  if (!doc.is_discarded() && doc.is_array()) {
++    for (const auto &device : doc) {
++      if (device.is_object()) {
++        devices.push_back({device.value("dongle_id", std::string())});
++      }
+     }
+   }
+   return devices;
+@@ -70,18 +70,18 @@
+ 
+ std::vector<RouteInfo> parseRoutes(const std::string &json, bool preserved) {
+   std::vector<RouteInfo> items;
+-  std::string err;
+-  auto doc = json11::Json::parse(json, err);
+-  if (err.empty() && doc.is_array()) {
+-    for (const auto &route : doc.array_items()) {
++  auto doc = nlohmann::json::parse(json, nullptr, false);
++  if (!doc.is_discarded() && doc.is_array()) {
++    for (const auto &route : doc) {
++      if (!route.is_object()) continue;
+       RouteInfo info;
+-      info.name = route["fullname"].string_value();
++      info.name = route.value("fullname", std::string());
+       if (preserved) {
+-        info.start_ms = parseIsoToUnixMs(route["start_time"].string_value());
+-        info.end_ms = parseIsoToUnixMs(route["end_time"].string_value());
++        info.start_ms = parseIsoToUnixMs(route.value("start_time", std::string()));
++        info.end_ms = parseIsoToUnixMs(route.value("end_time", std::string()));
+       } else {
+-        info.start_ms = static_cast<int64_t>(route["start_time_utc_millis"].number_value());
+-        info.end_ms = static_cast<int64_t>(route["end_time_utc_millis"].number_value());
++        info.start_ms = static_cast<int64_t>(route.value("start_time_utc_millis", 0.0));
++        info.end_ms = static_cast<int64_t>(route.value("end_time_utc_millis", 0.0));
+       }
+       items.push_back(std::move(info));
+     }
+diff -ruN a/openpilot/tools/cabana/settings.cc b/openpilot/tools/cabana/settings.cc
+--- a/openpilot/tools/cabana/settings.cc	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/tools/cabana/settings.cc	2026-12-22 09:42:40.457902160 -0800
+@@ -26,7 +26,7 @@
+ 
+ #include <type_traits>
+ 
+-#include "json11/json11.hpp"
++#include "nlohmann/json.hpp"
+ #include "tools/cabana/utils/util.h"
+ 
+ Settings settings;
+@@ -38,7 +38,7 @@
+ }
+ 
+ struct LoadedSettings {
+-  json11::Json::object values;
++  nlohmann::json values = nlohmann::json::object();
+   bool exists = false;
+   bool valid = true;
+ };
+@@ -67,13 +67,12 @@
+   if (!input) return {};
+ 
+   const std::string contents{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+-  std::string error;
+-  auto settings_json = json11::Json::parse(contents, error);
+-  if (!error.empty() || !settings_json.is_object()) {
+-    fprintf(stderr, "failed to read Cabana settings %s%s%s\n", settingsFile().c_str(), error.empty() ? "" : ": ", error.c_str());
++  auto settings_json = nlohmann::json::parse(contents, nullptr, false);
++  if (settings_json.is_discarded() || !settings_json.is_object()) {
++    fprintf(stderr, "failed to read Cabana settings %s\n", settingsFile().c_str());
+     return {.exists = true, .valid = false};
+   }
+-  return {.values = settings_json.object_items(), .exists = true};
++  return {.values = std::move(settings_json), .exists = true};
+ }
+ 
+ bool ensureSettingsDirectory() {
+@@ -98,9 +97,9 @@
+   return true;
+ }
+ 
+-bool saveSettings(const json11::Json::object &settings_json) {
++bool saveSettings(const nlohmann::json &settings_json) {
+   const auto path = settingsFile();
+-  const std::string contents = json11::Json(settings_json).dump();
++  const std::string contents = settings_json.dump();
+   std::string temporary_path = path.string() + ".tmp.XXXXXX";
+   int fd = mkstemp(temporary_path.data());
+   if (fd < 0) {
+@@ -393,41 +392,41 @@
+ }
+ 
+ template <typename T>
+-void readSetting(const json11::Json::object &settings_json, const char *key, T &value) {
++void readSetting(const nlohmann::json &settings_json, const char *key, T &value) {
+   auto it = settings_json.find(key);
+   if (it == settings_json.end()) return;
+ 
+   if constexpr (std::is_same_v<T, bool>) {
+-    if (it->second.is_bool()) value = it->second.bool_value();
++    if (it->is_boolean()) value = it->get<bool>();
+   } else if constexpr (std::is_integral_v<T>) {
+-    if (it->second.is_number()) value = it->second.int_value();
++    if (it->is_number()) value = static_cast<T>(it->get<int>());
+   } else if constexpr (std::is_enum_v<T>) {
+-    if (it->second.is_number()) value = static_cast<T>(it->second.int_value());
++    if (it->is_number()) value = static_cast<T>(it->get<int>());
+   }
+ }
+ 
+-void readSetting(const json11::Json::object &settings_json, const char *key, std::string &value) {
++void readSetting(const nlohmann::json &settings_json, const char *key, std::string &value) {
+   auto it = settings_json.find(key);
+-  if (it != settings_json.end() && it->second.is_string()) value = it->second.string_value();
++  if (it != settings_json.end() && it->is_string()) value = it->get<std::string>();
+ }
+ 
+-void readSetting(const json11::Json::object &settings_json, const char *key, std::vector<std::string> &value) {
++void readSetting(const nlohmann::json &settings_json, const char *key, std::vector<std::string> &value) {
+   auto it = settings_json.find(key);
+-  if (it == settings_json.end() || !it->second.is_array()) return;
++  if (it == settings_json.end() || !it->is_array()) return;
+ 
+   std::vector<std::string> stored;
+-  for (const auto &item : it->second.array_items()) {
++  for (const auto &item : *it) {
+     if (!item.is_string()) return;
+-    stored.push_back(item.string_value());
++    stored.push_back(item.get<std::string>());
+   }
+   value = std::move(stored);
+ }
+ 
+-void readSetting(const json11::Json::object &settings_json, const char *key, std::vector<uint8_t> &value) {
++void readSetting(const nlohmann::json &settings_json, const char *key, std::vector<uint8_t> &value) {
+   auto it = settings_json.find(key);
+-  if (it == settings_json.end() || !it->second.is_string()) return;
++  if (it == settings_json.end() || !it->is_string()) return;
+ 
+-  const auto &hex = it->second.string_value();
++  const auto hex = it->get<std::string>();
+   if (hex.size() % 2 == 0 && std::all_of(hex.begin(), hex.end(), [](unsigned char c) { return std::isxdigit(c); })) {
+     value.clear();
+     value.reserve(hex.size() / 2);
+@@ -438,7 +437,7 @@
+ }
+ 
+ template <typename T>
+-void writeSetting(json11::Json::object &settings_json, const char *key, const T &value) {
++void writeSetting(nlohmann::json &settings_json, const char *key, const T &value) {
+   if constexpr (std::is_same_v<T, bool>) {
+     settings_json[key] = value;
+   } else if constexpr (std::is_integral_v<T> || std::is_enum_v<T>) {
+@@ -446,15 +445,15 @@
+   }
+ }
+ 
+-void writeSetting(json11::Json::object &settings_json, const char *key, const std::string &value) {
++void writeSetting(nlohmann::json &settings_json, const char *key, const std::string &value) {
+   settings_json[key] = value;
+ }
+ 
+-void writeSetting(json11::Json::object &settings_json, const char *key, const std::vector<std::string> &value) {
++void writeSetting(nlohmann::json &settings_json, const char *key, const std::vector<std::string> &value) {
+   settings_json[key] = value;
+ }
+ 
+-void writeSetting(json11::Json::object &settings_json, const char *key, const std::vector<uint8_t> &value) {
++void writeSetting(nlohmann::json &settings_json, const char *key, const std::vector<uint8_t> &value) {
+   static const char digits[] = "0123456789abcdef";
+   std::string hex;
+   hex.reserve(value.size() * 2);
+@@ -513,9 +512,7 @@
+   if (theme != LIGHT_THEME && theme != DARK_THEME) theme = LIGHT_THEME;
+ }
+ 
+-// Must be called before main() returns: json11's internal statistics are constructed on first
+-// use at runtime, so they are destroyed before this pre-main global. Saving from ~Settings
+-// would use them after destruction and corrupt the heap.
++// Must be called before main() returns so settings are persisted cleanly before teardown.
+ void Settings::save() {
+   if (!ensureSettingsDirectory()) return;
+ 
+diff -ruN a/openpilot/tools/cabana/ui/dialogs/routesdialog.cc b/openpilot/tools/cabana/ui/dialogs/routesdialog.cc
+--- a/openpilot/tools/cabana/ui/dialogs/routesdialog.cc	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/tools/cabana/ui/dialogs/routesdialog.cc	2026-12-22 09:42:40.458221702 -0800
+@@ -5,7 +5,7 @@
+ #include <utility>
+ #include <thread>
+ 
+-#include "json11/json11.hpp"
++#include "nlohmann/json.hpp"
+ #include "tools/replay/py_tools.h"
+ #include "tools/cabana/ui/theme.h"
+ 
+@@ -161,13 +161,12 @@
+     utils::runOnMainThread(utils::guarded(alive.lock(), [this, abort, result]() {
+       if (*abort) return;
+       auth_abort_.reset();
+-      std::string error;
+-      auto status = json11::Json::parse(result, error);
+-      if (status["success"].bool_value()) {
++      auto status = nlohmann::json::parse(result, nullptr, false);
++      if (status.is_object() && status.value("success", false)) {
+         s_.login = false;
+         fetchDevices();
+       } else {
+-        s_.auth_error = status["error"].string_value();
++        s_.auth_error = status.is_object() ? status.value("error", std::string()) : std::string();
+         if (s_.auth_error.empty()) s_.auth_error = "Could not start sign-in. Please try again.";
+       }
+     }));
+diff -ruN a/openpilot/tools/cabana/ui/mainwin.cc b/openpilot/tools/cabana/ui/mainwin.cc
+--- a/openpilot/tools/cabana/ui/mainwin.cc	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/tools/cabana/ui/mainwin.cc	2026-12-22 09:42:40.458091401 -0800
+@@ -12,7 +12,7 @@
+ #include "imgui_internal.h"
+ #include <GLFW/glfw3.h>
+ 
+-#include "json11/json11.hpp"
++#include "nlohmann/json.hpp"
+ #include "tools/cabana/commands.h"
+ #include "tools/cabana/settings.h"
+ #include "tools/cabana/ui/app.h"
+@@ -79,12 +79,11 @@
+   std::ifstream json_file((executableDir() / "dbc/car_fingerprint_to_dbc.json"));
+   if (!json_file) return;
+   const std::string contents{std::istreambuf_iterator<char>(json_file), std::istreambuf_iterator<char>()};
+-  std::string err;
+-  auto doc = json11::Json::parse(contents, err);
+-  if (!err.empty() || !doc.is_object()) return;
+-  for (const auto &kv : doc.object_items()) {
+-    if (kv.second.is_string()) {
+-      fingerprint_to_dbc_.emplace(kv.first, kv.second.string_value());
++  auto doc = nlohmann::json::parse(contents, nullptr, false);
++  if (doc.is_discarded() || !doc.is_object()) return;
++  for (const auto &[key, val] : doc.items()) {
++    if (val.is_string()) {
++      fingerprint_to_dbc_.emplace(key, val.get<std::string>());
+     }
+   }
+ }
+diff -ruN a/openpilot/tools/jotpluggler/app.cc b/openpilot/tools/jotpluggler/app.cc
+--- a/openpilot/tools/jotpluggler/app.cc	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/tools/jotpluggler/app.cc	2026-12-22 09:42:40.458555175 -0800
+@@ -28,7 +28,6 @@
+ #include <unordered_set>
+ #include <unistd.h>
+ 
+-#include "json11/json11.hpp"
+ 
+ namespace fs = std::filesystem;
+ 
+diff -ruN a/openpilot/tools/jotpluggler/custom_series.cc b/openpilot/tools/jotpluggler/custom_series.cc
+--- a/openpilot/tools/jotpluggler/custom_series.cc	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/tools/jotpluggler/custom_series.cc	2026-12-22 09:42:40.459091149 -0800
+@@ -11,7 +11,7 @@
+ #include <stdexcept>
+ #include <unistd.h>
+ 
+-#include "json11/json11.hpp"
++#include "nlohmann/json.hpp"
+ 
+ namespace fs = std::filesystem;
+ 
+@@ -162,9 +162,7 @@
+     write_text_file(globals_path, spec.globals_code);
+     write_text_file(code_path, spec.function_code);
+ 
+-    json11::Json::array paths_json(session.route_data.paths.begin(), session.route_data.paths.end());
+-    json11::Json::array additional_json(spec.additional_sources.begin(), spec.additional_sources.end());
+-    json11::Json::array series_json;
++    nlohmann::json series_json = nlohmann::json::array();
+     size_t series_index = 0;
+     for (const std::string &path : referenced_paths) {
+       const RouteSeries *series = app_find_route_series(session, path);
+@@ -176,13 +174,13 @@
+       const fs::path value_path = temp_dir / (prefix + ".v.bin");
+       write_binary_vector(time_path, series->times);
+       write_binary_vector(value_path, series->values);
+-      series_json.push_back(json11::Json::object{
++      series_json.push_back({
+         {"path", path}, {"t", time_path.string()}, {"v", value_path.string()}});
+     }
+-    const json11::Json manifest_json = json11::Json::object{
+-      {"paths", std::move(paths_json)},
++    const nlohmann::json manifest_json = {
++      {"paths", session.route_data.paths},
+       {"linked_source", spec.linked_source},
+-      {"additional_sources", std::move(additional_json)},
++      {"additional_sources", spec.additional_sources},
+       {"series", std::move(series_json)},
+     };
+     write_text_file(manifest_path, manifest_json.dump());
+diff -ruN a/openpilot/tools/jotpluggler/layout_io.cc b/openpilot/tools/jotpluggler/layout_io.cc
+--- a/openpilot/tools/jotpluggler/layout_io.cc	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/tools/jotpluggler/layout_io.cc	2026-12-22 09:42:40.459218810 -0800
+@@ -6,7 +6,7 @@
+ #include <sstream>
+ #include <stdexcept>
+ 
+-#include "json11/json11.hpp"
++#include "nlohmann/json.hpp"
+ 
+ namespace fs = std::filesystem;
+ 
+@@ -21,8 +21,8 @@
+   return hex.str();
+ }
+ 
+-json11::Json curve_to_json(const Curve &curve) {
+-  json11::Json::object obj = {
++nlohmann::json curve_to_json(const Curve &curve) {
++  nlohmann::json obj = {
+     {"name", curve.name},
+     {"color", curve_color_hex(curve.color)},
+   };
+@@ -37,13 +37,9 @@
+     obj["offset"] = curve.value_offset;
+   }
+   if (curve.custom_python.has_value()) {
+-    json11::Json::array additional_sources;
+-    for (const std::string &path : curve.custom_python->additional_sources) {
+-      additional_sources.push_back(path);
+-    }
+-    obj["custom_python"] = json11::Json::object{
++    obj["custom_python"] = {
+       {"linked_source", curve.custom_python->linked_source},
+-      {"additional_sources", additional_sources},
++      {"additional_sources", curve.custom_python->additional_sources},
+       {"globals_code", curve.custom_python->globals_code},
+       {"function_code", curve.custom_python->function_code},
+     };
+@@ -51,13 +47,13 @@
+   return obj;
+ }
+ 
+-json11::Json workspace_node_to_json(const WorkspaceNode &node, const WorkspaceTab &tab) {
++nlohmann::json workspace_node_to_json(const WorkspaceNode &node, const WorkspaceTab &tab) {
+   if (node.is_pane) {
+     if (node.pane_index < 0 || node.pane_index >= static_cast<int>(tab.panes.size())) {
+       return nullptr;
+     }
+     const Pane &pane = tab.panes[static_cast<size_t>(node.pane_index)];
+-    json11::Json::object obj = {
++    nlohmann::json obj = {
+       {"title", pane.title.empty() ? std::string("...") : pane.title},
+     };
+     if (pane.kind == PaneKind::Map) {
+@@ -69,45 +65,45 @@
+       obj["camera_view"] = camera_view_spec(pane.camera_view).layout_name;
+     }
+     if (pane.range.valid) {
+-      obj["range"] = json11::Json::object{
++      obj["range"] = {
+         {"left", pane.range.left}, {"right", pane.range.right},
+         {"top", pane.range.top}, {"bottom", pane.range.bottom},
+       };
+     }
+     if (pane.range.has_y_limit_min || pane.range.has_y_limit_max) {
+-      json11::Json::object limits;
++      nlohmann::json limits = nlohmann::json::object();
+       if (pane.range.has_y_limit_min) {
+         limits["min"] = pane.range.y_limit_min;
+       }
+       if (pane.range.has_y_limit_max) {
+         limits["max"] = pane.range.y_limit_max;
+       }
+-      obj["y_limits"] = limits;
++      obj["y_limits"] = std::move(limits);
+     }
+-    json11::Json::array curves;
++    nlohmann::json curves = nlohmann::json::array();
+     for (const Curve &curve : pane.curves) {
+       if (!curve.runtime_only) {
+         curves.push_back(curve_to_json(curve));
+       }
+     }
+-    obj["curves"] = curves;
++    obj["curves"] = std::move(curves);
+     return obj;
+   }
+ 
+   if (node.children.empty()) return nullptr;
+-  json11::Json::array sizes;
++  nlohmann::json sizes = nlohmann::json::array();
+   for (size_t i = 0; i < node.children.size(); ++i) {
+     sizes.push_back(i < node.sizes.size() ? static_cast<double>(node.sizes[i])
+                                           : 1.0 / static_cast<double>(node.children.size()));
+   }
+-  json11::Json::array children;
++  nlohmann::json children = nlohmann::json::array();
+   for (const WorkspaceNode &child : node.children) {
+     children.push_back(workspace_node_to_json(child, tab));
+   }
+-  return json11::Json::object{
++  return {
+     {"split", node.orientation == SplitOrientation::Horizontal ? "horizontal" : "vertical"},
+-    {"sizes", sizes},
+-    {"children", children},
++    {"sizes", std::move(sizes)},
++    {"children", std::move(children)},
+   };
+ }
+ 
+@@ -115,16 +111,16 @@
+ 
+ void save_layout_json(const SketchLayout &layout, const fs::path &path) {
+   ensure_parent_dir(path);
+-  json11::Json::array tabs;
++  nlohmann::json tabs = nlohmann::json::array();
+   for (const WorkspaceTab &tab : layout.tabs) {
+-    tabs.push_back(json11::Json::object{
++    tabs.push_back({
+       {"name", tab.tab_name},
+       {"root", workspace_node_to_json(tab.root, tab)},
+     });
+   }
+-  const json11::Json root = json11::Json::object{
++  const nlohmann::json root = {
+     {"current_tab_index", std::clamp(layout.current_tab_index, 0, std::max(0, static_cast<int>(layout.tabs.size()) - 1))},
+-    {"tabs", tabs},
++    {"tabs", std::move(tabs)},
+   };
+   write_file_or_throw(path, root.dump() + "\n");
+ }
+diff -ruN a/openpilot/tools/jotpluggler/map.cc b/openpilot/tools/jotpluggler/map.cc
+--- a/openpilot/tools/jotpluggler/map.cc	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/tools/jotpluggler/map.cc	2026-12-22 09:42:40.458929518 -0800
+@@ -25,7 +25,7 @@
+ #include <vector>
+ 
+ #include "common/util.h"
+-#include "json11/json11.hpp"
++#include "nlohmann/json.hpp"
+ 
+ namespace fs = std::filesystem;
+ 
+@@ -724,17 +724,19 @@
+   return deserialize_basemap_payload(raw, key);
+ }
+ 
+-std::vector<ProjectedPoint> geometry_points(const json11::Json &geometry_json) {
++std::vector<ProjectedPoint> geometry_points(const nlohmann::json &geometry_json) {
+   std::vector<ProjectedPoint> points;
+-  const auto items = geometry_json.array_items();
+-  points.reserve(items.size());
+-  for (const json11::Json &point : items) {
+-    if (!point["lat"].is_number() || !point["lon"].is_number()) {
++  if (!geometry_json.is_array()) return points;
++  points.reserve(geometry_json.size());
++  for (const nlohmann::json &point : geometry_json) {
++    if (!point.is_object()) continue;
++    auto lat = point.find("lat"), lon = point.find("lon");
++    if (lat == point.end() || lon == point.end() || !lat->is_number() || !lon->is_number()) {
+       continue;
+     }
+     points.push_back(ProjectedPoint{
+-      .x = project_lon0(point["lon"].number_value()),
+-      .y = project_lat0(point["lat"].number_value()),
++      .x = project_lon0(lon->get<double>()),
++      .y = project_lat0(lat->get<double>()),
+     });
+   }
+   return points;
+@@ -757,9 +759,8 @@
+ }
+ 
+ std::optional<RouteBasemap> parse_basemap_json(const std::string &raw, const GeoBounds &bounds, const std::string &key) {
+-  std::string parse_error;
+-  const json11::Json root = json11::Json::parse(raw, parse_error);
+-  if (!parse_error.empty() || !root.is_object()) {
++  const nlohmann::json root = nlohmann::json::parse(raw, nullptr, false);
++  if (root.is_discarded() || !root.is_object()) {
+     return std::nullopt;
+   }
+ 
+@@ -768,17 +769,26 @@
+   basemap.bounds = bounds;
+   basemap.projected_bounds = project_bounds0(bounds);
+ 
+-  for (const json11::Json &element : root["elements"].array_items()) {
+-    if (element["type"].string_value() != "way") {
++  auto elements_it = root.find("elements");
++  if (elements_it == root.end() || !elements_it->is_array()) {
++    return basemap;
++  }
++
++  for (const nlohmann::json &element : *elements_it) {
++    if (!element.is_object() || element.value("type", std::string()) != "way") {
+       continue;
+     }
+-    const json11::Json &tags = element["tags"];
+-    const std::vector<ProjectedPoint> points = geometry_points(element["geometry"]);
++    auto geom_it = element.find("geometry");
++    if (geom_it == element.end()) continue;
++    const std::vector<ProjectedPoint> points = geometry_points(*geom_it);
+     if (points.size() < 2) {
+       continue;
+     }
++    auto tags_it = element.find("tags");
++    const nlohmann::json empty_obj = nlohmann::json::object();
++    const nlohmann::json &tags = (tags_it != element.end() && tags_it->is_object()) ? *tags_it : empty_obj;
+ 
+-    const std::string highway = tags["highway"].string_value();
++    const std::string highway = tags.value("highway", std::string());
+     if (!highway.empty()) {
+       const std::optional<RoadClass> road_class = classify_road(highway);
+       if (!road_class.has_value()) {
+@@ -792,8 +802,8 @@
+       continue;
+     }
+ 
+-    const std::string natural = tags["natural"].string_value();
+-    const std::string waterway = tags["waterway"].string_value();
++    const std::string natural = tags.value("natural", std::string());
++    const std::string waterway = tags.value("waterway", std::string());
+     const bool closed = points.size() >= 4
+                      && std::abs(points.front().x - points.back().x) < 1.0e-6f
+                      && std::abs(points.front().y - points.back().y) < 1.0e-6f;
+diff -ruN a/openpilot/tools/jotpluggler/sketch_layout.cc b/openpilot/tools/jotpluggler/sketch_layout.cc
+--- a/openpilot/tools/jotpluggler/sketch_layout.cc	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/tools/jotpluggler/sketch_layout.cc	2026-12-22 09:42:40.459923065 -0800
+@@ -23,7 +23,7 @@
+ #include <utility>
+ 
+ #include "common/util.h"
+-#include "json11/json11.hpp"
++#include "nlohmann/json.hpp"
+ #include "tools/replay/logreader.h"
+ #include "tools/replay/py_tools.h"
+ 
+@@ -318,12 +318,25 @@
+   return segments;
+ }
+ 
+-std::map<int, SegmentLogs> load_segments_from_json(const json11::Json &json) {
++const nlohmann::json &json_field(const nlohmann::json &obj, const char *key) {
++  static const nlohmann::json kNull = nullptr;
++  if (!obj.is_object()) return kNull;
++  auto it = obj.find(key);
++  return it != obj.end() ? *it : kNull;
++}
++
++std::string json_string(const nlohmann::json &obj, const char *key) {
++  const auto &v = json_field(obj, key);
++  return v.is_string() ? v.get<std::string>() : std::string();
++}
++
++std::map<int, SegmentLogs> load_segments_from_json(const nlohmann::json &json) {
+   std::map<int, SegmentLogs> segments;
+-  for (const auto &[number, files] : json.object_items()) {
++  if (!json.is_object()) return segments;
++  for (const auto &[number, files] : json.items()) {
+     segments[std::stoi(number)] = {
+-      files["rlog"].string_value(), files["qlog"].string_value(), files["narrow_road"].string_value(),
+-      files["cabin"].string_value(), files["wide_road"].string_value(), files["qcamera"].string_value(),
++      json_string(files, "rlog"), json_string(files, "qlog"), json_string(files, "narrow_road"),
++      json_string(files, "cabin"), json_string(files, "wide_road"), json_string(files, "qcamera"),
+     };
+   }
+   return segments;
+@@ -334,11 +347,10 @@
+   const std::string result = PyTools::resolveRouteFiles(route.canonical_name, route.begin_segment, route.end_segment, selector);
+   if (result.empty()) throw std::runtime_error("Failed to fetch route files for " + route.canonical_name);
+ 
+-  std::string parse_error;
+-  const auto json = json11::Json::parse(result, parse_error);
+-  if (!parse_error.empty()) throw std::runtime_error("Failed to parse route file list for " + route.canonical_name);
+-  if (json.is_object() && json["error"].is_string()) {
+-    throw std::runtime_error("Route API error for " + route.canonical_name + ": " + json["error"].string_value());
++  const auto json = nlohmann::json::parse(result, nullptr, false);
++  if (json.is_discarded()) throw std::runtime_error("Failed to parse route file list for " + route.canonical_name);
++  if (const auto &err = json_field(json, "error"); err.is_string()) {
++    throw std::runtime_error("Route API error for " + route.canonical_name + ": " + err.get<std::string>());
+   }
+   return load_segments_from_json(json);
+ }
+@@ -501,38 +513,38 @@
+   return static_cast<double>(timestamp);
+ }
+ 
+-std::optional<uint64_t> json_u64_value(const json11::Json &value) {
++std::optional<uint64_t> json_u64_value(const nlohmann::json &value) {
+   if (value.is_number()) {
+-    const double number = value.number_value();
++    const double number = value.get<double>();
+     if (number >= 0.0) return static_cast<uint64_t>(number);
+   }
+   if (value.is_string()) {
+     try {
+-      return static_cast<uint64_t>(std::stoull(value.string_value()));
++      return static_cast<uint64_t>(std::stoull(value.get<std::string>()));
+     } catch (...) {
+     }
+   }
+   return std::nullopt;
+ }
+ 
+-std::optional<int> json_int_value(const json11::Json &value) {
+-  if (value.is_number()) return value.int_value();
++std::optional<int> json_int_value(const nlohmann::json &value) {
++  if (value.is_number()) return value.get<int>();
+   if (value.is_string()) {
+     try {
+-      return std::stoi(value.string_value());
++      return std::stoi(value.get<std::string>());
+     } catch (...) {
+     }
+   }
+   return std::nullopt;
+ }
+ 
+-std::string json_value_for_log(const json11::Json &value) {
+-  if (value.is_string()) return value.string_value();
+-  if (value.is_bool()) return value.bool_value() ? "true" : "false";
++std::string json_value_for_log(const nlohmann::json &value) {
++  if (value.is_string()) return value.get<std::string>();
++  if (value.is_boolean()) return value.get<bool>() ? "true" : "false";
+   return value.dump();
+ }
+ 
+-std::string format_journal_context(const json11::Json &parsed, int pid, int tid) {
++std::string format_journal_context(const nlohmann::json &parsed, int pid, int tid) {
+   std::vector<std::string> lines;
+   if (pid != 0 || tid != 0) {
+     lines.push_back("pid=" + std::to_string(pid) + ", tid=" + std::to_string(tid));
+@@ -546,7 +558,7 @@
+     "__MONOTONIC_TIMESTAMP",
+   };
+   for (const char *key : preferred_keys) {
+-    const json11::Json &value = parsed[key];
++    const nlohmann::json &value = json_field(parsed, key);
+     if (!value.is_null()) {
+       lines.push_back(std::string(key) + "=" + json_value_for_log(value));
+     }
+@@ -598,16 +610,15 @@
+       auto entry = make_entry(LogOrigin::Log, which == cereal::Event::Which::ERROR_LOG_MESSAGE ? 40 : 20);
+       entry.source = "log";
+       entry.message = raw;
+-      std::string err;
+-      if (const auto p = json11::Json::parse(raw, err); err.empty() && p.is_object()) {
+-        entry.wall_time = p["created"].number_value();
+-        if (p["levelnum"].is_number()) entry.level = static_cast<uint8_t>(p["levelnum"].int_value());
+-        const std::string fn = p["filename"].string_value();
+-        const int ln = p["lineno"].is_number() ? p["lineno"].int_value() : 0;
++      if (const auto p = nlohmann::json::parse(raw, nullptr, false); !p.is_discarded() && p.is_object()) {
++        if (const auto &v = json_field(p, "created"); v.is_number()) entry.wall_time = v.get<double>();
++        if (const auto &v = json_field(p, "levelnum"); v.is_number()) entry.level = static_cast<uint8_t>(v.get<int>());
++        const std::string fn = json_string(p, "filename");
++        const int ln = json_field(p, "lineno").is_number() ? json_field(p, "lineno").get<int>() : 0;
+         entry.source = fn.empty() ? "log" : fn + (ln > 0 ? ":" + std::to_string(ln) : "");
+-        entry.func = p["funcname"].string_value();
+-        if (p["msg"].is_string()) entry.message = p["msg"].string_value();
+-        if (!p["ctx"].is_null()) entry.context = p["ctx"].dump();
++        entry.func = json_string(p, "funcname");
++        if (const auto &v = json_field(p, "msg"); v.is_string()) entry.message = v.get<std::string>();
++        if (const auto &v = json_field(p, "ctx"); !v.is_null()) entry.context = v.dump();
+       }
+       logs->push_back(std::move(entry));
+       break;
+@@ -620,14 +631,13 @@
+       entry.message = operating_system_log.hasMessage() ? operating_system_log.getMessage().cStr() : std::string();
+       entry.context = "pid=" + std::to_string(operating_system_log.getPid()) + ", tid=" + std::to_string(operating_system_log.getTid());
+       if (!entry.message.empty()) {
+-        std::string err;
+-        if (const auto p = json11::Json::parse(entry.message, err); err.empty() && p.is_object()) {
+-          if (p["MESSAGE"].is_string()) entry.message = p["MESSAGE"].string_value();
+-          if (p["SYSLOG_IDENTIFIER"].is_string() && !p["SYSLOG_IDENTIFIER"].string_value().empty())
+-            entry.source = p["SYSLOG_IDENTIFIER"].string_value();
+-          if (auto pri = json_int_value(p["PRIORITY"]); pri.has_value())
++        if (const auto p = nlohmann::json::parse(entry.message, nullptr, false); !p.is_discarded() && p.is_object()) {
++          if (const auto &v = json_field(p, "MESSAGE"); v.is_string()) entry.message = v.get<std::string>();
++          if (const std::string ident = json_string(p, "SYSLOG_IDENTIFIER"); !ident.empty())
++            entry.source = ident;
++          if (auto pri = json_int_value(json_field(p, "PRIORITY")); pri.has_value())
+             entry.level = operating_system_priority_to_level(*pri);
+-          if (auto ts = json_u64_value(p["__REALTIME_TIMESTAMP"]); ts.has_value())
++          if (auto ts = json_u64_value(json_field(p, "__REALTIME_TIMESTAMP")); ts.has_value())
+             entry.wall_time = operating_system_wall_time_seconds(*ts);
+           entry.context = format_journal_context(p, operating_system_log.getPid(), operating_system_log.getTid());
+         }
+@@ -734,12 +744,12 @@
+   return {};
+ }
+ 
+-std::vector<double> normalize_sizes(const json11::Json &sizes_json, size_t child_count) {
++std::vector<double> normalize_sizes(const nlohmann::json &sizes_json, size_t child_count) {
+   std::vector<double> parsed;
+   if (sizes_json.is_array()) {
+-    for (const json11::Json &value : sizes_json.array_items()) {
++    for (const nlohmann::json &value : sizes_json) {
+       if (value.is_number()) {
+-        parsed.push_back(std::max(value.number_value(), 0.0));
++        parsed.push_back(std::max(value.get<double>(), 0.0));
+       }
+     }
+   }
+@@ -754,53 +764,55 @@
+   return parsed;
+ }
+ 
+-PlotRange parse_range(const json11::Json &pane_node) {
++PlotRange parse_range(const nlohmann::json &pane_node) {
+   PlotRange range;
+-  const json11::Json &range_node = pane_node["range"];
++  const nlohmann::json &range_node = json_field(pane_node, "range");
+   if (range_node.is_object()) {
+     range.valid = true;
+-    range.left = range_node["left"].number_value();
+-    range.right = range_node["right"].number_value();
+-    range.bottom = range_node["bottom"].number_value();
+-    range.top = range_node["top"].is_number() ? range_node["top"].number_value() : 1.0;
++    range.left = json_field(range_node, "left").is_number() ? json_field(range_node, "left").get<double>() : 0.0;
++    range.right = json_field(range_node, "right").is_number() ? json_field(range_node, "right").get<double>() : 0.0;
++    range.bottom = json_field(range_node, "bottom").is_number() ? json_field(range_node, "bottom").get<double>() : 0.0;
++    range.top = json_field(range_node, "top").is_number() ? json_field(range_node, "top").get<double>() : 1.0;
+   }
+-  const json11::Json &limit_y_node = pane_node["y_limits"];
++  const nlohmann::json &limit_y_node = json_field(pane_node, "y_limits");
+   if (limit_y_node.is_object()) {
+-    if (limit_y_node["min"].is_number()) {
++    if (const auto &v = json_field(limit_y_node, "min"); v.is_number()) {
+       range.has_y_limit_min = true;
+-      range.y_limit_min = limit_y_node["min"].number_value();
++      range.y_limit_min = v.get<double>();
+     }
+-    if (limit_y_node["max"].is_number()) {
++    if (const auto &v = json_field(limit_y_node, "max"); v.is_number()) {
+       range.has_y_limit_max = true;
+-      range.y_limit_max = limit_y_node["max"].number_value();
++      range.y_limit_max = v.get<double>();
+     }
+   }
+   return range;
+ }
+ 
+-Curve parse_curve(const json11::Json &curve_node) {
++Curve parse_curve(const nlohmann::json &curve_node) {
+   Curve curve;
+-  curve.name = curve_node["name"].string_value();
++  curve.name = json_string(curve_node, "name");
+   curve.label = curve_label(curve.name);
+-  curve.color = parse_color(curve_node["color"].string_value());
++  curve.color = parse_color(json_string(curve_node, "color"));
+ 
+-  const std::string transform_name = curve_node["transform"].string_value();
++  const std::string transform_name = json_string(curve_node, "transform");
+   if (transform_name == "derivative") {
+     curve.derivative = true;
+-    curve.derivative_dt = curve_node["derivative_dt"].is_number() ? curve_node["derivative_dt"].number_value() : 0.0;
++    curve.derivative_dt = json_field(curve_node, "derivative_dt").is_number() ? json_field(curve_node, "derivative_dt").get<double>() : 0.0;
+   } else if (transform_name == "scale") {
+-    curve.value_scale = curve_node["scale"].is_number() ? curve_node["scale"].number_value() : 1.0;
+-    curve.value_offset = curve_node["offset"].is_number() ? curve_node["offset"].number_value() : 0.0;
++    curve.value_scale = json_field(curve_node, "scale").is_number() ? json_field(curve_node, "scale").get<double>() : 1.0;
++    curve.value_offset = json_field(curve_node, "offset").is_number() ? json_field(curve_node, "offset").get<double>() : 0.0;
+   }
+-  const json11::Json &custom_node = curve_node["custom_python"];
++  const nlohmann::json &custom_node = json_field(curve_node, "custom_python");
+   if (custom_node.is_object()) {
+     CustomPythonSeries spec;
+-    spec.linked_source = custom_node["linked_source"].string_value();
+-    spec.globals_code = custom_node["globals_code"].string_value();
+-    spec.function_code = custom_node["function_code"].string_value();
+-    for (const json11::Json &source : custom_node["additional_sources"].array_items()) {
+-      if (source.is_string()) {
+-        spec.additional_sources.push_back(source.string_value());
++    spec.linked_source = json_string(custom_node, "linked_source");
++    spec.globals_code = json_string(custom_node, "globals_code");
++    spec.function_code = json_string(custom_node, "function_code");
++    if (const auto &add = json_field(custom_node, "additional_sources"); add.is_array()) {
++      for (const nlohmann::json &source : add) {
++        if (source.is_string()) {
++          spec.additional_sources.push_back(source.get<std::string>());
++        }
+       }
+     }
+     curve.custom_python = std::move(spec);
+@@ -808,21 +820,21 @@
+   return curve;
+ }
+ 
+-std::string pane_title(const json11::Json &dock_area_node) {
+-  const std::string raw = dock_area_node["title"].string_value();
++std::string pane_title(const nlohmann::json &dock_area_node) {
++  const std::string raw = json_string(dock_area_node, "title");
+   return raw.empty() ? "..." : raw;
+ }
+ 
+-Pane parse_dock_area(const json11::Json &dock_area_node) {
++Pane parse_dock_area(const nlohmann::json &dock_area_node) {
+   Pane pane;
+-  const std::string kind = dock_area_node["kind"].string_value();
++  const std::string kind = json_string(dock_area_node, "kind");
+   if (kind == "map") {
+     pane.kind = PaneKind::Map;
+   } else if (kind == "thumbnail") {
+     pane.kind = PaneKind::Thumbnail;
+   } else if (kind == "camera") {
+     pane.kind = PaneKind::Camera;
+-    const std::string camera_view = dock_area_node["camera_view"].string_value();
++    const std::string camera_view = json_string(dock_area_node, "camera_view");
+     if (const CameraViewSpec *spec = camera_view_spec_from_layout_name(camera_view)) {
+       pane.camera_view = spec->view;
+     } else {
+@@ -830,9 +842,9 @@
+     }
+   }
+   pane.range = parse_range(dock_area_node);
+-  const json11::Json &curves_node = dock_area_node["curves"];
++  const nlohmann::json &curves_node = json_field(dock_area_node, "curves");
+   if (curves_node.is_array()) {
+-    for (const json11::Json &curve_node : curves_node.array_items()) {
++    for (const nlohmann::json &curve_node : curves_node) {
+       if (curve_node.is_object()) {
+         pane.curves.push_back(parse_curve(curve_node));
+       }
+@@ -842,39 +854,37 @@
+   return pane;
+ }
+ 
+-WorkspaceNode parse_workspace_node(const json11::Json &node, WorkspaceTab *tab) {
++WorkspaceNode parse_workspace_node(const nlohmann::json &node, WorkspaceTab *tab) {
+   WorkspaceNode workspace_node;
+   if (!node.is_object()) return workspace_node;
+ 
+-  if (node["curves"].is_array()) {
++  if (json_field(node, "curves").is_array()) {
+     workspace_node.is_pane = true;
+     workspace_node.pane_index = static_cast<int>(tab->panes.size());
+     tab->panes.push_back(parse_dock_area(node));
+     return workspace_node;
+   }
+ 
+-  const json11::Json &children_node = node["children"];
+-  if (!children_node.is_array()) return workspace_node;
+-
+-  const std::vector<json11::Json> children = children_node.array_items();
+-  if (children.empty()) return workspace_node;
++  const nlohmann::json &children_node = json_field(node, "children");
++  if (!children_node.is_array() || children_node.empty()) return workspace_node;
+ 
+-  const std::string split = node["split"].string_value();
++  const std::string split = json_string(node, "split");
+   workspace_node.orientation = split == "vertical" ? SplitOrientation::Vertical : SplitOrientation::Horizontal;
+-  const std::vector<double> sizes = normalize_sizes(node["sizes"], children.size());
++  const std::vector<double> sizes = normalize_sizes(json_field(node, "sizes"), children_node.size());
+   workspace_node.sizes.reserve(sizes.size());
+-  workspace_node.children.reserve(children.size());
+-  for (size_t i = 0; i < children.size(); ++i) {
++  workspace_node.children.reserve(children_node.size());
++  for (size_t i = 0; i < children_node.size(); ++i) {
+     workspace_node.sizes.push_back(static_cast<float>(sizes[i]));
+-    workspace_node.children.push_back(parse_workspace_node(children[i], tab));
++    workspace_node.children.push_back(parse_workspace_node(children_node[i], tab));
+   }
+   return workspace_node;
+ }
+ 
+-WorkspaceTab parse_tab(const json11::Json &tab, const fs::path &layout_path) {
++WorkspaceTab parse_tab(const nlohmann::json &tab, const fs::path &layout_path) {
+   WorkspaceTab workspace_tab;
+-  workspace_tab.tab_name = tab["name"].string_value().empty() ? "tab1" : tab["name"].string_value();
+-  const json11::Json &dock_root = tab["root"];
++  const std::string name = json_string(tab, "name");
++  workspace_tab.tab_name = name.empty() ? "tab1" : name;
++  const nlohmann::json &dock_root = json_field(tab, "root");
+   if (!dock_root.is_object()) throw std::runtime_error("Layout tab has no dock content: " + layout_path.string());
+   workspace_tab.root = parse_workspace_node(dock_root, &workspace_tab);
+   return workspace_tab;
+@@ -884,20 +894,23 @@
+   const std::string text = util::read_file(layout_path.string());
+   if (text.empty()) throw std::runtime_error("Failed to read layout JSON: " + layout_path.string());
+ 
+-  std::string parse_error;
+-  const json11::Json root = json11::Json::parse(text, parse_error);
+-  if (!parse_error.empty() || !root.is_object()) {
++  const nlohmann::json root = nlohmann::json::parse(text, nullptr, false);
++  if (root.is_discarded() || !root.is_object()) {
+     throw std::runtime_error("Failed to parse layout JSON: " + layout_path.string());
+   }
+   SketchLayout layout;
+-  for (const json11::Json &tab : root["tabs"].array_items()) {
+-    if (tab.is_object()) {
+-      layout.tabs.push_back(parse_tab(tab, layout_path));
++  if (const auto &tabs = json_field(root, "tabs"); tabs.is_array()) {
++    for (const nlohmann::json &tab : tabs) {
++      if (tab.is_object()) {
++        layout.tabs.push_back(parse_tab(tab, layout_path));
++      }
+     }
+   }
+   if (layout.tabs.empty()) throw std::runtime_error("Layout has no tabs: " + layout_path.string());
+-  const json11::Json &tab_index = root["current_tab_index"].is_number() ? root["current_tab_index"] : root["currentTabIndex"];
+-  layout.current_tab_index = std::clamp(tab_index.is_number() ? tab_index.int_value() : 0,
++  const nlohmann::json &tab_index = json_field(root, "current_tab_index").is_number()
++                                      ? json_field(root, "current_tab_index")
++                                      : json_field(root, "currentTabIndex");
++  layout.current_tab_index = std::clamp(tab_index.is_number() ? tab_index.get<int>() : 0,
+                                         0,
+                                         static_cast<int>(layout.tabs.size()) - 1);
+   return layout;
+diff -ruN a/openpilot/tools/replay/route.cc b/openpilot/tools/replay/route.cc
+--- a/openpilot/tools/replay/route.cc	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/tools/replay/route.cc	2026-12-22 09:42:40.457231525 -0800
+@@ -4,7 +4,7 @@
+ #include <filesystem>
+ #include <regex>
+ 
+-#include "json11/json11.hpp"
++#include "nlohmann/json.hpp"
+ #include "common/hardware/hw.h"
+ #include "tools/replay/py_tools.h"
+ #include "tools/replay/replay.h"
+@@ -112,16 +112,15 @@
+   }
+ 
+   // Check for error field in JSON response
+-  std::string parse_err;
+-  auto json = json11::Json::parse(result, parse_err);
+-  if (!parse_err.empty()) {
++  auto json = nlohmann::json::parse(result, nullptr, false);
++  if (json.is_discarded()) {
+     err_ = RouteLoadError::NetworkError;
+     rWarning("Failed to parse route files response");
+     return false;
+   }
+ 
+-  if (json.is_object() && json["error"].is_string()) {
+-    const std::string &error = json["error"].string_value();
++  if (json.is_object() && json.contains("error") && json["error"].is_string()) {
++    const std::string error = json["error"].get<std::string>();
+     if (error == "unauthorized") {
+       rWarning(">> Unauthorized. Authenticate with openpilot/tools/lib/auth.py <<");
+       err_ = RouteLoadError::Unauthorized;
+@@ -138,12 +137,14 @@
+   return loadFromJson(json);
+ }
+ 
+-bool Route::loadFromJson(const json11::Json &json) {
++bool Route::loadFromJson(const nlohmann::json &json) {
++  if (!json.is_object()) return false;
+   const static std::regex rx(R"(\/(\d+)\/)");
+-  for (const auto &value : json.object_items()) {
+-    const auto &urlArray = value.second.array_items();
++  for (const auto &[_, urlArray] : json.items()) {
++    if (!urlArray.is_array()) continue;
+     for (const auto &url : urlArray) {
+-      std::string url_str = url.string_value();
++      if (!url.is_string()) continue;
++      std::string url_str = url.get<std::string>();
+       std::smatch match;
+       if (std::regex_search(url_str, match, rx)) {
+         addFileToSegment(std::stoi(match[1]), url_str);
+diff -ruN a/openpilot/tools/replay/route.h b/openpilot/tools/replay/route.h
+--- a/openpilot/tools/replay/route.h	1969-12-31 16:00:01.000000000 -0800
++++ b/openpilot/tools/replay/route.h	2026-12-22 09:42:40.457060064 -0800
+@@ -8,7 +8,7 @@
+ #include <thread>
+ #include <vector>
+ 
+-#include "json11/json11.hpp"
++#include "nlohmann/json_fwd.hpp"
+ #include "tools/replay/framereader.h"
+ #include "tools/replay/logreader.h"
+ #include "tools/replay/util.h"
+@@ -57,7 +57,7 @@
+   bool loadFromAutoSource();
+   bool loadFromLocal();
+   bool loadFromServer();
+-  bool loadFromJson(const json11::Json &json);
++  bool loadFromJson(const nlohmann::json &json);
+   void addFileToSegment(int seg_num, const std::string &file);
+   RouteIdentifier route_ = {};
+   std::string data_dir_;
+diff -ruN a/pyproject.toml b/pyproject.toml
+--- a/pyproject.toml	1969-12-31 16:00:01.000000000 -0800
++++ b/pyproject.toml	2026-12-22 09:42:40.456375479 -0800
+@@ -31,7 +31,7 @@
+   "Cython",  # acados solver python bindings
+   "comma-deps-ffmpeg",
+   "comma-deps-zstd",
+-  "comma-deps-json11",
++  "comma-deps-nlohmann-json",
+   "comma-deps-gcc-arm-none-eabi",
+ 
+   # athena
+diff -ruN a/SConstruct b/SConstruct
+--- a/SConstruct	1969-12-31 16:00:01.000000000 -0800
++++ b/SConstruct	2026-12-22 09:42:40.456310318 -0800
+@@ -58,7 +58,7 @@
+   "Darwin",       # macOS arm64 (x86 not supported)
+ ]
+ 
+-pkg_names = ['acados', 'capnproto', 'ffmpeg', 'json11', 'ncurses', 'zstd']
++pkg_names = ['acados', 'capnproto', 'ffmpeg', 'nlohmann_json', 'ncurses', 'zstd']
+ pkgs = [importlib.import_module(name) for name in pkg_names]
+ acados = pkgs[pkg_names.index('acados')]
+ ffmpeg = pkgs[pkg_names.index('ffmpeg')]
+@@ -255,7 +255,7 @@
+ # Build common module
+ SConscript(['openpilot/common/SConscript'])
+ Import('_common')
+-common = [_common, 'json11']
++common = [_common]
+ Export('common')
+ 
+ # Build messaging (cereal + msgq + socketmaster + their dependencies)

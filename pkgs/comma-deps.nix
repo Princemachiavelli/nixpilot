@@ -111,6 +111,16 @@ in
       inherit (json11) version;
       paths = [ json11 ];
     };
+  # Header-only modern C++ JSON replacing archived json11 (MODERNIZE.md 1.1)
+  comma-deps-nlohmann-json = mk {
+    name = "nlohmann-json";
+    module = "nlohmann_json";
+    inherit (pkgs.nlohmann_json) version;
+    paths = [
+      pkgs.nlohmann_json
+      (pkgs.runCommand "nlohmann-json-empty-lib" { } "mkdir -p $out/lib")
+    ];
+  };
   # capnp and capnpc-c++ run on the build platform: openpilot.nix takes BIN_DIR of the build Python's package
   comma-deps-capnproto = mk {
     name = "capnproto";

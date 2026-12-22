@@ -7,6 +7,7 @@ rec {
     p."comma-deps-capnproto"
     p."comma-deps-ffmpeg"
     p."comma-deps-json11"
+    p."comma-deps-nlohmann-json"
     p."comma-deps-raylib"
     p."comma-deps-zstd"
   ];
