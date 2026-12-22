@@ -34,6 +34,7 @@ pkgs.testers.runNixOSTest {
       boot.initrd.systemd.package = lib.mkForce pkgs.systemd;
       networking.networkmanager.enable = false;
       services.timesyncd.enable = false;
+      services.chrony.enable = false;
       virtualisation.memorySize = 2048;
       # the background CPUs are 0,1
       virtualisation.cores = 4;

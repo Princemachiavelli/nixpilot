@@ -69,6 +69,7 @@ let
       # no hardware, no network management in the machine
       networking.networkmanager.enable = false;
       services.timesyncd.enable = false;
+      services.chrony.enable = false;
       # the container uses the resolv.conf of the host
       services.resolved.enable = lib.mkForce false;
       system.stateVersion = "26.11";

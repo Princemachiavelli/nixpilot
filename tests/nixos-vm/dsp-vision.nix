@@ -219,6 +219,7 @@ pkgs.testers.runNixOSTest {
 
       networking.networkmanager.enable = false;
       services.timesyncd.enable = false;
+      services.chrony.enable = false;
       virtualisation.memorySize = 3072;
       virtualisation.cores = 4;
       system.stateVersion = "26.11";

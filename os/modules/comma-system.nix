@@ -973,6 +973,22 @@ in
             RestrictSUIDSGID = lib.mkForce false;
           };
         };
+        chronyd = lib.mkIf (config.services.chrony.enable && ((config.nixpilot.kernel or "agnos") == "agnos")) {
+          serviceConfig = {
+            # Linux 4.9 compatibility (systemd 5.x sandboxing directives fail on AGNOS 4.9)
+            ProcSubset = lib.mkForce null;
+            ProtectProc = lib.mkForce "default";
+            PrivateTmp = lib.mkForce false;
+            ProtectControlGroups = lib.mkForce false;
+            ProtectKernelLogs = lib.mkForce false;
+            RestrictNamespaces = lib.mkForce false;
+            RestrictRealtime = lib.mkForce false;
+            RestrictSUIDSGID = lib.mkForce false;
+            MemoryDenyWriteExecute = lib.mkForce false;
+            SystemCallFilter = lib.mkForce [ ];
+            SystemCallArchitectures = lib.mkForce "";
+          };
+        };
         # NixOS's default wpa_supplicant.service enables Linux 5.x sandboxing (ProtectProc=invisible,
         # IPAddressDeny=any, RootDirectory) which fails on the AGNOS 4.9 kernel; match stock AGNOS.
         wpa_supplicant = lib.mkForce {
@@ -1085,6 +1101,19 @@ in
         "except:driver:rndis_host"
         "except:driver:cdc_ncm"
       ];
+      dispatcherScripts = lib.mkIf config.services.chrony.enable [
+        {
+          type = "basic";
+          source = pkgs.writeShellScript "11-chrony-burst" ''
+            case "$2" in
+              up|dhcp4-change|dhcp6-change|connectivity-change)
+                ${config.services.chrony.package}/bin/chronyc onoffline >/dev/null 2>&1 || true
+                ${config.services.chrony.package}/bin/chronyc burst 2/4 >/dev/null 2>&1 || true
+                ;;
+            esac
+          '';
+        }
+      ];
     };
     networking.firewall.enable = false;
     services.avahi = {
@@ -1095,7 +1124,40 @@ in
         publish-addresses = true;
       };
     };
-    services.timesyncd.enable = lib.mkDefault true;
+    # Fast parallel multi-operator NTP via chronyd: literal anycast IPs avoid DNS stalls on
+    # cold boot, minsources 2 requires two independent operators to agree (matching
+    # agnos-builder#788), makestep jumps stale RTCs immediately, and NM + ppp0 ip-up trigger
+    # instant chronyc bursts without restarting the daemon.
+    services.chrony = {
+      enable = lib.mkDefault true;
+      servers = lib.mkDefault [
+        "216.239.35.0" # time.google.com
+        "162.159.200.1" # time.cloudflare.com
+        "129.134.26.123" # time.facebook.com
+        "194.58.200.20" # ntp.se
+      ];
+      serverOption = lib.mkDefault "iburst";
+      initstepslew.enabled = lib.mkDefault false;
+      makestep = {
+        enable = lib.mkDefault true;
+        threshold = lib.mkDefault 1.0;
+        limit = lib.mkDefault 3;
+      };
+      enableRTCTrimming = lib.mkDefault false;
+      extraConfig = ''
+        pool 2.nixos.pool.ntp.org iburst maxsources 2
+        minsources 2
+        rtcsync
+      '';
+    };
+    environment.etc."ppp/ip-up" = lib.mkIf config.services.chrony.enable {
+      mode = "0755";
+      text = ''
+        #!${pkgs.runtimeShell}
+        ${config.services.chrony.package}/bin/chronyc onoffline >/dev/null 2>&1 || true
+        ${config.services.chrony.package}/bin/chronyc burst 2/4 >/dev/null 2>&1 || true
+      '';
+    };
     services.resolved.enable = true;
     services.openssh = {
       enable = true;
