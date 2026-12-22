@@ -18,6 +18,7 @@ HEADER = (
   "ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev\n"
   "update_config=1\n"
   "country=US\n"
+  "sae_pwe=2\n"
 )
 
 
@@ -46,10 +47,14 @@ def quote_wpa_psk(psk: str) -> str:
   return f'"{escaped}"'
 
 
-def format_network_block(ssid_bytes: bytes, psk: str | None, hidden: bool = False) -> str:
+def format_network_block(
+  ssid_bytes: bytes, psk: str | None, hidden: bool = False, disabled: bool = False
+) -> str:
   lines = ["\nnetwork={", f"\tssid={ssid_bytes.hex()}"]
   if hidden:
     lines.append("\tscan_ssid=1")
+  if disabled:
+    lines.append("\tdisabled=1")
   if psk:
     lines.append(f"\tpsk={quote_wpa_psk(psk)}")
     lines.append("\tkey_mgmt=WPA-PSK SAE")
@@ -60,8 +65,8 @@ def format_network_block(ssid_bytes: bytes, psk: str | None, hidden: bool = Fals
   return "\n".join(lines)
 
 
-def collect_nm_profiles() -> tuple[list[tuple[bytes, str | None, bool]], dict[str, int]]:
-  profiles: list[tuple[bytes, str | None, bool]] = []
+def collect_nm_profiles() -> tuple[list[tuple[bytes, str | None, bool, bool]], dict[str, int]]:
+  profiles: list[tuple[bytes, str | None, bool, bool]] = []
   metered_map: dict[str, int] = {}
   if not NM_DIR.is_dir():
     return profiles, metered_map
@@ -84,13 +89,14 @@ def collect_nm_profiles() -> tuple[list[tuple[bytes, str | None, bool]], dict[st
       continue
     ssid_bytes = decode_nm_ssid(raw_ssid)
     hidden = cp.get(wifi_sec, "hidden", fallback="false").strip().lower() == "true"
+    disabled = cp.get("connection", "autoconnect", fallback="true").strip().lower() == "false"
 
     sec_name = "wifi-security" if cp.has_section("wifi-security") else "802-11-wireless-security"
     psk = None
     if cp.has_section(sec_name):
       psk = cp.get(sec_name, "psk", fallback="").strip() or None
 
-    profiles.append((ssid_bytes, psk, hidden))
+    profiles.append((ssid_bytes, psk, hidden, disabled))
 
     metered = cp.getint("connection", "metered", fallback=0)
     if metered in (1, 2):
@@ -99,8 +105,8 @@ def collect_nm_profiles() -> tuple[list[tuple[bytes, str | None, bool]], dict[st
   return profiles, metered_map
 
 
-def collect_netplan_profiles() -> list[tuple[bytes, str | None, bool]]:
-  profiles: list[tuple[bytes, str | None, bool]] = []
+def collect_netplan_profiles() -> list[tuple[bytes, str | None, bool, bool]]:
+  profiles: list[tuple[bytes, str | None, bool, bool]] = []
   if not NETPLAN_DIR.is_dir():
     return profiles
 
@@ -146,7 +152,7 @@ def collect_netplan_profiles() -> list[tuple[bytes, str | None, bool]]:
           psk = v
     if not ssid or mode == "ap":
       continue
-    profiles.append((ssid.encode("utf-8"), psk if key_mgmt == "psk" and psk else None, False))
+    profiles.append((ssid.encode("utf-8"), psk if key_mgmt == "psk" and psk else None, False, False))
 
   return profiles
 
@@ -167,11 +173,11 @@ def main() -> None:
   all_profiles = nm_profiles + collect_netplan_profiles()
 
   added = []
-  for ssid_bytes, psk, hidden in all_profiles:
+  for ssid_bytes, psk, hidden, disabled in all_profiles:
     if not ssid_bytes or ssid_bytes in existing:
       continue
     existing.add(ssid_bytes)
-    added.append(format_network_block(ssid_bytes, psk, hidden))
+    added.append(format_network_block(ssid_bytes, psk, hidden, disabled))
 
   if added or not WPA_CONF.exists():
     WPA_CONF.write_text(content + "".join(added), encoding="utf-8")
