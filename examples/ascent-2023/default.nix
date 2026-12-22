@@ -95,7 +95,8 @@ let
 
         qcomBuilder = {
           enable = true;
-          hub = "http://oci-hub:7437";
+          hub = "https://oci-hub:7437";
+          auth = "mtls";
           extraSubstituters = [
             "http://oci-hub:5751"
             "https://cache.mentalmolo.ch"

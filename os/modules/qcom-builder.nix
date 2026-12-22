@@ -45,8 +45,35 @@ in
     hub = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      example = "http://build-hub:7437";
+      example = "https://oci-hub:7437";
       description = "tribuchet-hub gRPC URL (e.g. over Tailscale). Required to run the worker.";
+    };
+
+    auth = lib.mkOption {
+      type = lib.types.enum [
+        "tailscale"
+        "mtls"
+      ];
+      default = "tailscale";
+      description = "tribuchet hub authentication mode (\"mtls\" uses caCertFile/certFile/keyFile; \"tailscale\" uses tailscaled whois).";
+    };
+
+    caCertFile = lib.mkOption {
+      type = lib.types.str;
+      default = "/data/tribuchet/tls/ca.crt";
+      description = "Path to Tribuchet CA certificate PEM when auth = \"mtls\".";
+    };
+
+    certFile = lib.mkOption {
+      type = lib.types.str;
+      default = "/data/tribuchet/tls/worker.crt";
+      description = "Path to worker client certificate PEM when auth = \"mtls\".";
+    };
+
+    keyFile = lib.mkOption {
+      type = lib.types.str;
+      default = "/data/tribuchet/tls/worker.key";
+      description = "Path to worker client private key PEM (loaded via systemd LoadCredential) when auth = \"mtls\".";
     };
 
     mandatoryFeatures = lib.mkOption {
@@ -104,14 +131,18 @@ in
           enable = true;
           inherit (cfg) package;
           agents = 1;
+          keyFile = lib.mkIf (cfg.auth == "mtls") cfg.keyFile;
           settings = {
-            inherit (cfg) hub;
-            auth = "tailscale";
+            inherit (cfg) hub auth;
             max-jobs = 1;
             import-jobs = 2;
             chunk-store-bytes = 512 * 1024 * 1024;
             mandatory-features = cfg.mandatoryFeatures;
             extra-sandbox-paths = cfg.extraSandboxPaths;
+          }
+          // lib.optionalAttrs (cfg.auth == "mtls") {
+            ca-cert = cfg.caCertFile;
+            cert = cfg.certFile;
           };
         };
 
