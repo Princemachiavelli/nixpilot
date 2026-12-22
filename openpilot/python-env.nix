@@ -39,7 +39,7 @@ rec {
       pyjwt
       cryptography
       websocket-client
-      inputs
+      evdev
       setproctitle
       jeepney
       zstandard

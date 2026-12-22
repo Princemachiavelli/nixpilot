@@ -1,0 +1,122 @@
+From: Nixpilot <nixpilot@local>
+Subject: [PATCH] tools/joystick: replace unmaintained inputs 0.5 with Linux evdev
+
+inputs 0.5 has been unmaintained since 2018 and was pulled into core
+runtime dependencies solely for tools/joystick/joystick_control.py.
+
+Switch Joystick to python-evdev (Linux native), auto-discovering the
+first gamepad device and reading hardware axis min/max bounds directly
+from EVIOCGABS (absinfo) instead of hardcoding 0..255, and move the
+dependency out of core runtime dependencies into optional tools.
+
+diff -ruN a/openpilot/tools/joystick/joystick_control.py b/openpilot/tools/joystick/joystick_control.py
+--- a/openpilot/tools/joystick/joystick_control.py	2026-12-22 09:32:06.276351565 -0800
++++ b/openpilot/tools/joystick/joystick_control.py	2026-12-22 09:32:06.279952165 -0800
+@@ -3,7 +3,6 @@
+ import argparse
+ import threading
+ import numpy as np
+-from inputs import UnpluggedError, get_gamepad
+ 
+ from openpilot.cereal import messaging
+ from openpilot.common.params import Params
+@@ -42,8 +41,12 @@
+ 
+ class Joystick:
+   def __init__(self):
++    import evdev
++    self._evdev = evdev
++    self._dev = None
++    self._events = None
++
+     # This class supports a PlayStation 5 DualSense controller on the comma 3X
+-    # TODO: find a way to get this from API or detect gamepad/PC, perhaps "inputs" doesn't support it
+     self.cancel_button = 'BTN_NORTH'  # BTN_NORTH=X/triangle
+     if HARDWARE.get_device_type() == 'pc':
+       accel_axis = 'ABS_Z'
+@@ -61,14 +64,62 @@
+     self.axes_order = [accel_axis, steer_axis]
+     self.cancel = False
+ 
++  def _open_gamepad(self):
++    ecodes = self._evdev.ecodes
++    for path in self._evdev.list_devices():
++      try:
++        dev = self._evdev.InputDevice(path)
++        caps = dev.capabilities()
++        if ecodes.EV_ABS in caps and ecodes.EV_KEY in caps:
++          keys = set(caps[ecodes.EV_KEY])
++          if keys & {ecodes.BTN_GAMEPAD, ecodes.BTN_SOUTH, ecodes.BTN_NORTH, ecodes.BTN_TRIGGER}:
++            for axis_name in self.axes_values:
++              code = getattr(ecodes, axis_name, None)
++              if code is not None and code in dict(caps[ecodes.EV_ABS]):
++                info = dev.absinfo(code)
++                self.min_axis_value[axis_name] = float(info.min)
++                self.max_axis_value[axis_name] = float(info.max)
++            return dev
++        dev.close()
++      except OSError:
++        continue
++    return None
++
++  def _code_name(self, ev) -> str | None:
++    ecodes = self._evdev.ecodes
++    table = ecodes.ABS if ev.type == ecodes.EV_ABS else ecodes.BTN if ev.type == ecodes.EV_KEY else None
++    if table is None:
++      return None
++    name = table.get(ev.code)
++    return name[0] if isinstance(name, list) else name
++
+   def update(self):
++    ecodes = self._evdev.ecodes
+     try:
+-      joystick_event = get_gamepad()[0]
+-    except (OSError, UnpluggedError):
++      if self._dev is None:
++        self._dev = self._open_gamepad()
++        if self._dev is None:
++          self.axes_values = dict.fromkeys(self.axes_values, 0.)
++          return False
++        self._events = self._dev.read_loop()
++      ev = next(self._events)
++    except (OSError, StopIteration):
++      if self._dev is not None:
++        try:
++          self._dev.close()
++        except OSError:
++          pass
++        self._dev = None
++        self._events = None
+       self.axes_values = dict.fromkeys(self.axes_values, 0.)
+       return False
+ 
+-    event = (joystick_event.code, joystick_event.state)
++    if ev.type not in (ecodes.EV_ABS, ecodes.EV_KEY):
++      return False
++    code_name = self._code_name(ev)
++    if code_name is None:
++      return False
++    event = (code_name, ev.value)
+ 
+     # flip left trigger to negative accel
+     if event[0] in self.flip_map:
+diff -ruN a/pyproject.toml b/pyproject.toml
+--- a/pyproject.toml	2026-12-22 09:32:06.277509164 -0800
++++ b/pyproject.toml	2026-12-22 09:32:06.285851890 -0800
+@@ -38,8 +38,6 @@
+   "PyJWT[crypto]",
+   "websocket_client",
+ 
+-  # joystickd
+-  "inputs",
+ 
+   # these should be removed
+   "setproctitle",
+@@ -60,6 +58,7 @@
+ 
+ tools = [
+   "matplotlib",
++  "evdev; sys_platform == 'linux'",
+ 
+   # LFS uploads (lfs.py pre-push)
+   "hf-xet==1.7.0",

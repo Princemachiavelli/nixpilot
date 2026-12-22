@@ -48,24 +48,6 @@ in
         '';
       });
 
-  # not in nixpkgs: joystickd (pure Python)
-  inputs = pyFinal.buildPythonPackage rec {
-    pname = "inputs";
-    version = "0.5";
-    pyproject = true;
-    src = pyFinal.fetchPypi {
-      inherit pname version;
-      hash = "sha256-ox1blqNSXxIy8ya+nnzozK+HPGsfuE2fPJvD15sj6uQ=";
-    };
-    build-system = [ pyFinal.setuptools ];
-    pythonImportsCheck = [ "inputs" ];
-    meta = {
-      description = "Cross-platform Python support for keyboards, mice and gamepads";
-      homepage = "https://github.com/zeth/inputs";
-      license = lib.licenses.bsd3;
-    };
-  };
-
   # not in nixpkgs: teleoprtc (webrtcd). Shiguredo's binding (nanobind) with libdatachannel of nixpkgs in place
   # of its static builds of deps.json (libdatachannel 0.24.0 with MbedTLS); as there, libjuice for ICE (nixpkgs
   # builds libdatachannel with libnice)

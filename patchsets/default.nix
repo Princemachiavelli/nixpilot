@@ -318,8 +318,12 @@ let
     };
   };
 
+  # Upstream-targeted modernization patchsets (MODERNIZE.md): evdev joystick, nlohmann/json, etc.
+  modernizeOpenpilot = patchesIn ./modernize/openpilot;
+
   ascentOpenpilotPatches =
     upstreamOpenpilotFixes
+    ++ modernizeOpenpilot
     ++ patchesIn ./features/mapd/openpilot
     ++ patchesIn ./features/dsp-vision/openpilot
     ++ patchesIn ./features/nixos-profiles-ui/openpilot
@@ -426,7 +430,7 @@ in
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";
-    openpilot.patches = mainlinePixOpenpilot;
+    openpilot.patches = mainlinePixOpenpilot ++ modernizeOpenpilot;
     msgq.patches = mainlinePixMsgq;
     tinygrad.patches = mainlinePixTinygrad;
   };
