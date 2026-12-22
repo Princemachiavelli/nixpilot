@@ -1,0 +1,93 @@
+From: nixpilot <nixpilot@users.noreply.github.com>
+Subject: [PATCH] jetlink/openpilot/warp: avoid KGSL-only flags and runtime shader compile on mainline MSM
+
+On Linux 7.3 mainline (MSM DRM) with pre-compiled QCOM tinygrad pickles,
+no runtime LLVM/tinymesa shader compiler is shipped on device:
+1. init_device(): open Device[Device.DEFAULT] directly without compiling
+   a dummy Tensor([0.0]).realize() kernel.
+2. make_coherent(): skip KGSL_MEMFLAGS_IOCOHERENT/WRITEBACK ioctl flags
+   when tinygrad is using MSMIface (which does not accept KGSL flags).
+3. reset_queues(): zero realized GPU queue buffers in place through
+   zero-copy memoryviews (preserving buffer identity with zero runtime
+   compilation or per-frame allocation), falling back to TinyJit only for
+   non-mappable or mock tensors.
+
+---
+diff -ruN a/jetlink/openpilot/warp.py b/jetlink/openpilot/warp.py
+--- a/jetlink/openpilot/warp.py	2026-12-21 20:19:18.796041898 -0800
++++ b/jetlink/openpilot/warp.py	2026-12-21 20:19:19.369687412 -0800
+@@ -52,8 +52,8 @@
+   except Exception:
+     log.exception("jetlink: could not turn tinygrad's compile pool off")
+   try:
+-    from tinygrad.tensor import Tensor
+-    Tensor([0.0]).realize()
++    from tinygrad.device import Device
++    _ = Device[Device.DEFAULT]
+   except Exception:
+     log.exception("jetlink: could not bring the gpu up before modeld goes realtime")
+ 
+@@ -362,6 +362,10 @@
+   dev = Device[out.device]
+   # tinygrad moved KGSL allocation from QCOMDevice._gpu_alloc to its iface (2026-11)
+   iface = getattr(dev, 'iface', None)
++  if type(iface).__name__ == 'MSMIface':
++    # COHERENT_WRITEBACK is a downstream KGSL-only flag; mainline MSM DRM
++    # buffers are allocated via GEM without KGSL flags.
++    return
+   alloc, free = (iface.alloc, iface.free) if iface is not None else (dev._gpu_alloc, dev._gpu_free)
+   mem = alloc(out.nbytes, flags=COHERENT_WRITEBACK)
+   if mem.meta[0].flags & COHERENT_WRITEBACK != COHERENT_WRITEBACK:
+@@ -377,17 +381,44 @@
+   in place. Every buffer keeps its identity, which the model's own JIT is
+   linked to, and the reset allocates and compiles nothing, so it may run on
+   the frame thread. What an adapter's small_reset returns."""
+-  from tinygrad import Tensor, TinyJit
+   queues, arrays = tuple(queues), tuple(arrays)
+ 
+-  @TinyJit
+-  def clear():
+-    Tensor.realize(*(q.assign(0) for q in queues))
+-
+-  # TinyJit captures on its second call, and one with nothing to run raises
+-  # there. Its kernels compile here, after init_device() turned the compile
+-  # pool off
++  clear = None
+   if queues:
++    try:
++      import numpy as np
++      from tinygrad.device import Device
++      views = []
++      devs = []
++      for q in queues:
++        buf = q.uop.base.buffer
++        if not buf.is_allocated():
++          buf.allocate()
++        views.append(np.frombuffer(buf.as_memoryview(allow_zero_copy=True), dtype=np.uint8))
++        dev = Device[buf.device]
++        if dev not in devs:
++          devs.append(dev)
++
++      def clear():
++        for dev in devs:
++          dev.synchronize()
++        for v in views:
++          v.fill(0)
++
++      clear()
++    except Exception:
++      clear = None
++
++  if queues and clear is None:
++    from tinygrad import Tensor, TinyJit
++
++    @TinyJit
++    def clear():
++      Tensor.realize(*(q.assign(0) for q in queues))
++
++    # TinyJit captures on its second call, and one with nothing to run raises
++    # there. Its kernels compile here, after init_device() turned the compile
++    # pool off
+     for _ in range(3):
+       clear()
+ 

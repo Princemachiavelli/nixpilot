@@ -233,3 +233,90 @@ def test_jetlink_port_mainline_role_hold_and_release(
     p.update(now=25.5)
     assert calls == ["off", "hold", "off"]
     assert p.held is False
+
+
+def test_jetlink_warp_msm_no_runtime_compile(monkeypatch: pytest.MonkeyPatch):
+    import sys
+    import types
+    import numpy as np
+    from jetlink.openpilot import warp
+
+    syncs = 0
+
+    class MSMIface:
+        def alloc(self, size: int):
+            raise AssertionError("make_coherent must not call MSMIface.alloc with KGSL flags")
+
+    class FakeDev:
+        iface = MSMIface()
+
+        def synchronize(self):
+            nonlocal syncs
+            syncs += 1
+
+    fake_dev = FakeDev()
+
+    class FakeDeviceRegistry:
+        DEFAULT = "QCOM"
+
+        def __getitem__(self, key: str):
+            assert key == "QCOM"
+            return fake_dev
+
+    fake_device_mod = types.ModuleType("tinygrad.device")
+    fake_device_mod.Device = FakeDeviceRegistry()
+    fake_helpers_mod = types.ModuleType("tinygrad.helpers")
+    fake_helpers_mod.PARALLEL = types.SimpleNamespace(value=8)
+    fake_tinygrad_mod = types.ModuleType("tinygrad")
+
+    def forbid_jit(*_a, **_kw):
+        raise AssertionError("reset_queues must not compile a TinyJit when zero-copy memoryview is available")
+
+    fake_tinygrad_mod.TinyJit = forbid_jit
+    fake_tinygrad_mod.Tensor = object
+
+    monkeypatch.setitem(sys.modules, "tinygrad", fake_tinygrad_mod)
+    monkeypatch.setitem(sys.modules, "tinygrad.device", fake_device_mod)
+    monkeypatch.setitem(sys.modules, "tinygrad.helpers", fake_helpers_mod)
+
+    # 1. init_device disables PARALLEL and opens Device[Device.DEFAULT] without compiling
+    class DummyLog:
+        def exception(self, *args):
+            raise AssertionError(f"unexpected exception: {args}")
+
+    warp.init_device(DummyLog())
+    assert fake_helpers_mod.PARALLEL.value == 0
+
+    # 2. make_coherent is a clean no-op on MSMIface
+    out_buf = types.SimpleNamespace(device="QCOM", nbytes=16)
+    warp.make_coherent(out_buf)
+
+    # 3. reset_queues zeroes GPU queue buffers in place via zero-copy memoryview
+    raw = bytearray(b"\xff" * 32)
+
+    class FakeBuffer:
+        device = "QCOM"
+
+        def is_allocated(self):
+            return True
+
+        def as_memoryview(self, allow_zero_copy=False):
+            assert allow_zero_copy is True
+            return memoryview(raw)
+
+    fake_q = types.SimpleNamespace(uop=types.SimpleNamespace(base=types.SimpleNamespace(buffer=FakeBuffer())))
+    arr = np.ones((4,), dtype=np.float32)
+    desire = np.ones((8,), dtype=np.float32)
+
+    reset = warp.reset_queues([fake_q], [arr], desire)
+    assert raw == bytearray(32)
+    assert syncs == 1
+
+    raw[:] = b"\xaa" * 32
+    arr.fill(2.0)
+    desire.fill(3.0)
+    reset()
+    assert raw == bytearray(32)
+    assert float(arr.sum()) == 0.0
+    assert float(desire.sum()) == 0.0
+    assert syncs == 2
