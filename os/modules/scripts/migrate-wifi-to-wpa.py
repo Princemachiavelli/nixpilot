@@ -81,13 +81,19 @@ def quote_wpa_psk(psk: str) -> str:
 
 
 def format_network_block(
-  ssid_bytes: bytes, psk: str | None, hidden: bool = False, disabled: bool = False
+  ssid_bytes: bytes,
+  psk: str | None,
+  hidden: bool = False,
+  disabled: bool = False,
+  metered: int = 0,
 ) -> str:
   lines = ["\nnetwork={", f"\tssid={ssid_bytes.hex()}"]
   if hidden:
     lines.append("\tscan_ssid=1")
   if disabled:
     lines.append("\tdisabled=1")
+  if metered in (1, 2):
+    lines.append(f'\tid_str="{metered}"')
   if psk:
     lines.append(f"\tpsk={quote_wpa_psk(psk)}")
     lines.append("\tkey_mgmt=WPA-PSK SAE")
@@ -214,7 +220,8 @@ def main() -> None:
     if not ssid_bytes or ssid_bytes in existing:
       continue
     existing.add(ssid_bytes)
-    added.append(format_network_block(ssid_bytes, psk, hidden, disabled))
+    metered = nm_metered.get(ssid_bytes.decode("utf-8", "replace"), 0)
+    added.append(format_network_block(ssid_bytes, psk, hidden, disabled, metered))
 
   if added or globals_changed or not WPA_CONF.exists():
     WPA_CONF.write_text(content + "".join(added), encoding="utf-8")

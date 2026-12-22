@@ -36,9 +36,11 @@ in
   config = lib.mkIf cfg.enable {
     services.tailscale = {
       enable = true;
+      openFirewall = true;
       extraDaemonFlags = [ "--state=/data/tailscale/tailscaled.state" ];
       inherit (cfg) authKeyFile extraUpFlags;
     };
+    networking.firewall.trustedInterfaces = [ "tailscale0" ];
 
     # Do not block boot on NetworkManager-wait-online or chronyd: nixpilot-rtc-offset already
     # restores wall clock from PM8998 rtc0 before network.target so tailscaled starts in parallel

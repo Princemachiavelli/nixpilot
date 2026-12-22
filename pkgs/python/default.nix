@@ -62,7 +62,7 @@ in
       hash = "sha256-B1WI0lTNAEy2CWxFnetwftl02F0NgDGB7w3sH011q1A=";
     };
     patches = [ ./libdatachannel-py-system-libdatachannel.patch ];
-    # Cross: no type stubs, the stub generator imports the module of the host platform
+    # Cross: no type stubs, the stub generator imports the module of the host platform.
     postPatch = lib.optionalString cross ''
       sed -i '/^nanobind_add_stub(/,/^)/d; /__init__.pyi\|py.typed/d' CMakeLists.txt
     '';
@@ -87,7 +87,17 @@ in
     ];
     dontUseCmakeConfigure = true;
     buildInputs = [
+      # Pin libdatachannel to v0.24.0 (matching libdatachannel-py's deps.json): nixpkgs 23bf328
+      # bumped libdatachannel to 0.25.0 which changed Description::Entry, MediaHandler::requestKeyframe,
+      # and WebSocket::open C++ signatures.
       (pkgs.libdatachannel.overrideAttrs (o: {
+        version = "0.24.0";
+        src = pkgs.fetchFromGitHub {
+          owner = "paullouisageneau";
+          repo = "libdatachannel";
+          tag = "v0.24.0";
+          hash = "sha256-3plF41klzGsxyHdflNqJcNw3pcol1waYXuHBmDUeZco=";
+        };
         cmakeFlags = lib.remove "-DUSE_NICE=ON" o.cmakeFlags ++ [ "-DUSE_NICE=OFF" ];
         buildInputs = lib.remove pkgs.libnice o.buildInputs ++ [ pkgs.libjuice ];
       }))

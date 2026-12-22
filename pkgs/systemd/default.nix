@@ -39,7 +39,12 @@ let
                 user=$out/example/systemd/user
                 mkdir -p $user/portable $user/sockets.target.wants
                 # upstreamSystemWants of nixos/modules/system/boot/systemd.nix (no option to skip it)
-                mkdir -p $out/example/systemd/system/factory-reset.target.wants
+                sys=$out/example/systemd/system
+                mkdir -p $sys/factory-reset.target.wants
+                # systemd 262+ coredump units referenced by NixOS coredump.nix (not present in 257/258)
+                for u in systemd-coredump-register.service systemd-coredumpd.service; do
+                  [ -e "$sys/$u" ] || printf '[Unit]\nDescription=%s (not in older systemd)\nConditionPathExists=/older-systemd-has-no-%s\n' "$u" "$u" > "$sys/$u"
+                done
                 for u in systemd-ask-password@.service systemd-ask-password.socket systemd-journalctl@.service \
                     systemd-journalctl.socket dbus-org.freedesktop.import1.service systemd-importd.service \
                     systemd-importd.socket machine.slice machines.target dbus-org.freedesktop.machine1.service \

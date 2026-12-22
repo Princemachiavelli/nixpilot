@@ -231,10 +231,13 @@ let
   # Suburbazine Linux 7.3 mainline stack (commaai/openpilot#39649, commaai/msgq#726, tinygrad/tinygrad#19877).
   # Fetched directly via pkgs.fetchpatch by exact commit SHA + SRI hash so upstream changes are explicit.
   mainlinePixOpenpilot = [
-    # [MICI] system: port platform bring-up to Linux 7.3
-    (githubCommit "commaai/openpilot" "c9c4c8278cfe971dda0618f40650ae9a6d761b35"
-      "sha256-RFHwfQDNbT72lUgqq/HdItwYkU5bmE7JVNvCipUxp5k="
-    )
+    # [MICI] system: port platform bring-up to Linux 7.3 (gpio.py superseded by upstream commaai/openpilot#39714)
+    (pkgs.fetchpatch {
+      name = "commaai-openpilot-c9c4c827-no-gpio.patch";
+      url = "https://github.com/commaai/openpilot/commit/c9c4c8278cfe971dda0618f40650ae9a6d761b35.patch";
+      excludes = [ "openpilot/common/gpio.py" ];
+      hash = "sha256-ro3De6UcEABHMYUoGKcam84xRed2oGbeAkbr6rcGOAA=";
+    })
     # [MICI] camerad: add mainline CAMSS NEON backend
     (githubCommit "commaai/openpilot" "2c8fb99489c3407a6d6b54cbfe0dcd29d2c52ca3"
       "sha256-ha0djAet7JPMYFhryeAh60rWWrNCrxQYth05GbvqB2k="
@@ -282,16 +285,8 @@ let
   ]
   ++ patchesIn ./mainline-pix/openpilot;
 
-  mainlinePixMsgq = [
-    # commaai/msgq #726: visionipc: add mainline dma-buf backend
-    (githubCommit "commaai/msgq" "559d41d63ba4c9db6e6448f7027e754bf41c3ea0"
-      "sha256-caY4O+HBkNwCMCjZ8H320/wo4kCFpukV8tpdGc68UFg="
-    )
-    # commaai/msgq #726: visionipc: gate dmabuf on AGNOS and fix cpplint
-    (githubCommit "commaai/msgq" "7ea1f5433879a5c8c3202f66554ed32697863af7"
-      "sha256-18QmWGX9S/UpJcUTI9aZ5uckafi4Qb+Qjimb/oY9b0U="
-    )
-  ];
+  # commaai/msgq #726 (visionbuf_dmabuf.cc) is merged in pinned msgq 5ec72fdd.
+  mainlinePixMsgq = [ ];
 
   # Keep vendored tinygrad patches unchanged so cached qcom-gpu openpilot-qcom-models-msm hash is preserved.
   mainlinePixTinygrad = patchesIn ./mainline-pix/tinygrad;

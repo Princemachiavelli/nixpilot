@@ -574,7 +574,7 @@ in
         }
       ];
     };
-    networking.firewall.enable = false;
+    networking.firewall.enable = lib.mkDefault false;
     services.avahi = {
       enable = true;
       nssmdns4 = true;

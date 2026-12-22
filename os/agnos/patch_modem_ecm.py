@@ -113,7 +113,22 @@ src = src.replace(old_init, new_init, 1)
 old_poll_iface = """  def _poll_iface(self) -> dict:
     try:
       r = subprocess.run(["ip", "-4", "addr", "show", "ppp0"], capture_output=True, text=True, timeout=2)"""
-new_poll_iface = """  def _poll_iface(self) -> dict:
+new_poll_iface = """  def _read_cellular_ip(self) -> str:
+    # Query the modem's real carrier PDP IPv4 address (instead of the ECM NAT LAN IP 192.168.10.2).
+    v = self._atv(f"AT+CGPADDR={DIAL_CID}", "+CGPADDR:")
+    if not v:
+      return ""
+    for field in v.split(",")[1:]:
+      cand = field.strip().strip('"')
+      try:
+        addr = IPv4Address(cand)
+        if not addr.is_unspecified:
+          return str(addr)
+      except (AddressValueError, ValueError):
+        continue
+    return ""
+
+  def _poll_iface(self) -> dict:
     try:
       iface = _find_ecm_iface() if self._ecm else "ppp0"
       if not iface:
@@ -121,6 +136,15 @@ new_poll_iface = """  def _poll_iface(self) -> dict:
       r = subprocess.run(["ip", "-4", "addr", "show", iface], capture_output=True, text=True, timeout=2)"""
 assert old_poll_iface in src, "modem.py _poll_iface not found"
 src = src.replace(old_poll_iface, new_poll_iface, 1)
+
+old_ret_ip = '        return {"ip_address": ip, "connected": True}'
+new_ret_ip = """        if self._ecm:
+          wan_ip = self._read_cellular_ip()
+          if wan_ip:
+            ip = wan_ip
+        return {"ip_address": ip, "connected": True}"""
+assert old_ret_ip in src, "modem.py _poll_iface return not found"
+src = src.replace(old_ret_ip, new_ret_ip, 1)
 
 old_bytes = """  def _poll_byte_counters(self) -> dict:
     try:

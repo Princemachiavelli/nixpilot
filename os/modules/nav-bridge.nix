@@ -33,6 +33,8 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    networking.firewall.allowedTCPPorts = [ cfg.port ];
+
     # Linux 4.9 + Linux 7.3 compatible unit (no systemd 5.x sandboxing directives like ProtectProc/PrivateTmp)
     systemd.services.nixpilot-nav-bridge = {
       description = "Local HTTP bridge for openpilot NavDestination (Tailscale / LAN)";

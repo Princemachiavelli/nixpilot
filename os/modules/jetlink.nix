@@ -74,6 +74,19 @@ in
       pkgs.iptables
     ];
 
+    # Open Jetlink TCP (5599) + cable DHCP (67) and allow 192.168.60.0/24 before stateful drops
+    # so jetlink-root.sh's raw NOTRACK (UNTRACKED) packets on the USB-C cable pass cleanly.
+    networking.firewall = {
+      allowedTCPPorts = [ 5599 ];
+      allowedUDPPorts = [ 67 ];
+      extraCommands = lib.mkIf (!config.networking.nftables.enable) ''
+        iptables -I nixos-fw 1 -s 192.168.60.0/24 -j nixos-fw-accept
+      '';
+      extraStopCommands = lib.mkIf (!config.networking.nftables.enable) ''
+        iptables -D nixos-fw -s 192.168.60.0/24 -j nixos-fw-accept 2>/dev/null || true
+      '';
+    };
+
     # Match jetlink-root.sh VM dirty-page and 4 MiB TCP socket buffer tuning declaratively.
     boot.kernel.sysctl = {
       "vm.dirty_bytes" = lib.mkDefault 16777216;

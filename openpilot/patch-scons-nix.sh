@@ -67,9 +67,12 @@ substituteInPlace SConstruct msgq_repo/SConscript \
 # Buffer backend (ION vs mainline DMA-BUF) from Nix config instead of probing /dev/ion on build host.
 substituteInPlace msgq_repo/SConscript \
   --replace-fail "File('/dev/ion').exists()" "$NIX_MSGQ_ION_EXPR"
-if grep -q "File('/dev/dma_heap/system').exists()" msgq_repo/SConscript; then
+if grep -q "File('/AGNOS').exists() and File('/dev/dma_heap/system').exists()" msgq_repo/SConscript; then
   substituteInPlace msgq_repo/SConscript \
     --replace-fail "File('/AGNOS').exists() and File('/dev/dma_heap/system').exists()" "$NIX_MSGQ_DMABUF_EXPR"
+elif grep -q "os.access('/dev/dma_heap/system', os.R_OK | os.W_OK)" msgq_repo/SConscript; then
+  substituteInPlace msgq_repo/SConscript \
+    --replace-fail "os.access('/dev/dma_heap/system', os.R_OK | os.W_OK)" "$NIX_MSGQ_DMABUF_EXPR"
 fi
 
 # Content-addressed panda GITVERSION & normalized __FILE__ (no .git in Nix sandbox).

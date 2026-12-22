@@ -1,15 +1,5 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Suburbazine <69400343+suburbazine@users.noreply.github.com>
-Date: Thu, 17 Dec 2026 23:20:06 -0800
-Subject: [PATCH 2/2] qcom: retry EINTR/EAGAIN in qcom_submit
-
-Rebased onto tinygrad 9ae5c0bd (UOp.range loop form and QCOMComputeQueue.submit).
----
- tinygrad/runtime/ops_qcom.py | 38 ++++++++++++++++++++++++++++++------
- 1 file changed, 32 insertions(+), 6 deletions(-)
-
 diff --git a/tinygrad/runtime/ops_qcom.py b/tinygrad/runtime/ops_qcom.py
-index ccda458..c5d04da 100644
+index 120b928..3e10d1a 100644
 --- a/tinygrad/runtime/ops_qcom.py
 +++ b/tinygrad/runtime/ops_qcom.py
 @@ -1,5 +1,5 @@
@@ -19,7 +9,7 @@ index ccda458..c5d04da 100644
  from typing import Any
  from tinygrad.device import Compiled, BufferStorage, BufferSpec, Buffer, Device, Allocator
  from tinygrad.renderer import TinyELF
-@@ -50,10 +50,29 @@ def pkt4_hdr(reg: int, cnt: int): return mesa.CP_TYPE4_PKT | cnt & 0x7F | parity
+@@ -49,10 +49,29 @@ def pkt4_hdr(reg: int, cnt: int): return mesa.CP_TYPE4_PKT | cnt & 0x7F | parity
  def _read_lib(lib, off) -> int: return struct.unpack("I", lib[off:off+4])[0]
  
  @uopfunc
@@ -49,27 +39,27 @@ index ccda458..c5d04da 100644
 +  set_err = err_state.index(UOp.const(0).valid((final_rc < 0) & err_state.after(done).index(0).load().eq(0))).store(fail_val)
 +  return set_err.sink()
  
- class QCOMComputeQueue(HWQueue):
-   def cmd(self, opcode:int, *vals): self.q(pkt7_hdr(opcode, sum(x.dtype.itemsize // 4 if isinstance(x, UOp) else 1 for x in vals)), *vals)
-@@ -194,7 +213,8 @@ class QCOMComputeQueue(HWQueue):
-     fd, ctx = [UOp.variable(to_name(self.devs[0], n), 0, 2**31 - 1, dtypes.int32) for n in ("fd", "ctx")]
-     iface = MSMIface if Device.target_for(self.devs[0]).interface == "MSM" else KGSLIface
-     req = iface.submit_req(ib.getaddr(self.devs) + ib_off, cmdbuf.max_numel(), ctx)
--    return qcom_submit(req.after(cmdbuf), UOp.alloc((1,), dtypes.int32, device=self.devs[0], name="submit_ret"), fd, iface.submit_ioctl)
-+    err_state = UOp.extern((1,), dtypes.int64, self.devs[0], "error_state")
-+    return qcom_submit(req.after(cmdbuf), UOp.alloc((1,), dtypes.int32, device=self.devs[0], name="submit_ret"), err_state, fd, iface.submit_ioctl)
+ def pkt7(op:int, *vals) -> list[sint]: return [pkt7_hdr(op, sum(x.dtype.itemsize // 4 if isinstance(x, UOp) else 1 for x in vals)), *vals]
+ 
+@@ -186,7 +205,8 @@ def qcom_compute_submit(s:UOp) -> UOp:
+   fd, ctx = [UOp.extern((), dt, None, to_name(dev, n)) for n, dt in (("fd", dtypes.i32), ("ctx", dtypes.u32))]
+   iface = MSMIface if Device.target_for(dev).interface == "MSM" else KGSLIface
+   req = iface.submit_req(cmdbuf.storage_base.getaddr(devs), cmdbuf.max_numel(), ctx)
+-  return qcom_submit(req.after(cmdbuf), UOp.alloc((1,), dtypes.int32, device=dev, name="submit_ret"), fd, iface.submit_ioctl)
++  err_state = UOp.extern((1,), dtypes.int64, dev, "error_state")
++  return qcom_submit(req.after(cmdbuf), UOp.alloc((1,), dtypes.int32, device=dev, name="submit_ret"), err_state, fd, iface.submit_ioctl)
  
  def _is_ir3_lib(lib:bytes) -> bool:
    v_sz, cs_sz = ctypes.sizeof(mesa.struct_ir3_shader_variant), ctypes.sizeof(mesa.struct_ir3_const_state)
-@@ -427,13 +447,19 @@ class QCOMDevice(Compiled):
+@@ -416,14 +436,20 @@ class QCOMDevice(Compiled):
      # the cache flush target, and zeros: the samplers clamp to a black border
      dummy = Buffer(self.device, 0x1000, options=BufferSpec(nolru=True), preallocate=True, allocator=self.allocator)
      border_color = Buffer(self.device, 0x1000, options=BufferSpec(nolru=True), initial_value=bytes(0x1000), allocator=self.allocator)
 +    self.error_state.host.view(fmt='q')[0] = 0
-     stack = {to_name(self.device, "stack"): lambda b: self._ensure_stack_size(b.max_numel())}
--    Compiled.link_bufs |= stack | {to_name(self.device, "dummy"): dummy, to_name(self.device, "border_color"): border_color}
-+    Compiled.link_bufs |= stack | {to_name(self.device, "dummy"): dummy, to_name(self.device, "border_color"): border_color,
-+                                   to_name(self.device, "error_state"): self.error_state}
+     Compiled.link_bufs |= {to_name(self.device, "fd"): self.iface.fd.fd, to_name(self.device, "ctx"): self.iface.ctx,
+                            to_name(self.device, "dummy"): dummy, to_name(self.device, "border_color"): border_color,
++                           to_name(self.device, "error_state"): self.error_state,
+                            to_name(self.device, "stack"): lambda b: self._ensure_stack_size(b.max_numel())}
  
    def _wait_signal(self, sig:MMIOInterface|memoryview, value:int, timeout:int|None=None):
 -    if sig[0] < value: self.iface.sleep(int(timeout or self.wait_timeout_ms))

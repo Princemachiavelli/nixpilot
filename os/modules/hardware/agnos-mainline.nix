@@ -253,6 +253,17 @@ in
     # Unix control socket + hostapd (commaai/openpilot#37752).
     networking.networkmanager.enable = lib.mkForce false;
     networking.useNetworkd = lib.mkDefault true;
+    # Enable stateful firewall on mainline (Linux 7.3): allow SSH, mDNS (via avahi.openFirewall),
+    # and openpilot hotspot DHCP; Tailscale, wifi-ap, nav-bridge, and jetlink open their own ports.
+    # Loose reverse-path filtering is already handled by sysctl net.ipv4.conf.all.rp_filter = 2
+    # (avoids requiring xt_rpfilter in the mainline kernel config).
+    networking.firewall = {
+      enable = lib.mkOverride 900 true;
+      checkReversePath = false;
+      allowedTCPPorts = [ 22 ];
+      allowedUDPPorts = [ 67 ];
+    };
+    services.avahi.openFirewall = lib.mkDefault true;
     systemd.network.wait-online.enable = lib.mkDefault false;
     systemd.network.networks = {
       "20-wlan0" = {

@@ -293,6 +293,8 @@ in
       linkConfig.RequiredForOnline = "no";
     };
 
+    networking.firewall.trustedInterfaces = [ cfg.interface ];
+
     systemd.services.nixpilot-wifi-ap = {
       description = "nixpilot local Wi-Fi AP (hostapd on ${cfg.interface})";
       wantedBy = [ "multi-user.target" ];

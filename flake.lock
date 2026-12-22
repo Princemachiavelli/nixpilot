@@ -153,16 +153,16 @@
     "msgq": {
       "flake": false,
       "locked": {
-        "lastModified": 1793608677,
-        "narHash": "sha256-jV/+B3gGOmRjUVd/ncTCj6ti697aAQDImg7VNGQqWh4=",
+        "lastModified": 1797889283,
+        "narHash": "sha256-OFD0vAfIvdBydzxzfc//0uAMJtRvgok/fallUF7604A=",
         "ref": "refs/heads/master",
-        "rev": "42554d0a6f1cb2e87238c994760078be36cfdb27",
+        "rev": "5ec72fdd99444fc3fc556b38fdc1fd4fea49cb3b",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/commaai/msgq"
       },
       "original": {
-        "rev": "42554d0a6f1cb2e87238c994760078be36cfdb27",
+        "rev": "5ec72fdd99444fc3fc556b38fdc1fd4fea49cb3b",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/commaai/msgq"
@@ -191,11 +191,11 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1796087880,
-        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
+        "lastModified": 1797460341,
+        "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
         "type": "github"
       },
       "original": {
@@ -291,16 +291,16 @@
     "openpilot": {
       "flake": false,
       "locked": {
-        "lastModified": 1797358420,
-        "narHash": "sha256-DeRx/YPZpP+8Q1T7JwVBGoZK86DO+vfH8qjUYaPzCDg=",
+        "lastModified": 1797967664,
+        "narHash": "sha256-HNH2uV/sU38Gws6UrfDAcXNBYEociaNDgD8ozw3k/YM=",
         "ref": "refs/heads/master",
-        "rev": "5df3948e31e94c423a7402d06a19d7c3cf64383d",
+        "rev": "9d2c41b2fcc71108cf0bb3d13af06aa900fb3457",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/commaai/openpilot"
       },
       "original": {
-        "rev": "5df3948e31e94c423a7402d06a19d7c3cf64383d",
+        "rev": "9d2c41b2fcc71108cf0bb3d13af06aa900fb3457",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/commaai/openpilot"
@@ -542,16 +542,16 @@
     "tinygrad": {
       "flake": false,
       "locked": {
-        "lastModified": 1795818196,
-        "narHash": "sha256-CuEuSVmpo/8VDMGp1gYZxqCyjoZt/Ru8m0QJxFun4r4=",
+        "lastModified": 1797885491,
+        "narHash": "sha256-Pucvowulb2nz9D6hqCsU3PUpQewhwUFpQR9HT7qE4D8=",
         "ref": "refs/heads/master",
-        "rev": "9ae5c0bd3d41b172e156ad3298b7be17d9321afe",
+        "rev": "e63b7b7e353daf37c7532b7f80067b5c1f33bb15",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/tinygrad/tinygrad"
       },
       "original": {
-        "rev": "9ae5c0bd3d41b172e156ad3298b7be17d9321afe",
+        "rev": "e63b7b7e353daf37c7532b7f80067b5c1f33bb15",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/tinygrad/tinygrad"
@@ -606,11 +606,11 @@
         "treefmt-nix": "treefmt-nix_2"
       },
       "locked": {
-        "lastModified": 1797658220,
-        "narHash": "sha256-X/fILzcaaMoC9bC/bT5ncXVWUIJ4FwcAlnqYQaP9OKI=",
+        "lastModified": 1797712771,
+        "narHash": "sha256-r4xAviEs/V1seQmt5mfwxoxui2C9eAtS8gF58Sg6JmY=",
         "owner": "Princemachiavelli",
         "repo": "tribuchet",
-        "rev": "78c44a93a597fc59ab2677986d58c742f85a066c",
+        "rev": "8269273549dd381b813a4fc5079f4cddb28ce195",
         "type": "github"
       },
       "original": {
