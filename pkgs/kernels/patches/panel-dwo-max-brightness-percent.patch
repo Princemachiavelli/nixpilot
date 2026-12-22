@@ -8,8 +8,8 @@ on mainline kernels, leaving OLED burn-in protection inactive.
 
 ---
 diff -ruN a/drivers/gpu/drm/panel/panel-dwo-240x536.c b/drivers/gpu/drm/panel/panel-dwo-240x536.c
---- a/drivers/gpu/drm/panel/panel-dwo-240x536.c	2026-12-22 11:48:05.135023197 -0800
-+++ b/drivers/gpu/drm/panel/panel-dwo-240x536.c	2026-12-22 11:48:05.135289660 -0800
+--- a/drivers/gpu/drm/panel/panel-dwo-240x536.c	2026-12-22 12:31:58.654205247 -0800
++++ b/drivers/gpu/drm/panel/panel-dwo-240x536.c	2026-12-22 12:31:58.654472410 -0800
 @@ -40,6 +40,7 @@
  	struct gpio_desc *reset_gpio;
  	struct dentry *debugfs_dir;
@@ -36,7 +36,7 @@ diff -ruN a/drivers/gpu/drm/panel/panel-dwo-240x536.c b/drivers/gpu/drm/panel/pa
  	if (ctx->display_off && brightness > 0) {
  		ret = mipi_dsi_dcs_set_display_on(ctx->dsi);
  		if (ret < 0)
-@@ -242,6 +247,52 @@
+@@ -242,6 +247,55 @@
  	.update_status = dwo_240x536_bl_update_status,
  };
  
@@ -84,12 +84,15 @@ diff -ruN a/drivers/gpu/drm/panel/panel-dwo-240x536.c b/drivers/gpu/drm/panel/pa
 +	&dev_attr_max_brightness_percent.attr,
 +	NULL,
 +};
-+ATTRIBUTE_GROUPS(dwo_240x536_bl);
++
++static const struct attribute_group dwo_240x536_bl_group = {
++	.attrs = dwo_240x536_bl_attrs,
++};
 +
  static struct backlight_device *
  dwo_240x536_create_backlight(struct dwo_240x536 *ctx)
  {
-@@ -252,9 +303,19 @@
+@@ -252,9 +306,19 @@
  		.max_brightness = 255,
  		.power = BACKLIGHT_POWER_ON,
  	};
@@ -101,7 +104,7 @@ diff -ruN a/drivers/gpu/drm/panel/panel-dwo-240x536.c b/drivers/gpu/drm/panel/pa
 +	if (IS_ERR(bl))
 +		return bl;
 +
-+	ret = devm_device_add_groups(&bl->dev, dwo_240x536_bl_groups);
++	ret = devm_device_add_group(&bl->dev, &dwo_240x536_bl_group);
 +	if (ret)
 +		return ERR_PTR(ret);
  
@@ -111,7 +114,7 @@ diff -ruN a/drivers/gpu/drm/panel/panel-dwo-240x536.c b/drivers/gpu/drm/panel/pa
  }
  
  static ssize_t dwo_240x536_mipi_cmd_read(struct file *file,
-@@ -392,6 +453,7 @@
+@@ -392,6 +456,7 @@
  		return PTR_ERR(ctx);
  
  	mutex_init(&ctx->lock);
