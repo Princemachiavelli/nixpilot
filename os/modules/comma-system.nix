@@ -593,6 +593,59 @@ let
     esac
   '';
 
+  # Software RTC offset for Qualcomm PM8998's read-only rtc-pm8xxx (/dev/rtc0, write_EE=1/TZ).
+  # PM8998's raw counter ticks continuously while on car 12V power; saving (rtc0_epoch, unix_time)
+  # once chronyd locks lets early boot restore wall time to ~1s accuracy even without Wi-Fi/LTE.
+  nixpilotRtcOffset = pkgs.writeShellScript "nixpilot-rtc-offset" ''
+    set -euo pipefail
+    RTC_EPOCH="/sys/class/rtc/rtc0/since_epoch"
+    STATE="/data/nixpilot/rtc-offset"
+    MIN_VALID=1767225600 # 2026-01-01 UTC
+
+    case "''${1:-}" in
+      restore)
+        [ -r "$RTC_EPOCH" ] && [ -r "$STATE" ] || exit 0
+        rtc_now=$(cat "$RTC_EPOCH" 2>/dev/null || echo "")
+        read -r rtc_saved wall_saved < "$STATE" 2>/dev/null || exit 0
+        [[ "$rtc_now" =~ ^[0-9]+$ && "$rtc_saved" =~ ^[0-9]+$ && "$wall_saved" =~ ^[0-9]+$ ]] || exit 0
+        [ "$wall_saved" -ge "$MIN_VALID" ] || exit 0
+        now=$(date +%s)
+        if [ "$rtc_now" -ge "$rtc_saved" ] && [ $((rtc_now - rtc_saved)) -lt 31536000 ]; then
+          delta=$((rtc_now - rtc_saved))
+          target=$((wall_saved + delta))
+          if [ $((target - now)) -gt 1 ] || [ $((now - target)) -gt 1 ]; then
+            date -u -s "@$target" >/dev/null
+            echo "nixpilot-rtc: restored wall clock from PM8998 rtc0 (+''${delta}s since save -> $(date -u -Is))"
+          fi
+        elif [ "$wall_saved" -gt "$now" ]; then
+          date -u -s "@$wall_saved" >/dev/null
+          echo "nixpilot-rtc: rtc0 reset (power loss); advanced clock floor to $(date -u -Is)"
+        fi
+        ;;
+      save)
+        [ -r "$RTC_EPOCH" ] && [ -d /data ] || exit 0
+        # Only persist once chronyd is actually synchronized (Leap status: Normal, non-zero Ref time)
+        if ! ${config.services.chrony.package}/bin/chronyc tracking 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q '^Leap status.*: Normal$'; then
+          exit 0
+        fi
+        now=$(date +%s)
+        [ "$now" -ge "$MIN_VALID" ] || exit 0
+        rtc_now=$(cat "$RTC_EPOCH" 2>/dev/null || echo "")
+        [[ "$rtc_now" =~ ^[0-9]+$ ]] || exit 0
+        mkdir -p /data/nixpilot
+        printf '%s %s\n' "$rtc_now" "$now" > "$STATE.tmp"
+        mv -f "$STATE.tmp" "$STATE"
+        if [ -d /var/lib/systemd/timesync ]; then
+          touch /var/lib/systemd/timesync/clock 2>/dev/null || true
+        fi
+        ;;
+      *)
+        echo "usage: nixpilot-rtc-offset restore|save" >&2
+        exit 2
+        ;;
+    esac
+  '';
+
   # Direct-from-/nix/store openpilot launcher for Native NixOS: keeps /data/openpilot completely untouched
   # for the stock AGNOS fallback slot, skips AGNOS/git OTA updates, and marks the A/B boot slot successful
   # only after /data, magic.service, and the Nix openpilot tree are ready.
@@ -1025,6 +1078,44 @@ in
             ExecStart = "${nixpilotPowersave}/bin/nixpilot-powersave _enforce";
           };
         };
+        nixpilot-rtc-offset = lib.mkIf config.services.chrony.enable {
+          description = "Restore and persist PM8998 read-only RTC offset across reboots";
+          after = [
+            "local-fs.target"
+            "data.mount"
+          ];
+          before = [
+            "chronyd.service"
+            "time-sync.target"
+            "tailscaled.service"
+            "comma.service"
+          ];
+          wantedBy = [ "multi-user.target" ];
+          unitConfig.ConditionPathExists = "/sys/class/rtc/rtc0/since_epoch";
+          path = [
+            pkgs.coreutils
+            pkgs.gnugrep
+          ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            ExecStart = "${nixpilotRtcOffset} restore";
+            ExecStop = "${nixpilotRtcOffset} save";
+          };
+        };
+        nixpilot-rtc-save = lib.mkIf config.services.chrony.enable {
+          description = "Persist synced PM8998 RTC offset once chronyd locks";
+          after = [ "chronyd.service" ];
+          unitConfig.ConditionPathExists = "/sys/class/rtc/rtc0/since_epoch";
+          path = [
+            pkgs.coreutils
+            pkgs.gnugrep
+          ];
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${nixpilotRtcOffset} save";
+          };
+        };
         nixpilot-remote-log = lib.mkIf cfg.remoteLog.enable {
           description = "Stream systemd journal live over UDP to a remote collector";
           after = [
@@ -1079,6 +1170,14 @@ in
       })
     ];
     systemd.paths.ssh-param-watcher.wantedBy = [ "multi-user.target" ];
+    systemd.timers.nixpilot-rtc-save = lib.mkIf config.services.chrony.enable {
+      description = "Periodically persist PM8998 RTC offset while chronyd is synchronized";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnBootSec = "60s";
+        OnUnitActiveSec = "15min";
+      };
+    };
 
     # --- network and remote access (AGNOS: NetworkManager, avahi, ssh started by ssh-param-watcher)
     networking.networkmanager = {
@@ -1154,8 +1253,19 @@ in
       mode = "0755";
       text = ''
         #!${pkgs.runtimeShell}
-        ${config.services.chrony.package}/bin/chronyc onoffline >/dev/null 2>&1 || true
-        ${config.services.chrony.package}/bin/chronyc burst 2/4 >/dev/null 2>&1 || true
+        # pppd runs with nodefaultroute while modem.py installs `default dev ppp0` shortly after
+        # ip-up; wait briefly in the background for the default route so chronyc onoffline does not
+        # mark sources offline before the route appears.
+        (
+          for _ in $(${pkgs.coreutils}/bin/seq 1 25); do
+            if ${pkgs.iproute2}/bin/ip route show default 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q '^default '; then
+              ${config.services.chrony.package}/bin/chronyc onoffline >/dev/null 2>&1 || true
+              ${config.services.chrony.package}/bin/chronyc burst 2/4 >/dev/null 2>&1 || true
+              exit 0
+            fi
+            ${pkgs.coreutils}/bin/sleep 0.2
+          done
+        ) >/dev/null 2>&1 &
       '';
     };
     services.resolved.enable = true;
