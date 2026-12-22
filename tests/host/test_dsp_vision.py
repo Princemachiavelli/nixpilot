@@ -26,11 +26,11 @@ def _load_module(name: str, path: Path):
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VASM_PATH = Path(
-    os.environ.get("VASM_DAEMON_PATH", REPO_ROOT / "os/modules/vasm_daemon.py")
+    os.environ.get("VASM_DAEMON_PATH", REPO_ROOT / "pkgs/nixpilot-vasm/vasm_daemon.py")
 )
 SIGNS_PATH = Path(
     os.environ.get(
-        "VISION_SIGNS_DAEMON_PATH", REPO_ROOT / "os/modules/vision_signs_daemon.py"
+        "VISION_SIGNS_DAEMON_PATH", REPO_ROOT / "pkgs/nixpilot-vision-signs/vision_signs_daemon.py"
     )
 )
 VASM_MOD = _load_module("nixpilot_vasm_daemon", VASM_PATH)

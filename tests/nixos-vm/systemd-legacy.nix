@@ -56,16 +56,19 @@ pkgs.testers.runNixOSTest {
     out = comma.succeed("systemctl show -p CPUAffinity -p Nice -p IOSchedulingClass -p IOSchedulingPriority comma.service | sort").split()
     assert out == ["CPUAffinity=0-7", "IOSchedulingClass=2", "IOSchedulingPriority=4", "Nice=0"], out
     print(comma.succeed("systemctl list-units --failed --no-legend --plain || true"))
-    # the comma user and its paths (comma-system.nix)
+    # the comma user and NixOS system profile Python (no legacy /usr/comma or /usr/local/venv symlinks)
     comma.succeed("id comma")
-    comma.succeed("test -L /usr/comma -a -L /usr/local/venv")
+    comma.succeed("test -x /run/current-system/sw/bin/python3")
+    comma.fail("test -e /usr/comma -o -e /usr/local/venv")
     # comma's units: loaded from commaUserspace
     comma.succeed("systemctl cat comma.service > /dev/null")
+    # native avahi static service file replaces avahi-ssh-publish.service
+    comma.succeed("test -f /etc/avahi/services/comma-ssh.service")
     # failed units, except comma's units without the hardware (ssh-param-watcher: no params yet) and the AF_VSOCK
     # ssh socket that systemd-ssh-generator adds in a VM (the device has no vsock)
     comma.execute("systemctl is-system-running --wait")
     failed = [l for l in comma.succeed("systemctl --failed --no-legend --plain").splitlines()
-              if l.strip() and not any(k in l for k in ["comma", "ssh-param", "avahi-ssh", "sshd-vsock"])]
+              if l.strip() and not any(k in l for k in ["comma", "ssh-param", "sshd-vsock"])]
     assert not failed, failed
   '';
 }

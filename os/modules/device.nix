@@ -8,7 +8,7 @@
     ./blendful.nix
     ./comma-system.nix
     ./dsp.nix
-    ./hardware.nix
+    ./hardware
     ./jetlink.nix
     ./mapd.nix
     ./nav-bridge.nix

@@ -115,106 +115,23 @@ stdenv.mkDerivation {
         chmod "$mode" ${lib.escapeShellArg path}
       '') lfsFiles
     )}
-    # tinygrad finds libLLVM with LLVM_PATH, find_library does not work in the Nix sandbox
-    substituteInPlace openpilot/selfdrive/modeld/SConscript \
-      --replace-fail "ctypes.util.find_library('LLVM') is None" "not os.environ.get('LLVM_PATH')"
-
-    # Platform from the Nix host platform, not from the build machine
-    substituteInPlace SConstruct \
-      --replace-fail "COMMA_HARDWARE = os.path.isfile('/AGNOS')" "COMMA_HARDWARE = ${
-        if device then "True" else "False"
-      }" \
-      --replace-fail 'arch = subprocess.check_output(["uname", "-m"], encoding='"'"'utf8'"'"').rstrip()' \
-                     'arch = "${stdenv.hostPlatform.uname.processor}"' \
-      --replace-fail "'/data/scons_cache'" "os.environ['TMPDIR'] + '/scons_cache'" \
-      --replace-fail "'/tmp/scons_cache'" "os.environ['TMPDIR'] + '/scons_cache'"
-    # Compiler from stdenv (target prefixed when cross-compiling), also on comma_arm64
-    substituteInPlace SConstruct \
-      --replace-fail 'env = Environment(' \
-                     'env = Environment(CC=os.environ["CC"], CXX=os.environ["CXX"], AR=os.environ["AR"], RANLIB=os.environ["RANLIB"],' \
-      --replace-fail 'env["CC"] = "clang"' "" \
-      --replace-fail 'env["CXX"] = "clang++"' ""
-    # The Nix compiler wrapper gets the paths of buildInputs from the environment (NIX_CFLAGS_COMPILE, ...).
-    # SConstruct gives the build commands only PATH and the Python variables.
-    substituteInPlace SConstruct --replace-fail '  ENV={' '  ENV={**os.environ,'
-    # libpanda (panda tests, also built on the device) has its own environment with the scons default compiler
-    libpanda_env='CC=__import__("os").environ["CC"],'
-    grep -q 'ENV=' panda/tests/libpanda/SConscript || libpanda_env+=' ENV=__import__("os").environ,'
-    substituteInPlace panda/tests/libpanda/SConscript --replace-fail 'env = Environment(' \
-      "env = Environment($libpanda_env"
-    # Python headers and extension suffix of the host Python (sysconfigdata), not of the Python that runs scons
-    substituteInPlace SConstruct msgq_repo/SConscript \
-      --replace-fail "sysconfig.get_paths()['include']" "sysconfig.get_config_var('INCLUDEPY')"
-    substituteInPlace SConstruct \
-      --replace-fail "np.get_include()" "'${python312.pkgs.numpy}/${sitePackages}/numpy/_core/include'"
-    # acados code generation runs t_renderer, use the build platform binary
-    substituteInPlace SConstruct \
-      --replace-fail '"TERA_PATH": acados.TERA_PATH' '"TERA_PATH": os.environ["TERA_PATH"]'
-    # ION buffers on the device. Upstream checks /dev/ion of the machine that builds.
-    substituteInPlace msgq_repo/SConscript \
-      --replace-fail "File('/dev/ion').exists()" ${
-        if mainlineKernel then "False" else "'arch == \"comma_arm64\"'"
-      }
-    # msgq#726 (mainline-pix): select visionbuf_dmabuf.cc for comma_arm64 on mainline kernels
-    # instead of probing /AGNOS and /dev/dma_heap/system on the build host.
-    if grep -q "File('/dev/dma_heap/system').exists()" msgq_repo/SConscript; then
-      substituteInPlace msgq_repo/SConscript \
-        --replace-fail "File('/AGNOS').exists() and File('/dev/dma_heap/system').exists()" ${
-          if mainlineKernel then "'arch == \"comma_arm64\"'" else "False"
-        }
-    fi
-
-    # No .git in the sandbox: derive GITVERSION strictly from panda + opendbc/safety C sources
-    # and normalize __FILE__ so openpilot-device and standalone panda-fw emit bit-for-bit identical
-    # STM32H7 binaries (avoiding spurious reflashes when non-safety files or profile names change).
-    panda_ver=$(python3 ${./panda_version.py} panda opendbc_repo)
-    substituteInPlace panda/SConscript \
-      --replace-fail \
-        'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
-        "git = \"$panda_ver\"" \
-      --replace-fail \
-        'common_flags = []' \
-        'common_flags = ["-fmacro-prefix-map=panda/board/=board/", "-fmacro-prefix-map=./board/=board/", f"-fmacro-prefix-map={opendbc.INCLUDE_PATH}/="]'
-    substituteInPlace panda/SConscript --replace-quiet \
-      'Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], encoding='"'"'utf8'"'"').strip())' \
-      'Path(".")'
-  ''
-  + lib.optionalString device ''
-    # The models are compiled on the device: tinygrad DEV=QCOM needs the device GPU
-    substituteInPlace openpilot/selfdrive/modeld/SConscript \
-      --replace-fail "if arch not in ('comma_arm64', 'Darwin') and" "if arch == 'comma_arm64' or arch != 'Darwin' and"
-  ''
-  + lib.optionalString (!device) ''
-    # StarPilot on the PC: its committed models are compiled for the comma GPU (QCOM), and the chunks would take
-    # precedence over the built files (common/file_chunker.py). Compile both for the PC: the driver monitoring
-    # model (its SConscript does) and the bundled driving model ch3 (postBuild)
-    if [ -f openpilot/starpilot/models/catalog.py ]; then
-      rm openpilot/selfdrive/modeld/models/{dmonitoring_model,ch3_driving}_tinygrad.pkl.chunk*
-    fi
-    # tinygrad on CUDA (an HCQ device): the output of a captured JIT is not allocated after its first call (the
-    # data is there), and the JIT drops an input that is not allocated: the inputs and the externs of the next JIT
-    # do not line up ("extern 6 must match its EXTERN"; StarPilot's camera warp to its policy). Allocate it.
-    if grep -q "^  input_buf_uops: list\[UOp\] = \[u.base for u in input_uops if u.base.realized is not None\]" tinygrad_repo/tinygrad/engine/jit.py; then
-      substituteInPlace tinygrad_repo/tinygrad/engine/jit.py --replace-fail \
-        "  input_buf_uops: list[UOp] = [u.base for u in input_uops if u.base.realized is not None]" \
-        "  input_buf_uops: list[UOp] = [u.base for u in input_uops if (u.base.op is not Ops.BUFFER or u.base.buffer.ensure_allocated()) and u.base.realized is not None]"
-    fi
-  ''
-  + lib.optionalString (!canExecute) ''
-    # The Python tools that scons runs (code generators) import the build platform tree first. The list is
-    # submodule_python_paths upstream, dependency_python_paths in StarPilot.
-    paths=submodule_python_paths
-    grep -q 'os.pathsep.join(dependency_python_paths)' SConstruct && paths=dependency_python_paths
-    substituteInPlace SConstruct --replace-fail \
-      "\"PYTHONPATH\": os.pathsep.join($paths)," \
-      "\"PYTHONPATH\": os.pathsep.join([p.replace(Dir(\"#\").abspath, \"${buildPlatformBuild}\") for p in $paths]),"
-
-    # No type stubs: nanobind.stubgen imports the compiled module, which cannot run on the build platform
-    substituteInPlace msgq_repo/SConscript --replace-fail "-m nanobind.stubgen" "-c pass"
-    # (StarPilot's rednose makes no stubs)
-    if grep -q nanobind.stubgen rednose_repo/rednose/SConscript; then
-      substituteInPlace rednose_repo/rednose/SConscript --replace-fail '"-m", "nanobind.stubgen"' '"-c", "pass"'
-    fi
+    # Patch SCons & build scripts for hermetic native/cross Nix builds (openpilot/patch-scons-nix.sh)
+    NIX_DEVICE=${if device then "1" else "0"} \
+    NIX_COMMA_HARDWARE=${if device then "True" else "False"} \
+    NIX_ARCH=${lib.escapeShellArg stdenv.hostPlatform.uname.processor} \
+    NIX_NUMPY_INCLUDE=${lib.escapeShellArg "${python312.pkgs.numpy}/${sitePackages}/numpy/_core/include"} \
+    NIX_MSGQ_ION_EXPR=${
+      lib.escapeShellArg (if mainlineKernel then "False" else ''arch == "comma_arm64"'')
+    } \
+    NIX_MSGQ_DMABUF_EXPR=${
+      lib.escapeShellArg (if mainlineKernel then ''arch == "comma_arm64"'' else "False")
+    } \
+    NIX_PANDA_VERSION_PY=${./panda_version.py} \
+    NIX_CAN_EXECUTE=${if canExecute then "1" else "0"} \
+    NIX_BUILD_PLATFORM_BUILD=${
+      lib.escapeShellArg (if buildPlatformBuild != null then toString buildPlatformBuild else "")
+    } \
+      source ${./patch-scons-nix.sh}
   '';
 
   enableParallelBuilding = true;

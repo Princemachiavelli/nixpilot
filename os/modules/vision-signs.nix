@@ -49,7 +49,7 @@ let
 
   signsScript = pkgs.writeScript "nixpilot-vision-signs-daemon" ''
     #!${np.python}/bin/python3
-    ${builtins.readFile ./vision_signs_daemon.py}
+    ${builtins.readFile ../../pkgs/nixpilot-vision-signs/vision_signs_daemon.py}
   '';
 in
 {

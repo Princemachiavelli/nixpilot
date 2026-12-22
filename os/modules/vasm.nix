@@ -54,7 +54,7 @@ let
 
   vasmScript = pkgs.writeScript "nixpilot-vasm-daemon" ''
     #!${np.python}/bin/python3
-    ${builtins.readFile ./vasm_daemon.py}
+    ${builtins.readFile ../../pkgs/nixpilot-vasm/vasm_daemon.py}
   '';
 in
 {

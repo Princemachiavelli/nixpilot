@@ -32,7 +32,8 @@ echo "Stopping comma.service briefly to access panda..."
 sudo systemctl stop comma.service
 sleep 0.5
 
-/usr/local/venv/bin/python3 - <<'PY'
+PYBIN=$(command -v nixpilot-python || command -v python3 || echo /usr/local/venv/bin/python3)
+"$PYBIN" - <<'PY'
 import os, time
 from panda import Panda
 

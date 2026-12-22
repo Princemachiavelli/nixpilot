@@ -62,14 +62,7 @@ let
     pkgs.gst_all_1.gst-plugins-base
   ];
 
-  aaScriptsDir = pkgs.runCommand "nixpilot-aa-scripts" { } ''
-    mkdir -p "$out"
-    cp ${./aap_proto.py} "$out/aap_proto.py"
-    cp ${./aa_carplay_bridge.py} "$out/aa_carplay_bridge.py"
-    cp ${./aa_phone_bridge.py} "$out/aa_phone_bridge.py"
-    cp ${./aa_sender.py} "$out/aa_sender.py"
-    cp ${./aa_phone_viewer.py} "$out/aa_phone_viewer.py"
-  '';
+  aaScriptsDir = ../../pkgs/nixpilot-aa-gadget;
 
   setupScript = pkgs.writeShellScript "nixpilot-aa-gadget-setup" ''
     set -euo pipefail
@@ -320,7 +313,7 @@ let
     sed \
       -e 's|@primaryHudUrl@|${primaryHudUrl}|g' \
       -e 's|@fallbackHudUrl@|${fallbackHudUrl}|g' \
-      ${./hud-launcher.html} > $out
+      ${../../pkgs/nixpilot-aa-gadget/hud-launcher.html} > $out
   '';
 
   # Waydroid initialization & launch helpers (targets latest arm64 LineageOS 20 Android 13 GAPPS by default)

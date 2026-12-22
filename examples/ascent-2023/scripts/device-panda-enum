@@ -89,13 +89,14 @@ if [ "$stop_openpilot" -eq 1 ]; then
     "sudo systemctl stop comma 2>/dev/null || true; tmux kill-session -t comma 2>/dev/null || true; sleep 1"
 fi
 
-# Run with openpilot's venv Python and PYTHONPATH (works on NixOS and AGNOS).
+# Run with openpilot's Python and PYTHONPATH (works on NixOS and stock AGNOS).
 ssh -t -o ConnectTimeout=10 "$target" \
   "chmod +x $remote_tool && \
    OP_DIR=\$(readlink -f /data/pythonpath 2>/dev/null || echo /data/openpilot) && \
+   PYBIN=\$(command -v python3 || echo /usr/local/venv/bin/python3) && \
    PYTHONPATH=\"\$OP_DIR:\$OP_DIR/opendbc_repo:\$OP_DIR/msgq_repo\" \
    PANDA_ENUM_OUT_DIR=$remote_out \
-   /usr/local/venv/bin/python3 $remote_tool$remote_args"
+   \"\$PYBIN\" $remote_tool$remote_args"
 
 if [ -n "$pull_dir" ]; then
   mkdir -p "$pull_dir"

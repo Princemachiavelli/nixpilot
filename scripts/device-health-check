@@ -69,8 +69,8 @@ else
     OP_PYTHONPATH="/data/openpilot:/data/openpilot/msgq_repo:/data/openpilot/opendbc_repo:/data/openpilot/rednose_repo:/data/openpilot/teleoprtc_repo:/data/openpilot/tinygrad_repo"
   fi
   export PYTHONPATH="${OP_PYTHONPATH}${PYTHONPATH:+:$PYTHONPATH}"
-  PYBIN=/usr/local/venv/bin/python3
-  [ -x "$PYBIN" ] || PYBIN=$(command -v python3)
+  PYBIN=$(command -v python3 || true)
+  [ -x "$PYBIN" ] || PYBIN=/usr/local/venv/bin/python3
 fi
 
 echo "=== LIVE CEREAL TELEMETRY (${DURATION}s) ==="

@@ -127,7 +127,7 @@ table(
             "Qualcomm userspace and firmware",
             "",
             "agnos-vendor",
-            f"{du(A['vendor']) / MiB:.0f} MiB",
+            f"{(du(A['vendor']) + du(A.get('vendorBin', A['vendor']))) / MiB:.0f} MiB",
         ],
         [
             "kernel (boot.img)",
@@ -197,11 +197,12 @@ for p in sorted((ref / "rootfs/usr/lib/aarch64-linux-gnu").iterdir()):
         [f"`{p.name}`", "yes" if (vendor / "lib" / p.name).exists() else "**missing**"]
     )
 for d in ("usr/sbin", "usr/bin"):
+    vendor_bin = Path(A.get("vendorBin", A["vendor"]))
     for p in sorted((ref / "rootfs" / d).iterdir()):
         rows.append(
             [
                 f"`/{d}/{p.name}`",
-                "yes" if (vendor / "bin" / p.name).exists() else "**missing**",
+                "yes" if (vendor_bin / "bin" / p.name).exists() else "**missing**",
             ]
         )
 fw = sorted(

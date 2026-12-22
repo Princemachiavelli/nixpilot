@@ -14,7 +14,7 @@ let
   openpilotPythonPath = "${np.openpilot}:${np.openpilot}/msgq_repo:${np.openpilot}/opendbc_repo:${np.openpilot}/rednose_repo:${np.openpilot}/teleoprtc_repo:${np.openpilot}/tinygrad_repo";
   navBridgeScript = pkgs.writeScript "nixpilot-nav-bridge" ''
     #!${np.python}/bin/python3
-    ${builtins.readFile ./nav_bridge.py}
+    ${builtins.readFile ../../pkgs/nixpilot-nav-bridge/nav_bridge.py}
   '';
 in
 {

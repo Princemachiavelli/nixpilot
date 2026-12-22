@@ -255,6 +255,7 @@ let
       args = pkgs.writeText "os-compare.json" (
         builtins.toJSON {
           inherit reference vendor toplevel;
+          vendorBin = vendor.bin;
           systemImg = system-img system;
           closureInfo = pkgs.closureInfo { rootPaths = [ toplevel ]; };
           agnosBoot = reference.boot;

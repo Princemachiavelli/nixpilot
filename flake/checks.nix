@@ -360,9 +360,9 @@ in
         python3 ${../os/image/bootctl_test.py} ${../os/image/bootctl.py} | tee $out
       '';
 
-      # Host unit tests for the Tailscale/LAN NavDestination HTTP bridge (os/modules/nav_bridge.py)
+      # Host unit tests for the Tailscale/LAN NavDestination HTTP bridge (pkgs/nixpilot-nav-bridge/nav_bridge.py)
       navBridgeTest = pkgs.runCommand "nav-bridge-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-        python3 ${../os/modules/nav_bridge_test.py} ${../os/modules/nav_bridge.py} -v 2>&1 | tee $out
+        python3 ${../pkgs/nixpilot-nav-bridge/nav_bridge_test.py} ${../pkgs/nixpilot-nav-bridge/nav_bridge.py} -v 2>&1 | tee $out
       '';
 
       # Host unit tests for Blendful lane-center curvature blending & camera offset (selfdrive/modeld/blendful.py)
@@ -536,7 +536,7 @@ in
               "${../tests/host/test_ascent_route_replay.py}" 2>&1 | tee $out
           '';
 
-      # Host unit & loopback protocol tests for Orin NX Android Auto sender (os/modules/aa_sender.py)
+      # Host unit & loopback protocol tests for Orin NX Android Auto sender (pkgs/nixpilot-aa-gadget/aa_sender.py)
       aaSenderTest =
         pkgs.runCommand "aa-sender-test"
           {
@@ -550,7 +550,7 @@ in
             ];
           }
           ''
-            export PYTHONPATH="${../os/modules}"
+            export PYTHONPATH="${../pkgs/nixpilot-aa-gadget}"
             export GST_PLUGIN_SYSTEM_PATH_1_0="${
               lib.makeSearchPathOutput "out" "lib/gstreamer-1.0" [
                 pkgs.gst_all_1.gstreamer
@@ -562,7 +562,7 @@ in
             # Avoid fontconfig dependency from timeoverlay inside the Nix sandbox
             export AA_GST_PIPELINE="videotestsrc is-live=true pattern=ball ! video/x-raw,width=800,height=480,framerate=30/1 ! x264enc tune=zerolatency speed-preset=ultrafast bframes=0 bitrate=2500 key-int-max=30 ! video/x-h264,profile=baseline,stream-format=byte-stream,alignment=au ! fdsink fd=1"
             export HOME="$TMPDIR"
-            python3 "${../os/modules/aa_sender_test.py}" 2>&1 | tee $out
+            python3 "${../pkgs/nixpilot-aa-gadget/aa_sender_test.py}" 2>&1 | tee $out
           '';
 
       # Host behavioral tests for mapd (cereal + M-TSC planner cap) & nixos-profiles-ui
@@ -590,8 +590,8 @@ in
             host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
             dsp="${pkgs.nixpilot-dsp-vision-agnos}"
             export PYTHONPATH="$dsp:$host:$host/opendbc_repo:$host/msgq_repo"
-            export VASM_DAEMON_PATH="${../os/modules/vasm_daemon.py}"
-            export VISION_SIGNS_DAEMON_PATH="${../os/modules/vision_signs_daemon.py}"
+            export VASM_DAEMON_PATH="${../pkgs/nixpilot-vasm/vasm_daemon.py}"
+            export VISION_SIGNS_DAEMON_PATH="${../pkgs/nixpilot-vision-signs/vision_signs_daemon.py}"
             export HOME="$TMPDIR"
             pytest -v -o cache_dir=/tmp/pytest-cache \
               "${../tests/host/test_dsp_vision.py}" 2>&1 | tee $out

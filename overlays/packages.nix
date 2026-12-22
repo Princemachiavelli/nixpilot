@@ -224,4 +224,15 @@ in
     ldflags = (o.ldflags or [ ]) ++ [ "-linkmode=internal" ];
     postInstall = "ln -s tailscaled $out/bin/tailscale";
   });
+
+  # Cross-compiled networkmanager leaves #!/bin/bash unpatched in nm-initrd-generator.sh
+  # (causing systemd to log exit status 1 on every boot/daemon-reload on NixOS).
+  networkmanager = prev.networkmanager.overrideAttrs (o: {
+    postInstall = (o.postInstall or "") + ''
+      if [ -f "$out/lib/systemd/system-generators/nm-initrd-generator.sh" ]; then
+        substituteInPlace "$out/lib/systemd/system-generators/nm-initrd-generator.sh" \
+          --replace-quiet "#!/bin/bash" "#!${final.bash}/bin/bash"
+      fi
+    '';
+  });
 }

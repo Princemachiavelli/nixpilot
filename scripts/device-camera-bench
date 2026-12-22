@@ -33,8 +33,8 @@ if [ -z "$OP_PYTHONPATH" ] && [ -d /data/openpilot ]; then
 fi
 export PYTHONPATH="${OP_PYTHONPATH}${PYTHONPATH:+:$PYTHONPATH}"
 
-PYBIN=/usr/local/venv/bin/python3
-[ -x "$PYBIN" ] || PYBIN=$(command -v python3)
+PYBIN=$(command -v python3 || true)
+[ -x "$PYBIN" ] || PYBIN=/usr/local/venv/bin/python3
 
 exec "$PYBIN" - <<'PY'
 import os, subprocess, time

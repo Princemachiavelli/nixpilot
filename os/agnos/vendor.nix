@@ -18,6 +18,13 @@
 }:
 stdenv.mkDerivation {
   name = "agnos-vendor";
+  outputs = [
+    "out"
+    "bin"
+  ];
+  # Keep lib/firmware in $out and binaries in $bin without multiple-outputs.sh propagating $bin into $out
+  outputLib = "out";
+  outputDev = "bin";
   strictDeps = true;
   dontUnpack = true;
   nativeBuildInputs = [ buildPackages.autoPatchelfHook ];
@@ -31,21 +38,21 @@ stdenv.mkDerivation {
 
   installPhase = ''
     runHook preInstall
-    mkdir -p $out/lib $out/bin
+    mkdir -p $out/lib $bin/bin
     # the store copies are read-only: make each target writable before the next copy
     cp -a ${reference}/rootfs/usr/lib/aarch64-linux-gnu/. $out/lib/ && chmod -R u+w $out/lib
-    cp -a ${reference}/rootfs/usr/sbin/. $out/bin/ && chmod -R u+w $out/bin
-    cp -a ${reference}/rootfs/usr/bin/. $out/bin/ && chmod -R u+w $out/bin
+    cp -a ${reference}/rootfs/usr/sbin/. $bin/bin/ && chmod -R u+w $bin/bin
+    cp -a ${reference}/rootfs/usr/bin/. $bin/bin/ && chmod -R u+w $bin/bin
     cp -a ${reference}/rootfs/usr/lib/firmware $out/lib/firmware && chmod -R u+w $out/lib/firmware
     ln -s libEGL_adreno.so $out/lib/libEGL.so.1
     ln -s libGLESv2_adreno.so $out/lib/libGLESv2.so.2
     # libeglSubDriverWayland links libgbm.so (AGNOS has comma's libgbm under both names)
     ln -s libgbm.so.1 $out/lib/libgbm.so
     # abctl is a Python script with #!/usr/bin/python3 (absent on NixOS) and defaults to 7 retries;
-    # point it at the openpilot venv Python and use 3 boot retries for faster A/B rollback.
-    sed -i -e '1s|^#!/usr/bin/python3$|#!/usr/local/venv/bin/python3|' \
+    # point it at the NixOS system profile Python and use 3 boot retries for faster A/B rollback.
+    sed -i -e '1s|^#!/usr/bin/python3$|#!/run/current-system/sw/bin/python3|' \
            -e 's|^RETRIES = 7 << 51$|RETRIES = 3 << 51|' \
-           $out/bin/abctl
+           $bin/bin/abctl
     runHook postInstall
   '';
 
@@ -58,6 +65,6 @@ stdenv.mkDerivation {
   # autoPatchelf only on the CPU code: the firmware files are ELF for the DSPs and the GPU
   dontAutoPatchelf = true;
   postFixup = ''
-    autoPatchelf $out/lib/*.so* $out/bin
+    autoPatchelf $out/lib/*.so* $bin/bin
   '';
 }

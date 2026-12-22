@@ -195,13 +195,13 @@ in
         '';
 
         # Mirror ADSP/MPSS RFS layout for CDSP on mainline
-        system.activationScripts.nixpilotCdspRfs = lib.stringAfter [ "agnosHardware" ] ''
-          mkdir -p /system/rfs/msm/cdsp/readonly
-          ln -sfn /firmware /system/rfs/msm/cdsp/readonly/firmware
-          ln -sfn /data/persist/hlos_rfs/shared /system/rfs/msm/cdsp/hlos
-          ln -sfn /data/persist/rfs/msm/cdsp /system/rfs/msm/cdsp/readwrite
-          ln -sfn /data/persist/rfs/shared /system/rfs/msm/cdsp/shared
-        '';
+        systemd.tmpfiles.rules = [
+          "d /system/rfs/msm/cdsp/readonly 0755 root root -"
+          "L+ /system/rfs/msm/cdsp/readonly/firmware - - - - /firmware"
+          "L+ /system/rfs/msm/cdsp/hlos - - - - /data/persist/hlos_rfs/shared"
+          "L+ /system/rfs/msm/cdsp/readwrite - - - - /data/persist/rfs/msm/cdsp"
+          "L+ /system/rfs/msm/cdsp/shared - - - - /data/persist/rfs/shared"
+        ];
 
         systemd.services.nixpilot-cdsp-init = {
           description = "Initialize Qualcomm SDM845 CDSP remoteproc and mainline FastRPC";

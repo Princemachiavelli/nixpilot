@@ -22,10 +22,7 @@ let
 
   pythonWithGi = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
 
-  dashcamScriptsDir = pkgs.runCommand "nixpilot-dashcam-scripts" { } ''
-    mkdir -p "$out"
-    cp ${./dashcam_viewer.py} "$out/dashcam_viewer.py"
-  '';
+  dashcamScriptsDir = ../../pkgs/nixpilot-dashcam;
 
   dashcamTabCtl = pkgs.writeShellScriptBin "nixpilot-dashcam-tab" ''
     set -euo pipefail
@@ -377,7 +374,7 @@ in
       type = lib.types.path;
       readOnly = true;
       internal = true;
-      default = ./dashcam_viewer.py;
+      default = ../../pkgs/nixpilot-dashcam/dashcam_viewer.py;
       description = "Path to the GTK3 + GStreamer dashcam viewer Python script.";
     };
   };

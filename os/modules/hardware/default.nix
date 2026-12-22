@@ -1,0 +1,289 @@
+# Shared comma hardware module: options, assertions, common boot/activation/RFS/units,
+# importing kernel-specific profiles (agnos-4.9.nix, vamos.nix, agnos-mainline.nix).
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.nixpilot;
+  compat = import ../compat.nix;
+  isMainline = cfg.kernel != "agnos";
+  alsaUtils = pkgs.alsa-utils.override {
+    alsa-plugins = pkgs.runCommand "empty-alsa-plugins" { } "mkdir -p $out/lib/alsa-lib";
+    withPipewireLib = false;
+  };
+in
+{
+  imports = [
+    ../boot-rollback.nix
+    ../isolation.nix
+    ../tailscale.nix
+    ./agnos-4.9.nix
+    ./vamos.nix
+    ./agnos-mainline.nix
+  ];
+
+  # "vamos": the mainline kernel of vamOS (its 7.2 patches on nixpkgs 7.3, overlays/kernels/vamos.nix) with nixpkgs'
+  # systemd. "agnos-mainline": the suburbazine Linux 7.3 mainline port (commaai/agnos-builder#779, overlays/kernels/
+  # agnos-mainline.nix), mici only. Mainline kernels use msm DRM + Mesa freedreno instead of the KGSL blobs.
+  options.nixpilot.kernel = lib.mkOption {
+    type = lib.types.enum (lib.attrNames compat);
+    default = "agnos";
+    description = "kernel of the image: AGNOS 4.9, vamOS mainline, or agnos-mainline (Linux 7.3)";
+  };
+  # Camera driver of the device kernel (os/modules/compat.nix gates valid kernel/camera pairs):
+  # - "none": no camera driver (mainline bring-up and OS matrix)
+  # - "spectra": downstream Spectra ISP driver (built into AGNOS 4.9, external module on vamOS)
+  # - "camss": vamOS mainline CAMSS with qcom-camss-vfe.h register ioctls
+  # - "camss-pix": agnos-mainline CAMSS VFE170 PIX + cam-comma-sensor (commaai/agnos-builder#779)
+  options.nixpilot.camera = lib.mkOption {
+    type = lib.types.enum [
+      "none"
+      "spectra"
+      "camss"
+      "camss-pix"
+    ];
+    description = "camera driver of the device kernel";
+  };
+  options.nixpilot.device = lib.mkOption {
+    type = lib.types.enum [
+      "mici" # comma four
+      "tizi" # comma 3X
+    ];
+    default = "mici";
+    description = "comma device that the image is built for: mici (comma four) or tizi (comma 3X)";
+  };
+  options.nixpilot.cameraMode = lib.mkOption {
+    type = lib.types.enum [
+      "auto"
+      "pix"
+      "gpu"
+      "cpu"
+    ];
+    default = "auto";
+    description = "CAMSS_MODE runtime ISP backend for camss-pix camerad (auto, pix, gpu, or cpu fallback)";
+  };
+  options.nixpilot.vendor = lib.mkOption {
+    type = lib.types.package;
+    description = "Qualcomm blobs (os/agnos/vendor.nix)";
+  };
+  options.nixpilot.nixpilotRev = lib.mkOption {
+    type = lib.types.str;
+    default = "unknown";
+    description = "Git revision of the nixpilot flake recorded in /BUILD for drive log provenance";
+  };
+  options.nixpilot.profile = lib.mkOption {
+    type = lib.types.str;
+    default = "base";
+    description = "Active NixOS profile/specialisation name recorded in /BUILD (e.g. base, sng, long)";
+  };
+  options.nixpilot.isSpecialisation = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = "Internal flag set by specialisations so /etc/nixpilot-base-system stays pinned to the root toplevel";
+  };
+  options.nixpilot.rebootOnBootFailure = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = "Automatically reboot if boot.service fails on real comma hardware so ABL rolls back to the fallback A/B slot hands-free";
+  };
+  options.nixpilot.quietBoot = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = "Suppress early framebuffer kernel and systemd boot logs (quiet loglevel=3, systemd.show_status=false) for a clean boot straight into the splash screen";
+  };
+  options.nixpilot.version = lib.mkOption {
+    type = lib.types.str;
+    # changes with each part of the image, so that openpilot's updater flashes a new image (it compares /VERSION
+    # with AGNOS_VERSION of the branch)
+    default =
+      "nixos-"
+      + builtins.substring 0 12 (
+        builtins.hashString "sha256" (
+          lib.concatStringsSep " " (
+            map toString [
+              cfg.openpilot
+              cfg.commaUserspace
+              cfg.python
+              cfg.vendor
+              config.boot.kernelPackages.kernel
+              config.system.nixos.version
+              # the OS layer: an image with another systemd or another /etc is another version (the updater compares it)
+              config.systemd.package
+              config.system.build.etc
+            ]
+          )
+        )
+      );
+    description = "/VERSION: the AGNOS_VERSION (launch_env.sh) of a branch that installs this image (os-manifest)";
+  };
+
+  config = lib.mkMerge [
+    {
+      nixpilot.camera = lib.mkOptionDefault compat.${cfg.kernel}.default;
+      assertions = [
+        {
+          assertion = lib.elem cfg.camera compat.${cfg.kernel}.cameras;
+          message = "nixpilot.camera = \"${cfg.camera}\" is not supported by nixpilot.kernel = \"${cfg.kernel}\" (allowed: ${
+            lib.concatStringsSep ", " compat.${cfg.kernel}.cameras
+          })";
+        }
+        {
+          assertion = lib.elem cfg.device compat.${cfg.kernel}.devices;
+          message = "nixpilot.device = \"${cfg.device}\" is not supported by nixpilot.kernel = \"${cfg.kernel}\" (supported devices: ${
+            lib.concatStringsSep ", " compat.${cfg.kernel}.devices
+          })";
+        }
+      ];
+    }
+    (lib.mkIf isMainline {
+      # mainline kernels do not need NixOS's zstd firmware recompression (and vamOS disables CONFIG_FW_LOADER_COMPRESS)
+      hardware.firmwareCompression = "none";
+      nixpilot.systemd = "nixpkgs";
+      nixpilot.cgroupCpus = true;
+    })
+    {
+      nixpkgs.config.allowUnfreePredicate = p: lib.getName p == "agnos-vendor";
+
+      # --- boot: ABL -> boot.img (kernel + dtb, no initrd) -> kernel mounts system_<slot> -> /sbin/init
+      boot.initrd.enable = false;
+      boot.loader.grub.enable = false;
+      # /sbin/init is also in the image (agnos-system-img), the kernel needs it on the first boot
+      boot.loader.initScript.enable = true;
+      boot.initrd.includeDefaultModules = false;
+      boot.kernelModules = lib.mkForce [ ];
+      # the kernel command line is in boot.img; the root partition comes from ABL
+      fileSystems."/" = {
+        device = "/dev/root";
+        fsType = "ext4";
+      };
+
+      system.activationScripts.agnosHardware = lib.stringAfter [ "users" "udevd" ] ''
+        # openpilot checks these files for the hardware
+        touch /AGNOS /TICI
+        # openpilot's launch script and updater compare it with AGNOS_VERSION (HARDWARE.get_os_version)
+        echo -n ${lib.escapeShellArg cfg.version} > /VERSION
+        # Hardware::get_init_logs() records /BUILD into initData.commands on every rlog, qlog, and bootlog
+        cat > /BUILD <<EOF
+        system=''${systemConfig:-$(readlink -f /run/current-system 2>/dev/null || echo unknown)}
+        openpilot=${cfg.openpilot}
+        version=${cfg.version}
+        nixpilot_rev=${cfg.nixpilotRev}
+        profile=${cfg.profile}
+        kernel=${cfg.kernel}
+        camera=${cfg.camera}
+        EOF
+        ${lib.optionalString (!cfg.isSpecialisation) ''
+          if [ -n "''${systemConfig:-}" ] && [ -d "$systemConfig" ]; then
+            echo -n "$systemConfig" > /etc/nixpilot-base-system
+          fi
+        ''}
+      '';
+
+      # --- Qualcomm userspace: GL/EGL for the UI
+      hardware.graphics.enable = true;
+      hardware.graphics.package = if cfg.kernel == "agnos" then cfg.vendor else pkgs.mesa-freedreno;
+
+      # --- comma units shared by all kernels (systemd-pstore.service natively replaces agnos-debug.service)
+      nixpilot.units = {
+        lte = "multi-user.target";
+        modem = "multi-user.target";
+        magic = "multi-user.target";
+        power_monitor = "multi-user.target";
+        power_drop_monitor = "multi-user.target";
+        brightnessd = "multi-user.target";
+        adb-param-watcher = "multi-user.target";
+      };
+      systemd.paths.adb-param-watcher.wantedBy = [ "multi-user.target" ];
+
+      environment.systemPackages = [
+        alsaUtils
+        pkgs.e2fsprogs
+        pkgs.ppp
+        pkgs.psmisc
+      ];
+
+      systemd.tmpfiles.rules = [
+        "d /etc/ppp 0755 root root -"
+        # Qualcomm tftp_server / tqftpserv serves modem (mpss) and ADSP RFS through /system/rfs/msm/*
+        "d /system/rfs/msm/adsp/readonly 0755 root root -"
+        "L+ /system/rfs/msm/adsp/readonly/firmware - - - - /firmware"
+        "L+ /system/rfs/msm/adsp/hlos - - - - /data/persist/hlos_rfs/shared"
+        "L+ /system/rfs/msm/adsp/readwrite - - - - /data/persist/rfs/msm/adsp"
+        "L+ /system/rfs/msm/adsp/shared - - - - /data/persist/rfs/shared"
+        "L+ /system/rfs/msm/adsp/ramdumps - - - - /data/tombstones/lpass"
+        "d /system/rfs/msm/mpss/readonly 0755 root root -"
+        "L+ /system/rfs/msm/mpss/readonly/firmware - - - - /firmware"
+        "L+ /system/rfs/msm/mpss/hlos - - - - /data/persist/hlos_rfs/shared"
+        "L+ /system/rfs/msm/mpss/readwrite - - - - /data/persist/rfs/msm/mpss"
+        "L+ /system/rfs/msm/mpss/shared - - - - /data/persist/rfs/shared"
+        "L+ /system/rfs/msm/mpss/ramdumps - - - - /data/tombstones/modem"
+      ];
+
+      # Grow the ext4 rootfs to fill the full 11.6 GiB system_<slot> partition on first boot
+      systemd.services.nixpilot-grow-root = {
+        description = "Expand root ext4 filesystem to fill system_<slot> partition";
+        after = [ "boot.service" ];
+        wantedBy = [ "multi-user.target" ];
+        unitConfig.ConditionPathExists = "/dev/disk/by-partlabel/system_a";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = pkgs.writeShellScript "nixpilot-grow-root" ''
+            slot=$(sed -n 's/.*androidboot\.slot_suffix=\(_[ab]\).*/\1/p' /proc/cmdline)
+            [ -n "$slot" ] && [ -b "/dev/disk/by-partlabel/system$slot" ] || exit 0
+            ${pkgs.e2fsprogs}/bin/resize2fs "/dev/disk/by-partlabel/system$slot" || true
+          '';
+        };
+      };
+
+      systemd.services.boot = {
+        restartIfChanged = false;
+        stopIfChanged = false;
+        path = [
+          alsaUtils
+          pkgs.e2fsprogs
+          pkgs.util-linux
+          pkgs.coreutils
+          pkgs.gnugrep
+          pkgs.gnused
+          pkgs.findutils
+          config.systemd.package
+        ];
+        serviceConfig.ExecStopPost = lib.mkIf cfg.rebootOnBootFailure [
+          "${pkgs.runtimeShell} -c 'if [ \"$SERVICE_RESULT\" != success ] && ${pkgs.gnugrep}/bin/grep -qaE \"mici|tizi|tici\" /sys/firmware/devicetree/base/model 2>/dev/null && ${pkgs.gnugrep}/bin/grep -qa \"qcom,sdm845\" /sys/firmware/devicetree/base/compatible 2>/dev/null; then ${config.systemd.package}/bin/systemctl --no-block reboot; fi'"
+        ];
+      };
+      systemd.services.lte = {
+        restartIfChanged = false;
+        stopIfChanged = false;
+        path = [
+          pkgs.usbutils
+          pkgs.coreutils
+        ];
+      };
+      systemd.services.modem.path = [
+        "/run/wrappers"
+        pkgs.ppp
+        pkgs.psmisc
+        pkgs.iproute2
+        pkgs.coreutils
+        config.systemd.package
+      ];
+
+      # Expose the Adreno GPU to Nix builds (openpilot/qcom-models.nix) via requiredSystemFeatures = [ "qcom-gpu" ]
+      nix.settings = {
+        trusted-users = lib.mkAfter [ "comma" ];
+        system-features = lib.mkAfter [ "qcom-gpu" ];
+        extra-sandbox-paths = [
+          "/dev/kgsl-3d0?"
+          "/dev/dri/renderD128?"
+          "/run/opengl-driver/lib?"
+        ];
+      };
+
+      system.disableInstallerTools = true;
+    }
+  ];
+}

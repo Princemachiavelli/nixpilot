@@ -205,8 +205,23 @@ if [ -n "$CUR_BOOT" ] && [ -n "$NEW_BOOT" ] && [ "$CUR_BOOT" != "$NEW_BOOT" ]; t
   exit 0
 fi
 
-# Same kernel: standard switch-to-configuration + generation prune + native nix-store --gc
-"${SSH_CMD[@]}" "sudo ln -sfn '$TARGET_SPEC/init' /sbin/init && sudo '$TARGET_SPEC/bin/switch-to-configuration' switch"
+# Same kernel: update /sbin/init and run switch-to-configuration inside a transient systemd unit
+# so a transient Wi-Fi/SSH blip mid-switch can never abort the switch with SIGHUP/SIGPIPE.
+if ! "${SSH_CMD[@]}" "sudo ln -sfn '$TARGET_SPEC/init' /sbin/init && sudo systemctl reset-failed nixpilot-deploy-switch.service 2>/dev/null || true; sudo systemd-run --collect --unit=nixpilot-deploy-switch --wait '$TARGET_SPEC/bin/switch-to-configuration' switch"; then
+  echo "SSH disconnected during switch; waiting for device and nixpilot-deploy-switch.service to finish..."
+  wait_ssh
+  for _ in $(seq 1 30); do
+    st=$("${SSH_CMD[@]}" 'systemctl is-active nixpilot-deploy-switch.service 2>/dev/null || true')
+    [ "$st" = "activating" ] || [ "$st" = "active" ] || break
+    sleep 2
+  done
+  active_sys=$("${SSH_CMD[@]}" 'readlink -f /run/current-system')
+  if [ "$active_sys" != "$TARGET_SPEC" ]; then
+    echo "error: switch failed (current-system=$active_sys, expected $TARGET_SPEC)" >&2
+    "${SSH_CMD[@]}" 'journalctl -u nixpilot-deploy-switch.service -n 40 --no-pager' || true
+    exit 1
+  fi
+fi
 if ! "${SSH_CMD[@]}" 'systemctl is-enabled --quiet nixpilot-wifi-ap.service' 2>/dev/null; then
   AP_PAUSED=0
 fi
