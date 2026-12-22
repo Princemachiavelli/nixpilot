@@ -55,10 +55,6 @@ stdenv.mkDerivation {
                      $out/comma/ultimate_provisioning.sh $out/comma/apt_setup.sh $out/comma/apt_teardown.sh \
                      $out/comma/avahi-publish-service.sh $out/comma/debug.py $out/comma/test_agnos.py
               rm -f $out/lib/systemd/system/{boot,wifi,uevent-helper,ultimate_provisioning}.service
-              install -Dm755 ${agnos-builder-mainline}/userspace/root/usr/sbin/abctl $bin/bin/abctl
-              sed -i -e '1s|^#!/usr/bin/python3$|#!${python}/bin/python3|' \
-                     -e 's|^RETRIES = 7 << 51$|RETRIES = 3 << 51|' \
-                     $bin/bin/abctl
               install -Dm644 ${agnos-builder-mainline}/userspace/root/etc/asound.conf $out/etc/asound.conf
               sed -i -e 's|/usr/sbin/halt|/run/current-system/sw/bin/halt|g' \
                      $out/comma/power_drop_monitor.py

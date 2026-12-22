@@ -163,6 +163,8 @@ let
         if ip route 2>/dev/null | grep -q '^default '; then
           if [ -x /run/current-system/sw/bin/nixpilot-bootctl ]; then
             sudo /run/current-system/sw/bin/nixpilot-bootctl confirm || true
+          elif [ -x /run/current-system/sw/bin/qbootctl ]; then
+            sudo /run/current-system/sw/bin/qbootctl -m || true
           else
             sudo /run/current-system/sw/bin/abctl --set_success || true
           fi

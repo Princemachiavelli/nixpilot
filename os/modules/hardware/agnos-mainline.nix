@@ -22,6 +22,66 @@ let
   mainlineWlanModemInit = pkgs.writeShellScript "nixpilot-wlan-modem-init" (
     builtins.readFile ./scripts/wlan-modem-init.sh
   );
+
+  # Compatibility shim translating legacy `abctl` flags to nixpkgs `qbootctl`
+  # (keeps openpilot hardware.h, agnos.py, and flash.sh working without Python abctl).
+  abctlCompat = pkgs.writeShellScriptBin "abctl" ''
+    set -euo pipefail
+    cmd=""
+    arg=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --boot_slot|--set_success|--version)
+          cmd="$1"
+          shift
+          ;;
+        --set_active|--set_unbootable)
+          cmd="$1"
+          arg="''${2:?missing slot argument for $1}"
+          shift 2
+          ;;
+        --dbg)
+          shift 2
+          ;;
+        *)
+          echo "abctl: unsupported argument: $1" >&2
+          exit 2
+          ;;
+      esac
+    done
+    case "$cmd" in
+      --boot_slot)
+        for tok in $(cat /proc/cmdline 2>/dev/null || true); do
+          case "$tok" in
+            androidboot.slot_suffix=*)
+              printf '%s\n' "''${tok#androidboot.slot_suffix=}"
+              exit 0
+              ;;
+          esac
+        done
+        exec ${pkgs.qbootctl}/bin/qbootctl -x
+        ;;
+      --set_active)
+        ${pkgs.qbootctl}/bin/qbootctl -s "$arg"
+        slot="a"
+        [ "$arg" = "1" ] && slot="b"
+        echo "setting /dev/disk/by-partlabel/xbl_''${slot} lun as boot lun"
+        ;;
+      --set_success)
+        exec ${pkgs.qbootctl}/bin/qbootctl -m
+        ;;
+      --set_unbootable)
+        exec ${pkgs.qbootctl}/bin/qbootctl -u "$arg"
+        ;;
+      --version)
+        echo "Version: v1.0 (qbootctl)"
+        ;;
+      *)
+        echo "usage: abctl [--boot_slot | --set_active N | --set_success | --set_unbootable N]" >&2
+        exit 2
+        ;;
+    esac
+  '';
 in
 {
   config = lib.mkIf (cfg.kernel == "agnos-mainline") {
@@ -176,9 +236,9 @@ in
     };
 
     # Open-source mainline Qualcomm QRTR daemons (rmtfs, tqftpserv, pd-mapper, qrtr),
-    # UFS BSG-capable abctl (commaUserspace.bin), and mainline hardware diagnostics.
+    # qbootctl (+ abctl compat shim), and mainline hardware diagnostics.
     environment.systemPackages = [
-      fwPkgs.commaUserspace.bin
+      abctlCompat
       pkgs.qrtr
       npPkgs.tqftpserv
       npPkgs.pd-mapper

@@ -42,20 +42,42 @@ ssh ${SSH_OPTS:-} -R "127.0.0.1:$port:127.0.0.1:$port" "$device" \
 target_slot="a"
 [ "$slot" = "_a" ] && target_slot="b"
 run_ssh sudo python3 - "$target_slot" <<'PY' || true
-import importlib.machinery, importlib.util, os, sys
-from contextlib import ExitStack
+import fcntl, os, struct, sys, zlib
 
 slot = sys.argv[1]
-abctl_path = next(p for p in ('/usr/sbin/abctl', '/run/current-system/sw/bin/abctl') if os.path.exists(p))
-loader = importlib.machinery.SourceFileLoader('abctl', abctl_path)
-spec = importlib.util.spec_from_loader('abctl', loader)
-abctl = importlib.util.module_from_spec(spec)
-loader.exec_module(abctl)
-with ExitStack() as stack:
-  gpt = abctl.GPT(stack, '/dev/sde', writable=True)
-  gpt.update(f'boot_{slot}', 7 << 51, 3 << 51)
-  gpt.write()
-print(f'set boot_{slot} A/B retries to 3')
+want = f"boot_{slot}"
+with open("/dev/sde", "r+b", buffering=0) as f:
+  sec = struct.unpack("I", fcntl.ioctl(f, 0x1268, bytes(4)))[0]
+  hdr = bytearray(os.pread(f.fileno(), sec, sec))
+  assert hdr[:8] == b"EFI PART", "missing primary GPT header"
+  alt_lba = struct.unpack_from("<Q", hdr, 32)[0]
+  start, count, esize = struct.unpack_from("<QII", hdr, 72)
+  entries = bytearray(os.pread(f.fileno(), count * esize, start * sec))
+  for off in range(0, len(entries), esize):
+    name = entries[off + 56:off + 128].decode("utf-16le", errors="ignore").split("\0", 1)[0]
+    if name == want:
+      flags = struct.unpack_from("<Q", entries, off + 48)[0]
+      flags = (flags & ~(7 << 51)) | (3 << 51)
+      struct.pack_into("<Q", entries, off + 48, flags)
+      break
+  else:
+    raise RuntimeError(f"partition {want} not found")
+  ecrc = zlib.crc32(entries) & 0xFFFFFFFF
+  struct.pack_into("<I", hdr, 88, ecrc)
+  struct.pack_into("<I", hdr, 16, 0)
+  struct.pack_into("<I", hdr, 16, zlib.crc32(hdr[:92]) & 0xFFFFFFFF)
+  os.pwrite(f.fileno(), entries, start * sec)
+  os.pwrite(f.fileno(), hdr, sec)
+  bhdr = bytearray(os.pread(f.fileno(), sec, alt_lba * sec))
+  if bhdr[:8] == b"EFI PART":
+    bstart = struct.unpack_from("<Q", bhdr, 72)[0]
+    struct.pack_into("<I", bhdr, 88, ecrc)
+    struct.pack_into("<I", bhdr, 16, 0)
+    struct.pack_into("<I", bhdr, 16, zlib.crc32(bhdr[:92]) & 0xFFFFFFFF)
+    os.pwrite(f.fileno(), entries, bstart * sec)
+    os.pwrite(f.fileno(), bhdr, alt_lba * sec)
+  os.fsync(f.fileno())
+print(f"set {want} A/B retries to 3")
 PY
 
 echo "the NixOS image $(<"$manifest_dir/VERSION") is on the inactive slot, active after the next reboot"
