@@ -19,20 +19,17 @@ let
     is_onroad() {
       [ -f /data/params/d/IsOnroad ] && [ "$(cat /data/params/d/IsOnroad 2>/dev/null || true)" = "1" ]
     }
-    while true; do
-      if is_onroad; then
-        if systemctl is-active --quiet tribuchet-worker.service || systemctl is-active --quiet tribuchet-agent@1.service; then
-          echo "nixpilot-tribuchet-gate: vehicle is onroad, stopping tribuchet-worker"
-          systemctl stop --no-block tribuchet-worker.service tribuchet-agent@1.service || true
-        fi
-      else
-        if [ -S /var/run/tailscale/tailscaled.sock ] && ! systemctl is-active --quiet tribuchet-worker.service; then
-          echo "nixpilot-tribuchet-gate: vehicle parked & tailscale up, starting tribuchet-worker"
-          systemctl start --no-block tribuchet-worker.service || true
-        fi
+    if is_onroad; then
+      if systemctl is-active --quiet tribuchet-worker.service || systemctl is-active --quiet tribuchet-agent@1.service; then
+        echo "nixpilot-tribuchet-gate: vehicle is onroad, stopping tribuchet-worker"
+        systemctl stop --no-block tribuchet-worker.service tribuchet-agent@1.service || true
       fi
-      sleep 5
-    done
+    else
+      if [ -S /var/run/tailscale/tailscaled.sock ] && ! systemctl is-active --quiet tribuchet-worker.service; then
+        echo "nixpilot-tribuchet-gate: vehicle parked & tailscale up, starting tribuchet-worker"
+        systemctl start --no-block tribuchet-worker.service || true
+      fi
+    fi
   '';
 in
 {
@@ -133,7 +130,10 @@ in
 
           nixpilot-tribuchet-gate = {
             description = "Start tribuchet-worker only while parked (IsOnroad != 1)";
-            wantedBy = [ "multi-user.target" ];
+            wantedBy = [
+              "multi-user.target"
+              "tailscaled.service"
+            ];
             after = [
               "tailscaled.service"
               "comma.service"
@@ -143,11 +143,21 @@ in
               config.systemd.package
             ];
             serviceConfig = {
+              Type = "oneshot";
               ExecStart = offroadGate;
-              Restart = "always";
-              RestartSec = "5s";
             };
           };
+        };
+
+        # Event-driven watcher (replaces 5s polling loop): reacts immediately whenever IsOnroad
+        # flips or Tailscale recreates its socket, with zero idle wakeups while parked or driving.
+        systemd.paths.nixpilot-tribuchet-gate = {
+          description = "Watch IsOnroad and tailscaled socket for offroad tribuchet-worker gating";
+          wantedBy = [ "multi-user.target" ];
+          pathConfig.PathChanged = [
+            "/data/params/d/IsOnroad"
+            "/var/run/tailscale/tailscaled.sock"
+          ];
         };
       })
     ]

@@ -52,6 +52,21 @@ in
         ExecStart = "${navBridgeScript} --bind ${lib.escapeShellArg cfg.bindAddress} --port ${toString cfg.port}";
         Restart = "always";
         RestartSec = "3s";
+      }
+      // lib.optionalAttrs ((config.nixpilot.kernel or "agnos") != "agnos") {
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ReadWritePaths = [
+          "/data"
+          "/dev/shm"
+        ];
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        LockPersonality = true;
       };
     };
   };

@@ -166,6 +166,22 @@ in
         ExecStart = "${signsScript} --config /etc/nixpilot/vision-signs.json --status-file /run/nixpilot/vision-signs.json";
         Restart = "always";
         RestartSec = "3s";
+      }
+      // lib.optionalAttrs ((np.kernel or "agnos") != "agnos") {
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ReadWritePaths = [
+          "/data"
+          "/dev/shm"
+          "/run/nixpilot"
+        ];
+        PrivateTmp = true;
+        PrivateNetwork = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        LockPersonality = true;
       };
     };
   };

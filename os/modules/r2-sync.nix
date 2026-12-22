@@ -145,6 +145,18 @@ in
         Nice = 15;
         IOSchedulingClass = "idle";
         ExecStart = "${syncScript}/bin/nixpilot-r2-sync";
+      }
+      // lib.optionalAttrs ((config.nixpilot.kernel or "agnos") != "agnos") {
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ReadWritePaths = [ "/data" ];
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        LockPersonality = true;
       };
     };
 

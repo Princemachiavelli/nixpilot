@@ -212,6 +212,43 @@ in
       };
     };
 
+    # Mark the active A/B slot successful (and confirm any NixOS cross-kernel boot trial) as root
+    # once both openpilot (comma.service) is up AND a default network route is present — zero sudo.
+    systemd.services.nixpilot-boot-confirm = {
+      description = "Confirm A/B slot success and NixOS boot trial once openpilot + default route are up";
+      after = [
+        "boot.service"
+        "comma.service"
+      ];
+      wants = [ "comma.service" ];
+      wantedBy = [ "multi-user.target" ];
+      path = [
+        pkgs.iproute2
+        pkgs.gnugrep
+        pkgs.coreutils
+      ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = pkgs.writeShellScript "nixpilot-boot-confirm" ''
+          for _ in $(seq 1 90); do
+            if ip route 2>/dev/null | grep -q '^default '; then
+              if [ -x /run/current-system/sw/bin/nixpilot-bootctl ]; then
+                /run/current-system/sw/bin/nixpilot-bootctl confirm || true
+              elif [ -x /run/current-system/sw/bin/qbootctl ]; then
+                /run/current-system/sw/bin/qbootctl -m || true
+              elif [ -x /run/current-system/sw/bin/abctl ]; then
+                /run/current-system/sw/bin/abctl --set_success || true
+              fi
+              exit 0
+            fi
+            sleep 2
+          done
+          exit 0
+        '';
+      };
+    };
+
     # Automatically promote /run/current-system to /nix/var/nix/gcroots/nixpilot-last-working
     # after a completed drive with zero safety/car/panda/comma errors.
     systemd.services.nixpilot-last-working = {

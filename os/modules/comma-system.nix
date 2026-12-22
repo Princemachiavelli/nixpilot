@@ -58,7 +58,6 @@ let
       while true; do sleep 5; done
     fi
 
-    sudo rm -f /data/etc/NetworkManager/system-connections/*.nmmeta || true
     rm -f /data/scons_cache/config.lock || true
 
     ${lib.optionalString cfg.disableUpdates ''
@@ -154,25 +153,6 @@ let
     )}
 
     ln -sfn "$DIR" /data/pythonpath
-
-    # Mark the active A/B slot successful (and confirm any NixOS cross-kernel boot trial) only once
-    # both openpilot is launching AND a default network route is up (so a broken Wi-Fi/network config
-    # never locks out rollback).
-    (
-      for _ in $(seq 1 90); do
-        if ip route 2>/dev/null | grep -q '^default '; then
-          if [ -x /run/current-system/sw/bin/nixpilot-bootctl ]; then
-            sudo /run/current-system/sw/bin/nixpilot-bootctl confirm || true
-          elif [ -x /run/current-system/sw/bin/qbootctl ]; then
-            sudo /run/current-system/sw/bin/qbootctl -m || true
-          else
-            sudo /run/current-system/sw/bin/abctl --set_success || true
-          fi
-          break
-        fi
-        sleep 2
-      done
-    ) >/dev/null 2>&1 &
 
     tmux capture-pane -pq -S-1000 > /tmp/launch_log 2>/dev/null || true
 
@@ -414,7 +394,10 @@ in
           reloadIfChanged = true;
           stopIfChanged = false;
           serviceConfig = {
-            ExecStartPre = [ "-${migrateNetplanWifi}" ];
+            ExecStartPre = [
+              "-${pkgs.coreutils}/bin/rm -f /data/etc/NetworkManager/system-connections/*.nmmeta"
+              "-${migrateNetplanWifi}"
+            ];
             # Linux 4.9 compatibility (matching stock AGNOS NetworkManager.service)
             PrivateTmp = lib.mkForce false;
             ProtectClock = lib.mkForce false;
@@ -508,6 +491,25 @@ in
                 except OSError:
                   pass
             '';
+          }
+          // lib.optionalAttrs ((config.nixpilot.kernel or "agnos") != "agnos") {
+            DynamicUser = true;
+            SupplementaryGroups = [ "systemd-journal" ];
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            PrivateTmp = true;
+            PrivateDevices = true;
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectControlGroups = true;
+            RestrictNamespaces = true;
+            LockPersonality = true;
+            RestrictAddressFamilies = [
+              "AF_INET"
+              "AF_INET6"
+              "AF_UNIX"
+            ];
           };
         };
       }
@@ -751,6 +753,13 @@ in
         jq
       ])
       ++ [
+        (pkgs.runCommand "xterm-rex-terminfo"
+          { nativeBuildInputs = [ pkgs.buildPackages.ncurses ]; }
+          ''
+            mkdir -p "$out/share/terminfo"
+            tic -x -o "$out/share/terminfo" ${./terminfo/xterm-rex.terminfo}
+          ''
+        )
         cfg.python
         nixpilotPython
       ];

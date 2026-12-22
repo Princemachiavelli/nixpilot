@@ -27,6 +27,23 @@ let
       mkdir -p $out/lib/firmware/ath10k/WCN3990/hw1.0 $out/lib/firmware/qcom $out/lib/firmware/qca
       cp -aL ${pkgs.linux-firmware}/lib/firmware/ath10k/WCN3990/hw1.0/{board-2.bin,firmware-5.bin,wlanmdsp.mbn} \
         $out/lib/firmware/ath10k/WCN3990/hw1.0/
+      # Set ATH10K_FW_FEATURE_MFP_SUPPORT (bit 12, offset 0x21: 0x00 -> 0x10) per commaai/vamOS#133 so
+      # WCN3990 firmware treats PMF peers as protected (fixes status=30 reconnect hangs & 10x PMF throughput drop).
+      fw="$out/lib/firmware/ath10k/WCN3990/hw1.0/firmware-5.bin"
+      chmod 644 "$fw"
+      orig_sha=$(sha256sum "$fw" | awk '{print $1}')
+      if [ "$orig_sha" = "fef6539e0127579536bc977be57a90d018b83f2931fedc3a8870fbe38d6c4127" ]; then
+        printf '\x10' | dd of="$fw" bs=1 seek=33 count=1 conv=notrunc status=none
+        new_sha=$(sha256sum "$fw" | awk '{print $1}')
+        [ "$new_sha" = "5a2be7e78fea5997be65af401e13d5a0832b960680c73b08a4a4359765441db6" ] || {
+          echo "ERROR: unexpected patched firmware-5.bin sha256: $new_sha" >&2
+          exit 1
+        }
+      elif [ "$orig_sha" != "5a2be7e78fea5997be65af401e13d5a0832b960680c73b08a4a4359765441db6" ]; then
+        echo "ERROR: unexpected upstream WCN3990 firmware-5.bin sha256: $orig_sha (re-verify vamOS#133 mfp bit)" >&2
+        exit 1
+      fi
+      chmod 444 "$fw"
       cp -aL ${pkgs.linux-firmware}/lib/firmware/qcom/a630_* $out/lib/firmware/qcom/
       cp -aL ${pkgs.linux-firmware}/lib/firmware/qca/crbtfw21.tlv* ${pkgs.linux-firmware}/lib/firmware/qca/crnv21.bin* \
         $out/lib/firmware/qca/

@@ -256,7 +256,11 @@ in
     systemd.network.wait-online.enable = lib.mkDefault false;
     systemd.network.networks = {
       "20-wlan0" = {
-        matchConfig.Name = "wlan0";
+        matchConfig = {
+          Type = "wlan";
+          Driver = "ath10k_snoc";
+          WLANInterfaceType = "station";
+        };
         networkConfig = {
           DHCP = "yes";
           IgnoreCarrierLoss = "3s";
@@ -291,7 +295,7 @@ in
       "50-wired" = {
         matchConfig = {
           Type = "ether";
-          Name = "eth* en*";
+          Driver = "!cdc_ether !rndis_host !cdc_ncm !g_ether";
         };
         networkConfig.DHCP = "yes";
         dhcpV4Config = {
@@ -303,10 +307,7 @@ in
       };
       # Leave ConfigFS USB Ethernet gadget (usb-gadget.nix) and legacy ppp/wwan unmanaged.
       "60-usb-gadget-unmanaged" = {
-        matchConfig = {
-          Name = "usb* ppp* wwan*";
-          Driver = "!cdc_ether !rndis_host !cdc_ncm";
-        };
+        matchConfig.Type = "gadget ppp wwan";
         linkConfig.Unmanaged = true;
       };
     };
@@ -412,6 +413,23 @@ in
           StateDirectory = "tqftpserv";
           Restart = "always";
           RestartSec = 1;
+          ProtectSystem = "strict";
+          ReadWritePaths = [
+            "-/data/persist"
+            "/var/lib/tqftpserv"
+          ];
+          ProtectHome = true;
+          PrivateTmp = true;
+          PrivateDevices = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          LockPersonality = true;
+          RestrictAddressFamilies = [
+            "AF_QIPCRTR"
+            "AF_UNIX"
+          ];
         };
       };
 
@@ -428,9 +446,25 @@ in
           ConditionPathExists = "/firmware/image";
         };
         serviceConfig = {
+          DynamicUser = true;
+          AmbientCapabilities = [ "CAP_NET_ADMIN" ];
+          CapabilityBoundingSet = [ "CAP_NET_ADMIN" ];
           ExecStart = "${npPkgs.pd-mapper}/bin/pd-mapper";
           Restart = "always";
           RestartSec = 1;
+          ProtectSystem = "strict";
+          ProtectHome = true;
+          PrivateTmp = true;
+          PrivateDevices = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          LockPersonality = true;
+          RestrictAddressFamilies = [
+            "AF_QIPCRTR"
+            "AF_UNIX"
+          ];
         };
       };
 
@@ -458,6 +492,19 @@ in
           ExecStart = "${pkgs.rmtfs}/bin/rmtfs -o /run/rmtfs -s";
           Restart = "always";
           RestartSec = 1;
+          ProtectSystem = "strict";
+          ReadWritePaths = [ "/run/rmtfs" ];
+          ProtectHome = true;
+          PrivateTmp = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          LockPersonality = true;
+          RestrictAddressFamilies = [
+            "AF_QIPCRTR"
+            "AF_UNIX"
+          ];
         };
       };
 
@@ -525,6 +572,18 @@ in
           Group = "netdev";
           Restart = "on-failure";
           RestartSec = 2;
+          ProtectSystem = "strict";
+          ReadWritePaths = [
+            "-/data/etc"
+            "/run/wpa_supplicant"
+          ];
+          ProtectHome = true;
+          PrivateTmp = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          LockPersonality = true;
         };
       };
 
@@ -537,9 +596,26 @@ in
             wants = [ "chronyd.service" ];
             wantedBy = [ "multi-user.target" ];
             serviceConfig = {
+              User = "chrony";
+              Group = "chrony";
               ExecStart = "${chronyRouteWatcher}";
               Restart = "always";
               RestartSec = 2;
+              NoNewPrivileges = true;
+              ProtectSystem = "strict";
+              ReadWritePaths = [ "/run/chrony" ];
+              ProtectHome = true;
+              PrivateTmp = true;
+              PrivateDevices = true;
+              ProtectKernelTunables = true;
+              ProtectKernelModules = true;
+              ProtectControlGroups = true;
+              RestrictNamespaces = true;
+              LockPersonality = true;
+              RestrictAddressFamilies = [
+                "AF_NETLINK"
+                "AF_UNIX"
+              ];
             };
           };
     };

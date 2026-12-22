@@ -235,12 +235,26 @@ in
             DSP_LIBRARY_PATH = "${cfg.package}/starpilot/assets/vision_models;${cfg.package}/starpilot/assets/vision_models/vasm;/dsp/cdsp;/usr/lib/dsp";
           };
           serviceConfig = {
-            User = "comma";
-            Group = "gpu";
+            DynamicUser = true;
+            SupplementaryGroups = [
+              "gpu"
+              "render"
+              "video"
+            ];
             Nice = 5;
             ExecStart = "${config.nixpilot.pkgs.qcom-fastrpc}/bin/cdsprpcd";
             Restart = "on-failure";
             RestartSec = "3s";
+            NoNewPrivileges = true;
+            ProtectSystem = "strict";
+            ProtectHome = true;
+            PrivateTmp = true;
+            PrivateNetwork = true;
+            ProtectKernelTunables = true;
+            ProtectKernelModules = true;
+            ProtectControlGroups = true;
+            RestrictNamespaces = true;
+            LockPersonality = true;
           };
         };
       })

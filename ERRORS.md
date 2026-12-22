@@ -1,8 +1,7 @@
 # Boot Journal Audit (`journalctl -p4 --boot=0`)
 
-Audited on comma four (`Linux 7.3.7-mici`, active config before deploying the
-modernization stack `b288394`..`74b1391`; `0` failed systemd units, `109`
-priority `<= 4` lines total).
+Audited on comma four (`Linux 7.3.7-mici`, post-modernization build `20af382` live-verified:
+`0` failed systemd units, `66` priority `<= 4` lines total, down from `109`).
 
 ---
 
@@ -25,6 +24,8 @@ once the new build is deployed:
 | `systemd[1]`: 6x `Unit systemd-backlight@backlight:panel0-backlight.service is masked` | `99-systemd.rules` still set `ENV{SYSTEMD_WANTS}` on backlight uevents | Fixed via `99-zz-nixpilot-backlight.rules` clearing `ENV{SYSTEMD_WANTS}=""` |
 | `systemd-networkd`: `Could not set hostname: Access denied` | DHCPv4 attempted to override static hostname | Fixed via `dhcpV4Config.UseHostname = false` |
 | `kernel: workqueue: work func smb_typec_work enqueued on deprecated workqueue` | `qcom_smbx.c` used Linux <7.3 `system_wq` | Fixed via `pkgs/kernels/patches/qcom-smbx-system-dfl-wq.patch` (`system_dfl_wq`, applied with `git apply`) |
+| `systemd-networkd: Found matching .network file, based on potentially unpredictable interface name` | `20-wlan0` / `60-usb-gadget-unmanaged` matched `Name=wlan0` / `Name=usb*` | Fixed in `agnos-mainline.nix` (match `Type=wlan` + `Driver=ath10k_snoc` + `WLANInterfaceType=station`, `Type=gadget ppp wwan`) |
+| `ath10k_snoc`: `status=30` comeback hangs & 10x PMF throughput drop on WPA3-SAE | Stock `firmware-5.bin` (`fef6539e…`) omits `ATH10K_FW_FEATURE_MFP_SUPPORT` (`bit 12`) | Fixed in `os/modules/hardware/default.nix` (1-byte `vamOS#133` `mfp` bit patch with strict sha256 verification) |
 
 ---
 
@@ -38,14 +39,12 @@ msm_dpu ae01000.display-controller: [drm:adreno_request_fw] *ERROR* failed to lo
 - **Root cause:** Built-in `msm` DRM driver probes before `/lib/firmware` activation symlink is ready (subsequent open/load succeeds cleanly).
 - **Fix:** Either bundle `qcom/a630_sqe.fw` + `qcom/a630_gmu.bin` in `CONFIG_EXTRA_FIRMWARE` / initrd, or make `msm` a loadable module after `local-fs.target`.
 
-### 2.2 `dbus-broker-launch`: Duplicate `org.freedesktop.PolicyKit1`
+### 2.2 Early Remoteproc Firmware Load Race (`adsp.mdt` / `cdsp.mdt`)
 ```
-dbus-broker-launch[578]: Ignoring duplicate name 'org.freedesktop.PolicyKit1'
+remoteproc remoteproc0: Direct firmware load for adsp.mdt failed with error -2
+remoteproc remoteproc1: Direct firmware load for cdsp.mdt failed with error -2
 ```
-- **Root cause:** `polkit` D-Bus service file is present in two directories searched by `dbus-broker-launch`. Benign; low priority.
-
-### 2.3 `systemd-networkd`: `Found matching .network file, based on potentially unpredictable interface name`
-- **Root cause:** Kernel cmdline passes `net.ifnames=0` so interfaces are named `wlan0`/`usb0`/`usb1`. Informational warning from `systemd-networkd` when matching `Name=wlan0` / `Name=usb*`; harmless.
+- **Root cause:** `qcom_q6v5_pas` auto-probes before `/firmware` (`modem_a`) is mounted; `boot.service` / `nixpilot-cdsp-init` subsequently load them cleanly once `/firmware` is mounted. Benign.
 
 ---
 

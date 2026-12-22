@@ -18,13 +18,19 @@ HEADER = (
   "ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev\n"
   "update_config=1\n"
   "country=US\n"
+  "p2p_disabled=1\n"
   "sae_pwe=2\n"
   "autoscan=exponential:3:30\n"
+  "disable_scan_offload=1\n"
+  "scan_res_valid_for_connect=15\n"
 )
 
 REQUIRED_GLOBALS = (
+  ("p2p_disabled", "p2p_disabled=1"),
   ("sae_pwe", "sae_pwe=2"),
   ("autoscan", "autoscan=exponential:3:30"),
+  ("disable_scan_offload", "disable_scan_offload=1"),
+  ("scan_res_valid_for_connect", "scan_res_valid_for_connect=15"),
 )
 
 

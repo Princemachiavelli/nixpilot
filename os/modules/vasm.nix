@@ -178,6 +178,22 @@ in
         ExecStart = "${vasmScript} --config /etc/nixpilot/vasm.json --model ${dsp.package}/starpilot/assets/vision_models/vasm/vasm.dlc --status-file /run/nixpilot/vasm.json";
         Restart = "always";
         RestartSec = "3s";
+      }
+      // lib.optionalAttrs ((np.kernel or "agnos") != "agnos") {
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ReadWritePaths = [
+          "/data"
+          "/dev/shm"
+          "/run/nixpilot"
+        ];
+        PrivateTmp = true;
+        PrivateNetwork = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        LockPersonality = true;
       };
     };
   };

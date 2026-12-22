@@ -9,6 +9,20 @@ let
   rtcOffsetScript = pkgs.writeShellScript "nixpilot-rtc-offset" (
     builtins.readFile ./scripts/rtc-offset.sh
   );
+  isMainline = (config.nixpilot.kernel or "agnos") != "agnos";
+  mainlineSandbox = lib.optionalAttrs isMainline {
+    ProtectSystem = "strict";
+    ReadWritePaths = [
+      "-/data"
+      "-/run/chrony"
+    ];
+    ProtectHome = true;
+    PrivateTmp = true;
+    ProtectKernelModules = true;
+    ProtectControlGroups = true;
+    RestrictNamespaces = true;
+    LockPersonality = true;
+  };
 in
 {
   config = lib.mkIf config.services.chrony.enable {
@@ -42,6 +56,10 @@ in
         RemainAfterExit = true;
         ExecStart = "${rtcOffsetScript} restore";
         ExecStop = "${rtcOffsetScript} save";
+      }
+      // mainlineSandbox
+      // lib.optionalAttrs isMainline {
+        CapabilityBoundingSet = [ "CAP_SYS_TIME" ];
       };
     };
 
@@ -57,6 +75,10 @@ in
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${rtcOffsetScript} save";
+      }
+      // mainlineSandbox
+      // lib.optionalAttrs isMainline {
+        CapabilityBoundingSet = "";
       };
     };
 

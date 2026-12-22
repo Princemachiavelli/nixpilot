@@ -373,27 +373,23 @@ in
         };
       };
 
-      # Non-blocking udev targets for dual-role OTG transitions (host <-> peripheral)
+      # Native udev-triggered dual-role OTG handler (host <-> peripheral): udev's ENV{SYSTEMD_WANTS}
+      # holds this unit active while the UDC device exists, and StopWhenUnneeded=true triggers
+      # ExecStop (unbind) automatically on UDC detach without shelling out to systemctl.
       nixpilot-usb-gadget-rebind = {
-        description = "Rebind comma four USB-C ${funcLabel} Ethernet gadget on UDC attach";
+        description = "Rebind comma four USB-C ${funcLabel} Ethernet gadget on UDC attach/detach";
+        unitConfig.StopWhenUnneeded = true;
         serviceConfig = {
           Type = "oneshot";
+          RemainAfterExit = true;
           ExecStart = "${usbGadgetScript}/bin/nixpilot-usb-gadget up --if-device";
-        };
-      };
-
-      nixpilot-usb-gadget-unbind = {
-        description = "Unbind comma four USB-C ${funcLabel} Ethernet gadget on UDC detach";
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${usbGadgetScript}/bin/nixpilot-usb-gadget down";
+          ExecStop = "${usbGadgetScript}/bin/nixpilot-usb-gadget down";
         };
       };
     };
 
     services.udev.extraRules = ''
-      ACTION=="add", SUBSYSTEM=="udc", KERNEL=="${cfg.udc}", RUN+="${config.systemd.package}/bin/systemctl start --no-block nixpilot-usb-gadget-rebind.service"
-      ACTION=="remove", SUBSYSTEM=="udc", KERNEL=="${cfg.udc}", RUN+="${config.systemd.package}/bin/systemctl start --no-block nixpilot-usb-gadget-unbind.service"
+      ACTION=="add", SUBSYSTEM=="udc", KERNEL=="${cfg.udc}", TAG+="systemd", ENV{SYSTEMD_WANTS}+="nixpilot-usb-gadget-rebind.service"
     '';
   };
 }
