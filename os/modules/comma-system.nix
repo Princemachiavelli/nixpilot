@@ -538,16 +538,23 @@ in
         "ipv4.required-timeout" = 0;
         "ipv6.required-timeout" = 0;
       };
-      # openpilot's modem.py owns cellular addressing, routes and DNS (including Quectel usb0),
-      # and nixpilot-usb-gadget owns our ConfigFS ECM/NCM gadget interface, while host-mode USB
-      # tethering drivers (rndis_host, cdc_ncm) remain managed by NetworkManager for auto-DHCP.
+      # openpilot's modem.py owns cellular addressing in legacy ppp mode, while in ecm mode
+      # NetworkManager handles DHCP/DNS/routing on Quectel's cdc_ether interface with low
+      # route-metric (1000) so Wi-Fi (100) always wins and chrony bursts immediately on lease.
+      # ConfigFS ECM/NCM gadget interfaces stay unmanaged; host USB tethering remains managed.
+      settings."connection-cellular-ecm" = lib.mkIf ((cfg.cellularMode or "ppp") == "ecm") {
+        "match-device" = "driver:cdc_ether";
+        "ipv4.route-metric" = 1000;
+        "ipv6.route-metric" = 1000;
+      };
       unmanaged = [
         "interface-name:ppp*"
         "interface-name:wwan*"
         "interface-name:usb*"
         "except:driver:rndis_host"
         "except:driver:cdc_ncm"
-      ];
+      ]
+      ++ lib.optional ((cfg.cellularMode or "ppp") == "ecm") "except:driver:cdc_ether";
       dispatcherScripts = lib.mkIf config.services.chrony.enable [
         {
           type = "basic";
@@ -614,25 +621,27 @@ in
         rtcsync
       '';
     };
-    environment.etc."ppp/ip-up" = lib.mkIf config.services.chrony.enable {
-      mode = "0755";
-      text = ''
-        #!${pkgs.runtimeShell}
-        # pppd runs with nodefaultroute while modem.py installs `default dev ppp0` shortly after
-        # ip-up; wait briefly in the background for the default route so chronyc onoffline does not
-        # mark sources offline before the route appears.
-        (
-          for _ in $(${pkgs.coreutils}/bin/seq 1 25); do
-            if ${pkgs.iproute2}/bin/ip route show default 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q '^default '; then
-              ${config.services.chrony.package}/bin/chronyc onoffline >/dev/null 2>&1 || true
-              ${config.services.chrony.package}/bin/chronyc burst 4/4 >/dev/null 2>&1 || true
-              exit 0
-            fi
-            ${pkgs.coreutils}/bin/sleep 0.2
-          done
-        ) >/dev/null 2>&1 &
-      '';
-    };
+    environment.etc."ppp/ip-up" =
+      lib.mkIf (config.services.chrony.enable && (cfg.cellularMode or "ppp") == "ppp")
+        {
+          mode = "0755";
+          text = ''
+            #!${pkgs.runtimeShell}
+            # pppd runs with nodefaultroute while modem.py installs `default dev ppp0` shortly after
+            # ip-up; wait briefly in the background for the default route so chronyc onoffline does not
+            # mark sources offline before the route appears.
+            (
+              for _ in $(${pkgs.coreutils}/bin/seq 1 25); do
+                if ${pkgs.iproute2}/bin/ip route show default 2>/dev/null | ${pkgs.gnugrep}/bin/grep -q '^default '; then
+                  ${config.services.chrony.package}/bin/chronyc onoffline >/dev/null 2>&1 || true
+                  ${config.services.chrony.package}/bin/chronyc burst 4/4 >/dev/null 2>&1 || true
+                  exit 0
+                fi
+                ${pkgs.coreutils}/bin/sleep 0.2
+              done
+            ) >/dev/null 2>&1 &
+          '';
+        };
     services.resolved.enable = true;
     services.openssh = {
       enable = true;

@@ -230,6 +230,7 @@ in
       "i2c"
     ];
     environment.etc."asound.conf".source = "${fwPkgs.commaUserspace}/etc/asound.conf";
+    nixpilot.cellularMode = lib.mkDefault "ecm";
     networking.networkmanager.wifi = {
       backend = lib.mkDefault "iwd";
       powersave = false;

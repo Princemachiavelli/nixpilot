@@ -95,6 +95,14 @@ in
     default = "auto";
     description = "CAMSS_MODE runtime ISP backend for camss-pix camerad (auto, pix, gpu, or cpu fallback)";
   };
+  options.nixpilot.cellularMode = lib.mkOption {
+    type = lib.types.enum [
+      "ecm"
+      "ppp"
+    ];
+    default = "ppp";
+    description = "Quectel EG25-G cellular data plane: 'ecm' (cdc_ether usb0/usb1 via DHCP, no pppd) or legacy 'ppp' (pppd over serial AT).";
+  };
   options.nixpilot.agnosBuilderMainline = lib.mkOption {
     type = lib.types.nullOr lib.types.path;
     default = null;
@@ -256,9 +264,9 @@ in
       environment.systemPackages = [
         alsaUtils
         pkgs.e2fsprogs
-        pkgs.ppp
         pkgs.psmisc
-      ];
+      ]
+      ++ lib.optional (cfg.cellularMode == "ppp") pkgs.ppp;
 
       systemd.tmpfiles.rules = [
         "d /etc/ppp 0755 root root -"
@@ -318,14 +326,17 @@ in
           pkgs.coreutils
         ];
       };
-      systemd.services.modem.path = [
-        "/run/wrappers"
-        pkgs.ppp
-        pkgs.psmisc
-        pkgs.iproute2
-        pkgs.coreutils
-        config.systemd.package
-      ];
+      systemd.services.modem = {
+        environment.MODEM_DATA_MODE = cfg.cellularMode;
+        path = [
+          "/run/wrappers"
+          pkgs.psmisc
+          pkgs.iproute2
+          pkgs.coreutils
+          config.systemd.package
+        ]
+        ++ lib.optional (cfg.cellularMode == "ppp") pkgs.ppp;
+      };
 
       # Expose the Adreno GPU to Nix builds (openpilot/qcom-models.nix) via requiredSystemFeatures = [ "qcom-gpu" ]
       nix.settings = {

@@ -126,6 +126,11 @@ stdenv.mkDerivation {
         # ppp's chat binary lives in /run/current-system/sw/bin on NixOS
         sed -i 's|/usr/sbin/chat|/run/current-system/sw/bin/chat|g' $out/comma/modem.py
 
+        ${lib.optionalString mainline ''
+          # Support Quectel EG25-G USB CDC-ECM mode (MODEM_DATA_MODE=ecm) on mainline
+          ${buildPackages.python3}/bin/python3 ${./patch_modem_ecm.py} "$out/comma/modem.py"
+        ''}
+
         ${lib.optionalString (splashImage != null) ''
           # Optional custom boot splash image (overrides stock AGNOS /usr/comma/bg.png).
           install -Dm644 ${splashImage} $out/comma/bg.png
