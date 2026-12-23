@@ -106,6 +106,7 @@ let
   # - Dual-role USB-C OTG, host USB tethering/Ethernet/storage, and WireGuard (suburbazine/agnos-builder#1)
   extraKernelConfig = [
     "AUTOFS_FS"
+    "EXT4_USE_FOR_EXT2"
     "HW_RANDOM_VIRTIO"
     "VIRTIO_MMIO"
     "VIRTIO_BLK"
@@ -134,25 +135,39 @@ let
     "CPU_FREQ_DEFAULT_GOV_PERFORMANCE"
   ];
 
-  # Prune unused arm64 defconfig subsystems (PCIe, UEFI, SATA, RAID, NUMA, DWARF debug info,
-  # fbcon/fbdev emulation, non-QCOM SoCs/NICs/WLAN) to shrink Image.gz (faster ABL gunzip)
-  # and eliminate synchronous pre-mount_root() fbcon + unused initcall overhead.
+  # Prune unused arm64 defconfig subsystems (PCIe, UEFI, SATA, RAID, MTD/MMC, CROS_EC, SCMI,
+  # PS/2, 8250/legacy UARTs, non-DWC3 USB, non-DPU/10nm DRM_MSM, CAN/DSA/NFC/TV/CoreSight,
+  # NUMA, DWARF/KALLSYMS_ALL, fbcon/fbdev, non-QCOM SoCs/NICs/WLAN) to cut uncompressed Image
+  # size roughly in half (faster ABL UFS load + fewer synchronous initcalls).
   disableKernelConfig = [
     "DEBUG_INFO"
     "DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT"
     "DEBUG_INFO_DWARF4"
     "DEBUG_INFO_DWARF5"
+    "KALLSYMS_ALL"
     "CPU_FREQ_DEFAULT_GOV_ONDEMAND"
     "CPU_FREQ_DEFAULT_GOV_SCHEDUTIL"
     "FRAMEBUFFER_CONSOLE"
     "FRAMEBUFFER_CONSOLE_ROTATION"
     "DRM_FBDEV_EMULATION"
     "DRM_SIMPLEDRM"
+    "DRM_MSM_MDP4"
+    "DRM_MSM_MDP5"
+    "DRM_MSM_DP"
+    "DRM_MSM_HDMI"
+    "DRM_MSM_HDMI_HDCP"
+    "DRM_MSM_DSI_28NM_PHY"
+    "DRM_MSM_DSI_20NM_PHY"
+    "DRM_MSM_DSI_28NM_8960_PHY"
+    "DRM_MSM_DSI_14NM_PHY"
+    "DRM_MSM_DSI_7NM_PHY"
     "PCI"
     "EFI"
     "DMI"
     "ATA"
     "MD"
+    "MTD"
+    "MMC"
     "NUMA"
     "HIBERNATION"
     "PARAVIRT"
@@ -161,35 +176,122 @@ let
     "CRASH_DUMP"
     "ARCH_ASPEED"
     "ARCH_MICROCHIP"
+    "SOC_TI"
+    "CROS_EC"
+    "CHROME_PLATFORMS"
+    "ARM_SCMI_PROTOCOL"
+    "ARM_SCPI_PROTOCOL"
+    "CORESIGHT"
+    "SERIO"
+    "INPUT_MOUSE"
+    "INPUT_JOYSTICK"
+    "INPUT_TABLET"
+    "SERIAL_8250"
+    "SERIAL_MSM"
+    "SERIAL_XILINX_PS_UART"
+    "SERIAL_FSL_LPUART"
+    "SERIAL_FSL_LINFLEXUART"
     "USB_OHCI_HCD"
     "USB_EHCI_HCD"
-    "WLAN_VENDOR_INTEL"
+    "USB_CHIPIDEA"
+    "USB_MUSB_HDRC"
+    "USB_DWC2"
+    "USB_ISP1760"
+    "SPI_CADENCE_QUADSPI"
+    "SPI_PL022"
+    "SPI_DESIGNWARE"
+    "I2C_DESIGNWARE_CORE"
+    "I2C_DESIGNWARE_PLATFORM"
+    "I2C_RK3X"
+    "I2C_MUX"
+    "NET_DSA"
+    "CAN"
+    "NFC"
+    "MEDIA_ANALOG_TV_SUPPORT"
+    "MEDIA_DIGITAL_TV_SUPPORT"
+    "MEDIA_SDR_SUPPORT"
+    "MEDIA_RADIO_SUPPORT"
+    "MEDIA_TUNER"
+    "MEDIA_CEC_SUPPORT"
+    "BT_HCIBTUSB"
+    "BT_HCIUART_LL"
+    "BT_HCIUART_BCM"
+    "BT_HCIUART_MRVL"
+    "SND_USB"
+    "SND_SOC_FSL"
+    "SND_SOC_XILINX"
+    "SOUND_OSS_CORE"
+    "QCOM_HIDMA"
+    "QCOM_HIDMA_MGMT"
+    "QCOM_EBI2"
+    "ARM_SBSA_WATCHDOG"
+    "ARM_SP805_WATCHDOG"
+    "ARM_SMC_WATCHDOG"
+    "GPIO_DWAPB"
+    "GPIO_MB86S7X"
+    "GPIO_PL061"
+    "GPIO_XGENE"
+    "GPIO_MAX732X"
+    "GPIO_PCA953X"
+    "PHYLIB"
+    "MDIO_BUS_MUX"
+    "USB_BELKIN"
+    "USB_ARMLINUX"
+    "EXT2_FS"
+    "EXT3_FS"
+    "XFS_FS"
+    "F2FS_FS"
+    "CIFS"
+    "CEPH_FS"
+    "9P_FS"
+    "WLAN_VENDOR_ADMTEK"
+    "WLAN_VENDOR_ATMEL"
     "WLAN_VENDOR_BROADCOM"
-    "WLAN_VENDOR_MEDIATEK"
-    "WLAN_VENDOR_REALTEK"
+    "WLAN_VENDOR_INTEL"
+    "WLAN_VENDOR_INTERSIL"
     "WLAN_VENDOR_MARVELL"
-    "NET_VENDOR_INTEL"
-    "NET_VENDOR_BROADCOM"
-    "NET_VENDOR_MELLANOX"
-    "NET_VENDOR_MARVELL"
-    "NET_VENDOR_REALTEK"
-    "NET_VENDOR_STMMAC"
-    "NET_VENDOR_CADENCE"
-    "NET_VENDOR_SYNOPSYS"
-    "NET_VENDOR_FREESCALE"
-    "NET_VENDOR_TI"
-    "NET_VENDOR_HISILICON"
-    "NET_VENDOR_RENESAS"
-    "NET_VENDOR_SAMSUNG"
+    "WLAN_VENDOR_MEDIATEK"
+    "WLAN_VENDOR_MICROCHIP"
+    "WLAN_VENDOR_MORSEMICRO"
+    "WLAN_VENDOR_NXP"
+    "WLAN_VENDOR_PURELIFI"
+    "WLAN_VENDOR_QUANTENNA"
+    "WLAN_VENDOR_RALINK"
+    "WLAN_VENDOR_REALTEK"
+    "WLAN_VENDOR_RSI"
+    "WLAN_VENDOR_SILABS"
+    "WLAN_VENDOR_ST"
+    "WLAN_VENDOR_TI"
+    "WLAN_VENDOR_ZYDAS"
+    "NET_VENDOR_ALIBABA"
     "NET_VENDOR_AMAZON"
     "NET_VENDOR_AMD"
     "NET_VENDOR_AQUANTIA"
+    "NET_VENDOR_BROADCOM"
+    "NET_VENDOR_CADENCE"
     "NET_VENDOR_CAVIUM"
-    "NET_VENDOR_SOLARFLARE"
+    "NET_VENDOR_FREESCALE"
+    "NET_VENDOR_HISILICON"
+    "NET_VENDOR_INTEL"
+    "NET_VENDOR_MARVELL"
+    "NET_VENDOR_MELLANOX"
     "NET_VENDOR_MICROCHIP"
+    "NET_VENDOR_MICROSEMI"
     "NET_VENDOR_NXP"
+    "NET_VENDOR_PENSANDO"
+    "NET_VENDOR_QUALCOMM"
+    "NET_VENDOR_REALTEK"
+    "NET_VENDOR_RENESAS"
+    "NET_VENDOR_SAMSUNG"
+    "NET_VENDOR_SMSC"
     "NET_VENDOR_SOCIONEXT"
+    "NET_VENDOR_SOLARFLARE"
+    "NET_VENDOR_STMICRO"
+    "NET_VENDOR_STMMAC"
+    "NET_VENDOR_SYNOPSYS"
+    "NET_VENDOR_TI"
     "NET_VENDOR_XILINX"
+    "NET_VENDOR_ZTE"
   ];
 in
 {
@@ -266,6 +368,15 @@ in
           for o in ${lib.concatStringsSep " " disableKernelConfig}; do
             bash scripts/config --disable $o
           done
+          # Prune non-SDM845 Qualcomm SoC pinctrl/interconnect/clock drivers and third-party
+          # board MFDs/regulators/RTCs/hwmon/panels pulled in by arm64 defconfig + ARCH_QCOM=y.
+          for sym in $(
+            grep -E '^CONFIG_.*=[ym]$' .config | sed 's/=.*//; s/^CONFIG_//' | grep -E \
+              '^(PINCTRL_|INTERCONNECT_QCOM_|CLK_(ELIZA|GLYMUR|HAWI|KAANAPALI|MAILI|NORD|QCM|QCS|SA|SAR|SC|SDM6|SDX|SHIKRA|SM|X1E|MILOS)|IPQ_|MSM_(GCC|MMCC|GPUCC|CAMCC|DISPCC|VIDEOCC)|QCM_|QCS_|SA_|SC_|SM_|X1E_|SDM_(GCC|DISPCC|GPUCC|CAMCC|VIDEOCC|LPASSCC)_6|MFD_|REGULATOR_|RTC_DRV_|SENSORS_|DRM_PANEL_)' \
+              | grep -vE '^(PINCTRL_(MSM|SDM845|QCOM_SPMI_PMIC)|INTERCONNECT_QCOM_(BCM_VOTER|RPMH|RPMH_POSSIBLE|SDM845|OSM_L3)|MFD_(CORE|SPMI_PMIC|SYSCON)|REGULATOR_(QCOM_RPMH|QCOM_SPMI|QCOM_REFGEN|FIXED_VOLTAGE|GPIO|USERSPACE_CONSUMER)|RTC_DRV_(PM8XXX|PL031)|DRM_PANEL_(DWO_240X536|BRIDGE|ORIENTATION_QUIRKS))$'
+          ); do
+            bash scripts/config --disable "$sym"
+          done
           bash scripts/config --set-str EXTRA_FIRMWARE "qcom/a630_sqe.fw qcom/a630_gmu.bin a630_zap.mdt a630_zap.b00 a630_zap.b01 a630_zap.b02"
           bash scripts/config --set-str EXTRA_FIRMWARE_DIR "${adrenoBuiltinFirmware}"
         ''
@@ -276,13 +387,28 @@ in
         ''
         + ''
           make ARCH=arm64 olddefconfig
-          for o in DRM_MSM=y DRM_PANEL_DWO_240X536=y BATTERY_QCOM_PMI8998_FG=y SCSI_UFS_QCOM=y \
-              ATH10K_SNOC=m ATH_USER_REGD=y VIDEO_QCOM_VENUS=m DMABUF_HEAPS_SYSTEM=y EXT4_FS=y \
-              TYPEC=y USB_ROLE_SWITCH=y USB_DWC3_DUAL_ROLE=y USB_STORAGE=y \
+          echo "minimal config summary: =y:$(grep -c '=y$' .config) =m:$(grep -c '=m$' .config)"
+          for o in DRM_MSM=y DRM_MSM_DPU=y DRM_MSM_DSI=y DRM_MSM_DSI_10NM_PHY=y DRM_PANEL_DWO_240X536=y \
+              BATTERY_QCOM_PMI8998_FG=y CHARGER_QCOM_SMB2=y SCSI_UFS_QCOM=y PHY_QCOM_QMP_UFS=y \
+              SDM_GCC_845=y SDM_DISPCC_845=y SDM_GPUCC_845=y SDM_VIDEOCC_845=y \
+              PINCTRL_SDM845=y PINCTRL_QCOM_SPMI_PMIC=y \
+              INTERCONNECT_QCOM_SDM845=y INTERCONNECT_QCOM_OSM_L3=y \
+              REGULATOR_QCOM_RPMH=y REGULATOR_QCOM_SPMI=y REGULATOR_QCOM_REFGEN=y REGULATOR_FIXED_VOLTAGE=y \
+              MFD_SPMI_PMIC=y SPMI_MSM_PMIC_ARB=y RTC_DRV_PM8XXX=y INPUT_PM8941_PWRKEY=y \
+              POWER_RESET_MSM=y POWER_RESET_QCOM_PON=y \
+              SERIAL_QCOM_GENI_CONSOLE=y I2C_QCOM_GENI=y SPI_QCOM_GENI=y SPI_SPIDEV=y \
+              TOUCHSCREEN_EDT_FT5X06=y LEDS_QCOM_FLASH=y \
+              QCOM_TSENS=y QCOM_LMH=y QCOM_LLCC=y QCOM_OCMEM=y ARM_QCOM_CPUFREQ_HW=y \
+              QCOM_Q6V5_MSS=m QCOM_Q6V5_PAS=m QCOM_FASTRPC=m SND_SOC_SDM845=m \
+              ATH10K_SNOC=m ATH_USER_REGD=y BT_HCIUART_QCA=y \
+              VIDEO_QCOM_VENUS=m DMABUF_HEAPS_SYSTEM=y DMABUF_HEAPS_CMA=y \
+              EXT4_FS=y EXT4_USE_FOR_EXT2=y VFAT_FS=y SQUASHFS=y \
+              TYPEC=y USB_ROLE_SWITCH=y USB_DWC3_DUAL_ROLE=y USB_DWC3_QCOM=y USB_STORAGE=y \
+              PHY_QCOM_QUSB2=y PHY_QCOM_QMP_COMBO=y \
               USB_CONFIGFS_ECM=y USB_CONFIGFS_NCM=y USB_NET_CDC_NCM=y USB_NET_RNDIS_HOST=y \
               USB_RTL8152=y USB_NET_AX88179_178A=y USB_NET_CDCETHER=y USB_WDM=y USB_NET_QMI_WWAN=y \
               CRYPTO_USER_API_HASH=y CRYPTO_USER_API_SKCIPHER=y KEY_DH_OPERATIONS=y PKCS8_PRIVATE_KEY_PARSER=y \
-              CHARGER_QCOM_SMB2=y WIREGUARD=y \
+              WIREGUARD=y PSTORE_RAM=y BLK_DEV_THROTTLING=y \
               EROFS_FS=y OVERLAY_FS=y OVERLAY_FS_REDIRECT_DIR=y OVERLAY_FS_METACOPY=y BLK_DEV_LOOP=y \
               SCSI_SCAN_ASYNC=y CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y \
               VIRTIO_MMIO=y VIRTIO_BLK=y SERIAL_AMBA_PL011_CONSOLE=y \
@@ -290,7 +416,7 @@ in
               ${lib.concatStringsSep " " cameraRequired}; do
             grep -qx "CONFIG_$o" .config || { echo "missing CONFIG_$o" >&2; exit 1; }
           done
-          for o in PCI EFI FRAMEBUFFER_CONSOLE DRM_FBDEV_EMULATION NUMA ATA MD; do
+          for o in PCI EFI FRAMEBUFFER_CONSOLE DRM_FBDEV_EMULATION NUMA ATA MD MTD MMC CROS_EC SERIAL_8250 DRM_MSM_MDP4 DRM_MSM_MDP5 DRM_MSM_DP DRM_MSM_HDMI PINCTRL_SM8550 INTERCONNECT_QCOM_SM8550 KALLSYMS_ALL; do
             ! grep -q "^CONFIG_$o=" .config || { echo "CONFIG_$o must be disabled" >&2; exit 1; }
           done
         ''
