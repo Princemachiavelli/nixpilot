@@ -265,6 +265,44 @@ in
       };
     };
 
+    # Socket-activated privileged helper so openpilot UI can switch profiles without sudo.
+    systemd.sockets.nixpilot-profiled = {
+      description = "Privileged NixOS profile switcher socket for openpilot UI";
+      wantedBy = [ "sockets.target" ];
+      socketConfig = {
+        ListenStream = "/run/nixpilot-profiled/sock";
+        SocketMode = "0660";
+        SocketGroup = "wheel";
+        DirectoryMode = "0755";
+        Accept = true;
+      };
+    };
+
+    systemd.services."nixpilot-profiled@" = {
+      description = "Privileged NixOS profile switcher handler";
+      serviceConfig = {
+        ExecStart = pkgs.writeScript "nixpilot-profiled" ''
+          #!${pkgs.python3}/bin/python3
+          import json, re, subprocess, sys
+          raw = sys.stdin.readline(4096)
+          if not raw:
+            sys.exit(0)
+          req = json.loads(raw)
+          profile = str(req.get("profile", ""))
+          if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", profile):
+            sys.stdout.write(json.dumps({"ok": False, "error": "invalid profile"}) + "\n")
+            sys.exit(0)
+          cmd = ["${profileScript}/bin/nixpilot-profile", profile]
+          if req.get("boot", True):
+            cmd.append("--boot")
+          r = subprocess.run(cmd, check=False)
+          sys.stdout.write(json.dumps({"ok": r.returncode == 0}) + "\n")
+        '';
+        StandardInput = "socket";
+        StandardOutput = "socket";
+      };
+    };
+
     environment.systemPackages = [
       bootctlPkg
       lastWorkingPkg

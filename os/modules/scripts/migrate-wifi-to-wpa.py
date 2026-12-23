@@ -6,6 +6,7 @@ import configparser
 import json
 import os
 import pathlib
+import pwd
 import re
 
 WPA_DIR = pathlib.Path("/data/etc/wpa_supplicant")
@@ -13,6 +14,7 @@ WPA_CONF = WPA_DIR / "wpa_supplicant-wlan0.conf"
 NM_DIR = pathlib.Path("/data/etc/NetworkManager/system-connections")
 NETPLAN_DIR = pathlib.Path("/data/etc/netplan")
 METERED_FILE = pathlib.Path("/data/etc/wifi_metered.json")
+TETHERING_FILE = pathlib.Path("/data/etc/wifi_tethering.json")
 
 HEADER = (
   "ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev\n"
@@ -241,7 +243,19 @@ def main() -> None:
         changed = True
     if changed:
       METERED_FILE.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-      os.chmod(METERED_FILE, 0o664)
+
+  # Ensure metered and tethering JSON files exist and are writable by user comma (zero sudo in WifiManager).
+  try:
+    comma_pw = pwd.getpwnam("comma")
+    comma_ids = (comma_pw.pw_uid, comma_pw.pw_gid)
+  except KeyError:
+    comma_ids = None
+  for path, mode in ((METERED_FILE, 0o664), (TETHERING_FILE, 0o600)):
+    if not path.exists():
+      path.write_text("{}\n", encoding="utf-8")
+    os.chmod(path, mode)
+    if comma_ids is not None:
+      os.chown(path, *comma_ids)
 
 
 if __name__ == "__main__":

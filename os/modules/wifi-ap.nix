@@ -304,6 +304,20 @@ in
         ExecStopPost = hostapdStopPost;
         Restart = "on-failure";
         RestartSec = 5;
+      }
+      // lib.optionalAttrs ((config.nixpilot.kernel or "agnos") != "agnos") {
+        ProtectSystem = "strict";
+        ReadWritePaths = [ "-/run/nixpilot-wifi-ap" ];
+        ProtectHome = true;
+        PrivateTmp = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        LockPersonality = true;
+        CapabilityBoundingSet = [
+          "CAP_NET_ADMIN"
+          "CAP_NET_RAW"
+        ];
       };
     };
 

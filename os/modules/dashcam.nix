@@ -218,7 +218,30 @@ let
         curl -fL -C - --progress-bar -o "$dest_dir/$fname" "$url"
         ;;
       connect)
-        sudo nmcli con up nixpilot-dashcam
+        if [ -S /run/wpa_supplicant/wlan0 ]; then
+          ${pkgs.python3}/bin/python3 - ${lib.escapeShellArg cfg.wifi.ssid} <<'PY'
+import os, socket, sys, tempfile
+target = sys.argv[1]
+s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+local = tempfile.mktemp(prefix="dashcam_wpa_", dir="/tmp")
+s.bind(local); s.settimeout(3)
+try:
+  s.connect("/run/wpa_supplicant/wlan0")
+  s.send(b"LIST_NETWORKS")
+  for line in s.recv(8192).decode(errors="replace").splitlines()[1:]:
+    parts = line.split("\t")
+    if len(parts) >= 2 and parts[1] == target:
+      s.send(f"SELECT_NETWORK {parts[0]}".encode())
+      print(f"Selected wpa_supplicant network {parts[0]} ({target}):", s.recv(1024).decode().strip())
+      sys.exit(0)
+  sys.exit(f"error: SSID {target!r} not found in wpa_supplicant")
+finally:
+  s.close()
+  os.unlink(local)
+PY
+        else
+          sudo nmcli con up nixpilot-dashcam
+        fi
         ;;
       set-wifi)
         new_ssid="''${1:?usage: nixpilot-dashcam set-wifi <ssid> <passphrase>}"

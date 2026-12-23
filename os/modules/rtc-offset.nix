@@ -78,7 +78,8 @@ in
       }
       // mainlineSandbox
       // lib.optionalAttrs isMainline {
-        CapabilityBoundingSet = "";
+        # Needs CAP_DAC_OVERRIDE to write /data/nixpilot/rtc-offset.tmp inside comma-owned /data/nixpilot
+        CapabilityBoundingSet = [ "CAP_DAC_OVERRIDE" ];
       };
     };
 

@@ -1,9 +1,9 @@
 diff --git a/openpilot/system/ui/lib/tests/test_wifi_manager_networkd.py b/openpilot/system/ui/lib/tests/test_wifi_manager_networkd.py
 new file mode 100644
-index 0000000..e6cf620
+index 0000000..739c1d8
 --- /dev/null
 +++ b/openpilot/system/ui/lib/tests/test_wifi_manager_networkd.py
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,272 @@
 +"""Tests for WifiManager (systemd-networkd Varlink + wpa_supplicant backend)."""
 +import json
 +import os
@@ -35,7 +35,10 @@ index 0000000..e6cf620
 +  wm._exit = True
 +  wm._tethering_active = False
 +  wm._tethering_ssid = "weedle-1234"
++  wm._tethering_password = "swagswagcomma"
++  wm._ipv4_forward = True
 +  wm._connections = dict(connections or {})
++  wm._explicitly_disabled = set()
 +  wm._wifi_state = WifiState()
 +  wm._user_epoch = 0
 +  wm._ipv4_address = ""
@@ -126,6 +129,31 @@ index 0000000..e6cf620
 +        t.join(timeout=2.0)
 +        srv.close()
 +
++  def test_privileged_falls_back_to_tetherd_socket(self):
++    with tempfile.TemporaryDirectory() as td:
++      tetherd_sock = os.path.join(td, "tetherd.sock")
++      srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
++      srv.bind(tetherd_sock)
++      srv.listen(2)
++      received = []
++
++      def serve():
++        conn, _ = srv.accept()
++        with conn:
++          req = json.loads(conn.recv(4096).split(b"\n", 1)[0].decode())
++          received.append(req)
++          conn.sendall(b'{"ok": true}\n')
++
++      t = threading.Thread(target=serve, daemon=True)
++      t.start()
++      try:
++        client = NetworkdVarlink(socket_path=os.path.join(td, "missing.sock"), tetherd_socket=tetherd_sock)
++        assert client.renew("wlan0") is True
++      finally:
++        t.join(timeout=2.0)
++        srv.close()
++      assert received == [{"op": "renew", "iface": "wlan0"}]
++
 +
 +class TestWpaStateMachine(OpenpilotTestCase):
 +  def test_connected_persists_volatile_and_renews_dhcp(self, mocker):
@@ -195,11 +223,64 @@ index 0000000..e6cf620
 +    wm._handle_wpa_event("<3>CTRL-EVENT-CONNECTED - Connection to aa:bb:cc:dd:ee:ff completed")
 +
 +    assert wm.wifi_state == WifiState(ssid="B", status=ConnectStatus.CONNECTING)
++
++  def test_safe_save_config_preserves_explicitly_disabled_profiles(self, mocker):
++    wm = _make_wm(mocker)
++    wm._wpa_request.side_effect = [
++      "network id / ssid / bssid / flags\n0\tHome\tany\t[CURRENT]\n1\tDashcam\tany\t[DISABLED]\n2\tiPhone\tany\t\n",
++      "OK",
++      "OK",
++      "OK",
++      "OK",
++    ]
++    WifiManager._init_connections(wm, record_disabled=True)
++    assert wm._explicitly_disabled == {"Dashcam"}
++
++    wm._safe_save_config()
++
++    calls = [c.args[0] for c in wm._wpa_request.call_args_list]
++    assert "ENABLE_NETWORK 0" in calls
++    assert "DISABLE_NETWORK 1" in calls
++    assert "ENABLE_NETWORK 2" in calls
++    assert calls[-1] == "SAVE_CONFIG"
++
++  def test_tethering_uses_tetherd_socket_without_sudo(self, mocker):
++    wm = _make_wm(mocker)
++    mock_call = mocker.patch("openpilot.system.ui.lib.wifi_manager._tetherd_call", return_value={"ok": True})
++
++    wm._start_tethering()
++    assert wm.is_tethering_active() is True
++    assert mock_call.call_args.args[0] == {
++      "op": "start",
++      "iface": "wlan0",
++      "ssid": "weedle-1234",
++      "password": "swagswagcomma",
++      "ipv4_forward": True,
++    }
++
++    wm._stop_tethering()
++    assert wm.is_tethering_active() is False
++    assert mock_call.call_args.args[0] == {"op": "stop", "iface": "wlan0"}
++
++  def test_metered_updates_id_str_and_saves(self, mocker):
++    wm = _make_wm(mocker, connections={"Home": "0"})
++    wm._wifi_state = WifiState(ssid="Home", status=ConnectStatus.CONNECTED)
++    wm._requests = mocker.MagicMock()
++    wm._requests.put.side_effect = lambda fn: fn()
++    mocker.patch("openpilot.system.ui.lib.wifi_manager._load_json_dict", return_value={})
++    mock_save = mocker.patch("openpilot.system.ui.lib.wifi_manager._save_json_dict")
++
++    wm.set_current_network_metered(MeteredType.YES)
++
++    mock_save.assert_called_once()
++    wm._wpa_request.assert_any_call('SET_NETWORK 0 id_str "1"')
++    wm._wpa_request.assert_any_call("SAVE_CONFIG")
++    assert wm.current_network_metered == MeteredType.YES
 diff --git a/openpilot/system/ui/lib/wifi_manager.py b/openpilot/system/ui/lib/wifi_manager.py
-index d281661..30edee1 100644
+index d281661..b84607e 100644
 --- a/openpilot/system/ui/lib/wifi_manager.py
 +++ b/openpilot/system/ui/lib/wifi_manager.py
-@@ -1,20 +1,40 @@
+@@ -1,20 +1,38 @@
 +import atexit
  import json
 +import os
@@ -211,8 +292,7 @@ index d281661..30edee1 100644
 +import threading
 +import time
  from collections.abc import Callable
--from dataclasses import dataclass
-+from dataclasses import dataclass, replace
+ from dataclasses import dataclass
  from enum import IntEnum
 -from typing import Any
 +from pathlib import Path
@@ -242,15 +322,13 @@ index d281661..30edee1 100644
 +WIFI_INTERFACE = os.environ.get("OPENPILOT_WIFI_IFACE", "wlan0")
 +WPA_CTRL_DIR = os.environ.get("OPENPILOT_WPA_CTRL_DIR", "/run/wpa_supplicant")
 +NETWORKD_VARLINK_SOCK = os.environ.get("OPENPILOT_NETWORKD_VARLINK", "/run/systemd/netif/io.systemd.Network")
++TETHERD_SOCK = os.environ.get("OPENPILOT_TETHERD_SOCK", "/run/nixpilot-tetherd/sock")
 +METERED_PATH = Path(os.environ.get("OPENPILOT_WIFI_METERED_PATH", "/data/etc/wifi_metered.json"))
 +TETHERING_PATH = Path(os.environ.get("OPENPILOT_WIFI_TETHERING_PATH", "/data/etc/wifi_tethering.json"))
-+TETHERING_RUN_DIR = Path("/run/openpilot-tethering")
-+TETHERING_NETWORK_FILE = Path("/run/systemd/network/10-wlan0-tether.network")
-+TETHERING_UNIT = "openpilot-tethering.service"
  
  
  def normalize_ssid(ssid: str) -> str:
-@@ -35,6 +55,12 @@ class MeteredType(IntEnum):
+@@ -35,6 +53,12 @@ class MeteredType(IntEnum):
    NO = 2
  
  
@@ -263,7 +341,7 @@ index d281661..30edee1 100644
  @dataclass(frozen=True)
  class Network:
    ssid: str
-@@ -43,48 +69,318 @@ class Network:
+@@ -43,48 +67,347 @@ class Network:
    is_tethering: bool
  
  
@@ -378,11 +456,36 @@ index d281661..30edee1 100644
 +  ]
 +
 +
++def _tetherd_call(payload: dict[str, Any], socket_path: str = TETHERD_SOCK, timeout: float = 10.0) -> dict[str, Any]:
++  """Send a 1-line JSON request to the privileged nixpilot-tetherd Unix socket (zero sudo)."""
++  try:
++    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
++      sock.settimeout(timeout)
++      sock.connect(socket_path)
++      sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
++      buf = bytearray()
++      while True:
++        chunk = sock.recv(4096)
++        if not chunk:
++          break
++        buf.extend(chunk)
++        if b"\n" in chunk:
++          break
++    if buf:
++      res = json.loads(buf.split(b"\n", 1)[0].decode("utf-8"))
++      if isinstance(res, dict):
++        return res
++  except (OSError, json.JSONDecodeError) as e:
++    cloudlog.warning(f"nixpilot-tetherd call {payload.get('op')} failed: {e}")
++  return {"ok": False}
++
++
 +class NetworkdVarlink:
 +  """Minimal zero-dependency systemd-networkd Varlink JSON client over AF_UNIX."""
 +
-+  def __init__(self, socket_path: str = NETWORKD_VARLINK_SOCK, timeout: float = 2.0):
++  def __init__(self, socket_path: str = NETWORKD_VARLINK_SOCK, tetherd_socket: str = TETHERD_SOCK, timeout: float = 2.0):
 +    self._socket_path = socket_path
++    self._tetherd_socket = tetherd_socket
 +    self._timeout = timeout
 +
 +  def call(self, method: str, parameters: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -434,8 +537,8 @@ index d281661..30edee1 100644
 +    except Exception:
 +      pass
 +    return ""
- 
-+  def _call_privileged(self, method: str, parameters: dict[str, Any] | None, fallback_cmd: list[str]) -> bool:
++
++  def _call_privileged(self, method: str, parameters: dict[str, Any] | None, tetherd_op: str, iface: str | None = None) -> bool:
 +    try:
 +      self.call(method, parameters)
 +      return True
@@ -443,11 +546,13 @@ index d281661..30edee1 100644
 +      pass
 +    except Exception:
 +      pass
-+    try:
-+      res = subprocess.run(["sudo", *fallback_cmd], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0)
-+      return res.returncode == 0
-+    except Exception:
-+      return False
++    req: dict[str, Any] = {"op": tetherd_op}
++    if iface:
++      req["iface"] = iface
++    return bool(_tetherd_call(req, socket_path=self._tetherd_socket, timeout=5.0).get("ok", False))
+ 
++  def reload(self) -> bool:
++    return self._call_privileged("io.systemd.Network.Reload", {}, "reload")
  
 -def parse_scan_results(results: list[list[str]], tethering_ssid: str | None) -> list[Network]:
 -  """The strongest access point of each network"""
@@ -459,14 +564,11 @@ index d281661..30edee1 100644
 -  if tethering_ssid is not None:  # a scan doesn't show it
 -    networks[tethering_ssid] = Network(tethering_ssid, 100, SecurityType.WPA, True)
 -  return list(networks.values())
-+  def reload(self) -> bool:
-+    return self._call_privileged("io.systemd.Network.Reload", {}, ["networkctl", "reload"])
-+
 +  def reconfigure(self, iface: str) -> bool:
-+    return self._call_privileged("io.systemd.Network.Link.Reconfigure", {"InterfaceName": iface}, ["networkctl", "reconfigure", iface])
++    return self._call_privileged("io.systemd.Network.Link.Reconfigure", {"InterfaceName": iface}, "reconfigure", iface)
 +
 +  def renew(self, iface: str) -> bool:
-+    return self._call_privileged("io.systemd.Network.Link.Renew", {"InterfaceName": iface}, ["networkctl", "renew", iface])
++    return self._call_privileged("io.systemd.Network.Link.Renew", {"InterfaceName": iface}, "renew", iface)
 +
 +
 +class WpaCtrl:
@@ -551,7 +653,7 @@ index d281661..30edee1 100644
 +  return {}
 +
 +
-+def _save_json_dict(path: Path, data: dict[str, Any], mode: int = 0o644) -> None:
++def _save_json_dict(path: Path, data: dict[str, Any], mode: int = 0o644, tetherd_target: str | None = None) -> None:
 +  content = json.dumps(data, indent=2, sort_keys=True) + "\n"
 +  try:
 +    path.parent.mkdir(parents=True, exist_ok=True)
@@ -563,11 +665,14 @@ index d281661..30edee1 100644
 +  except OSError:
 +    pass
 +  try:
-+    subprocess.run(["sudo", "tee", str(path)], input=content, text=True,
-+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=3.0)
-+    subprocess.run(["sudo", "chmod", f"{mode:o}", str(path)], check=False, timeout=3.0)
-+  except Exception:
-+    cloudlog.warning(f"Failed to persist {path}")
++    path.write_text(content, encoding="utf-8")
++    return
++  except OSError:
++    pass
++  if tetherd_target:
++    if _tetherd_call({"op": "save_json", "target": tetherd_target, "data": data}, timeout=5.0).get("ok"):
++      return
++  cloudlog.warning(f"Failed to persist {path}")
  
  
  class WifiManager:
@@ -587,6 +692,8 @@ index d281661..30edee1 100644
 +
 +    # Saved SSIDs -> wpa_supplicant network id (string)
 +    self._connections: dict[str, str] = {}
++    # SSIDs explicitly configured with disabled=1 (e.g. dashcams) so SAVE_CONFIG preserves them
++    self._explicitly_disabled: set[str] = set()
 +    self._wifi_state: WifiState = WifiState()
 +    self._user_epoch: int = 0
 +    self._ipv4_address: str = ""
@@ -610,7 +717,7 @@ index d281661..30edee1 100644
  
      self._tethering_ssid = "weedle"
      if Params is not None:
-@@ -99,6 +395,129 @@ class WifiManager:
+@@ -99,6 +422,153 @@ class WifiManager:
      self._networks_updated: list[Callable[[list[Network]], None]] = []
      self._disconnected: list[Callable[[], None]] = []
  
@@ -631,7 +738,7 @@ index d281661..30edee1 100644
 +      if self._exit:
 +        return
 +
-+      self._init_connections()
++      self._init_connections(record_disabled=True)
 +      self._init_wifi_state()
 +      self._scan_thread.start()
 +      self._state_thread.start()
@@ -686,11 +793,12 @@ index d281661..30edee1 100644
 +        out[k.strip()] = v.strip()
 +    return out
 +
-+  def _init_connections(self) -> None:
++  def _init_connections(self, record_disabled: bool = False) -> None:
 +    raw = self._wpa_request("LIST_NETWORKS")
 +    if not raw:
 +      return
 +    conns: dict[str, str] = {}
++    disabled: set[str] = set()
 +    for line in raw.splitlines():
 +      if not line or line.startswith("network id"):
 +        continue
@@ -699,9 +807,32 @@ index d281661..30edee1 100644
 +        continue
 +      net_id = parts[0].strip()
 +      ssid = decode_wpa_ssid(parts[1])
++      flags = parts[3].strip() if len(parts) >= 4 else ""
 +      if ssid:
 +        conns[ssid] = net_id
++        if record_disabled and "[DISABLED]" in flags:
++          disabled.add(ssid)
 +    self._connections = conns
++    if record_disabled:
++      self._explicitly_disabled = disabled
++    else:
++      self._explicitly_disabled.intersection_update(conns.keys())
++
++  def _enable_autoconnect_networks(self) -> None:
++    """Re-enable all saved networks except those explicitly marked disabled=1."""
++    if not self._explicitly_disabled:
++      self._wpa_request("ENABLE_NETWORK all")
++      return
++    for ssid, net_id in self._connections.items():
++      if ssid in self._explicitly_disabled:
++        self._wpa_request(f"DISABLE_NETWORK {net_id}")
++      else:
++        self._wpa_request(f"ENABLE_NETWORK {net_id}")
++
++  def _safe_save_config(self) -> None:
++    """Ensure SELECT_NETWORK never persists disabled=1 onto normal networks before SAVE_CONFIG."""
++    self._enable_autoconnect_networks()
++    self._wpa_request("SAVE_CONFIG")
 +
 +  def _init_wifi_state(self, block: bool = True):
 +    def worker():
@@ -740,7 +871,7 @@ index d281661..30edee1 100644
    def add_callbacks(self, need_auth: Callable[[str], None] | None = None,
                      activated: Callable[[], None] | None = None,
                      forgotten: Callable[[str | None], None] | None = None,
-@@ -117,144 +536,452 @@ class WifiManager:
+@@ -117,144 +587,411 @@ class WifiManager:
  
    @property
    def networks(self) -> list[Network]:
@@ -782,18 +913,21 @@ index d281661..30edee1 100644
    @property
    def tethering_password(self) -> str:
 -    return self._state["hotspot_password"]
--
++    return self._tethering_password
+ 
 -  def is_tethering_active(self) -> bool:
 -    return self._state["hotspot"]
 -
 -  def is_connection_saved(self, ssid: str) -> bool:
 -    return ssid in self._state["saved"]
-+    return self._tethering_password
- 
--  # *** requests ***
 +  def _set_connecting(self, ssid: str | None):
 +    self._user_epoch += 1
 +    self._wifi_state = WifiState(ssid=ssid, status=ConnectStatus.DISCONNECTED if ssid is None else ConnectStatus.CONNECTING)
+ 
+-  # *** requests ***
++  def _enqueue_callbacks(self, cbs: list[Callable], *args):
++    for cb in cbs:
++      self._callback_queue.append(lambda _cb=cb: _cb(*args))
  
 -  def _request(self, *request, **state):
 -    self._state = {**self._state, **state}
@@ -801,10 +935,7 @@ index d281661..30edee1 100644
 -    if self._sock is None:  # networkd hangs up when nobody reads for minutes, like under the big screen's keyboard
 -      self._connect()
 -      self._send(*request)
-+  def _enqueue_callbacks(self, cbs: list[Callable], *args):
-+    for cb in cbs:
-+      self._callback_queue.append(lambda _cb=cb: _cb(*args))
- 
+-
 -  def _send(self, *request):
 -    self._sent += 1
 -    try:
@@ -893,8 +1024,7 @@ index d281661..30edee1 100644
 +      if self._pending_save_id is not None and (ssid is None or ssid == self._pending_save_ssid):
 +        self._pending_save_id = None
 +        self._pending_save_ssid = None
-+        self._wpa_request("ENABLE_NETWORK all")
-+        self._wpa_request("SAVE_CONFIG")
++        self._safe_save_config()
 +        self._init_connections()
 +
 +      self._wifi_state = WifiState(ssid=ssid, status=ConnectStatus.CONNECTED)
@@ -918,9 +1048,10 @@ index d281661..30edee1 100644
 +        self._switching = False
 +        if self._pending_save_id is not None and self._pending_save_ssid == failed_ssid:
 +          self._wpa_request(f"REMOVE_NETWORK {self._pending_save_id}")
++          self._connections.pop(failed_ssid, None)
 +          self._pending_save_id = None
 +          self._pending_save_ssid = None
-+          self._wpa_request("ENABLE_NETWORK all")
++          self._enable_autoconnect_networks()
 +          self._init_connections()
 +        self._enqueue_callbacks(self._need_auth, failed_ssid)
 +        self._set_connecting(None)
@@ -1022,6 +1153,7 @@ index d281661..30edee1 100644
 +
 +      if hidden:
 +        self._wpa_request(f"SET_NETWORK {net_id} scan_ssid 1")
++      self._wpa_request(f'SET_NETWORK {net_id} id_str "0"')
 +
 +      if password:
 +        escaped_psk = password.replace("\\", "\\\\").replace('"', '\\"')
@@ -1038,6 +1170,7 @@ index d281661..30edee1 100644
 +      else:
 +        self._wpa_request(f"SET_NETWORK {net_id} key_mgmt NONE")
 +
++      self._explicitly_disabled.discard(ssid)
 +      self._pending_save_id = net_id
 +      self._pending_save_ssid = ssid
 +      self._connections[ssid] = net_id
@@ -1048,6 +1181,7 @@ index d281661..30edee1 100644
 +  def forget_connection(self, ssid: str, block: bool = False):
 +    def worker():
 +      net_id = self._connections.pop(ssid, None)
++      self._explicitly_disabled.discard(ssid)
 +      if net_id is None:
 +        cloudlog.warning(f"Trying to forget unknown connection: {ssid}")
 +      else:
@@ -1055,7 +1189,7 @@ index d281661..30edee1 100644
 +          self._set_connecting(None)
 +          self._ipv4_address = ""
 +        self._wpa_request(f"REMOVE_NETWORK {net_id}")
-+        self._wpa_request("SAVE_CONFIG")
++        self._safe_save_config()
 +        self._init_connections()
 +
 +      self._enqueue_callbacks(self._forgotten, ssid)
@@ -1086,8 +1220,8 @@ index d281661..30edee1 100644
 +        self._switching = False
 +        self._init_wifi_state()
 +        return
-+      # Re-enable other saved networks after selection so fallback roaming still works later
-+      self._wpa_request("ENABLE_NETWORK all")
++      # Re-enable other autoconnect saved networks after selection so fallback roaming works later
++      self._enable_autoconnect_networks()
 +
 +    if block:
 +      worker()
@@ -1108,11 +1242,7 @@ index d281661..30edee1 100644
 -  def set_tethering_active(self, active: bool):
 -    self._request("hotspot", active, self._tethering_ssid, self._ipv4_forward, ssid=None, connected=False, ip="", hotspot=active)
 +  def _check_tethering_unit_active(self) -> bool:
-+    try:
-+      res = subprocess.run(["systemctl", "is-active", "--quiet", TETHERING_UNIT], check=False, timeout=2.0)
-+      return res.returncode == 0
-+    except Exception:
-+      return False
++    return bool(_tetherd_call({"op": "status", "iface": self._iface}, timeout=2.0).get("active", False))
 +
 +  def _get_tethering_password(self) -> str:
 +    data = _load_json_dict(TETHERING_PATH)
@@ -1123,7 +1253,7 @@ index d281661..30edee1 100644
 -    self._request("hotspot_password", self._tethering_ssid, password)
 +    def worker():
 +      self._tethering_password = password
-+      _save_json_dict(TETHERING_PATH, {"password": password}, mode=0o600)
++      _save_json_dict(TETHERING_PATH, {"password": password}, mode=0o600, tetherd_target="tethering")
 +      if self._tethering_active:
 +        self._start_tethering()
  
@@ -1149,64 +1279,20 @@ index d281661..30edee1 100644
 +  def _start_tethering(self) -> None:
 +    self._set_connecting(self._tethering_ssid)
 +    self._tethering_active = True
-+
-+    # Stop wpa_supplicant STA on wlan0 cleanly before starting hostapd
-+    subprocess.run(["sudo", "systemctl", "stop", f"wpa_supplicant-{self._iface}.service"], check=False, timeout=5.0)
-+    subprocess.run(["sudo", "systemctl", "stop", TETHERING_UNIT], check=False, timeout=5.0)
-+
-+    hostapd_conf = (
-+      f"interface={self._iface}\n"
-+      f"driver=nl80211\n"
-+      f"ssid={self._tethering_ssid}\n"
-+      f"hw_mode=g\n"
-+      f"channel=6\n"
-+      f"ieee80211n=1\n"
-+      f"wmm_enabled=1\n"
-+      f"auth_algs=1\n"
-+      f"wpa=2\n"
-+      f"wpa_key_mgmt=WPA-PSK\n"
-+      f"rsn_pairwise=CCMP\n"
-+      f"wpa_passphrase={self._tethering_password}\n"
-+    )
-+    network_conf = (
-+      f"[Match]\n"
-+      f"Name={self._iface}\n\n"
-+      f"[Network]\n"
-+      f"Address={TETHERING_IP_ADDRESS}/24\n"
-+      f"DHCPServer=yes\n"
-+      f"IPMasquerade={'ipv4' if self._ipv4_forward else 'no'}\n"
-+      f"ConfigureWithoutCarrier=yes\n\n"
-+      f"[DHCPServer]\n"
-+      f"EmitRouter=yes\n"
-+      f"EmitDNS=yes\n"
-+    )
-+    subprocess.run(["sudo", "mkdir", "-p", str(TETHERING_RUN_DIR), "/run/systemd/network"], check=False, timeout=3.0)
-+    conf_path = TETHERING_RUN_DIR / "hostapd.conf"
-+    subprocess.run(["sudo", "tee", str(conf_path)], input=hostapd_conf, text=True,
-+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=3.0)
-+    subprocess.run(["sudo", "chmod", "600", str(conf_path)], check=False, timeout=3.0)
-+    subprocess.run(["sudo", "tee", str(TETHERING_NETWORK_FILE)], input=network_conf, text=True,
-+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=3.0)
-+    subprocess.run(["sudo", "sysctl", f"net.ipv4.ip_forward={1 if self._ipv4_forward else 0}"],
-+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=3.0)
-+
-+    self._networkd.reload()
-+    self._networkd.reconfigure(self._iface)
-+    subprocess.run(
-+      ["sudo", "systemd-run", f"--unit={TETHERING_UNIT}", "--collect", "hostapd", str(conf_path)],
-+      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=5.0,
-+    )
++    _tetherd_call({
++      "op": "start",
++      "iface": self._iface,
++      "ssid": self._tethering_ssid,
++      "password": self._tethering_password,
++      "ipv4_forward": self._ipv4_forward,
++    }, timeout=15.0)
 +    self._wifi_state = WifiState(ssid=self._tethering_ssid, status=ConnectStatus.CONNECTED)
 +    self._ipv4_address = TETHERING_IP_ADDRESS
 +    self._enqueue_callbacks(self._activated)
 +
 +  def _stop_tethering(self) -> None:
 +    self._tethering_active = False
-+    subprocess.run(["sudo", "systemctl", "stop", TETHERING_UNIT], check=False, timeout=5.0)
-+    subprocess.run(["sudo", "rm", "-f", str(TETHERING_NETWORK_FILE)], check=False, timeout=3.0)
-+    self._networkd.reload()
-+    self._networkd.reconfigure(self._iface)
-+    subprocess.run(["sudo", "systemctl", "start", f"wpa_supplicant-{self._iface}.service"], check=False, timeout=5.0)
++    _tetherd_call({"op": "stop", "iface": self._iface}, timeout=15.0)
 +    self._set_connecting(None)
 +    self._ipv4_address = ""
  
@@ -1276,7 +1362,11 @@ index d281661..30edee1 100644
 +        data.pop(ssid, None)
 +      else:
 +        data[ssid] = int(metered)
-+      _save_json_dict(METERED_PATH, data, mode=0o664)
++      _save_json_dict(METERED_PATH, data, mode=0o664, tetherd_target="metered")
++      net_id = self._connections.get(ssid)
++      if net_id is not None:
++        self._wpa_request(f'SET_NETWORK {net_id} id_str "{int(metered)}"')
++        self._safe_save_config()
 +      self._current_network_metered = metered
 +
 +    self._requests.put(worker)

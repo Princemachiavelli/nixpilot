@@ -79,6 +79,9 @@ in
     networking.firewall = {
       allowedTCPPorts = [ 5599 ];
       allowedUDPPorts = [ 67 ];
+      extraInputRules = lib.mkIf config.networking.nftables.enable ''
+        ip saddr 192.168.60.0/24 accept
+      '';
       extraCommands = lib.mkIf (!config.networking.nftables.enable) ''
         iptables -I nixos-fw 1 -s 192.168.60.0/24 -j nixos-fw-accept
       '';

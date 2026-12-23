@@ -27,12 +27,13 @@ index adad3eb..757d164 100644
      # start once home is actually on screen, e.g. after swiping past boot alerts
 diff --git a/openpilot/selfdrive/ui/mici/layouts/settings/profiles.py b/openpilot/selfdrive/ui/mici/layouts/settings/profiles.py
 new file mode 100644
-index 0000000..eceb270
+index 0000000..6c5b9f4
 --- /dev/null
 +++ b/openpilot/selfdrive/ui/mici/layouts/settings/profiles.py
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,270 @@
 +import json
 +import os
++import socket
 +import subprocess
 +import threading
 +
@@ -44,16 +45,34 @@ index 0000000..eceb270
 +
 +LAST_WORKING_GCROOT = "/nix/var/nix/gcroots/nixpilot-last-working"
 +LAST_WORKING_META = "/data/nixpilot/last-working.json"
++PROFILED_SOCK = "/run/nixpilot-profiled/sock"
 +
 +PROFILE_DESCRIPTIONS = {
 +  "base": "stock ACC + angle LKAS + mapd",
 +  "sng": "Gen2 SNG auto-resume + AEB",
 +  "long": "openpilot long + AHB (no AEB)",
-+  "mainline-pix": "7.3.7 · CAMSS PIX + LKAS",
-+  "mainline-pix-sng": "7.3.7 · Gen2 SNG + AEB",
-+  "mainline-pix-sng-e2e": "7.3.7 · SNG + Early E2E + Jetlink",
-+  "mainline-pix-long": "7.3.7 · openpilot long (no AEB)",
++  "mainline-pix": "7.3 · CAMSS PIX + LKAS",
++  "mainline-pix-sng": "7.3 · Gen2 SNG + AEB",
++  "mainline-pix-sng-e2e": "7.3 · SNG + Early E2E + Jetlink",
++  "mainline-pix-long": "7.3 · openpilot long (no AEB)",
 +}
++
++
++def _request_profile_switch(profile: str, boot: bool = True) -> None:
++  if os.path.exists(PROFILED_SOCK):
++    try:
++      with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
++        sock.settimeout(30.0)
++        sock.connect(PROFILED_SOCK)
++        sock.sendall((json.dumps({"profile": profile, "boot": boot}) + "\n").encode("utf-8"))
++        sock.recv(4096)
++      return
++    except OSError:
++      pass
++  cmd = ["sudo", "/run/current-system/sw/bin/nixpilot-profile", profile]
++  if boot:
++    cmd.append("--boot")
++  subprocess.run(cmd, check=False)
 +
 +
 +def _read_kv_file(path: str) -> dict[str, str]:
@@ -247,7 +266,7 @@ index 0000000..eceb270
 +    self._revert_btn.set_value("rebooting..." if needs_reboot else "reverting...")
 +
 +    def run():
-+      subprocess.run(["sudo", "/run/current-system/sw/bin/nixpilot-profile", "last-working", "--boot"], check=False)
++      _request_profile_switch("last-working", boot=True)
 +
 +    threading.Thread(target=run, daemon=True).start()
 +
@@ -279,7 +298,7 @@ index 0000000..eceb270
 +      btn.set_value("rebooting..." if needs_reboot else "switching...")
 +
 +    def run():
-+      subprocess.run(["sudo", "/run/current-system/sw/bin/nixpilot-profile", name, "--boot"], check=False)
++      _request_profile_switch(name, boot=True)
 +
 +    threading.Thread(target=run, daemon=True).start()
 diff --git a/openpilot/selfdrive/ui/mici/layouts/settings/settings.py b/openpilot/selfdrive/ui/mici/layouts/settings/settings.py

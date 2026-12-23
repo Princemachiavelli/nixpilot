@@ -1,5 +1,5 @@
 # Mainline Linux 7.3 hardware profile for comma four (mici, commaai/agnos-builder#779):
-# native NixOS fileSystems, systemd-tmpfiles, udev rules, slim boot.service, and native
+# native NixOS fileSystems, boot.kernelModules, systemd-tmpfiles, udev rules, and native
 # Qualcomm QRTR systemd units (tqftpserv, pd-mapper, rmtfs) without closed vendor daemons.
 {
   config,
@@ -13,9 +13,6 @@ let
   fwPkgs = cfg.firmwarePkgs;
   alsaUtils = npPkgs.alsa-utils-minimal;
 
-  mainlineBootInit = pkgs.writeShellScript "nixpilot-mainline-boot" (
-    builtins.readFile ./scripts/mainline-boot.sh
-  );
   mainlineRmtfsStage = pkgs.writeShellScript "nixpilot-rmtfs-stage" (
     builtins.readFile ./scripts/rmtfs-stage.sh
   );
@@ -25,6 +22,108 @@ let
   migrateWifiToWpa = pkgs.writeScript "migrate-wifi-to-wpa" ''
     #!${cfg.python}/bin/python3
     ${builtins.readFile ../scripts/migrate-wifi-to-wpa.py}
+  '';
+  tetherdHandler = pkgs.writeScript "nixpilot-tetherd" ''
+    #!${cfg.python}/bin/python3
+    import json, os, pathlib, re, subprocess, sys
+
+    RUN_DIR = pathlib.Path("/run/openpilot-tethering")
+    NET_FILE = pathlib.Path("/run/systemd/network/10-wlan0-tether.network")
+    CONF_FILE = RUN_DIR / "hostapd.conf"
+    SYSTEMCTL = "${config.systemd.package}/bin/systemctl"
+    NETWORKCTL = "${config.systemd.package}/bin/networkctl"
+
+    def respond(obj):
+      sys.stdout.write(json.dumps(obj) + "\n")
+      sys.stdout.flush()
+
+    raw = sys.stdin.readline(16384)
+    if not raw:
+      sys.exit(0)
+    try:
+      req = json.loads(raw)
+    except Exception as e:
+      respond({"ok": False, "error": str(e)})
+      sys.exit(0)
+
+    op = str(req.get("op", ""))
+    iface = str(req.get("iface", "wlan0"))
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,15}", iface):
+      respond({"ok": False, "error": "invalid iface"})
+      sys.exit(0)
+
+    if op == "status":
+      r = subprocess.run([SYSTEMCTL, "is-active", "--quiet", "openpilot-tethering.service"], check=False)
+      respond({"ok": True, "active": r.returncode == 0})
+    elif op == "start":
+      ssid = str(req.get("ssid", "weedle")).replace("\n", "").replace("\r", "")[:32]
+      pw = str(req.get("password", "")).replace("\n", "").replace("\r", "")
+      if len(pw) < 8 or len(pw) > 63:
+        respond({"ok": False, "error": "invalid password length"})
+        sys.exit(0)
+      fwd = bool(req.get("ipv4_forward", False))
+      RUN_DIR.mkdir(parents=True, exist_ok=True)
+      NET_FILE.parent.mkdir(parents=True, exist_ok=True)
+      CONF_FILE.write_text(
+        f"interface={iface}\ndriver=nl80211\nssid={ssid}\nhw_mode=g\nchannel=6\n"
+        f"ieee80211n=1\nwmm_enabled=1\nauth_algs=1\nwpa=2\nwpa_key_mgmt=WPA-PSK\n"
+        f"rsn_pairwise=CCMP\nwpa_passphrase={pw}\n",
+        encoding="utf-8",
+      )
+      os.chmod(CONF_FILE, 0o600)
+      NET_FILE.write_text(
+        f"[Match]\nType=wlan\nDriver=ath10k_snoc\nWLANInterfaceType=ap\n\n"
+        f"[Network]\nAddress=192.168.43.1/24\nDHCPServer=yes\n"
+        f"IPMasquerade={'ipv4' if fwd else 'no'}\nConfigureWithoutCarrier=yes\n\n"
+        f"[DHCPServer]\nEmitRouter=yes\nEmitDNS=yes\n",
+        encoding="utf-8",
+      )
+      try:
+        pathlib.Path("/proc/sys/net/ipv4/ip_forward").write_text("1\n" if fwd else "0\n")
+      except OSError:
+        pass
+      subprocess.run([NETWORKCTL, "reload"], check=False, timeout=5)
+      subprocess.run([SYSTEMCTL, "restart", "openpilot-tethering.service"], check=False, timeout=10)
+      subprocess.run([NETWORKCTL, "reconfigure", iface], check=False, timeout=5)
+      respond({"ok": True})
+    elif op == "stop":
+      subprocess.run([SYSTEMCTL, "stop", "openpilot-tethering.service"], check=False, timeout=10)
+      NET_FILE.unlink(missing_ok=True)
+      subprocess.run([NETWORKCTL, "reload"], check=False, timeout=5)
+      subprocess.run([NETWORKCTL, "reconfigure", iface], check=False, timeout=5)
+      subprocess.run([SYSTEMCTL, "start", f"wpa_supplicant-{iface}.service"], check=False, timeout=10)
+      respond({"ok": True})
+    elif op in ("renew", "reconfigure"):
+      r = subprocess.run([NETWORKCTL, op, iface], check=False, timeout=5)
+      respond({"ok": r.returncode == 0})
+    elif op == "reload":
+      r = subprocess.run([NETWORKCTL, "reload"], check=False, timeout=5)
+      respond({"ok": r.returncode == 0})
+    elif op == "save_json":
+      TARGETS = {
+        "metered": (pathlib.Path("/data/etc/wifi_metered.json"), 0o664),
+        "tethering": (pathlib.Path("/data/etc/wifi_tethering.json"), 0o600),
+      }
+      target_info = TARGETS.get(str(req.get("target", "")))
+      data = req.get("data")
+      if target_info is None or not isinstance(data, dict):
+        respond({"ok": False, "error": "invalid save_json request"})
+        sys.exit(0)
+      path, mode = target_info
+      path.parent.mkdir(parents=True, exist_ok=True)
+      tmp = path.with_suffix(path.suffix + ".tmp")
+      tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+      os.chmod(tmp, mode)
+      try:
+        import pwd
+        pw = pwd.getpwnam("comma")
+        os.chown(tmp, pw.pw_uid, pw.pw_gid)
+      except (KeyError, OSError):
+        pass
+      os.replace(tmp, path)
+      respond({"ok": True})
+    else:
+      respond({"ok": False, "error": f"unknown op {op}"})
   '';
   chronyRouteWatcher = pkgs.writeShellScript "nixpilot-chrony-burst" ''
     set -u
@@ -107,6 +206,19 @@ in
 {
   config = lib.mkIf (cfg.kernel == "agnos-mainline") {
     boot.kernelPackages = npPkgs.agnosMainlineKernelPackagesFor cfg.camera;
+    boot.kernelModules = [
+      "qrtr"
+      "qrtr_smd"
+      "qrtr_tun"
+      "qcom_rmtfs_mem"
+      "qcom_q6v5_pas"
+      "venus_core"
+      "venus_dec"
+      "venus_enc"
+      "snd_soc_spdif_tx"
+      "snd_soc_spdif_rx"
+      "snd_soc_sdm845"
+    ];
 
     system.activationScripts.agnosHardwareMainline = lib.stringAfter [ "agnosHardware" ] ''
       # Point firmware_class.path directly at /firmware/image so pd-mapper (modemuw.jsn / adspua.jsn),
@@ -128,6 +240,7 @@ in
       SUBSYSTEM=="spidev", MODE="0666"
       SUBSYSTEM=="i2c-dev", GROUP="gpio", MODE="0660"
       SUBSYSTEM=="gpio", KERNEL=="gpiochip*", GROUP="gpio", MODE="0660"
+      SUBSYSTEM=="remoteproc", ACTION=="add", ATTR{recovery}="enabled"
       SUBSYSTEM=="tty", KERNEL=="ttyHS*", GROUP="gpio", MODE="0660"
       SUBSYSTEM=="tty", KERNEL=="ttyHS1", SYMLINK+="ttyHS0"
       SUBSYSTEM=="tty", KERNEL=="ttyMSM*|ttyUSB*", GROUP="dialout", MODE="0660"
@@ -227,14 +340,15 @@ in
       };
     };
 
-    # Only comma-owned paths under /data belong in tmpfiles (root-owned /data/{etc,persist}/*
-    # subdirs are created in mainline-boot.sh to avoid systemd-tmpfiles unsafe-path-transition warnings).
+    # Only comma-owned paths under /data belong in tmpfiles (root-owned /data/persist/*
+    # subdirs are created by tqftpserv.service ExecStartPre; /data/etc/wpa_supplicant by migrate-wifi-to-wpa).
     systemd.tmpfiles.rules = [
       "d /data 0755 comma comma -"
       "D /data/tmp 0755 comma comma -"
       "d /data/ssh 0755 comma comma -"
       "d /run/openpilot-tethering 0755 root root -"
       "w- /sys/class/firmware/timeout - - - - 1"
+      "w- /sys/class/graphics/fb0/blank - - - - 0"
     ];
 
     users.groups = {
@@ -253,13 +367,15 @@ in
     # Unix control socket + hostapd (commaai/openpilot#37752).
     networking.networkmanager.enable = lib.mkForce false;
     networking.useNetworkd = lib.mkDefault true;
-    # Enable stateful firewall on mainline (Linux 7.3): allow SSH, mDNS (via avahi.openFirewall),
-    # and openpilot hotspot DHCP; Tailscale, wifi-ap, nav-bridge, and jetlink open their own ports.
-    # Loose reverse-path filtering is already handled by sysctl net.ipv4.conf.all.rp_filter = 2
-    # (avoids requiring xt_rpfilter in the mainline kernel config).
+    # Enable native nftables stateful firewall on mainline (Linux 7.3 has CONFIG_NF_TABLES=y
+    # without xt_pkttype or NFT_LOG): allow SSH, mDNS (via avahi.openFirewall), and openpilot
+    # hotspot DHCP; Tailscale, wifi-ap, nav-bridge, and jetlink open their own ports.
+    # Loose reverse-path filtering is already handled by sysctl net.ipv4.conf.all.rp_filter = 2.
+    networking.nftables.enable = lib.mkOverride 900 true;
     networking.firewall = {
       enable = lib.mkOverride 900 true;
       checkReversePath = false;
+      logRefusedConnections = false;
       allowedTCPPorts = [ 22 ];
       allowedUDPPorts = [ 67 ];
     };
@@ -350,14 +466,98 @@ in
       pkgs.iproute2
     ];
 
+    systemd.sockets.nixpilot-tetherd =
+      lib.mkIf (!config.networking.networkmanager.enable)
+        {
+          description = "Privileged tethering/networkd helper socket for unprivileged openpilot WifiManager";
+          wantedBy = [ "sockets.target" ];
+          socketConfig = {
+            ListenStream = "/run/nixpilot-tetherd/sock";
+            SocketMode = "0660";
+            SocketGroup = "netdev";
+            DirectoryMode = "0755";
+            Accept = true;
+          };
+        };
+
     systemd.services = {
-      # Slim mainline hardware-init boot.service (replaces boot.sh once fileSystems/tmpfiles/udev
-      # own mounts, permissions, and hostname; preserves the boot.service unit name for all callers).
+      # Ensure firmware-dependent modules (qcom_q6v5_pas, venus, snd_soc_sdm845) load after /firmware mounts.
+      systemd-modules-load.after = [ "firmware.mount" ];
+
+      # Declarative hostapd unit for openpilot UI tethering (atomically stops wpa_supplicant-wlan0 via Conflicts=).
+      openpilot-tethering = lib.mkIf (!config.networking.networkmanager.enable) {
+        description = "openpilot Wi-Fi tethering AP (hostapd on wlan0)";
+        conflicts = [ "wpa_supplicant-wlan0.service" ];
+        after = [ "wpa_supplicant-wlan0.service" ];
+        unitConfig.ConditionPathExists = "/run/openpilot-tethering/hostapd.conf";
+        serviceConfig = {
+          ExecStart = "${pkgs.hostapd}/bin/hostapd /run/openpilot-tethering/hostapd.conf";
+          ProtectSystem = "strict";
+          ProtectHome = true;
+          PrivateTmp = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          LockPersonality = true;
+          CapabilityBoundingSet = [
+            "CAP_NET_ADMIN"
+            "CAP_NET_RAW"
+          ];
+        };
+      };
+
+      "nixpilot-tetherd@" = lib.mkIf (!config.networking.networkmanager.enable) {
+        description = "Privileged tethering/networkd helper for openpilot WifiManager";
+        serviceConfig = {
+          ExecStart = "${tetherdHandler}";
+          StandardInput = "socket";
+          StandardOutput = "socket";
+          ProtectHome = true;
+          PrivateTmp = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          LockPersonality = true;
+        };
+      };
+
+      # Harden AGNOS-originated commaUserspace services on mainline Linux 7.3.
+      brightnessd.serviceConfig = {
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ReadWritePaths = [ "/sys/class/backlight" ];
+        ProtectHome = true;
+        PrivateTmp = true;
+        PrivateNetwork = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        LockPersonality = true;
+      };
+
+      modem.serviceConfig = {
+        ProtectSystem = "strict";
+        ReadWritePaths = [
+          "/dev/shm"
+          "-/data/etc"
+        ];
+        ProtectHome = true;
+        PrivateTmp = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        LockPersonality = true;
+      };
+
+      # Minimal declarative mainline boot.service (replaces mainline-boot.sh; preserves the boot.service
+      # ordering target shared with AGNOS 4.9 units): starts ADSP remoteproc if still offline after
+      # firmware.mount and asserts SOM_ST_IO (TLMM 49) high via libgpiod so panda/fan sees SOM awake.
       boot = {
-        description = "SDM845 mainline hardware init (ADSP remoteproc, TLMM GPIOs, DSI wake)";
+        description = "SDM845 mainline ADSP wake and SOM_ST_IO assertion";
         after = [
           "local-fs.target"
-          "sys-kernel-debug.mount"
+          "firmware.mount"
+          "systemd-modules-load.service"
         ];
         before = [
           "sysinit.target"
@@ -366,15 +566,14 @@ in
         conflicts = [ "shutdown.target" ];
         wantedBy = [ "sysinit.target" ];
         unitConfig.DefaultDependencies = false;
-        path = [
-          pkgs.kmod
-          pkgs.coreutils
-        ];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
-          ExecStart = "${mainlineBootInit}";
-          TimeoutStopSec = 1;
+          ExecStart = [
+            "-${pkgs.bash}/bin/bash -c 'for rp in /sys/class/remoteproc/remoteproc*; do [ \"$(cat $rp/name 2>/dev/null)\" = adsp ] && [ \"$(cat $rp/state 2>/dev/null)\" = offline ] && echo start > $rp/state || true; done'"
+            "-${pkgs.bash}/bin/bash -c 'chip=$(basename /sys/bus/platform/devices/3400000.pinctrl/gpiochip* 2>/dev/null); [ -n \"$chip\" ] && ${pkgs.libgpiod}/bin/gpioset -c \"$chip\" -t0 49=1 || true'"
+          ];
+          TimeoutStopSec = 5;
         };
       };
 
@@ -420,6 +619,7 @@ in
           ConditionPathExists = "/firmware/image";
         };
         serviceConfig = {
+          ExecStartPre = "${pkgs.coreutils}/bin/install -d -m 0755 /data/persist /data/persist/hlos_rfs /data/persist/hlos_rfs/shared /data/persist/rfs /data/persist/rfs/shared /data/persist/rfs/msm /data/persist/rfs/msm/adsp /data/persist/rfs/msm/mpss";
           ExecStart = "${npPkgs.tqftpserv}/bin/tqftpserv";
           StateDirectory = "tqftpserv";
           Restart = "always";
@@ -590,7 +790,6 @@ in
           ];
           ProtectHome = true;
           PrivateTmp = true;
-          ProtectKernelTunables = true;
           ProtectKernelModules = true;
           ProtectControlGroups = true;
           RestrictNamespaces = true;
