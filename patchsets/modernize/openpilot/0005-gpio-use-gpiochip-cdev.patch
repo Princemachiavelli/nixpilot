@@ -1,0 +1,154 @@
+diff --git a/openpilot/common/gpio.py b/openpilot/common/gpio.py
+index 3e191ae..fdac7ef 100644
+--- a/openpilot/common/gpio.py
++++ b/openpilot/common/gpio.py
+@@ -2,37 +2,134 @@ import os
+ import glob
+ import fcntl
+ import ctypes
++import errno
+ from functools import cache
+ 
+ # the SoC's GPIO controller. its chip number and sysfs base depend on the kernel
+ TLMM = "/sys/bus/platform/devices/3400000.pinctrl"
+ 
++GPIOHANDLE_REQUEST_INPUT = 0x01
++GPIOHANDLE_REQUEST_OUTPUT = 0x02
++GPIO_GET_LINEHANDLE_IOCTL = 0xC16CB403
++GPIOHANDLE_GET_LINE_VALUES_IOCTL = 0xC040B408
++GPIOHANDLE_SET_LINE_VALUES_IOCTL = 0xC040B409
++
++
++class gpiohandle_request(ctypes.Structure):
++  _fields_ = [
++    ("lineoffsets", ctypes.c_uint32 * 64),
++    ("flags", ctypes.c_uint32),
++    ("default_values", ctypes.c_uint8 * 64),
++    ("consumer_label", ctypes.c_char * 32),
++    ("lines", ctypes.c_uint32),
++    ("fd", ctypes.c_int),
++  ]
++
++
++class gpiohandle_data(ctypes.Structure):
++  _fields_ = [("values", ctypes.c_uint8 * 64)]
++
++
++@cache
++def tlmm_chip() -> str:
++  return os.path.basename(glob.glob(f"{TLMM}/gpiochip*")[0])
++
++
+ @cache
+ def tlmm_base() -> int:
+   with open(glob.glob(f"{TLMM}/gpio/gpiochip*/base")[0]) as f:
+     return int(f.read())
+ 
++
++def _cdev_request(pin: int, flags: int, default_value: int = 0) -> int:
++  chip_fd = os.open(f"/dev/{tlmm_chip()}", os.O_RDONLY)
++  try:
++    req = gpiohandle_request()
++    req.lineoffsets[0] = pin
++    req.flags = flags
++    req.default_values[0] = default_value
++    req.consumer_label = b"openpilot"
++    req.lines = 1
++    fcntl.ioctl(chip_fd, GPIO_GET_LINEHANDLE_IOCTL, req)
++    return int(req.fd)
++  finally:
++    os.close(chip_fd)
++
++
++def _cdev_read_asis(pin: int) -> int:
++  line_fd = _cdev_request(pin, 0)
++  try:
++    data = gpiohandle_data()
++    fcntl.ioctl(line_fd, GPIOHANDLE_GET_LINE_VALUES_IOCTL, data)
++    return int(data.values[0])
++  finally:
++    os.close(line_fd)
++
++
+ def gpio_init(pin: int, output: bool) -> None:
++  try:
++    # Prefer /dev/gpiochipN character device (no deprecated /sys/class/gpio export required);
++    # read current level first when configuring output to avoid glitching high pins low, and
++    # fall back to sysfs only when a legacy boot.sh holds the pin via sysfs (EBUSY).
++    if output:
++      cur = _cdev_read_asis(pin)
++      line_fd = _cdev_request(pin, GPIOHANDLE_REQUEST_OUTPUT, cur)
++    else:
++      line_fd = _cdev_request(pin, GPIOHANDLE_REQUEST_INPUT)
++    os.close(line_fd)
++    return
++  except OSError as e:
++    if e.errno not in (errno.EBUSY, errno.ENOENT):
++      print(f"Failed to set gpio {pin} direction: {e}")
++      return
++  except Exception:
++    pass
+   try:
+     with open(f"/sys/class/gpio/gpio{tlmm_base() + pin}/direction", 'wb') as f:
+       f.write(b"out" if output else b"in")
+   except Exception as e:
+     print(f"Failed to set gpio {pin} direction: {e}")
+ 
++
+ def gpio_set(pin: int, high: bool) -> None:
++  try:
++    line_fd = _cdev_request(pin, GPIOHANDLE_REQUEST_OUTPUT, int(bool(high)))
++    try:
++      data = gpiohandle_data()
++      data.values[0] = int(bool(high))
++      fcntl.ioctl(line_fd, GPIOHANDLE_SET_LINE_VALUES_IOCTL, data)
++    finally:
++      os.close(line_fd)
++    return
++  except OSError as e:
++    if e.errno not in (errno.EBUSY, errno.ENOENT):
++      print(f"Failed to set gpio {pin} value: {e}")
++      return
++  except Exception:
++    pass
+   try:
+     with open(f"/sys/class/gpio/gpio{tlmm_base() + pin}/value", 'wb') as f:
+       f.write(b"1" if high else b"0")
+   except Exception as e:
+     print(f"Failed to set gpio {pin} value: {e}")
+ 
++
+ def gpio_read(pin: int) -> bool | None:
++  try:
++    # Request with flags=0 so direction is left as-is (does not flip output pins to input).
++    return bool(_cdev_read_asis(pin))
++  except OSError as e:
++    if e.errno not in (errno.EBUSY, errno.ENOENT):
++      print(f"Failed to read gpio {pin} value: {e}")
++      return None
++  except Exception:
++    pass
+   val = None
+   try:
+     with open(f"/sys/class/gpio/gpio{tlmm_base() + pin}/value", 'rb') as f:
+       val = bool(int(f.read().strip()))
+   except Exception as e:
+-    print(f"Failed to set gpio {pin} value: {e}")
++    print(f"Failed to read gpio {pin} value: {e}")
+ 
+   return val
+ 
+@@ -82,8 +179,9 @@ def gpiochip_get_ro_value_fd(label: str, pin: int) -> int:
+   rq.eventflags = GPIOEVENT_REQUEST_BOTH_EDGES
+   rq.label = label.encode('utf-8')[:31] + b'\0'
+ 
+-  chip = os.path.basename(glob.glob(f"{TLMM}/gpiochip*")[0])
+-  fd = os.open(f"/dev/{chip}", os.O_RDONLY)
+-  fcntl.ioctl(fd, GPIO_GET_LINEEVENT_IOCTL, rq)
+-  os.close(fd)
++  fd = os.open(f"/dev/{tlmm_chip()}", os.O_RDONLY)
++  try:
++    fcntl.ioctl(fd, GPIO_GET_LINEEVENT_IOCTL, rq)
++  finally:
++    os.close(fd)
+   return int(rq.fd)
