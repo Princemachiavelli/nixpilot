@@ -41,7 +41,7 @@ let
   nixpilotPrepare = pkgs.writeShellScript "nixpilot-prepare" ''
     rm -f /dev/shm/msgq_* || true
 
-    ${lib.optionalString ((cfg.kernel or "agnos") == "agnos") ''
+    ${lib.optionalString (!cfg.isMainline) ''
       echo "nixpilot: waiting for magic (/tmp/drmfd.sock)"
       for _ in $(seq 1 2000); do
         [ -S /tmp/drmfd.sock ] && break
@@ -133,10 +133,19 @@ let
     ln -sfn "$DIR" /data/pythonpath
   '';
 
-  # Direct-from-/nix/store openpilot exec wrapper: loads NixOS profile + launch_env.sh + optional
-  # MAPBOX_TOKEN and execs manager.py directly (becoming MainPID under systemd when commaNotify = true).
+  # Direct-from-/nix/store openpilot exec wrapper: sets runtime env directly (avoiding slow
+  # `/etc/profile` + `/etc/bashrc` parsing on cold boot), sources launch_env.sh + optional
+  # MAPBOX_TOKEN, and execs manager.py directly (becoming MainPID under systemd when commaNotify = true).
   nixpilotExec = pkgs.writeShellScript "nixpilot-exec" ''
-    source /etc/profile || true
+    export HOME=/home/comma
+    export USER=comma
+    export LOGNAME=comma
+    export LANG=en_US.UTF-8
+    export LOCALE_ARCHIVE=/run/current-system/sw/lib/locale/locale-archive
+    export TZDIR=/etc/zoneinfo
+    export PYTHONNOUSERSITE=true
+    export XDG_CONFIG_DIRS=/etc/xdg:/run/current-system/sw/etc/xdg
+    export XDG_DATA_DIRS=/run/current-system/sw/share
 
     DIR=${cfg.openpilot}
     if [ -f "$DIR/launch_env.sh" ]; then
@@ -151,7 +160,7 @@ let
       fi
     ''}
 
-    export PATH="${cfg.python}/bin:$PATH"
+    export PATH="${cfg.python}/bin:/run/wrappers/bin:/run/current-system/sw/bin''${PATH:+:$PATH}"
     export PYTHONDONTWRITEBYTECODE=1
     export PYTHONPATH="${openpilotPythonPath}"
     ${lib.concatStrings (
@@ -204,6 +213,12 @@ in
     openpilot = lib.mkOption {
       type = lib.types.package;
       description = "openpilot built for this system";
+    };
+    isMainline = lib.mkOption {
+      type = lib.types.bool;
+      readOnly = true;
+      default = (cfg.kernel or "agnos") != "agnos";
+      description = "True when targeting a mainline Linux kernel (agnos-mainline or vamos) rather than legacy AGNOS 4.9.";
     };
     launchFromStore = lib.mkOption {
       type = lib.types.bool;
@@ -425,7 +440,7 @@ in
             # NM dispatcher, nixpilot-chrony-burst, or /etc/ppp/ip-up triggers `chronyc onoffline && chronyc burst 4/4`.
             ExecStartPost = [ "-${config.services.chrony.package}/bin/chronyc onoffline" ];
           }
-          // lib.optionalAttrs ((config.nixpilot.kernel or "agnos") == "agnos") {
+          // lib.optionalAttrs (!cfg.isMainline) {
             # Linux 4.9 compatibility (systemd 5.x sandboxing directives fail on AGNOS 4.9)
             ProcSubset = lib.mkForce null;
             ProtectProc = lib.mkForce "default";
@@ -503,7 +518,7 @@ in
                   pass
             '';
           }
-          // lib.optionalAttrs ((config.nixpilot.kernel or "agnos") != "agnos") {
+          // lib.optionalAttrs cfg.isMainline {
             DynamicUser = true;
             SupplementaryGroups = [ "systemd-journal" ];
             NoNewPrivileges = true;
@@ -526,8 +541,8 @@ in
       }
       (lib.mkIf cfg.launchFromStore {
         comma = {
-          after = lib.optionals ((cfg.kernel or "agnos") != "agnos") [ "magic.service" ];
-          unitConfig = lib.optionalAttrs ((cfg.kernel or "agnos") != "agnos") {
+          after = lib.optionals cfg.isMainline [ "magic.service" ];
+          unitConfig = lib.optionalAttrs cfg.isMainline {
             RequiresMountsFor = "/data";
           };
           serviceConfig = {

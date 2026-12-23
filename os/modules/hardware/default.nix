@@ -11,7 +11,7 @@ let
   npPkgs = cfg.pkgs;
   fwPkgs = cfg.firmwarePkgs;
   compat = import ../compat.nix;
-  isMainline = cfg.kernel != "agnos";
+  isMainline = cfg.isMainline;
   alsaUtils = npPkgs.alsa-utils-minimal;
 
   # Machine-config-bound firmware & device-artifact scope (analogous to jetpack-nixos's
@@ -264,7 +264,7 @@ in
 
       # --- Qualcomm userspace: GL/EGL for the UI
       hardware.graphics.enable = true;
-      hardware.graphics.package = if cfg.kernel == "agnos" then fwPkgs.vendor else npPkgs.mesa-freedreno;
+      hardware.graphics.package = if !cfg.isMainline then fwPkgs.vendor else npPkgs.mesa-freedreno;
 
       # --- comma units shared by all kernels (systemd-pstore.service natively replaces agnos-debug.service)
       nixpilot.units = {

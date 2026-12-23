@@ -9,7 +9,7 @@ let
   rtcOffsetScript = pkgs.writeShellScript "nixpilot-rtc-offset" (
     builtins.readFile ./scripts/rtc-offset.sh
   );
-  isMainline = (config.nixpilot.kernel or "agnos") != "agnos";
+  isMainline = config.nixpilot.isMainline;
   mainlineSandbox = lib.optionalAttrs isMainline {
     ProtectSystem = "strict";
     ReadWritePaths = [

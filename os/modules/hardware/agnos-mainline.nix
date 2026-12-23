@@ -220,10 +220,12 @@ in
       "pm8916_wdt"
     ]
     ++ lib.optional (!(cfg.dsp.enable or false)) "fastrpc";
-    # Defer qcom_q6v5_pas from udev coldplug (before firmware.mount) to boot.service (After=firmware.mount)
-    # via explicit `modprobe qcom_q6v5_pas` so adsp/cdsp auto-boot cleanly without -ENOENT (-2).
+    # Defer qcom_q6v5_pas and venus_core from udev coldplug (before firmware.mount) to boot.service
+    # (After=firmware.mount) via explicit `modprobe` so adsp/cdsp and Venus V4L2 video codec probe
+    # cleanly on first try with zero -ENOENT/-EINVAL races.
     boot.extraModprobeConfig = ''
       blacklist qcom_q6v5_pas
+      blacklist venus_core
     '';
     boot.kernelModules = [
       "qrtr"
@@ -232,9 +234,6 @@ in
       "qcom_rmtfs_mem"
       "qcom_q6v5_mss"
       "ath10k_snoc"
-      "venus_core"
-      "venus_dec"
-      "venus_enc"
       "snd_soc_spdif_tx"
       "snd_soc_spdif_rx"
       "snd_soc_sdm845"
@@ -373,6 +372,10 @@ in
       "w- /sys/class/firmware/timeout - - - - 1"
       "w- /sys/class/graphics/fb0/blank - - - - 0"
     ];
+
+    # Replace slow Perl update-users-groups.pl in stage-2 activation with fast Rust userborn.
+    users.mutableUsers = lib.mkDefault false;
+    services.userborn.enable = lib.mkDefault true;
 
     users.groups = {
       render = { };
@@ -586,9 +589,10 @@ in
           WatchdogSec = "60s";
           User = "";
           DynamicUser = true;
+          # Primary group = comma so /dev/shm/modem.lock (0664 modem:comma) is shared with openpilot UI (lpa.py).
+          Group = "comma";
           SupplementaryGroups = [
             "dialout"
-            "comma"
           ];
           UMask = "0002";
           NoNewPrivileges = true;
@@ -618,29 +622,37 @@ in
         };
       };
 
-      magic.serviceConfig = {
-        Type = "notify";
-        WatchdogSec = "30s";
-        NoNewPrivileges = true;
-        CapabilityBoundingSet = "";
-        ProtectSystem = "strict";
-        ReadWritePaths = [
-          "/tmp"
-          "/sys/class/backlight"
+      # Start magic.service (DRM splash) right after local-fs.target in parallel with boot.service
+      # (/dev/dri/card0 is ready at ~0.84s; magic does not depend on ADSP/CDSP remoteproc wake).
+      magic = {
+        unitConfig.After = [
+          ""
+          "local-fs.target"
         ];
-        ProtectHome = true;
-        PrivateNetwork = true;
-        ProtectClock = true;
-        ProtectHostname = true;
-        ProtectKernelLogs = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictNamespaces = true;
-        RestrictRealtime = true;
-        RestrictSUIDSGID = true;
-        LockPersonality = true;
-        SystemCallArchitectures = "native";
-        RestrictAddressFamilies = [ "AF_UNIX" ];
+        serviceConfig = {
+          Type = "notify";
+          WatchdogSec = "30s";
+          NoNewPrivileges = true;
+          CapabilityBoundingSet = "";
+          ProtectSystem = "strict";
+          ReadWritePaths = [
+            "/tmp"
+            "/sys/class/backlight"
+          ];
+          ProtectHome = true;
+          PrivateNetwork = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          ProtectKernelLogs = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
+          LockPersonality = true;
+          SystemCallArchitectures = "native";
+          RestrictAddressFamilies = [ "AF_UNIX" ];
+        };
       };
 
       power_monitor.serviceConfig = {
@@ -694,7 +706,7 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = [
-            "-${pkgs.kmod}/bin/modprobe qcom_q6v5_pas"
+            "-${pkgs.kmod}/bin/modprobe -a qcom_q6v5_pas venus_core venus_dec venus_enc"
             "-${pkgs.bash}/bin/bash -c 'for rp in /sys/class/remoteproc/remoteproc*; do case \"$(cat $rp/name 2>/dev/null)\" in adsp|cdsp) [ \"$(cat $rp/state 2>/dev/null)\" = offline ] && echo start > $rp/state || true ;; esac; done'"
             "-${pkgs.bash}/bin/bash -c 'chip=$(basename /sys/bus/platform/devices/3400000.pinctrl/gpiochip* 2>/dev/null); [ -n \"$chip\" ] && ${pkgs.libgpiod}/bin/gpioset -c \"$chip\" -t0 49=1 || true'"
           ];
@@ -954,9 +966,11 @@ in
           ReadWritePaths = [
             "-/data/etc"
             "/run/wpa_supplicant"
+            "/tmp"
           ];
           ProtectHome = true;
-          PrivateTmp = true;
+          # Host /tmp must remain visible so wpa_supplicant can reply to WifiManager's /tmp/wpa_ctrl_* datagram sockets.
+          PrivateTmp = false;
           ProtectClock = true;
           ProtectHostname = true;
           ProtectKernelLogs = true;

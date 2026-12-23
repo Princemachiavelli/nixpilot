@@ -149,7 +149,7 @@ in
         "boot.service"
         "comma.service"
       ]
-      ++ lib.optional ((np.kernel or "agnos") != "agnos") "cdsprpcd.service";
+      ++ lib.optional np.isMainline "cdsprpcd.service";
       partOf = [ "comma.service" ];
       wantedBy = [ "multi-user.target" ];
       environment = {
@@ -167,7 +167,7 @@ in
         Restart = "always";
         RestartSec = "3s";
       }
-      // lib.optionalAttrs ((np.kernel or "agnos") != "agnos") {
+      // lib.optionalAttrs np.isMainline {
         Type = "notify";
         WatchdogSec = "60s";
         NoNewPrivileges = true;

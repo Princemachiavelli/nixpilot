@@ -165,7 +165,7 @@ in
           Restart = "always";
           RestartSec = "2s";
         }
-        // lib.optionalAttrs ((config.nixpilot.kernel or "agnos") != "agnos") {
+        // lib.optionalAttrs (config.nixpilot.isMainline or false) {
           NoNewPrivileges = true;
           CapabilityBoundingSet = "";
           ProtectSystem = "strict";

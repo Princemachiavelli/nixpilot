@@ -146,7 +146,7 @@ in
         IOSchedulingClass = "idle";
         ExecStart = "${syncScript}/bin/nixpilot-r2-sync";
       }
-      // lib.optionalAttrs ((config.nixpilot.kernel or "agnos") != "agnos") {
+      // lib.optionalAttrs (config.nixpilot.isMainline or false) {
         NoNewPrivileges = true;
         ProtectSystem = "strict";
         ReadWritePaths = [ "/data" ];

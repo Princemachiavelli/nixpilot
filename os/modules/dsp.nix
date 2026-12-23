@@ -21,7 +21,7 @@
 let
   cfg = config.nixpilot.dsp;
   np = config.nixpilot;
-  isMainline = (np.kernel or "agnos") != "agnos";
+  isMainline = np.isMainline;
   resolvedMode =
     if cfg.fastrpcMode != "auto" then
       cfg.fastrpcMode

@@ -55,7 +55,7 @@ in
         Restart = "always";
         RestartSec = "3s";
       }
-      // lib.optionalAttrs ((config.nixpilot.kernel or "agnos") != "agnos") {
+      // lib.optionalAttrs (config.nixpilot.isMainline or false) {
         Type = "notify";
         WatchdogSec = "60s";
         NoNewPrivileges = true;

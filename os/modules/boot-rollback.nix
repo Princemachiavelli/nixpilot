@@ -210,7 +210,7 @@ in
         Type = "simple";
         ExecStart = "${bootctlPkg}/bin/nixpilot-bootctl watchdog --timeout 210";
       }
-      // lib.optionalAttrs ((cfg.kernel or "agnos") != "agnos") {
+      // lib.optionalAttrs cfg.isMainline {
         ProtectHome = true;
         PrivateTmp = true;
         ProtectClock = true;
@@ -231,9 +231,11 @@ in
     };
 
     # Mark the active A/B slot successful (and confirm any NixOS cross-kernel boot trial) as root
-    # once both openpilot (comma.service) is up AND a default network route is present — zero sudo.
+    # once openpilot (comma.service) is up and a default route appears (ECM modem lease or Wi-Fi/PPP).
+    # If offline (no Wi-Fi / no SIM subscription), fall back after 30 s to confirming as long as
+    # comma.service remains active so lack of network never triggers an unwanted A/B rollback.
     systemd.services.nixpilot-boot-confirm = {
-      description = "Confirm A/B slot success and NixOS boot trial once openpilot + default route are up";
+      description = "Confirm A/B slot success and NixOS boot trial once openpilot is healthy";
       after = [
         "boot.service"
         "comma.service"
@@ -244,12 +246,14 @@ in
         pkgs.iproute2
         pkgs.gnugrep
         pkgs.coreutils
+        config.systemd.package
       ];
       # Type=simple + netlink `ip -o monitor route` (zero polling, never blocks multi-user.target).
       serviceConfig = {
         Type = "simple";
         ExecStart = pkgs.writeShellScript "nixpilot-boot-confirm" ''
           confirm_slot() {
+            systemctl is-active --quiet comma.service || exit 1
             if [ -x /run/current-system/sw/bin/nixpilot-bootctl ]; then
               /run/current-system/sw/bin/nixpilot-bootctl confirm || true
             elif [ -x /run/current-system/sw/bin/qbootctl ]; then
@@ -268,8 +272,9 @@ in
                 confirm_slot
                 ;;
             esac
-          done < <(timeout 180 ip -o monitor route)
-          exit 0
+          done < <(timeout 30 ip -o monitor route)
+          # Offline fallback (no Wi-Fi / unsubscribed SIM): confirm if comma.service stayed healthy.
+          confirm_slot
         '';
       };
     };
@@ -280,10 +285,10 @@ in
     systemd.services.nixpilot-last-working = {
       description = "NixOS last-working specialisation drive watcher";
       after = [ "boot.service" ];
-      wantedBy = lib.optionals ((cfg.kernel or "agnos") == "agnos") [ "multi-user.target" ];
+      wantedBy = lib.optionals (!cfg.isMainline) [ "multi-user.target" ];
       serviceConfig =
         (
-          if (cfg.kernel or "agnos") != "agnos" then
+          if cfg.isMainline then
             {
               Type = "oneshot";
               User = "root";
@@ -300,7 +305,7 @@ in
               RestartSec = "5s";
             }
         )
-        // lib.optionalAttrs ((cfg.kernel or "agnos") != "agnos") {
+        // lib.optionalAttrs cfg.isMainline {
           ProtectSystem = "strict";
           ReadWritePaths = [
             "/data/nixpilot"
@@ -326,7 +331,7 @@ in
         };
     };
 
-    systemd.paths.nixpilot-last-working = lib.mkIf ((cfg.kernel or "agnos") != "agnos") {
+    systemd.paths.nixpilot-last-working = lib.mkIf cfg.isMainline {
       description = "Watch IsOnroad for event-driven last-working drive promotion";
       wantedBy = [ "multi-user.target" ];
       pathConfig.PathChanged = [ "/data/params/d/IsOnroad" ];

@@ -37,6 +37,38 @@ let
     "adbd"
     "sshd"
   ];
+  # Early-boot one-shot/hotplug units that sit on the critical path before openpilot UI starts.
+  # Unthrottling them to Nice=0 / best-effort (and app.slice on mainline cgroup2) lets udev coldplug,
+  # tmpfiles, module loading, and userborn use big Kryo Gold cores (4-5) while steady-state
+  # background daemons remain strictly isolated in system.slice (AllowedCPUs=0,1, Nice=10, idle I/O).
+  earlyBootUnits = [
+    "systemd-udevd"
+    "systemd-udev-trigger"
+    "systemd-tmpfiles-setup"
+    "systemd-tmpfiles-setup-dev"
+    "systemd-tmpfiles-setup-dev-early"
+    "systemd-modules-load"
+    "systemd-sysctl"
+    "userborn"
+    "userborn-import-legacy"
+  ];
+  mkPriorityDropin =
+    {
+      unit,
+      appSlice ? false,
+    }:
+    pkgs.writeTextDir "lib/systemd/system/${unit}.service.d/20-priority.conf" (
+      ''
+        [Service]
+        Nice=0
+        IOSchedulingClass=best-effort
+        IOSchedulingPriority=4
+      ''
+      + lib.optionalString appSlice ''
+        CPUAffinity=0-7
+        Slice=app.slice
+      ''
+    );
 in
 {
   options.nixpilot.cgroupCpus = lib.mkOption {
@@ -48,7 +80,10 @@ in
   config = lib.mkMerge [
     {
       systemd.settings.Manager = {
-        CPUAffinity = "0-1";
+        # On mainline (cfg.cgroupCpus), system.slice AllowedCPUs=0,1 isolates background daemons
+        # post-boot so PID 1 can use big cores (0-5) during early boot; on AGNOS 4.9 (no cgroup2
+        # cpuset), PID 1 inherits CPUAffinity=0-1 to emulate AGNOS's v1 background cpuset.
+        CPUAffinity = lib.mkIf (!cfg.cgroupCpus) "0-1";
         DefaultLimitRTPRIO = 0;
       };
       systemd.packages = [
@@ -60,19 +95,19 @@ in
         '')
         # Per-unit drop-ins sort after service.d/10-agnos-background.conf for NixOS-generated
         # units that sit on the early-boot critical path or answer interactive UI socket calls.
-        (pkgs.writeTextDir "lib/systemd/system/nixpilot-rtc-offset.service.d/20-priority.conf" ''
-          [Service]
-          Nice=0
-          IOSchedulingClass=best-effort
-          IOSchedulingPriority=4
-        '')
-        (pkgs.writeTextDir "lib/systemd/system/nixpilot-tetherd@.service.d/20-priority.conf" ''
-          [Service]
-          Nice=0
-          IOSchedulingClass=best-effort
-          IOSchedulingPriority=4
-        '')
-      ];
+        (mkPriorityDropin {
+          unit = "nixpilot-rtc-offset";
+          appSlice = cfg.cgroupCpus;
+        })
+        (mkPriorityDropin { unit = "nixpilot-tetherd@"; })
+      ]
+      ++ map (
+        u:
+        mkPriorityDropin {
+          unit = u;
+          appSlice = cfg.cgroupCpus;
+        }
+      ) earlyBootUnits;
       systemd.services = lib.genAttrs appUnits (_: {
         serviceConfig = {
           CPUAffinity = "0-7";
@@ -84,7 +119,10 @@ in
     }
     (lib.mkIf cfg.cgroupCpus {
       systemd.slices.system.sliceConfig.AllowedCPUs = "0,1";
-      systemd.slices.app.description = "openpilot and the comma units of AGNOS' app group";
+      systemd.slices.app = {
+        description = "openpilot and the comma units of AGNOS' app group";
+        unitConfig.DefaultDependencies = false;
+      };
       systemd.services = lib.genAttrs appUnits (_: {
         serviceConfig.Slice = "app.slice";
       });

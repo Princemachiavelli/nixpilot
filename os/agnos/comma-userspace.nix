@@ -130,7 +130,7 @@ stdenv.mkDerivation {
 
         ${lib.optionalString mainline ''
           # Support Quectel EG25-G USB CDC-ECM mode (MODEM_DATA_MODE=ecm) on mainline
-          ${buildPackages.python3}/bin/python3 ${./patch_modem_ecm.py} "$out/comma/modem.py"
+          ${buildPackages.python312}/bin/python3 ${./patch_modem_ecm.py} "$out/comma/modem.py"
         ''}
 
         ${lib.optionalString (splashImage != null) ''
@@ -139,11 +139,13 @@ stdenv.mkDerivation {
         ''}
 
         # Show "NixOS  slot _a" (or _b) on the boot splash drawn by magic.py (and add sd_notify READY/WATCHDOG on mainline).
-        ${buildPackages.python3}/bin/python3 ${./patch_magic.py} "$out/comma/magic.py" ${lib.optionalString mainline "--notify"}
+        ${buildPackages.python312}/bin/python3 ${./patch_magic.py} "$out/comma/magic.py" ${lib.optionalString mainline "--notify"}
         ${lib.optionalString mainline ''
           # Patch brightnessd.py and power_monitor.py with sd_notify READY=1 + WATCHDOG=1 (zero deps)
-          ${buildPackages.python3}/bin/python3 ${./patch_sd_notify.py} "$out/comma/brightnessd.py" "$out/comma/power_monitor.py"
+          ${buildPackages.python312}/bin/python3 ${./patch_sd_notify.py} "$out/comma/brightnessd.py" "$out/comma/power_monitor.py"
         ''}
+        # Pre-compile deterministic hash-checked Python 3.12 bytecode matching target runtime (survives Nix epoch-1 mtime reset).
+        ${buildPackages.python312}/bin/python3 -m compileall -q -f --invalidation-mode checked-hash "$out/comma"
         runHook postInstall
   '';
 

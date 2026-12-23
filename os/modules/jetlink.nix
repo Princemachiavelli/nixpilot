@@ -100,9 +100,13 @@ in
 
     systemd.services.nixpilot-jetlink-prep = {
       description = "Release competing USB-C Ethernet gadget before Jetlink starts";
+      after = [ "local-fs.target" ];
       before = [ "comma.service" ];
       wantedBy = [ "multi-user.target" ];
-      unitConfig.ConditionPathExists = "/sys/kernel/config/usb_gadget/comma_eth";
+      unitConfig = {
+        DefaultDependencies = false;
+        ConditionPathExists = "/sys/kernel/config/usb_gadget/comma_eth";
+      };
       serviceConfig = {
         Type = "oneshot";
         ExecStart = teardownCompetingGadget;

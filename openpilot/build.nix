@@ -210,6 +210,18 @@ stdenv.mkDerivation {
         sed -i "1s|.*|$(head -1 "$src/''${f#$out/}" | sed 's/[|&\]/\\&/g')|" "$f"
       fi
     done
+    # Pre-compile deterministic hash-checked Python 3.12 bytecode (.pyc) for fast cold boot on the
+    # read-only /nix/store (checked-hash survives Nix's epoch-1 mtime reset and stays safe with overlays).
+    for d in $out/openpilot $out/msgq_repo $out/opendbc_repo $out/rednose_repo $out/teleoprtc_repo $out/panda/python; do
+      if [ -d "$d" ]; then
+        python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' "$d"
+      fi
+    done
+    for d in $out/tinygrad_repo $out/jetlink_repo; do
+      if [ -d "$d" ]; then
+        python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' "$d" || true
+      fi
+    done
     # Strip intermediate panda firmware .o/.elf debug objects on device builds: pandad only flashes
     # the signed .bin files, and DWARF sections in .elf/.o drag arm-none-eabi-gcc (~368 MiB) into closure.
     ${lib.optionalString device ''

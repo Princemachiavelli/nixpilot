@@ -305,7 +305,7 @@ in
         Restart = "on-failure";
         RestartSec = 5;
       }
-      // lib.optionalAttrs ((config.nixpilot.kernel or "agnos") != "agnos") {
+      // lib.optionalAttrs (config.nixpilot.isMainline or false) {
         ProtectSystem = "strict";
         ReadWritePaths = [ "-/run/nixpilot-wifi-ap" ];
         ProtectHome = true;
