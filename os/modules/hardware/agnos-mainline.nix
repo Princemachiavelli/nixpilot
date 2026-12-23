@@ -587,14 +587,13 @@ in
         serviceConfig = {
           Type = "notify";
           WatchdogSec = "60s";
-          User = "";
-          DynamicUser = true;
-          # Primary group = comma so /dev/shm/modem.lock (0664 modem:comma) is shared with openpilot UI (lpa.py).
+          # Run as comma (with full systemd sandboxing) so /dev/shm/modem.lock matches openpilot UI
+          # (lpa.py) UID 1000 under Linux fs.protected_regular=2 in sticky /dev/shm.
+          User = "comma";
           Group = "comma";
           SupplementaryGroups = [
             "dialout"
           ];
-          UMask = "0002";
           NoNewPrivileges = true;
           CapabilityBoundingSet = "";
           ProtectSystem = "strict";
