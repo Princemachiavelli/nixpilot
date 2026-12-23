@@ -383,6 +383,20 @@ in
           "x-systemd.before=local-fs.target"
         ];
       };
+      # Persist systemd journals on /data/log/journal/<slot-machine-id> so sda6/sda7 stay
+      # write-quiescent while driving; `nofail` falls back to /var/log/journal on the root slot
+      # automatically if /data fails to mount.
+      "/var/log/journal" = {
+        device = "/data/log/journal";
+        fsType = "none";
+        options = [
+          "bind"
+          "nofail"
+          "x-systemd.requires-mounts-for=/data"
+          "x-systemd.after=nixpilot-journal-dir.service"
+          "x-systemd.before=systemd-journal-flush.service"
+        ];
+      };
     };
 
     # Only comma-owned paths under /data belong in tmpfiles (root-owned /data/persist/*
@@ -399,10 +413,12 @@ in
     # Stage 2 perlless boot: mount /etc via erofs + overlayfs (eliminates Perl setup-etc.pl in stage-2)
     # and manage users with Rust userborn (eliminates Perl update-users-groups.pl).
     # Leave time.timeZone unmanaged so LTE NITZ updates /etc/localtime in /.rw-etc/upper dynamically.
+    # Default quietBoot on mainline (quiet loglevel=3, no fbcon/tty0) for fast silent boot straight to splash.
     system.etc.overlay.enable = lib.mkDefault true;
     time.timeZone = lib.mkDefault null;
     users.mutableUsers = lib.mkDefault false;
     services.userborn.enable = lib.mkDefault true;
+    nixpilot.quietBoot = lib.mkDefault true;
 
     users.groups = {
       render = { };
@@ -549,6 +565,31 @@ in
     };
 
     systemd.services = {
+      # Ensure /data/log/journal exists with journald ownership before var-log-journal.mount binds it
+      # (skipped cleanly if /data is not mounted so /var/log/journal falls back to rootfs).
+      nixpilot-journal-dir = {
+        description = "Prepare persistent journal directory on /data";
+        after = [
+          "data.mount"
+          "userborn.service"
+        ];
+        before = [
+          "var-log-journal.mount"
+          "local-fs.target"
+          "shutdown.target"
+        ];
+        conflicts = [ "shutdown.target" ];
+        wantedBy = [ "local-fs.target" ];
+        unitConfig = {
+          DefaultDependencies = false;
+          ConditionPathIsMountPoint = "/data";
+        };
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${pkgs.coreutils}/bin/install -d -m 2755 -o root -g systemd-journal /data/log/journal";
+        };
+      };
+
       # Ensure firmware-dependent modules (qcom_q6v5_pas, venus, snd_soc_sdm845) load after /firmware mounts.
       systemd-modules-load.after = [ "firmware.mount" ];
 
@@ -924,6 +965,12 @@ in
         };
         serviceConfig = {
           ExecStart = "${pkgs.rmtfs}/bin/rmtfs -o /run/rmtfs -s";
+          # rmtfs -s catches SIGTERM and calls do_rproc_stop() on 4080000.remoteproc (MPSS);
+          # on SDM845 stopping MPSS while ath10k_snoc/TZ is live triggers an immediate hard SoC
+          # reset mid-shutdown before /data unmounts, journald closes, or / remounts ro.
+          # rmtfs only serves read-only /run/rmtfs copies so SIGKILL is clean and instant.
+          KillSignal = "SIGKILL";
+          SuccessExitStatus = "SIGKILL";
           Restart = "always";
           RestartSec = 1;
           ProtectSystem = "strict";

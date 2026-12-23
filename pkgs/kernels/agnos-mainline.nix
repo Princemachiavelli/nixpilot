@@ -128,6 +128,64 @@ let
     "EROFS_FS"
     "OVERLAY_FS_REDIRECT_DIR"
     "OVERLAY_FS_METACOPY"
+    "SCSI_SCAN_ASYNC"
+    "DEBUG_INFO_NONE"
+  ];
+
+  # Prune unused arm64 defconfig subsystems (PCIe, UEFI, SATA, RAID, NUMA, DWARF debug info,
+  # fbcon/fbdev emulation, non-QCOM SoCs/NICs/WLAN) to shrink Image.gz (faster ABL gunzip)
+  # and eliminate synchronous pre-mount_root() fbcon + unused initcall overhead.
+  disableKernelConfig = [
+    "DEBUG_INFO"
+    "DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT"
+    "DEBUG_INFO_DWARF4"
+    "DEBUG_INFO_DWARF5"
+    "FRAMEBUFFER_CONSOLE"
+    "FRAMEBUFFER_CONSOLE_ROTATION"
+    "DRM_FBDEV_EMULATION"
+    "DRM_SIMPLEDRM"
+    "PCI"
+    "EFI"
+    "DMI"
+    "ATA"
+    "MD"
+    "NUMA"
+    "HIBERNATION"
+    "PARAVIRT"
+    "KEXEC"
+    "KEXEC_FILE"
+    "CRASH_DUMP"
+    "ARCH_ASPEED"
+    "ARCH_MICROCHIP"
+    "USB_OHCI_HCD"
+    "USB_EHCI_HCD"
+    "WLAN_VENDOR_INTEL"
+    "WLAN_VENDOR_BROADCOM"
+    "WLAN_VENDOR_MEDIATEK"
+    "WLAN_VENDOR_REALTEK"
+    "WLAN_VENDOR_MARVELL"
+    "NET_VENDOR_INTEL"
+    "NET_VENDOR_BROADCOM"
+    "NET_VENDOR_MELLANOX"
+    "NET_VENDOR_MARVELL"
+    "NET_VENDOR_REALTEK"
+    "NET_VENDOR_STMMAC"
+    "NET_VENDOR_CADENCE"
+    "NET_VENDOR_SYNOPSYS"
+    "NET_VENDOR_FREESCALE"
+    "NET_VENDOR_TI"
+    "NET_VENDOR_HISILICON"
+    "NET_VENDOR_RENESAS"
+    "NET_VENDOR_SAMSUNG"
+    "NET_VENDOR_AMAZON"
+    "NET_VENDOR_AMD"
+    "NET_VENDOR_AQUANTIA"
+    "NET_VENDOR_CAVIUM"
+    "NET_VENDOR_SOLARFLARE"
+    "NET_VENDOR_MICROCHIP"
+    "NET_VENDOR_NXP"
+    "NET_VENDOR_SOCIONEXT"
+    "NET_VENDOR_XILINX"
   ];
 in
 {
@@ -201,6 +259,9 @@ in
           for o in ${lib.concatStringsSep " " extraKernelConfig}; do
             bash scripts/config --enable $o
           done
+          for o in ${lib.concatStringsSep " " disableKernelConfig}; do
+            bash scripts/config --disable $o
+          done
           bash scripts/config --set-str EXTRA_FIRMWARE "qcom/a630_sqe.fw qcom/a630_gmu.bin a630_zap.mdt a630_zap.b00 a630_zap.b01 a630_zap.b02"
           bash scripts/config --set-str EXTRA_FIRMWARE_DIR "${adrenoBuiltinFirmware}"
         ''
@@ -219,10 +280,14 @@ in
               CRYPTO_USER_API_HASH=y CRYPTO_USER_API_SKCIPHER=y KEY_DH_OPERATIONS=y PKCS8_PRIVATE_KEY_PARSER=y \
               CHARGER_QCOM_SMB2=y WIREGUARD=y \
               EROFS_FS=y OVERLAY_FS=y OVERLAY_FS_REDIRECT_DIR=y OVERLAY_FS_METACOPY=y BLK_DEV_LOOP=y \
+              SCSI_SCAN_ASYNC=y \
               VIRTIO_MMIO=y VIRTIO_BLK=y SERIAL_AMBA_PL011_CONSOLE=y \
               HW_RANDOM_VIRTIO=y AUTOFS_FS=y DEVTMPFS=y CGROUPS=y \
               ${lib.concatStringsSep " " cameraRequired}; do
             grep -qx "CONFIG_$o" .config || { echo "missing CONFIG_$o" >&2; exit 1; }
+          done
+          for o in PCI EFI FRAMEBUFFER_CONSOLE DRM_FBDEV_EMULATION NUMA ATA MD; do
+            ! grep -q "^CONFIG_$o=" .config || { echo "CONFIG_$o must be disabled" >&2; exit 1; }
           done
         ''
         + lib.optionalString (camera == "none") ''

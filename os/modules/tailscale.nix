@@ -37,7 +37,10 @@ in
     services.tailscale = {
       enable = true;
       openFirewall = true;
-      extraDaemonFlags = [ "--state=/data/tailscale/tailscaled.state" ];
+      extraDaemonFlags = [
+        "--state=/data/tailscale/tailscaled.state"
+        "--no-logs-no-support"
+      ];
       inherit (cfg) authKeyFile extraUpFlags;
     };
     networking.firewall.trustedInterfaces = [ "tailscale0" ];
@@ -52,7 +55,11 @@ in
         "nixpilot-rtc-offset.service"
       ];
       wants = lib.mkForce [ "network.target" ];
-      serviceConfig.ExecStartPre = [ "${pkgs.coreutils}/bin/mkdir -p /data/tailscale" ];
+      serviceConfig = {
+        ExecStartPre = [ "${pkgs.coreutils}/bin/mkdir -p /data/tailscale" ];
+        # Avoid 30s control-plane disconnect stall on reboot after Wi-Fi tears down.
+        TimeoutStopSec = "3s";
+      };
     };
 
     # Skip autoconnect cleanly when no authkey has been provisioned (e.g. VM tests).

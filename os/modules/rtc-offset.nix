@@ -71,15 +71,15 @@ in
       };
     };
 
-    # Cold-12V RTC reset recovery: powers on u-blox briefly (~2s warm, 5s cap) to acquire exact
-    # UTC before comma.service starts, then powers u-blox back off. 0ms no-op on normal warm boots.
+    # Cold-12V RTC reset recovery: powers on u-blox briefly (~1-2s warm, 5s cap) to acquire exact
+    # UTC in parallel with offroad startup (never blocks comma.service/UI; bails out immediately
+    # if IsOnroad=1 so it never contends with pigeond). 0ms no-op on normal warm boots.
     systemd.services.nixpilot-gnss-timesync = lib.mkIf isMainline {
       description = "Acquire early u-blox GNSS UTC time after cold 12V RTC reset";
       after = [
         "nixpilot-rtc-offset.service"
         "boot.service"
       ];
-      before = [ "comma.service" ];
       wantedBy = [ "multi-user.target" ];
       unitConfig = {
         DefaultDependencies = false;

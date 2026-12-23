@@ -52,6 +52,12 @@ def main() -> None:
   if not RESET_FLAG.exists():
     return
   try:
+    if pathlib.Path("/data/params/d/IsOnroad").read_text().strip() == "1":
+      RESET_FLAG.unlink(missing_ok=True)
+      return
+  except OSError:
+    pass
+  try:
     from openpilot.system.ubloxd.pigeond import TTYPigeon, add_ubx_checksum, set_power
   except Exception as e:
     print(f"nixpilot-gnss-timesync: u-blox helper unavailable: {e}")
