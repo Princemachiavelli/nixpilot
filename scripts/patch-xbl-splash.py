@@ -40,7 +40,9 @@ EXPECTED_LBA_BYTES = bytes.fromhex("22fc60d3")
 PATCH_SLOT_B_LBA_BYTES = bytes.fromhex("821080d2")   # mov x2, #0x84 (LBA 132 = 0x84000)
 
 # DisplayDxe DWO OLED <DSIInitSequence> initial brightness (stock 0xD0 = 208/255 = 81.6%)
-BL_SEQ_RE = re.compile(rb"05 29 00\n FF 78\n (39 51 [0-9A-Fa-f]{2} [0-9A-Fa-f]{2})\n FF 78")
+BL_SEQ_RE = re.compile(
+    rb"39 C2 03\n FF 0A\n 05 11 00\n FF 64\n 05 29 00\n FF 78\n (39 51 [0-9A-Fa-f]{2} [0-9A-Fa-f]{2})\n FF 78"
+)
 
 
 def ffs_header_checksum(hdr24: bytes) -> int:
