@@ -204,6 +204,8 @@ let
   '';
 in
 {
+  imports = [ ./stage2-init.nix ];
+
   config = lib.mkIf (cfg.kernel == "agnos-mainline") {
     boot.kernelPackages = npPkgs.agnosMainlineKernelPackagesFor cfg.camera;
     # Enforce mainline module blacklists in userspace (/etc/modprobe.d) instead of kernel cmdline
@@ -287,18 +289,19 @@ in
       SUBSYSTEM=="media", GROUP="video", MODE="0660"
       SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", MODE="0664"
       KERNEL=="rfkill", MODE="0664"
-      SUBSYSTEM=="block", ENV{ID_PART_ENTRY_NAME}=="?*", SYMLINK+="block/bootdevice/by-name/$env{ID_PART_ENTRY_NAME}"
+      SUBSYSTEM=="block", ENV{PARTNAME}=="?*", SYMLINK+="block/bootdevice/by-name/$env{PARTNAME}"
       SUBSYSTEM=="backlight", KERNEL=="panel0-backlight", ACTION=="add|change", RUN+="${pkgs.coreutils}/bin/chmod 0666 /sys$devpath/brightness /sys$devpath/bl_power", RUN+="${pkgs.coreutils}/bin/chgrp -f video /sys$devpath/max_brightness_percent", RUN+="${pkgs.coreutils}/bin/chmod -f 0664 /sys$devpath/max_brightness_percent"
       SUBSYSTEM=="leds", ACTION=="add", RUN+="${pkgs.coreutils}/bin/chgrp -f video /sys$devpath/brightness", RUN+="${pkgs.coreutils}/bin/chmod -f 0664 /sys$devpath/brightness"
       SUBSYSTEM=="sound", KERNEL=="controlC0", ACTION=="add", RUN+="${pkgs.runtimeShell} -c 'PATH=${alsaUtils}/bin:${pkgs.coreutils}/bin ${fwPkgs.commaUserspace}/comma/sound/init_audio.sh'"
     '';
 
     services.udev.packages = [
-      # Skip blkid filesystem probing on ~64 unmounted Qualcomm UFS bootloader/firmware partitions
-      # during udev coldplug (preserves all /dev/disk/by-partlabel/* symlinks and full blkid on
-      # mounted filesystems + external USB drives).
+      # Skip blkid filesystem probing on all internal Qualcomm UFS disks/partitions (sd[a-f]*);
+      # create /dev/disk/by-partlabel/* directly from the kernel GPT PARTNAME uevent (60-persistent-storage
+      # normally relies on blkid for ID_PART_ENTRY_NAME). External USB drives (sd[g-z]*) still run blkid.
       (pkgs.writeTextDir "lib/udev/rules.d/59-nixpilot-skip-blkid.rules" ''
-        SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", KERNEL=="sd[a-f]*", ENV{ID_PART_ENTRY_NAME}=="?*", ENV{ID_PART_ENTRY_NAME}!="system_a|system_b|userdata|modem_a|modem_b|dsp_a|dsp_b|persist", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_BLKID_FLAG}="1"
+        SUBSYSTEM=="block", KERNEL=="sd[a-f]*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_BLKID_FLAG}="1"
+        SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", KERNEL=="sd[a-f]*", ENV{PARTNAME}=="?*", SYMLINK+="disk/by-partlabel/$env{PARTNAME}"
       '')
       # Run after 99-systemd.rules to clear SYSTEMD_WANTS for masked systemd-backlight@ on panel0-backlight.
       (pkgs.writeTextDir "lib/udev/rules.d/99-zz-nixpilot-backlight.rules" ''
@@ -311,6 +314,12 @@ in
     # so real hardware mounts all partitions before local-fs.target while QEMU VM tests never hang.
     # (/cache is intentionally omitted now that systemd-pstore.service replaces agnos-debug.service.)
     fileSystems = {
+      "/" = {
+        options = [
+          "defaults"
+          "discard"
+        ];
+      };
       "/tmp" = {
         device = "tmpfs";
         fsType = "tmpfs";
@@ -356,7 +365,7 @@ in
       };
       "/persist" = {
         device = "/dev/disk/by-partlabel/persist";
-        fsType = "auto";
+        fsType = "squashfs";
         noCheck = true;
         options = [
           "ro"
@@ -418,6 +427,7 @@ in
     time.timeZone = lib.mkDefault null;
     users.mutableUsers = lib.mkDefault false;
     services.userborn.enable = lib.mkDefault true;
+    services.fstrim.enable = lib.mkDefault true;
     nixpilot.quietBoot = lib.mkDefault true;
 
     users.groups = {

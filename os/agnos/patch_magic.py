@@ -96,6 +96,12 @@ NEW_ACCEPT_LOOP = (
     "    dead = [t for t in list(clients) if not t.is_alive()]"
 )
 
+OLD_HANDOFF = '    client.sendmsg([b"x"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [drm_master_dup]).tobytes())])'
+NEW_HANDOFF = (
+    '    client.sendmsg([b"x"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [drm_master_dup]).tobytes())])\n'
+    '    print("DRM handoff to client", flush=True)'
+)
+
 
 def main() -> None:
   ap = argparse.ArgumentParser()
@@ -112,6 +118,8 @@ def main() -> None:
     src = src.replace(OLD_LISTEN, NEW_LISTEN, 1)
     assert OLD_ACCEPT_LOOP in src, f"magic.py accept loop not found in {args.path}"
     src = src.replace(OLD_ACCEPT_LOOP, NEW_ACCEPT_LOOP, 1)
+    assert OLD_HANDOFF in src, f"magic.py handle_client sendmsg not found in {args.path}"
+    src = src.replace(OLD_HANDOFF, NEW_HANDOFF, 1)
 
   args.path.write_text(src)
   py_compile.compile(str(args.path), doraise=True)

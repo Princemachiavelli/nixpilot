@@ -65,8 +65,10 @@ in
         ExecStart = "${rtcOffsetScript} restore";
         ExecStop = "${rtcOffsetScript} save";
       }
-      // mainlineSandbox
+      // (builtins.removeAttrs mainlineSandbox [ "PrivateTmp" ])
       // lib.optionalAttrs isMainline {
+        # Omit PrivateTmp so systemd does not inject After=systemd-tmpfiles-setup.service ->
+        # systemd-journal-flush.service (~390ms) into comma.service's critical chain.
         CapabilityBoundingSet = [ "CAP_SYS_TIME" ];
       };
     };

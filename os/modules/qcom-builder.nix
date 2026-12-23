@@ -14,6 +14,37 @@ let
   cfg = config.nixpilot.qcomBuilder;
   workerEnabled = cfg.enable && config.nixpilot.cgroupCpus && cfg.package != null && cfg.hub != null;
 
+  workerStateDir = "/data/tribuchet/worker";
+  workerBuildsDir = "${workerStateDir}/builds";
+
+  powersaveSync = pkgs.writeShellScript "nixpilot-tribuchet-powersave" ''
+    set -u
+    BUILDS_DIR="${workerBuildsDir}"
+    HELD_FLAG="/run/tribuchet/powersave-held"
+    RUN_FLAG="/run/nixpilot-powersave-disabled"
+    PERSIST_FLAG="/data/nixpilot/powersave-disabled"
+    POWERSAVE="${config.nixpilot.pkgs.nixpilot-powersave}/bin/nixpilot-powersave"
+
+    has_active_jobs() {
+      [ -d "$BUILDS_DIR" ] && [ -n "$(ls -A "$BUILDS_DIR" 2>/dev/null || true)" ]
+    }
+
+    if systemctl is-active --quiet tribuchet-worker.service && has_active_jobs; then
+      # Respect an existing manual powersave disable lock so we don't re-enable when builds finish.
+      if [ ! -e "$HELD_FLAG" ] && { [ -e "$RUN_FLAG" ] || [ -e "$PERSIST_FLAG" ]; }; then
+        exit 0
+      fi
+      mkdir -p /run/tribuchet
+      touch "$HELD_FLAG"
+      "$POWERSAVE" disable >/dev/null || true
+    else
+      if [ -e "$HELD_FLAG" ]; then
+        rm -f "$HELD_FLAG"
+        "$POWERSAVE" enable >/dev/null || true
+      fi
+    fi
+  '';
+
   offroadGate = pkgs.writeShellScript "nixpilot-tribuchet-gate" ''
     set -u
     is_onroad() {
@@ -24,11 +55,33 @@ let
         echo "nixpilot-tribuchet-gate: vehicle is onroad, stopping tribuchet-worker"
         systemctl stop --no-block tribuchet-worker.service || true
       fi
+      systemctl start --no-block nixpilot-tribuchet-powersave.service || true
     else
       if [ -S /var/run/tailscale/tailscaled.sock ] && ! systemctl is-active --quiet tribuchet-worker.service; then
         echo "nixpilot-tribuchet-gate: vehicle parked & tailscale up, starting tribuchet-worker"
         systemctl start --no-block tribuchet-worker.service || true
       fi
+    fi
+  '';
+
+  ioGuard = pkgs.writeShellScript "nixpilot-tribuchet-io-guard" ''
+    set -u
+    LIMIT=${toString cfg.maxWriteBytes}
+    total=0
+    for f in \
+      /sys/fs/cgroup/system.slice/tribuchet-worker.service/io.stat \
+      /sys/fs/cgroup/app.slice/tribuchet-agent@*.service/io.stat; do
+      [ -r "$f" ] || continue
+      bytes=$(${pkgs.gawk}/bin/awk '{
+        for (i = 1; i <= NF; i++) {
+          if (index($i, "wbytes=") == 1) sum += substr($i, 8)
+        }
+      } END { printf "%.0f", sum + 0 }' "$f" 2>/dev/null || echo 0)
+      total=$((total + bytes))
+    done
+    if [ "$total" -gt "$LIMIT" ]; then
+      echo "nixpilot-tribuchet-io-guard: write budget exceeded ($total > $LIMIT bytes); stopping tribuchet-worker" >&2
+      systemctl stop --no-block tribuchet-worker.service || true
     fi
   '';
 in
@@ -74,6 +127,30 @@ in
       type = lib.types.str;
       default = "/data/tribuchet/tls/worker.key";
       description = "Path to worker client private key PEM (loaded via systemd LoadCredential) when auth = \"mtls\".";
+    };
+
+    maxJobs = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 1;
+      description = "Maximum concurrent tribuchet jobs (also sets the number of tribuchet-agent sockets).";
+    };
+
+    buildTimeoutSecs = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 1800;
+      description = "Per-build timeout in seconds passed to tribuchet worker.toml.";
+    };
+
+    ioWriteBandwidthMax = lib.mkOption {
+      type = lib.types.str;
+      default = "10M";
+      description = "Systemd cgroup v2 IOWriteBandwidthMax applied to /data for tribuchet worker and agents (requires CONFIG_BLK_DEV_THROTTLING=y).";
+    };
+
+    maxWriteBytes = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 5 * 1024 * 1024 * 1024;
+      description = "Hard cumulative cgroup io.stat write cap (bytes) enforced by nixpilot-tribuchet-io-guard before stopping tribuchet-worker.";
     };
 
     mandatoryFeatures = lib.mkOption {
@@ -127,16 +204,36 @@ in
           group = "tribuchet";
         };
 
+        # Persistent worker state, chunk store, and agent build scratch on /data (avoids
+        # filling 12 GB /dev/root and eliminates heavy scratch writes on sda6).
+        systemd.tmpfiles.rules = [
+          "d ${workerStateDir} 0750 tribuchet tribuchet -"
+          "d ${workerBuildsDir} 0750 tribuchet tribuchet -"
+          "d /data/tribuchet/agents 0755 root root -"
+        ];
+
+        fileSystems."/var/lib/tribuchet" = {
+          device = "/data/tribuchet/agents";
+          fsType = "none";
+          options = [
+            "bind"
+            "nofail"
+            "x-systemd.requires-mounts-for=/data"
+          ];
+        };
+
         services.tribuchet-worker = {
           enable = true;
           inherit (cfg) package;
-          agents = 1;
+          agents = cfg.maxJobs;
           keyFile = lib.mkIf (cfg.auth == "mtls") cfg.keyFile;
           settings = {
             inherit (cfg) hub auth;
-            max-jobs = 1;
+            state-dir = workerStateDir;
+            max-jobs = cfg.maxJobs;
             import-jobs = 2;
-            chunk-store-bytes = 512 * 1024 * 1024;
+            build-timeout-secs = cfg.buildTimeoutSecs;
+            chunk-store-bytes = 2 * 1024 * 1024 * 1024;
             mandatory-features = cfg.mandatoryFeatures;
             extra-sandbox-paths = cfg.extraSandboxPaths;
           }
@@ -148,17 +245,53 @@ in
 
         systemd.services = {
           # Started/stopped dynamically by nixpilot-tribuchet-gate based on IsOnroad.
-          tribuchet-worker.wantedBy = lib.mkForce [ ];
+          tribuchet-worker = {
+            wantedBy = lib.mkForce [ ];
+            serviceConfig = {
+              IOAccounting = true;
+              IOWriteBandwidthMax = "/data ${cfg.ioWriteBandwidthMax}";
+              ReadWritePaths = [ workerStateDir ];
+              ExecStopPost = "+${config.systemd.package}/bin/systemctl start --no-block nixpilot-tribuchet-powersave.service";
+            };
+          };
 
           # Overnight parked builds can use all 8 cores (stopping worker stops agent via PartOf=).
           "tribuchet-agent@" = {
             partOf = [ "tribuchet-worker.service" ];
+            unitConfig.RequiresMountsFor = "/var/lib/tribuchet";
             serviceConfig = {
               Slice = "app.slice";
               CPUAffinity = "0-7";
               Nice = 5;
               IOSchedulingClass = "best-effort";
               IOSchedulingPriority = 4;
+              IOAccounting = true;
+              IOWriteBandwidthMax = "/data ${cfg.ioWriteBandwidthMax}";
+            };
+          };
+
+          # Hard cumulative write-volume watchdog: stops tribuchet-worker if worker + agent
+          # cgroup io.stat wbytes exceed maxWriteBytes (prevents UFS wear regressions).
+          nixpilot-tribuchet-io-guard = {
+            description = "Stop tribuchet-worker if cumulative cgroup disk writes exceed budget";
+            path = [ config.systemd.package ];
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = ioGuard;
+            };
+          };
+
+          # Disable CPU powersave (bring big cores 4-7 online) whenever >=1 tribuchet build is
+          # active, and re-enable powersave once all builds finish (preserving manual locks).
+          nixpilot-tribuchet-powersave = {
+            description = "Toggle nixpilot-powersave off while tribuchet builds are active";
+            path = [
+              pkgs.coreutils
+              config.systemd.package
+            ];
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = powersaveSync;
             };
           };
 
@@ -185,13 +318,32 @@ in
 
         # Event-driven watcher (replaces 5s polling loop): reacts immediately whenever IsOnroad
         # flips or Tailscale recreates its socket, with zero idle wakeups while parked or driving.
-        systemd.paths.nixpilot-tribuchet-gate = {
-          description = "Watch IsOnroad and tailscaled socket for offroad tribuchet-worker gating";
-          wantedBy = [ "multi-user.target" ];
-          pathConfig.PathChanged = [
-            "/data/params/d/IsOnroad"
-            "/var/run/tailscale/tailscaled.sock"
-          ];
+        systemd.timers.nixpilot-tribuchet-io-guard = {
+          description = "Periodic cgroup io.stat write cap check while tribuchet-worker is active";
+          bindsTo = [ "tribuchet-worker.service" ];
+          partOf = [ "tribuchet-worker.service" ];
+          after = [ "tribuchet-worker.service" ];
+          wantedBy = [ "tribuchet-worker.service" ];
+          timerConfig = {
+            OnActiveSec = "30s";
+            OnUnitActiveSec = "30s";
+          };
+        };
+
+        systemd.paths = {
+          nixpilot-tribuchet-gate = {
+            description = "Watch IsOnroad and tailscaled socket for offroad tribuchet-worker gating";
+            wantedBy = [ "multi-user.target" ];
+            pathConfig.PathChanged = [
+              "/data/params/d/IsOnroad"
+              "/var/run/tailscale/tailscaled.sock"
+            ];
+          };
+          nixpilot-tribuchet-powersave = {
+            description = "Watch active tribuchet builds to toggle nixpilot-powersave";
+            wantedBy = [ "multi-user.target" ];
+            pathConfig.PathChanged = workerBuildsDir;
+          };
         };
       })
     ]

@@ -1,0 +1,29 @@
+diff --git a/openpilot/system/loggerd/deleter.py b/openpilot/system/loggerd/deleter.py
+index 81eb331..25e9053 100755
+--- a/openpilot/system/loggerd/deleter.py
++++ b/openpilot/system/loggerd/deleter.py
+@@ -9,7 +9,7 @@ from openpilot.system.loggerd.uploader import listdir_by_creation
+ from openpilot.system.loggerd.xattr_cache import getxattr
+ 
+ MIN_BYTES = 5 * 1024 * 1024 * 1024
+-MIN_PERCENT = 10
++MIN_PERCENT = 25
+ 
+ DELETE_LAST = ['boot', 'crash']
+ 
+diff --git a/openpilot/system/loggerd/loggerd.h b/openpilot/system/loggerd/loggerd.h
+index beabd7d..ff9e0a1 100644
+--- a/openpilot/system/loggerd/loggerd.h
++++ b/openpilot/system/loggerd/loggerd.h
+@@ -53,9 +53,9 @@ struct EncoderSettings {
+ 
+   static EncoderSettings MainEncoderSettings(int in_width) {
+     if (in_width <= 1344) {
+-      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 5'000'000, .gop_size = 20};
++      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 3'000'000, .gop_size = 20};
+     } else {
+-      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 10'000'000, .gop_size = 30};
++      return EncoderSettings{.encode_type = MAIN_ENCODE_TYPE, .bitrate = 3'000'000, .gop_size = 30};
+     }
+   }
+ 

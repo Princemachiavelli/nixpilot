@@ -214,22 +214,24 @@ in
       };
     };
 
-    # Active only while /etc/nixpilot-boot-trial exists: reboots or rolls back if network/openpilot fails to confirm
+    # Active only while /etc/nixpilot-boot-trial exists: starts early right after nixpilot-boot-gate
+    # (independent of local-fs/boot/network) and reboots or rolls back after 90s if unconfirmed.
     systemd.services.nixpilot-boot-watchdog = {
       description = "NixOS cross-kernel boot trial watchdog (auto-rollback if unconfirmed)";
-      after = [
-        "boot.service"
-        "network.target"
-      ];
-      wantedBy = [ "multi-user.target" ];
-      unitConfig.ConditionPathExists = "/etc/nixpilot-boot-trial";
+      after = [ "nixpilot-boot-gate.service" ];
+      before = [ "shutdown.target" ];
+      conflicts = [ "shutdown.target" ];
+      wantedBy = [ "sysinit.target" ];
+      unitConfig = {
+        DefaultDependencies = false;
+        ConditionPathExists = "/etc/nixpilot-boot-trial";
+      };
       serviceConfig = {
         Type = "simple";
-        ExecStart = "${bootctlPkg}/bin/nixpilot-bootctl watchdog --timeout 210";
+        ExecStart = "${bootctlPkg}/bin/nixpilot-bootctl watchdog --timeout 90";
       }
       // lib.optionalAttrs cfg.isMainline {
         ProtectHome = true;
-        PrivateTmp = true;
         ProtectClock = true;
         ProtectHostname = true;
         ProtectKernelLogs = true;
