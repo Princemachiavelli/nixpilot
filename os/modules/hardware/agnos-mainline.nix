@@ -885,8 +885,6 @@ in
           pkgs.gnused
         ];
         serviceConfig = {
-          Type = "notify";
-          WatchdogSec = "90s";
           DynamicUser = true;
           SupplementaryGroups = [ "gpio" ];
           NoNewPrivileges = true;
