@@ -16,9 +16,6 @@ let
   mainlineRmtfsStage = pkgs.writeShellScript "nixpilot-rmtfs-stage" (
     builtins.readFile ./scripts/rmtfs-stage.sh
   );
-  mainlineWlanModemInit = pkgs.writeShellScript "nixpilot-wlan-modem-init" (
-    builtins.readFile ./scripts/wlan-modem-init.sh
-  );
   migrateWifiToWpa = pkgs.writeScript "migrate-wifi-to-wpa" ''
     #!${cfg.python}/bin/python3
     ${builtins.readFile ../scripts/migrate-wifi-to-wpa.py}
@@ -212,6 +209,8 @@ in
       "qrtr_tun"
       "qcom_rmtfs_mem"
       "qcom_q6v5_pas"
+      "qcom_q6v5_mss"
+      "ath10k_snoc"
       "venus_core"
       "venus_dec"
       "venus_enc"
@@ -796,12 +795,16 @@ in
         };
       };
 
+      # rmtfs -s boots 4080000.remoteproc (qcom_q6v5_mss, auto_boot=false) natively once EFS is staged
+      # and tqftpserv/pd-mapper are listening on QRTR; ath10k_snoc receives QMI service 69 asynchronously
+      # and brings up wlan0 (permanent SoC-serial MAC in kernel) with zero polling or sleeps.
       rmtfs = {
         description = "Qualcomm QRTR Remote Filesystem service";
         after = [
           "nixpilot-rmtfs-stage.service"
           "tqftpserv.service"
           "pd-mapper.service"
+          "systemd-modules-load.service"
         ];
         requires = [ "nixpilot-rmtfs-stage.service" ];
         wants = [
@@ -810,6 +813,7 @@ in
         ];
         before = [ "shutdown.target" ];
         conflicts = [ "shutdown.target" ];
+        wantedBy = [ "multi-user.target" ];
         restartIfChanged = false;
         stopIfChanged = false;
         unitConfig = {
@@ -830,7 +834,6 @@ in
           ProtectClock = true;
           ProtectHostname = true;
           ProtectKernelLogs = true;
-          ProtectKernelTunables = true;
           ProtectKernelModules = true;
           ProtectControlGroups = true;
           RestrictNamespaces = true;
@@ -847,39 +850,6 @@ in
             "AF_QIPCRTR"
             "AF_UNIX"
           ];
-        };
-      };
-
-      nixpilot-wlan-modem = {
-        description = "Boot SDM845 modem remoteproc and ath10k_snoc Wi-Fi";
-        after = [
-          "tqftpserv.service"
-          "pd-mapper.service"
-          "rmtfs.service"
-        ];
-        requires = [
-          "tqftpserv.service"
-          "pd-mapper.service"
-          "rmtfs.service"
-        ];
-        before = [ "shutdown.target" ];
-        conflicts = [ "shutdown.target" ];
-        wantedBy = [ "multi-user.target" ];
-        restartIfChanged = false;
-        stopIfChanged = false;
-        unitConfig = {
-          DefaultDependencies = false;
-          ConditionPathExists = "/firmware/image";
-        };
-        path = [
-          pkgs.kmod
-          pkgs.iproute2
-          pkgs.coreutils
-        ];
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStart = "${mainlineWlanModemInit}";
         };
       };
 
@@ -923,23 +893,20 @@ in
 
       # Standalone wpa_supplicant on wlan0 with plain Unix control socket (/run/wpa_supplicant/wlan0,
       # GROUP=netdev) — zero D-Bus dependency; openpilot WifiManager speaks directly to it.
-      # Do NOT order Before=network.target so sshd/tailscaled/chronyd/LTE are never blocked behind
-      # modem remoteproc / ath10k_snoc firmware loading.
+      # Triggered purely event-driven on sys-subsystem-net-devices-wlan0.device (zero polling/sleeps,
+      # and never blocks network.target for sshd/tailscaled/chronyd/LTE).
       wpa_supplicant-wlan0 = lib.mkIf (!config.networking.networkmanager.enable) {
         description = "WPA supplicant for wlan0 (Unix control socket, no D-Bus)";
+        bindsTo = [ "sys-subsystem-net-devices-wlan0.device" ];
         after = [
+          "sys-subsystem-net-devices-wlan0.device"
           "network-pre.target"
-          "nixpilot-wlan-modem.service"
         ];
-        wants = [ "nixpilot-wlan-modem.service" ];
-        wantedBy = [ "multi-user.target" ];
+        wantedBy = [ "sys-subsystem-net-devices-wlan0.device" ];
         reloadIfChanged = true;
         stopIfChanged = false;
         serviceConfig = {
-          ExecStartPre = [
-            "-${migrateWifiToWpa}"
-            "${pkgs.bash}/bin/bash -c 'for _ in $(${pkgs.coreutils}/bin/seq 1 60); do [ -d /sys/class/net/wlan0 ] && exit 0; ${pkgs.coreutils}/bin/sleep 0.25; done; exit 0'"
-          ];
+          ExecStartPre = [ "-${migrateWifiToWpa}" ];
           ExecStart = "${pkgs.wpa_supplicant}/bin/wpa_supplicant -i wlan0 -c /data/etc/wpa_supplicant/wpa_supplicant-wlan0.conf -s";
           ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
           RuntimeDirectory = "wpa_supplicant";
