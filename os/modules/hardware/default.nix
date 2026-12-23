@@ -240,7 +240,7 @@ in
         fsType = "ext4";
       };
 
-      system.activationScripts.agnosHardware = lib.stringAfter [ "users" "udevd" ] ''
+      system.activationScripts.agnosHardware = lib.stringAfter [ "etc" "users" "udevd" ] ''
         # openpilot checks these files for the hardware
         touch /AGNOS /TICI
         # openpilot's launch script and updater compare it with AGNOS_VERSION (HARDWARE.get_os_version)

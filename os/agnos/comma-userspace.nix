@@ -60,6 +60,10 @@ stdenv.mkDerivation {
                      $out/comma/power_drop_monitor.py
               sed -i -e 's|sudo poweroff|/run/current-system/sw/bin/systemctl poweroff|g' \
                      $out/comma/power_monitor.py
+              # Start DRM splash (magic.service) right after local-fs.target in parallel with boot.service
+              # (/dev/dri/card0 is ready at ~0.84s; magic does not need ADSP/CDSP remoteproc wake).
+              sed -i -e 's|^After=boot.service$|After=local-fs.target|' \
+                     $out/lib/systemd/system/magic.service
             ''
           else
             ''

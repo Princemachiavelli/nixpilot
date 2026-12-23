@@ -249,6 +249,23 @@ in
       mkdir -p /lib && ln -sfn ${fwPkgs.mainlineFirmware}/lib/firmware /lib/firmware
     '';
 
+    # Mask unused systemd generators on comma four (keep fstab, getty, debug, run).
+    systemd.generators = {
+      systemd-bless-boot-generator = "/dev/null";
+      systemd-clonesetup-generator = "/dev/null";
+      systemd-cryptsetup-generator = "/dev/null";
+      systemd-factory-reset-generator = "/dev/null";
+      systemd-gpt-auto-generator = "/dev/null";
+      systemd-hibernate-resume-generator = "/dev/null";
+      systemd-imds-generator = "/dev/null";
+      systemd-import-generator = "/dev/null";
+      systemd-integritysetup-generator = "/dev/null";
+      systemd-ssh-generator = "/dev/null";
+      systemd-system-update-generator = "/dev/null";
+      systemd-tpm2-generator = "/dev/null";
+      systemd-veritysetup-generator = "/dev/null";
+    };
+
     # Mainline Linux device permissions and symlinks (replaces boot.sh setup_devices & uevent-helper;
     # renderD* is 0666 so Nix sandbox builds with requiredSystemFeatures = [ "qcom-gpu" ] can open it)
     services.udev.extraRules = ''
@@ -276,8 +293,14 @@ in
       SUBSYSTEM=="sound", KERNEL=="controlC0", ACTION=="add", RUN+="${pkgs.runtimeShell} -c 'PATH=${alsaUtils}/bin:${pkgs.coreutils}/bin ${fwPkgs.commaUserspace}/comma/sound/init_audio.sh'"
     '';
 
-    # Run after 99-systemd.rules to clear SYSTEMD_WANTS for masked systemd-backlight@ on panel0-backlight.
     services.udev.packages = [
+      # Skip blkid filesystem probing on ~64 unmounted Qualcomm UFS bootloader/firmware partitions
+      # during udev coldplug (preserves all /dev/disk/by-partlabel/* symlinks and full blkid on
+      # mounted filesystems + external USB drives).
+      (pkgs.writeTextDir "lib/udev/rules.d/59-nixpilot-skip-blkid.rules" ''
+        SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", KERNEL=="sd[a-f]*", ENV{ID_PART_ENTRY_NAME}=="?*", ENV{ID_PART_ENTRY_NAME}!="system_a|system_b|userdata|modem_a|modem_b|dsp_a|dsp_b|persist", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_BLKID_FLAG}="1"
+      '')
+      # Run after 99-systemd.rules to clear SYSTEMD_WANTS for masked systemd-backlight@ on panel0-backlight.
       (pkgs.writeTextDir "lib/udev/rules.d/99-zz-nixpilot-backlight.rules" ''
         SUBSYSTEM=="backlight", KERNEL=="panel0-backlight", ENV{SYSTEMD_WANTS}=""
       '')
@@ -621,37 +644,29 @@ in
         };
       };
 
-      # Start magic.service (DRM splash) right after local-fs.target in parallel with boot.service
-      # (/dev/dri/card0 is ready at ~0.84s; magic does not depend on ADSP/CDSP remoteproc wake).
-      magic = {
-        unitConfig.After = [
-          ""
-          "local-fs.target"
+      magic.serviceConfig = {
+        Type = "notify";
+        WatchdogSec = "30s";
+        NoNewPrivileges = true;
+        CapabilityBoundingSet = "";
+        ProtectSystem = "strict";
+        ReadWritePaths = [
+          "/tmp"
+          "/sys/class/backlight"
         ];
-        serviceConfig = {
-          Type = "notify";
-          WatchdogSec = "30s";
-          NoNewPrivileges = true;
-          CapabilityBoundingSet = "";
-          ProtectSystem = "strict";
-          ReadWritePaths = [
-            "/tmp"
-            "/sys/class/backlight"
-          ];
-          ProtectHome = true;
-          PrivateNetwork = true;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectKernelLogs = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          SystemCallArchitectures = "native";
-          RestrictAddressFamilies = [ "AF_UNIX" ];
-        };
+        ProtectHome = true;
+        PrivateNetwork = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        LockPersonality = true;
+        SystemCallArchitectures = "native";
+        RestrictAddressFamilies = [ "AF_UNIX" ];
       };
 
       power_monitor.serviceConfig = {

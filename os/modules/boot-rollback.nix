@@ -192,10 +192,27 @@ in
       EOF
     '';
 
-    # Run before systemd starts so a broken trial boot rolls slot _a back to the previous kernel cleanly
-    boot.postBootCommands = lib.mkBefore ''
-      ${bootctlPkg}/bin/nixpilot-bootctl boot-gate || true
-    '';
+    # Run early so a broken cross-kernel trial boot rolls slot _a back to the previous kernel cleanly.
+    # On mainline, use a systemd unit (instead of boot.postBootCommands) for nixos-init compatibility.
+    boot.postBootCommands = lib.mkIf (!cfg.isMainline) (
+      lib.mkBefore ''
+        ${bootctlPkg}/bin/nixpilot-bootctl boot-gate || true
+      ''
+    );
+
+    systemd.services.nixpilot-boot-gate = lib.mkIf cfg.isMainline {
+      description = "NixOS cross-kernel boot trial gate (auto-rollback after failed trial boots)";
+      before = [ "sysinit.target" ];
+      wantedBy = [ "sysinit.target" ];
+      unitConfig = {
+        DefaultDependencies = false;
+        ConditionPathExists = "/etc/nixpilot-boot-trial";
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "-${bootctlPkg}/bin/nixpilot-bootctl boot-gate";
+      };
+    };
 
     # Active only while /etc/nixpilot-boot-trial exists: reboots or rolls back if network/openpilot fails to confirm
     systemd.services.nixpilot-boot-watchdog = {
