@@ -1,0 +1,47 @@
+diff --git a/openpilot/system/ubloxd/ubloxd.py b/openpilot/system/ubloxd/ubloxd.py
+index 892160d..9329345 100755
+--- a/openpilot/system/ubloxd/ubloxd.py
++++ b/openpilot/system/ubloxd/ubloxd.py
+@@ -1,5 +1,7 @@
+ #!/usr/bin/env python3
+ import math
++import socket
++import struct
+ import time
+ import capnp
+ import calendar
+@@ -19,6 +21,25 @@ SECS_IN_MIN = 60
+ SECS_IN_HR = 60 * SECS_IN_MIN
+ SECS_IN_DAY = 24 * SECS_IN_HR
+ SECS_IN_WEEK = 7 * SECS_IN_DAY
++CHRONY_GNSS_SOCK = "/run/chrony/gnss.sock"
++_last_chrony_feed_t = 0.0
++
++
++def _feed_chrony_gnss(utc_ts: float) -> None:
++  global _last_chrony_feed_t
++  now_m = time.monotonic()
++  if now_m - _last_chrony_feed_t < 2.0:
++    return
++  try:
++    sys_now = time.time()
++    tv_sec = int(sys_now)
++    tv_usec = int((sys_now - tv_sec) * 1e6)
++    sample = struct.pack("=qqdiiii", tv_sec, tv_usec, utc_ts - sys_now, 0, 0, 0, 0x534F434B)
++    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
++      sock.sendto(sample, CHRONY_GNSS_SOCK)
++    _last_chrony_feed_t = now_m
++  except OSError:
++    pass
+ 
+ 
+ class UbxFramer:
+@@ -197,6 +218,8 @@ class UbloxMsgParser:
+     except Exception:
+       utc_tt = 0
+     gps.unixTimestampMillis = int(utc_tt * 1e3 + (msg.nano * 1e-6))
++    if gps.hasFix and utc_tt >= 1767225600:
++      _feed_chrony_gnss(float(utc_tt) + msg.nano * 1e-9)
+ 
+     # match C++ float32 rounding semantics exactly
+     gps.vNED = [

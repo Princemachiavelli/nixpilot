@@ -327,7 +327,8 @@ in
     systemd.tmpfiles.rules = [
       "d /var/tmp/xdg 0700 comma comma -"
       "d /var/log/journal 0755 root systemd-journal -"
-    ];
+    ]
+    ++ lib.optional config.services.chrony.enable "d /run/chrony 2750 chrony chrony -";
 
     # Prevent systemd-logind from unlinking /dev/shm/msgq_* owned by UID 1000 (comma) when an SSH session closes
     services.logind.settings.Login.RemoveIPC = false;
@@ -364,6 +365,7 @@ in
         "dialout"
         "systemd-journal"
         "netdev"
+        "chrony"
       ]
       ++ lib.optional config.networking.networkmanager.enable "networkmanager";
       initialPassword = "comma";
@@ -439,6 +441,9 @@ in
             # `offline`-marked sources online immediately; otherwise keep them offline until
             # NM dispatcher, nixpilot-chrony-burst, or /etc/ppp/ip-up triggers `chronyc onoffline && chronyc burst 4/4`.
             ExecStartPost = [ "-${config.services.chrony.package}/bin/chronyc onoffline" ];
+            # Expose /run/chrony/{gnss,nitz}.sock with 0660 chrony:chrony so modem.py & ubloxd
+            # (running as comma, member of chrony group) can feed refclock SOCK without CAP_SYS_TIME.
+            UMask = lib.mkForce "0007";
           }
           // lib.optionalAttrs (!cfg.isMainline) {
             # Linux 4.9 compatibility (systemd 5.x sandboxing directives fail on AGNOS 4.9)
@@ -674,7 +679,11 @@ in
         server 129.134.26.123 iburst offline
         server 194.58.200.20 iburst offline
         pool 2.nixos.pool.ntp.org iburst offline maxsources 2
-        minsources 2
+        # Native refclock SOCK feeds: u-blox GNSS (~1ms, onroad + cold-12V early boot) and
+        # Quectel EG916Q cellular NITZ (low-priority indoor/no-data-plan fallback).
+        refclock SOCK /run/chrony/gnss.sock refid GNSS precision 1e-3 poll 2
+        refclock SOCK /run/chrony/nitz.sock refid NITZ precision 0.5 delay 2.0 poll 4
+        minsources 1
         rtcsync
       '';
     };

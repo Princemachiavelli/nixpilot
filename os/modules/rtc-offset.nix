@@ -9,6 +9,10 @@ let
   rtcOffsetScript = pkgs.writeShellScript "nixpilot-rtc-offset" (
     builtins.readFile ./scripts/rtc-offset.sh
   );
+  gnssTimesyncScript = pkgs.writeScript "nixpilot-gnss-timesync" ''
+    #!${config.nixpilot.python}/bin/python3
+    ${builtins.readFile ./scripts/gnss-timesync.py}
+  '';
   isMainline = config.nixpilot.isMainline;
   mainlineSandbox = lib.optionalAttrs isMainline {
     ProtectSystem = "strict";
@@ -56,12 +60,54 @@ in
         Nice = 0;
         IOSchedulingClass = "best-effort";
         IOSchedulingPriority = 4;
+        RuntimeDirectory = "nixpilot-rtc";
+        RuntimeDirectoryPreserve = "yes";
         ExecStart = "${rtcOffsetScript} restore";
         ExecStop = "${rtcOffsetScript} save";
       }
       // mainlineSandbox
       // lib.optionalAttrs isMainline {
         CapabilityBoundingSet = [ "CAP_SYS_TIME" ];
+      };
+    };
+
+    # Cold-12V RTC reset recovery: powers on u-blox briefly (~2s warm, 5s cap) to acquire exact
+    # UTC before comma.service starts, then powers u-blox back off. 0ms no-op on normal warm boots.
+    systemd.services.nixpilot-gnss-timesync = lib.mkIf isMainline {
+      description = "Acquire early u-blox GNSS UTC time after cold 12V RTC reset";
+      after = [
+        "nixpilot-rtc-offset.service"
+        "boot.service"
+      ];
+      before = [ "comma.service" ];
+      wantedBy = [ "multi-user.target" ];
+      unitConfig = {
+        DefaultDependencies = false;
+        ConditionPathExists = "/run/nixpilot-rtc/reset";
+      };
+      environment = {
+        PYTHONDONTWRITEBYTECODE = "1";
+        PYTHONPATH = "${config.nixpilot.openpilot}:${config.nixpilot.openpilot}/msgq_repo:${config.nixpilot.openpilot}/opendbc_repo";
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        Nice = 0;
+        IOSchedulingClass = "best-effort";
+        IOSchedulingPriority = 4;
+        ExecStart = "${gnssTimesyncScript}";
+        SupplementaryGroups = [ "chrony" ];
+        CapabilityBoundingSet = [ "CAP_SYS_TIME" ];
+        ProtectSystem = "strict";
+        ReadWritePaths = [
+          "/run/nixpilot-rtc"
+          "-/run/chrony"
+        ];
+        ProtectHome = true;
+        PrivateTmp = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        LockPersonality = true;
       };
     };
 

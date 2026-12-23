@@ -105,7 +105,9 @@ src = src.replace(old_cls, ecm_helper, 1)
 old_init = "    self._ppp = PPPSession()"
 new_init = (
     '    self._ecm = os.environ.get("MODEM_DATA_MODE") == "ecm"\n'
-    "    self._ppp = ECMSession(self._at) if self._ecm else PPPSession()"
+    "    self._ppp = ECMSession(self._at) if self._ecm else PPPSession()\n"
+    "    self._init_fails = 0\n"
+    "    self._at_busy = False"
 )
 assert old_init in src, "modem.py self._ppp init not found"
 src = src.replace(old_init, new_init, 1)
@@ -173,12 +175,14 @@ old_sync = """  def _sync_ports(self) -> bool:
 new_sync = """  def _sync_ports(self) -> bool:
     \"\"\"The modem's nodes come up root only every time it enumerates, and their numbers
     move if something is holding the old ones. Ask them which are AT ports and link those.\"\"\"
+    self._at_busy = False
     if os.path.exists(AT_PORT) and os.access(AT_PORT, os.R_OK | os.W_OK):
       fd = os.open(AT_LOCK, os.O_CREAT | os.O_RDWR, 0o666)
       try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
       except OSError:
         os.close(fd)
+        self._at_busy = True
         return False
       try:
         if _answers_at(AT_PORT):
@@ -194,6 +198,80 @@ new_sync = """  def _sync_ports(self) -> bool:
       subprocess.run(["sudo", "chmod", "660", *ttys], capture_output=True)"""
 assert old_sync in src, "modem.py _sync_ports not found"
 src = src.replace(old_sync, new_sync, 1)
+
+# Detect a wedged/unresponsive modem (missing /dev/ttyUSB* or dead AT channel) and exit 1
+# after 10 consecutive failed init cycles (~15-20s) so systemd OnFailure=lte-reset.service
+# performs a hard GPIO reset. Never resets when LPA holds AT_LOCK or when SIM is absent.
+old_do_init = """  def _do_initializing(self):
+    if not glob.glob("/dev/ttyUSB*"):
+      return State.INITIALIZING
+    self._initializing = True
+    try:
+      return self._initialize()
+    finally:
+      self._initializing = False
+
+  def _initialize(self):
+    logging.info("port found, initializing")
+    self._ppp.kill()
+    self._ppp.cleanup_routes()
+
+    if not self._sync_ports():
+      return State.INITIALIZING
+
+    if not self._init_at_channel():
+      logging.warning("AT echo still on, retrying")
+      return State.INITIALIZING
+
+    identity = self._read_identity()
+    if not identity["iccid"] or not identity["imei"]:
+      logging.warning(f"identity read incomplete: {identity}, retrying")
+      return State.INITIALIZING"""
+new_do_init = """  MAX_INIT_FAILS = 10
+
+  def _record_init_fail(self, reason: str):
+    self._init_fails += 1
+    if self._init_fails >= self.MAX_INIT_FAILS:
+      logging.error(f"modem unresponsive ({reason}) after {self._init_fails} attempts; exiting for hard GPIO reset")
+      import sys as _sys
+      _sys.exit(1)
+
+  def _do_initializing(self):
+    if not glob.glob("/dev/ttyUSB*"):
+      self._record_init_fail("no /dev/ttyUSB* devices")
+      return State.INITIALIZING
+    self._initializing = True
+    try:
+      return self._initialize()
+    finally:
+      self._initializing = False
+
+  def _initialize(self):
+    logging.info("port found, initializing")
+    self._ppp.kill()
+    self._ppp.cleanup_routes()
+
+    if not self._sync_ports():
+      if not self._at_busy:
+        self._record_init_fail("AT port sync failed")
+      return State.INITIALIZING
+
+    if not self._init_at_channel():
+      logging.warning("AT echo still on, retrying")
+      self._record_init_fail("AT channel init failed")
+      return State.INITIALIZING
+
+    identity = self._read_identity()
+    if not identity["imei"]:
+      logging.warning(f"modem IMEI read failed: {identity}, retrying")
+      self._record_init_fail("IMEI read failed")
+      return State.INITIALIZING
+    self._init_fails = 0
+    if not identity["iccid"]:
+      logging.warning(f"identity read incomplete (SIM missing/booting): {identity}, retrying")
+      return State.INITIALIZING"""
+assert old_do_init in src, "modem.py _do_initializing/_initialize block not found"
+src = src.replace(old_do_init, new_do_init, 1)
 
 # Emit systemd sd_notify READY=1 on startup and WATCHDOG=1 on every main-loop tick (zero deps).
 old_run = """  def run(self):
@@ -218,6 +296,56 @@ new_run = """  @staticmethod
     self._sd_notify(b"READY=1")"""
 assert old_run in src, "modem.py run() header not found"
 src = src.replace(old_run, new_run, 1)
+
+# Feed Quectel cellular NITZ (AT+QLTS=2) into chronyd's refclock SOCK (/run/chrony/nitz.sock)
+# on tower registration (works indoors and without an active LTE data plan) + every 30s while connected.
+old_searching = """    if reg in ("home", "roaming") and greg in ("home", "roaming"):
+      self._publish_state(registration=reg)
+      return State.CONNECTING"""
+new_searching = """    if reg in ("home", "roaming"):
+      self._feed_chrony_nitz()
+    if reg in ("home", "roaming") and greg in ("home", "roaming"):
+      self._publish_state(registration=reg)
+      return State.CONNECTING"""
+assert old_searching in src, "modem.py _do_searching reg check not found"
+src = src.replace(old_searching, new_searching, 1)
+
+old_connected = """    self._poll()
+    return State.CONNECTED"""
+new_connected = """    self._poll()
+    self._feed_chrony_nitz()
+    return State.CONNECTED
+
+  def _feed_chrony_nitz(self):
+    now_m = time.monotonic()
+    if now_m - getattr(self, "_last_nitz_t", -1e9) < 30.0:
+      return
+    v = self._atv("AT+QLTS=2", "+QLTS:")
+    if not v or '"' not in v:
+      return
+    try:
+      import calendar, re, socket as _sock, struct
+      m = re.search(r'"(\\d{4})/(\\d{2})/(\\d{2}),(\\d{2}):(\\d{2}):(\\d{2})([+-]\\d{2})', v)
+      if not m:
+        return
+      yr, mo, dy, hr, mn, sc, tzq = (int(m.group(i)) for i in range(1, 8))
+      if yr < 2026:
+        return
+      utc_ts = float(calendar.timegm((yr, mo, dy, hr, mn, sc, 0, 0, 0)) - tzq * 900)
+      sys_now = time.time()
+      tv_sec = int(sys_now)
+      tv_usec = int((sys_now - tv_sec) * 1e6)
+      sample = struct.pack("=qqdiiii", tv_sec, tv_usec, utc_ts - sys_now, 0, 0, 0, 0x534F434B)
+      with _sock.socket(_sock.AF_UNIX, _sock.SOCK_DGRAM) as s:
+        s.sendto(sample, "/run/chrony/nitz.sock")
+      self._last_nitz_t = now_m
+      logging.debug(f"chrony NITZ sample sent (offset={utc_ts - sys_now:+.2f}s)")
+    except OSError:
+      pass
+    except Exception as e:
+      logging.debug(f"NITZ parse failed ({v!r}): {e}")"""
+assert old_connected in src, "modem.py _do_connected tail not found"
+src = src.replace(old_connected, new_connected, 1)
 
 old_loop = """    while self.running:
       try:"""

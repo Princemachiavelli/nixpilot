@@ -64,6 +64,11 @@ stdenv.mkDerivation {
               # (/dev/dri/card0 is ready at ~0.84s; magic does not need ADSP/CDSP remoteproc wake).
               sed -i -e 's|^After=boot.service$|After=local-fs.target|' \
                      $out/lib/systemd/system/magic.service
+              # Start LTE/modem early (systemd drop-ins cannot clear After= with an empty value).
+              sed -i -e 's|^After=boot.service network.target$|After=systemd-udev-trigger.service|' \
+                     $out/lib/systemd/system/lte.service
+              sed -i -e 's|^After=lte.service network.target$|After=lte.service|' \
+                     $out/lib/systemd/system/modem.service
             ''
           else
             ''
@@ -133,8 +138,12 @@ stdenv.mkDerivation {
         sed -i 's|/usr/sbin/chat|/run/current-system/sw/bin/chat|g' $out/comma/modem.py
 
         ${lib.optionalString mainline ''
-          # Support Quectel EG25-G USB CDC-ECM mode (MODEM_DATA_MODE=ecm) on mainline
+          # Support Quectel EG25-G/EG916Q USB CDC-ECM mode (MODEM_DATA_MODE=ecm) on mainline
           ${buildPackages.python312}/bin/python3 ${./patch_modem_ecm.py} "$out/comma/modem.py"
+          # Make lte.sh start idempotent (skip warm-boot hard reset when modem is already enumerated)
+          # and add an explicit `lte.sh reset` subcommand for automatic OnFailure recovery.
+          ${buildPackages.python312}/bin/python3 ${./patch_lte.py} "$out/comma/lte/lte.sh"
+          bash -n "$out/comma/lte/lte.sh"
         ''}
 
         ${lib.optionalString (splashImage != null) ''

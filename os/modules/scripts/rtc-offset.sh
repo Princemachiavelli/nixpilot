@@ -4,11 +4,17 @@
 set -euo pipefail
 RTC_EPOCH="/sys/class/rtc/rtc0/since_epoch"
 STATE="/data/nixpilot/rtc-offset"
+RESET_FLAG="/run/nixpilot-rtc/reset"
 MIN_VALID=1767225600 # 2026-01-01 UTC
 
 case "${1:-}" in
   restore)
-    [ -r "$RTC_EPOCH" ] && [ -r "$STATE" ] || exit 0
+    [ -r "$RTC_EPOCH" ] || exit 0
+    if [ ! -r "$STATE" ]; then
+      mkdir -p "$(dirname "$RESET_FLAG")" 2>/dev/null || true
+      touch "$RESET_FLAG" 2>/dev/null || true
+      exit 0
+    fi
     rtc_now=$(cat "$RTC_EPOCH" 2>/dev/null || echo "")
     read -r rtc_saved wall_saved < "$STATE" 2>/dev/null || exit 0
     [[ "$rtc_now" =~ ^[0-9]+$ && "$rtc_saved" =~ ^[0-9]+$ && "$wall_saved" =~ ^[0-9]+$ ]] || exit 0
@@ -21,9 +27,13 @@ case "${1:-}" in
         date -u -s "@$target" >/dev/null
         echo "nixpilot-rtc: restored wall clock from PM8998 rtc0 (+${delta}s since save -> $(date -u -Is))"
       fi
-    elif [ "$wall_saved" -gt "$now" ]; then
-      date -u -s "@$wall_saved" >/dev/null
-      echo "nixpilot-rtc: rtc0 reset (power loss); advanced clock floor to $(date -u -Is)"
+    else
+      if [ "$wall_saved" -gt "$now" ]; then
+        date -u -s "@$wall_saved" >/dev/null
+        echo "nixpilot-rtc: rtc0 reset (power loss); advanced clock floor to $(date -u -Is)"
+      fi
+      mkdir -p "$(dirname "$RESET_FLAG")" 2>/dev/null || true
+      touch "$RESET_FLAG" 2>/dev/null || true
     fi
     ;;
   save)

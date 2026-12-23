@@ -396,7 +396,9 @@ in
       "w- /sys/class/graphics/fb0/blank - - - - 0"
     ];
 
-    # Replace slow Perl update-users-groups.pl in stage-2 activation with fast Rust userborn.
+    # Stage 2 perlless boot: mount /etc via erofs + overlayfs (eliminates Perl setup-etc.pl in stage-2)
+    # and manage users with Rust userborn (eliminates Perl update-users-groups.pl).
+    system.etc.overlay.enable = lib.mkDefault true;
     users.mutableUsers = lib.mkDefault false;
     services.userborn.enable = lib.mkDefault true;
 
@@ -601,21 +603,35 @@ in
         ];
       };
 
-      # Start modem.service immediately alongside lte.service (do not serialize behind Wi-Fi/network.target).
+      # Start modem.service immediately once lte.service + /data + /run/chrony are ready (do not
+      # serialize behind Wi-Fi/network.target). On fatal failure (unresponsive AT or watchdog timeout),
+      # OnFailure=lte-reset.service performs an unprivileged hard GPIO reset and restarts modem.service.
       modem = {
-        unitConfig.After = [
-          ""
-          "lte.service"
-        ];
+        unitConfig = {
+          DefaultDependencies = false;
+          After = [
+            "lte.service"
+            "lte-reset.service"
+            "local-fs.target"
+            "systemd-tmpfiles-setup.service"
+          ];
+          Before = [ "shutdown.target" ];
+          Conflicts = [ "shutdown.target" ];
+          OnFailure = [ "lte-reset.service" ];
+          StartLimitBurst = 5;
+          StartLimitIntervalSec = 300;
+        };
         serviceConfig = {
           Type = "notify";
           WatchdogSec = "60s";
+          Restart = lib.mkForce "no";
           # Run as comma (with full systemd sandboxing) so /dev/shm/modem.lock matches openpilot UI
           # (lpa.py) UID 1000 under Linux fs.protected_regular=2 in sticky /dev/shm.
           User = "comma";
           Group = "comma";
           SupplementaryGroups = [
             "dialout"
+            "chrony"
           ];
           NoNewPrivileges = true;
           CapabilityBoundingSet = "";
@@ -623,6 +639,7 @@ in
           ReadWritePaths = [
             "/dev/shm"
             "-/data/etc"
+            "/run/chrony"
           ];
           ProtectHome = true;
           PrivateTmp = true;
@@ -917,12 +934,27 @@ in
 
       # Run lte.sh unprivileged via DynamicUser + gpio group; hiding /sys/class/gpio forces lte.sh
       # onto its native libgpiod v2 (gpiodetect + gpioset) path so zero /sys/class/gpio pins are exported.
-      # Start immediately after boot.service (in parallel with Wi-Fi modem remoteproc, not after network.target).
+      # Start immediately after systemd-udev-trigger (t=~3s) in parallel with mounts & Wi-Fi;
+      # lte.sh start is idempotent (skips warm-boot reset in ~30ms when modem is already enumerated)
+      # and only powers off the modem on halt/poweroff (preserving tower registration across reboot).
       lte = {
-        unitConfig.After = [
-          ""
-          "boot.service"
-        ];
+        restartIfChanged = false;
+        stopIfChanged = false;
+        unitConfig = {
+          DefaultDependencies = false;
+          After = [
+            "systemd-udev-trigger.service"
+          ];
+          Before = [
+            "modem.service"
+            "poweroff.target"
+            "halt.target"
+          ];
+          Conflicts = [
+            "poweroff.target"
+            "halt.target"
+          ];
+        };
         path = [
           pkgs.libgpiod
           pkgs.usbutils
@@ -930,6 +962,54 @@ in
           pkgs.gnused
         ];
         serviceConfig = {
+          Type = "oneshot";
+          DynamicUser = true;
+          SupplementaryGroups = [ "gpio" ];
+          NoNewPrivileges = true;
+          CapabilityBoundingSet = "";
+          ProtectSystem = "strict";
+          InaccessiblePaths = [ "/sys/class/gpio" ];
+          ProtectHome = true;
+          PrivateTmp = true;
+          PrivateNetwork = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          ProtectKernelLogs = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
+          LockPersonality = true;
+          SystemCallArchitectures = "native";
+        };
+      };
+
+      # Explicit unprivileged hard GPIO reset for wedged/unresponsive modem (invoked automatically
+      # via modem.service OnFailure= or manually via `systemctl start lte-reset.service`).
+      lte-reset = {
+        description = "Hard GPIO reset of Quectel LTE modem";
+        before = [
+          "modem.service"
+          "shutdown.target"
+        ];
+        wants = [ "modem.service" ];
+        conflicts = [ "shutdown.target" ];
+        unitConfig = {
+          DefaultDependencies = false;
+          After = [ "systemd-udev-trigger.service" ];
+        };
+        path = [
+          pkgs.libgpiod
+          pkgs.usbutils
+          pkgs.gawk
+          pkgs.gnused
+        ];
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${fwPkgs.commaUserspace}/comma/lte/lte.sh reset";
+          TimeoutStartSec = "90s";
           DynamicUser = true;
           SupplementaryGroups = [ "gpio" ];
           NoNewPrivileges = true;
