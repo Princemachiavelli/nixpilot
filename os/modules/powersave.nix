@@ -29,6 +29,6 @@ in
   };
 
   services.udev.extraRules = ''
-    SUBSYSTEM=="cpu", ACTION=="offline", TEST=="/run/nixpilot-powersave-disabled", RUN+="${config.systemd.package}/bin/systemctl start --no-block nixpilot-powersave-enforce.service"
+    SUBSYSTEM=="cpu", ACTION=="offline", TEST=="/run/nixpilot-powersave-disabled", TAG+="systemd", ENV{SYSTEMD_WANTS}+="nixpilot-powersave-enforce.service"
   '';
 }

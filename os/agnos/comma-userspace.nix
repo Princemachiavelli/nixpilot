@@ -58,6 +58,8 @@ stdenv.mkDerivation {
               install -Dm644 ${agnos-builder-mainline}/userspace/root/etc/asound.conf $out/etc/asound.conf
               sed -i -e 's|/usr/sbin/halt|/run/current-system/sw/bin/halt|g' \
                      $out/comma/power_drop_monitor.py
+              sed -i -e 's|sudo poweroff|/run/current-system/sw/bin/systemctl poweroff|g' \
+                     $out/comma/power_monitor.py
             ''
           else
             ''

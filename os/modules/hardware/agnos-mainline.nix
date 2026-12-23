@@ -244,12 +244,14 @@ in
       SUBSYSTEM=="tty", KERNEL=="ttyHS*", GROUP="gpio", MODE="0660"
       SUBSYSTEM=="tty", KERNEL=="ttyHS1", SYMLINK+="ttyHS0"
       SUBSYSTEM=="tty", KERNEL=="ttyMSM*|ttyUSB*", GROUP="dialout", MODE="0660"
+      SUBSYSTEM=="tty", ATTRS{idVendor}=="2c7c", ENV{ID_USB_INTERFACE_NUM}=="02", GROUP="dialout", MODE="0660", SYMLINK+="modem_at0"
+      SUBSYSTEM=="tty", ATTRS{idVendor}=="2c7c", ENV{ID_USB_INTERFACE_NUM}=="03", GROUP="dialout", MODE="0660", SYMLINK+="modem_at1"
       SUBSYSTEM=="video4linux", GROUP="video", MODE="0660"
       SUBSYSTEM=="media", GROUP="video", MODE="0660"
       SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", MODE="0664"
       KERNEL=="rfkill", MODE="0664"
       SUBSYSTEM=="block", ENV{ID_PART_ENTRY_NAME}=="?*", SYMLINK+="block/bootdevice/by-name/$env{ID_PART_ENTRY_NAME}"
-      SUBSYSTEM=="backlight", KERNEL=="panel0-backlight", ACTION=="add|change", RUN+="${pkgs.coreutils}/bin/chmod 0666 /sys$devpath/brightness /sys$devpath/bl_power"
+      SUBSYSTEM=="backlight", KERNEL=="panel0-backlight", ACTION=="add|change", RUN+="${pkgs.coreutils}/bin/chmod 0666 /sys$devpath/brightness /sys$devpath/bl_power", RUN+="${pkgs.coreutils}/bin/chgrp -f video /sys$devpath/max_brightness_percent", RUN+="${pkgs.coreutils}/bin/chmod -f 0664 /sys$devpath/max_brightness_percent"
       SUBSYSTEM=="leds", ACTION=="add", RUN+="${pkgs.coreutils}/bin/chgrp -f video /sys$devpath/brightness", RUN+="${pkgs.coreutils}/bin/chmod -f 0664 /sys$devpath/brightness"
       SUBSYSTEM=="sound", KERNEL=="controlC0", ACTION=="add", RUN+="${pkgs.runtimeShell} -c 'PATH=${alsaUtils}/bin:${pkgs.coreutils}/bin ${fwPkgs.commaUserspace}/comma/sound/init_audio.sh'"
     '';
@@ -521,21 +523,45 @@ in
         };
       };
 
-      # Harden AGNOS-originated commaUserspace services on mainline Linux 7.3.
+      # Harden AGNOS-originated commaUserspace services on mainline Linux 7.3 (DynamicUser + SupplementaryGroups).
       brightnessd.serviceConfig = {
+        User = "";
+        DynamicUser = true;
+        SupplementaryGroups = [ "video" ];
         NoNewPrivileges = true;
+        CapabilityBoundingSet = "";
         ProtectSystem = "strict";
         ReadWritePaths = [ "/sys/class/backlight" ];
         ProtectHome = true;
         PrivateTmp = true;
+        PrivateDevices = true;
         PrivateNetwork = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
         ProtectKernelModules = true;
         ProtectControlGroups = true;
         RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
         LockPersonality = true;
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [
+          "@system-service"
+          "~@privileged"
+        ];
       };
 
       modem.serviceConfig = {
+        User = "";
+        DynamicUser = true;
+        SupplementaryGroups = [
+          "dialout"
+          "comma"
+        ];
+        UMask = "0002";
+        NoNewPrivileges = true;
+        CapabilityBoundingSet = "";
         ProtectSystem = "strict";
         ReadWritePaths = [
           "/dev/shm"
@@ -543,10 +569,73 @@ in
         ];
         ProtectHome = true;
         PrivateTmp = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelTunables = true;
         ProtectKernelModules = true;
         ProtectControlGroups = true;
         RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
         LockPersonality = true;
+        SystemCallArchitectures = "native";
+        RestrictAddressFamilies = [
+          "AF_UNIX"
+          "AF_NETLINK"
+        ];
+      };
+
+      magic.serviceConfig = {
+        NoNewPrivileges = true;
+        CapabilityBoundingSet = "";
+        ProtectSystem = "strict";
+        ReadWritePaths = [
+          "/tmp"
+          "/sys/class/backlight"
+        ];
+        ProtectHome = true;
+        PrivateNetwork = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        LockPersonality = true;
+        SystemCallArchitectures = "native";
+        RestrictAddressFamilies = [ "AF_UNIX" ];
+      };
+
+      power_monitor.serviceConfig = {
+        ProtectSystem = "strict";
+        ReadWritePaths = [
+          "/data/params"
+          "/var/tmp"
+        ];
+        ProtectHome = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        LockPersonality = true;
+        SystemCallArchitectures = "native";
+        CapabilityBoundingSet = [
+          "CAP_DAC_OVERRIDE"
+          "CAP_SYS_BOOT"
+        ];
+        RestrictAddressFamilies = [
+          "AF_UNIX"
+          "AF_NETLINK"
+        ];
       };
 
       # Minimal declarative mainline boot.service (replaces mainline-boot.sh; preserves the boot.service
@@ -632,11 +721,22 @@ in
           ProtectHome = true;
           PrivateTmp = true;
           PrivateDevices = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          ProtectKernelLogs = true;
           ProtectKernelTunables = true;
           ProtectKernelModules = true;
           ProtectControlGroups = true;
           RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
           LockPersonality = true;
+          MemoryDenyWriteExecute = true;
+          SystemCallArchitectures = "native";
+          CapabilityBoundingSet = [
+            "CAP_NET_ADMIN"
+            "CAP_DAC_OVERRIDE"
+          ];
           RestrictAddressFamilies = [
             "AF_QIPCRTR"
             "AF_UNIX"
@@ -658,6 +758,7 @@ in
         };
         serviceConfig = {
           DynamicUser = true;
+          NoNewPrivileges = true;
           AmbientCapabilities = [ "CAP_NET_ADMIN" ];
           CapabilityBoundingSet = [ "CAP_NET_ADMIN" ];
           ExecStart = "${npPkgs.pd-mapper}/bin/pd-mapper";
@@ -667,11 +768,18 @@ in
           ProtectHome = true;
           PrivateTmp = true;
           PrivateDevices = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          ProtectKernelLogs = true;
           ProtectKernelTunables = true;
           ProtectKernelModules = true;
           ProtectControlGroups = true;
           RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
           LockPersonality = true;
+          MemoryDenyWriteExecute = true;
+          SystemCallArchitectures = "native";
           RestrictAddressFamilies = [
             "AF_QIPCRTR"
             "AF_UNIX"
@@ -704,14 +812,28 @@ in
           Restart = "always";
           RestartSec = 1;
           ProtectSystem = "strict";
-          ReadWritePaths = [ "/run/rmtfs" ];
+          ReadWritePaths = [
+            "/run/rmtfs"
+            "/sys/devices"
+          ];
           ProtectHome = true;
           PrivateTmp = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          ProtectKernelLogs = true;
           ProtectKernelTunables = true;
           ProtectKernelModules = true;
           ProtectControlGroups = true;
           RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
           LockPersonality = true;
+          MemoryDenyWriteExecute = true;
+          SystemCallArchitectures = "native";
+          CapabilityBoundingSet = [
+            "CAP_NET_ADMIN"
+            "CAP_DAC_OVERRIDE"
+          ];
           RestrictAddressFamilies = [
             "AF_QIPCRTR"
             "AF_UNIX"
@@ -752,11 +874,38 @@ in
         };
       };
 
-      lte.path = [
-        pkgs.libgpiod
-        pkgs.gawk
-        pkgs.gnused
-      ];
+      # Run lte.sh unprivileged via DynamicUser + gpio group; hiding /sys/class/gpio forces lte.sh
+      # onto its native libgpiod v2 (gpiodetect + gpioset) path so zero /sys/class/gpio pins are exported.
+      lte = {
+        path = [
+          pkgs.libgpiod
+          pkgs.usbutils
+          pkgs.gawk
+          pkgs.gnused
+        ];
+        serviceConfig = {
+          DynamicUser = true;
+          SupplementaryGroups = [ "gpio" ];
+          NoNewPrivileges = true;
+          CapabilityBoundingSet = "";
+          ProtectSystem = "strict";
+          InaccessiblePaths = [ "/sys/class/gpio" ];
+          ProtectHome = true;
+          PrivateTmp = true;
+          PrivateNetwork = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          ProtectKernelLogs = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
+          LockPersonality = true;
+          SystemCallArchitectures = "native";
+        };
+      };
 
       # Standalone wpa_supplicant on wlan0 with plain Unix control socket (/run/wpa_supplicant/wlan0,
       # GROUP=netdev) — zero D-Bus dependency; openpilot WifiManager speaks directly to it.
@@ -790,10 +939,24 @@ in
           ];
           ProtectHome = true;
           PrivateTmp = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          ProtectKernelLogs = true;
           ProtectKernelModules = true;
           ProtectControlGroups = true;
           RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
           LockPersonality = true;
+          MemoryDenyWriteExecute = true;
+          SystemCallArchitectures = "native";
+          CapabilityBoundingSet = [
+            "CAP_NET_ADMIN"
+            "CAP_NET_RAW"
+            "CAP_DAC_OVERRIDE"
+            "CAP_CHOWN"
+            "CAP_FOWNER"
+          ];
         };
       };
 
@@ -812,16 +975,23 @@ in
               Restart = "always";
               RestartSec = 2;
               NoNewPrivileges = true;
+              CapabilityBoundingSet = "";
               ProtectSystem = "strict";
               ReadWritePaths = [ "/run/chrony" ];
               ProtectHome = true;
               PrivateTmp = true;
               PrivateDevices = true;
+              ProtectClock = true;
+              ProtectHostname = true;
+              ProtectKernelLogs = true;
               ProtectKernelTunables = true;
               ProtectKernelModules = true;
               ProtectControlGroups = true;
               RestrictNamespaces = true;
+              RestrictRealtime = true;
+              RestrictSUIDSGID = true;
               LockPersonality = true;
+              SystemCallArchitectures = "native";
               RestrictAddressFamilies = [
                 "AF_NETLINK"
                 "AF_UNIX"

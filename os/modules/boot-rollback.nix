@@ -209,6 +209,24 @@ in
       serviceConfig = {
         Type = "simple";
         ExecStart = "${bootctlPkg}/bin/nixpilot-bootctl watchdog --timeout 210";
+      }
+      // lib.optionalAttrs ((cfg.kernel or "agnos") != "agnos") {
+        ProtectHome = true;
+        PrivateTmp = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        LockPersonality = true;
+        SystemCallArchitectures = "native";
+        RestrictAddressFamilies = [
+          "AF_UNIX"
+          "AF_NETLINK"
+        ];
       };
     };
 
@@ -262,6 +280,30 @@ in
         ExecStart = "${lastWorkingPkg}/bin/nixpilot-last-working watch";
         Restart = "always";
         RestartSec = "5s";
+      }
+      // lib.optionalAttrs ((cfg.kernel or "agnos") != "agnos") {
+        ProtectSystem = "strict";
+        ReadWritePaths = [
+          "/data/nixpilot"
+          "/nix/var/nix/gcroots"
+        ];
+        ProtectHome = true;
+        PrivateTmp = true;
+        PrivateDevices = true;
+        PrivateNetwork = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        ProtectKernelLogs = true;
+        ProtectKernelTunables = true;
+        ProtectKernelModules = true;
+        ProtectControlGroups = true;
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        LockPersonality = true;
+        SystemCallArchitectures = "native";
+        CapabilityBoundingSet = [ "CAP_DAC_OVERRIDE" ];
+        RestrictAddressFamilies = [ "AF_UNIX" ];
       };
     };
 

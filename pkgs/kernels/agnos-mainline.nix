@@ -24,9 +24,16 @@ let
     (fetchOtgPatch "0011-power-supply-qcom-smbx-otg-1000ma-softstart.patch" "sha256-OCcq5FpAjiFuDSrzPklX/BCOwrn7T9kYc3thk8SDYGI=")
   ];
 
-  # Nix-managed DTS fragment (appended via #include to sdm845-comma-mici.dts) enabling PMI8998
-  # Type-C dual-role switching on the external USB-C port (a600000.usb), defaulting to peripheral.
+  # Nix-managed DTS fragment (appended via #include to sdm845-comma-mici.dts):
+  # - Enables PMI8998 Type-C dual-role switching on the external USB-C port (a600000.usb)
+  # - Drops opp-710000000 (RPMH_REGULATOR_LEVEL_TURBO_L1 = 416), which exceeds comma four's
+  #   RPMh MX voltage table max (384 = TURBO / 675 MHz) and caused a6xx_gmu_init -EINVAL +
+  #   stuck gcc-sdm845/sdm845-gpucc sync_state() pending on 506a000.gmu.
   miciUsbOtgDtsi = final.writeText "sdm845-comma-mici-usb-otg.dtsi" ''
+    &gpu_opp_table {
+      /delete-node/ opp-710000000;
+    };
+
     &pmi8998_charger {
       interrupts = <0x2 0x13 0x4 IRQ_TYPE_EDGE_BOTH>,
                    <0x2 0x12 0x2 IRQ_TYPE_EDGE_BOTH>,
@@ -81,6 +88,15 @@ let
     &usb_1_qmpphy_out {
       remote-endpoint = <&pmi8998_typec_ss_in>;
     };
+  '';
+
+  # Minimal 66 KiB Adreno 630 firmware tree built into the kernel via CONFIG_EXTRA_FIRMWARE so
+  # built-in CONFIG_DRM_MSM=y loads a630_sqe.fw & a630_gmu.bin at t=0.8s before rootfs mounts
+  # (eliminates the early "Direct firmware load for qcom/a630_sqe.fw failed with error -2" race).
+  adrenoBuiltinFirmware = final.buildPackages.runCommand "adreno-a630-builtin-fw" { } ''
+    mkdir -p $out/qcom
+    cp -aL ${final.buildPackages.linux-firmware}/lib/firmware/qcom/a630_sqe.fw $out/qcom/
+    cp -aL ${final.buildPackages.linux-firmware}/lib/firmware/qcom/a630_gmu.bin $out/qcom/
   '';
 
   # Nix-managed kernel config additions on top of mici_defconfig.fragment:
@@ -181,6 +197,8 @@ in
           for o in ${lib.concatStringsSep " " extraKernelConfig}; do
             bash scripts/config --enable $o
           done
+          bash scripts/config --set-str EXTRA_FIRMWARE "qcom/a630_sqe.fw qcom/a630_gmu.bin"
+          bash scripts/config --set-str EXTRA_FIRMWARE_DIR "${adrenoBuiltinFirmware}"
         ''
         + lib.optionalString (camera == "none") ''
           for o in VIDEO_QCOM_CAMSS VIDEO_COMMA_CAM_SENSOR; do

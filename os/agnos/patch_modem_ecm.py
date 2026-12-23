@@ -164,5 +164,36 @@ new_bytes = """  def _poll_byte_counters(self) -> dict:
 assert old_bytes in src, "modem.py _poll_byte_counters not found"
 src = src.replace(old_bytes, new_bytes, 1)
 
+old_sync = """  def _sync_ports(self) -> bool:
+    \"\"\"The modem's nodes come up root only every time it enumerates, and their numbers
+    move if something is holding the old ones. Ask them which are AT ports and link those.\"\"\"
+    ttys = sorted(glob.glob("/dev/ttyUSB*"), key=lambda p: int(p.removeprefix("/dev/ttyUSB")), reverse=True)
+    subprocess.run(["sudo", "chgrp", "dialout", *ttys], capture_output=True)
+    subprocess.run(["sudo", "chmod", "660", *ttys], capture_output=True)"""
+new_sync = """  def _sync_ports(self) -> bool:
+    \"\"\"The modem's nodes come up root only every time it enumerates, and their numbers
+    move if something is holding the old ones. Ask them which are AT ports and link those.\"\"\"
+    if os.path.exists(AT_PORT) and os.access(AT_PORT, os.R_OK | os.W_OK):
+      fd = os.open(AT_LOCK, os.O_CREAT | os.O_RDWR, 0o666)
+      try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+      except OSError:
+        os.close(fd)
+        return False
+      try:
+        if _answers_at(AT_PORT):
+          logging.info(f"using udev-managed AT port {AT_PORT} -> {os.path.realpath(AT_PORT)}")
+          return True
+      finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    ttys = sorted(glob.glob("/dev/ttyUSB*"), key=lambda p: int(p.removeprefix("/dev/ttyUSB")), reverse=True)
+    if not all(os.access(t, os.R_OK | os.W_OK) for t in ttys):
+      subprocess.run(["sudo", "chgrp", "dialout", *ttys], capture_output=True)
+      subprocess.run(["sudo", "chmod", "660", *ttys], capture_output=True)"""
+assert old_sync in src, "modem.py _sync_ports not found"
+src = src.replace(old_sync, new_sync, 1)
+
 p.write_text(src)
 py_compile.compile(str(p), doraise=True)

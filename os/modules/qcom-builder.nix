@@ -20,9 +20,9 @@ let
       [ -f /data/params/d/IsOnroad ] && [ "$(cat /data/params/d/IsOnroad 2>/dev/null || true)" = "1" ]
     }
     if is_onroad; then
-      if systemctl is-active --quiet tribuchet-worker.service || systemctl is-active --quiet tribuchet-agent@1.service; then
+      if systemctl is-active --quiet tribuchet-worker.service; then
         echo "nixpilot-tribuchet-gate: vehicle is onroad, stopping tribuchet-worker"
-        systemctl stop --no-block tribuchet-worker.service tribuchet-agent@1.service || true
+        systemctl stop --no-block tribuchet-worker.service || true
       fi
     else
       if [ -S /var/run/tailscale/tailscaled.sock ] && ! systemctl is-active --quiet tribuchet-worker.service; then
@@ -150,13 +150,16 @@ in
           # Started/stopped dynamically by nixpilot-tribuchet-gate based on IsOnroad.
           tribuchet-worker.wantedBy = lib.mkForce [ ];
 
-          # Overnight parked builds can use all 8 cores (gate stops agent on ignition).
-          "tribuchet-agent@".serviceConfig = {
-            Slice = "app.slice";
-            CPUAffinity = "0-7";
-            Nice = 5;
-            IOSchedulingClass = "best-effort";
-            IOSchedulingPriority = 4;
+          # Overnight parked builds can use all 8 cores (stopping worker stops agent via PartOf=).
+          "tribuchet-agent@" = {
+            partOf = [ "tribuchet-worker.service" ];
+            serviceConfig = {
+              Slice = "app.slice";
+              CPUAffinity = "0-7";
+              Nice = 5;
+              IOSchedulingClass = "best-effort";
+              IOSchedulingPriority = 4;
+            };
           };
 
           nixpilot-tribuchet-gate = {

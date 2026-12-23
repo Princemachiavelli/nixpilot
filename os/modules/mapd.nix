@@ -167,18 +167,32 @@ in
         }
         // lib.optionalAttrs ((config.nixpilot.kernel or "agnos") != "agnos") {
           NoNewPrivileges = true;
+          CapabilityBoundingSet = "";
           ProtectSystem = "strict";
           ReadWritePaths = [
             "/data"
             "/dev/shm"
           ];
+          ProtectHome = true;
           PrivateTmp = true;
           PrivateDevices = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          ProtectKernelLogs = true;
           ProtectKernelTunables = true;
           ProtectKernelModules = true;
           ProtectControlGroups = true;
           RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
           LockPersonality = true;
+          SystemCallArchitectures = "native";
+          RestrictAddressFamilies = [
+            "AF_UNIX"
+            "AF_INET"
+            "AF_INET6"
+            "AF_NETLINK"
+          ];
         };
       };
   };
