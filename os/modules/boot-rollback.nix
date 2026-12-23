@@ -210,6 +210,7 @@ in
       };
       serviceConfig = {
         Type = "oneshot";
+        RemainAfterExit = true;
         ExecStart = "-${bootctlPkg}/bin/nixpilot-bootctl boot-gate";
       };
     };

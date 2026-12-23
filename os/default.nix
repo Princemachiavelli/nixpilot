@@ -70,11 +70,14 @@ let
     }:
     let
       fbRotate = if device == "mici" then "3" else "1";
+      # Explicit console/ttyMSM0 dimensions skip systemd's blocking 1.0s ANSI DSR/CSI-18
+      # serial terminal-size probe on unattached UART (terminal_fix_size in systemd 262).
+      ttySizeArgs = "systemd.tty.rows.console=24 systemd.tty.columns.console=80 systemd.tty.rows.ttyMSM0=24 systemd.tty.columns.ttyMSM0=80";
       mainlineConsole =
         if quietBoot then
-          "console=ttyMSM0,115200n8 quiet loglevel=3 panic=0 systemd.show_status=false"
+          "console=ttyMSM0,115200n8 quiet loglevel=3 panic=0 systemd.show_status=false ${ttySizeArgs}"
         else
-          "console=tty0 console=ttyMSM0,115200n8 fbcon=rotate:${fbRotate} fbcon=font:SUN12x22 loglevel=6 panic=0 systemd.show_status=true";
+          "console=tty0 console=ttyMSM0,115200n8 fbcon=rotate:${fbRotate} fbcon=font:SUN12x22 loglevel=6 panic=0 systemd.show_status=true ${ttySizeArgs}";
     in
     {
       agnos = ''console=ttyMSM0,115200n8 isolcpus=6,7 irqaffinity=0-1 quiet loglevel=3 earlycon=msm_geni_serial,0xA84000 androidboot.hardware=qcom androidboot.console=ttyMSM0 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 service_locator.enable=1 androidboot.selinux=permissive firmware_class.path=/firmware/image net.ifnames=0 dyndbg=""'';

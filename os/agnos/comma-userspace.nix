@@ -129,9 +129,9 @@ stdenv.mkDerivation {
           sed -i 's|$(hostname)|$(uname -n)|g' $out/comma/avahi-publish-service.sh
         ''}
 
-        # NixOS uses sshd.service rather than Ubuntu's ssh.service
-        sed -i -e 's|systemctl start ssh$|systemctl start sshd|' \
-               -e 's|systemctl stop ssh.socket ssh$|systemctl stop sshd|' \
+        # NixOS uses socket-activated sshd.socket (services.openssh.startWhenNeeded = true)
+        sed -i -e 's|systemctl start ssh$|systemctl start sshd.socket|' \
+               -e 's|systemctl stop ssh.socket ssh$|systemctl stop sshd.socket|' \
                $out/comma/set_ssh.sh
 
         # ppp's chat binary lives in /run/current-system/sw/bin on NixOS

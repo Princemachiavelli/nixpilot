@@ -398,18 +398,22 @@ in
       ssh-param-watcher = "multi-user.target";
     };
     systemd.packages = [ cfg.commaUserspace ];
+    systemd.sockets.sshd = {
+      aliases = [ "ssh.socket" ];
+      after = [ "boot.service" ];
+      conflicts = [ "sshd.service" ];
+      wantedBy = lib.mkForce [ ];
+    };
     systemd.services = lib.mkMerge [
       (lib.mapAttrs (_: target: { wantedBy = [ target ]; }) cfg.units)
       {
         # openpilot's hardwared + magic.py own display brightness; systemd-backlight@ stalls
         # sysinit.target for ~5s waiting for DSI panel probe only to be overwritten immediately.
         "systemd-backlight@".enable = false;
-        # set_ssh.sh starts sshd when the SshEnabled param is set; order after boot.service so /data is mounted
-        sshd = {
-          aliases = [ "ssh.service" ];
-          after = [ "boot.service" ];
-          wantedBy = lib.mkForce [ ];
-        };
+        # set_ssh.sh starts sshd.socket when SshEnabled=1; order sshd-keygen and sshd@ after
+        # boot.service so /data/etc/ssh and /data/params/d/GithubSshKeys are mounted first.
+        sshd-keygen.after = [ "boot.service" ];
+        "sshd@".after = [ "boot.service" ];
         ssh-param-watcher = {
           after = [
             "boot.service"
@@ -716,7 +720,7 @@ in
     };
     services.openssh = {
       enable = true;
-      startWhenNeeded = false;
+      startWhenNeeded = true;
       hostKeys = [
         {
           type = "rsa";

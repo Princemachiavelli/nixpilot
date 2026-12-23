@@ -35,7 +35,7 @@ let
     "magic"
     "boot"
     "adbd"
-    "sshd"
+    "sshd@"
   ];
   # Early-boot one-shot/hotplug units that sit on the critical path before openpilot UI starts.
   # Unthrottling them to Nice=0 / best-effort (and app.slice on mainline cgroup2) lets udev coldplug,
@@ -50,7 +50,7 @@ let
     "systemd-modules-load"
     "systemd-sysctl"
     "userborn"
-    "userborn-import-legacy"
+    "nixpilot-boot-gate"
   ];
   mkPriorityDropin =
     {
@@ -100,6 +100,10 @@ in
           appSlice = cfg.cgroupCpus;
         })
         (mkPriorityDropin { unit = "nixpilot-tetherd@"; })
+        (mkPriorityDropin {
+          unit = "sshd@";
+          appSlice = cfg.cgroupCpus;
+        })
       ]
       ++ map (
         u:

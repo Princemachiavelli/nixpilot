@@ -296,11 +296,11 @@ in
     '';
 
     services.udev.packages = [
-      # Skip blkid filesystem probing on all internal Qualcomm UFS disks/partitions (sd[a-f]*);
-      # create /dev/disk/by-partlabel/* directly from the kernel GPT PARTNAME uevent (60-persistent-storage
-      # normally relies on blkid for ID_PART_ENTRY_NAME). External USB drives (sd[g-z]*) still run blkid.
+      # Skip all 60-persistent-storage.rules (blkid, scsi_id, path_id) on internal Qualcomm UFS
+      # disks/partitions (sd[a-f]*); create /dev/disk/by-partlabel/* directly from the kernel's
+      # GPT PARTNAME uevent. External USB drives (sd[g-z]*) still get full persistent-storage rules.
       (pkgs.writeTextDir "lib/udev/rules.d/59-nixpilot-skip-blkid.rules" ''
-        SUBSYSTEM=="block", KERNEL=="sd[a-f]*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_BLKID_FLAG}="1"
+        SUBSYSTEM=="block", KERNEL=="sd[a-f]*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"
         SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", KERNEL=="sd[a-f]*", ENV{PARTNAME}=="?*", SYMLINK+="disk/by-partlabel/$env{PARTNAME}"
       '')
       # Run after 99-systemd.rules to clear SYSTEMD_WANTS for masked systemd-backlight@ on panel0-backlight.
@@ -421,12 +421,15 @@ in
 
     # Stage 2 perlless boot: mount /etc via erofs + overlayfs (eliminates Perl setup-etc.pl in stage-2)
     # and manage users with Rust userborn (eliminates Perl update-users-groups.pl).
+    # Keep users.mutableUsers = true so userborn skips 10 sequential umount/mount --bind -o ro forks
+    # (~280ms directly on systemd-udevd/magic/comma critical path) while still syncing declarative users.
     # Leave time.timeZone unmanaged so LTE NITZ updates /etc/localtime in /.rw-etc/upper dynamically.
     # Default quietBoot on mainline (quiet loglevel=3, no fbcon/tty0) for fast silent boot straight to splash.
     system.etc.overlay.enable = lib.mkDefault true;
     time.timeZone = lib.mkDefault null;
-    users.mutableUsers = lib.mkDefault false;
+    users.mutableUsers = lib.mkDefault true;
     services.userborn.enable = lib.mkDefault true;
+    services.userborn.importLegacyState = lib.mkDefault false;
     services.fstrim.enable = lib.mkDefault true;
     nixpilot.quietBoot = lib.mkDefault true;
 
