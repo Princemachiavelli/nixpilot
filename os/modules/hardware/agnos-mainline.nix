@@ -599,7 +599,6 @@ in
         ProtectClock = true;
         ProtectHostname = true;
         ProtectKernelLogs = true;
-        ProtectKernelTunables = true;
         ProtectKernelModules = true;
         ProtectControlGroups = true;
         RestrictNamespaces = true;

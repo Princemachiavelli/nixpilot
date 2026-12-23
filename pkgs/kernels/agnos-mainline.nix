@@ -90,13 +90,14 @@ let
     };
   '';
 
-  # Minimal 66 KiB Adreno 630 firmware tree built into the kernel via CONFIG_EXTRA_FIRMWARE so
-  # built-in CONFIG_DRM_MSM=y loads a630_sqe.fw & a630_gmu.bin at t=0.8s before rootfs mounts
-  # (eliminates the early "Direct firmware load for qcom/a630_sqe.fw failed with error -2" race).
+  # Minimal 81 KiB Adreno 630 firmware tree built into the kernel via CONFIG_EXTRA_FIRMWARE so
+  # built-in CONFIG_DRM_MSM=y loads a630_sqe.fw, a630_gmu.bin, and a630_zap.* at t=0.8s before
+  # rootfs mounts (eliminates all early drm/msm -2 firmware load errors).
   adrenoBuiltinFirmware = final.buildPackages.runCommand "adreno-a630-builtin-fw" { } ''
     mkdir -p $out/qcom
     cp -aL ${final.buildPackages.linux-firmware}/lib/firmware/qcom/a630_sqe.fw $out/qcom/
     cp -aL ${final.buildPackages.linux-firmware}/lib/firmware/qcom/a630_gmu.bin $out/qcom/
+    cp -aL ${agnos-builder-mainline}/userspace/root/usr/lib/firmware/a630_zap.{mdt,b00,b01,b02} $out/
   '';
 
   # Nix-managed kernel config additions on top of mici_defconfig.fragment:
@@ -197,7 +198,7 @@ in
           for o in ${lib.concatStringsSep " " extraKernelConfig}; do
             bash scripts/config --enable $o
           done
-          bash scripts/config --set-str EXTRA_FIRMWARE "qcom/a630_sqe.fw qcom/a630_gmu.bin"
+          bash scripts/config --set-str EXTRA_FIRMWARE "qcom/a630_sqe.fw qcom/a630_gmu.bin a630_zap.mdt a630_zap.b00 a630_zap.b01 a630_zap.b02"
           bash scripts/config --set-str EXTRA_FIRMWARE_DIR "${adrenoBuiltinFirmware}"
         ''
         + lib.optionalString (camera == "none") ''
