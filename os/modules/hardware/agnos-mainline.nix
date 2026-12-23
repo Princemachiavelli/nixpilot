@@ -25,8 +25,8 @@ let
       }
       ''
         python3 ${../../../scripts/make-splash-img.py} ${cfg.splashImage} $out \
-          --label-a "NixOS  slot _a" \
-          --label-b "NixOS  slot _b"
+          --label-a "slot _a" \
+          --label-b "slot _b"
       ''
   );
   nixpilotSyncSplash = pkgs.writeShellScriptBin "nixpilot-sync-splash" ''

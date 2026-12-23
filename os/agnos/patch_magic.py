@@ -43,7 +43,7 @@ NEW_SHOW_BACKGROUND = r'''def _nixpilot_shutdown_mode():
       continue
   return None
 
-def _nixpilot_boot_label(shutdown_check=False):
+def _nixpilot_slot_info():
   slot = "?"
   try:
     for tok in open("/proc/cmdline").read().split():
@@ -52,10 +52,6 @@ def _nixpilot_boot_label(shutdown_check=False):
         break
   except Exception:
     pass
-  if shutdown_check:
-    mode = _nixpilot_shutdown_mode()
-    if mode:
-      return f"NixOS  slot {slot} - {mode}"
   status = ""
   try:
     import fcntl
@@ -74,28 +70,38 @@ def _nixpilot_boot_label(shutdown_check=False):
           if name == want:
             flags = struct.unpack_from("<Q", e, 48)[0]
             if flags & (1 << 54):
-              status = " (ok)"
+              status = "(ok)"
             else:
               tries = (flags >> 51) & 0x7
-              status = f" (tries:{tries})"
+              status = f"(tries:{tries})"
             break
   except Exception:
     pass
-  return f"NixOS  slot {slot}{status}"
+  return slot, status
 
 def show_background(tex, pos, shutdown_check=False):
   rl.begin_drawing()
   rl.clear_background(rl.BLACK)
   rl.draw_texture(tex, int(pos.x), int(pos.y), rl.WHITE)
   try:
-    label = _nixpilot_boot_label(shutdown_check=shutdown_check)
-    color = rl.RED if "slot _b" in label else rl.SKYBLUE
-    fs = max(20, rl.get_screen_width() // 24)
-    tw = rl.measure_text(label, fs)
-    lx = (rl.get_screen_width() - tw) // 2
-    ly = rl.get_screen_height() - fs - 12
-    rl.draw_text(label, lx + 1, ly + 1, fs, rl.BLACK)
-    rl.draw_text(label, lx, ly, fs, color)
+    w, h = rl.get_screen_width(), rl.get_screen_height()
+    slot, status = _nixpilot_slot_info()
+    color = rl.RED if slot == "_b" else rl.SKYBLUE
+    fs = 20
+    pad = 14
+    # Right side (pure black margin beside logo): slot name on line 1, status on line 2
+    slot_txt = f"slot {slot}"
+    stw = rl.measure_text(slot_txt, fs)
+    y1 = (h // 2) - fs - 2
+    rl.draw_text(slot_txt, w - stw - pad, y1, fs, color)
+    if status:
+      ttw = rl.measure_text(status, fs)
+      rl.draw_text(status, w - ttw - pad, (h // 2) + 4, fs, color)
+    # Left side (pure black margin beside logo): shutdown / restart / kexec state
+    if shutdown_check:
+      mode = _nixpilot_shutdown_mode()
+      if mode:
+        rl.draw_text(mode, pad, (h - fs) // 2, fs, rl.RAYWHITE)
   except Exception:
     pass
   rl.end_drawing()

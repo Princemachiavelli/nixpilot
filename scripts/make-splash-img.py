@@ -56,16 +56,18 @@ def _render_panel_bmp(
 
   if label:
     draw = ImageDraw.Draw(canvas)
-    fs = max(20, logical_w // 24)
+    fs = 20
+    pad = 14
     try:
       font = ImageFont.load_default(size=fs)
     except TypeError:
       font = ImageFont.load_default()
     tb = draw.textbbox((0, 0), label, font=font)
-    tw, th = tb[2] - tb[0], tb[3] - tb[1]
-    lx = (logical_w - tw) // 2 - tb[0]
-    ly = logical_h - fs - 10 - tb[1]
-    draw.text((lx, ly), label, font=font, fill=label_color, stroke_width=2, stroke_fill=(0, 0, 0))
+    tw = tb[2] - tb[0]
+    # Place slot label on the pure-black right margin (zero overlap with centered logo)
+    lx = logical_w - tw - pad - tb[0]
+    ly = (logical_h // 2) - fs - 2 - tb[1]
+    draw.text((lx, ly), label, font=font, fill=label_color)
 
   if preview_png is not None:
     canvas.save(preview_png)
