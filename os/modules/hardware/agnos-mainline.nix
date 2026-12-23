@@ -393,7 +393,6 @@ in
           "bind"
           "nofail"
           "x-systemd.requires-mounts-for=/data"
-          "x-systemd.after=nixpilot-journal-dir.service"
           "x-systemd.before=systemd-journal-flush.service"
         ];
       };
@@ -405,6 +404,7 @@ in
       "d /data 0755 comma comma -"
       "D /data/tmp 0755 comma comma -"
       "d /data/ssh 0755 comma comma -"
+      "d /data/log/journal 2755 root systemd-journal -"
       "d /run/openpilot-tethering 0755 root root -"
       "w- /sys/class/firmware/timeout - - - - 1"
       "w- /sys/class/graphics/fb0/blank - - - - 0"
@@ -565,29 +565,12 @@ in
     };
 
     systemd.services = {
-      # Ensure /data/log/journal exists with journald ownership before var-log-journal.mount binds it
-      # (skipped cleanly if /data is not mounted so /var/log/journal falls back to rootfs).
-      nixpilot-journal-dir = {
-        description = "Prepare persistent journal directory on /data";
-        after = [
-          "data.mount"
-          "userborn.service"
-        ];
-        before = [
-          "var-log-journal.mount"
-          "local-fs.target"
-          "shutdown.target"
-        ];
-        conflicts = [ "shutdown.target" ];
-        wantedBy = [ "local-fs.target" ];
-        unitConfig = {
-          DefaultDependencies = false;
-          ConditionPathIsMountPoint = "/data";
-        };
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${pkgs.coreutils}/bin/install -d -m 2755 -o root -g systemd-journal /data/log/journal";
-        };
+      # Override 10-agnos-background.conf (Nice=10 / IOSchedulingClass=idle) on journal-flush
+      # since comma.service waits on sysinit.target -> systemd-tmpfiles-setup -> systemd-journal-flush.
+      systemd-journal-flush.serviceConfig = {
+        Nice = 0;
+        IOSchedulingClass = "best-effort";
+        IOSchedulingPriority = 4;
       };
 
       # Ensure firmware-dependent modules (qcom_q6v5_pas, venus, snd_soc_sdm845) load after /firmware mounts.
