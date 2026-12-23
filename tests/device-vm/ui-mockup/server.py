@@ -30,7 +30,9 @@ import time
 from pathlib import Path
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\r")
+ANSI_RE = re.compile(
+  r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\|\x1b\[[0-9;?=:]*[ -/]*[@-~]|\x1b[78]|\r"
+)
 
 
 def pick_free_port() -> int:
@@ -47,7 +49,8 @@ def pick_free_port() -> int:
 
 
 def create_userdata_gpt_image(work_dir: Path) -> Path:
-  """Create a 52 MiB GPT disk with a single 'userdata' ext4 partition seeded with mici params."""
+  """Create a 64 MiB GPT disk with userdata, persist, modem_a, and dsp_a partitions so
+  stage2-init.c mounts all four before systemd starts (zero 90s mount timeouts)."""
   seed = work_dir / "userdata-seed"
   params_d = seed / "params" / "d"
   params_d.mkdir(parents=True, exist_ok=True)
@@ -66,33 +69,74 @@ def create_userdata_gpt_image(work_dir: Path) -> Path:
     "DongleId": "0nixpilotvm00000",
     "SshEnabled": "1",
     "ShowDebugInfo": "1",
+    "Version": "1.0.1",
+    "GitBranch": "example-ascent-2023-mainline-pix",
   }
   for k, v in defaults.items():
     (params_d / k).write_text(v, encoding="utf-8")
 
-  part_img = work_dir / "userdata-part.ext4"
+  empty_dir = work_dir / "empty-dir"
+  empty_dir.mkdir(exist_ok=True)
+
+  part_userdata = work_dir / "userdata.ext4"
+  part_persist = work_dir / "persist.ext4"
+  part_dsp = work_dir / "dsp_a.ext4"
+  part_modem = work_dir / "modem_a.vfat"
+
   subprocess.run(
-    ["mke2fs", "-q", "-t", "ext4", "-L", "userdata", "-d", str(seed), str(part_img), "48M"],
+    ["mke2fs", "-q", "-t", "ext4", "-L", "userdata", "-d", str(seed), str(part_userdata), "48M"],
+    check=True,
+  )
+  subprocess.run(
+    ["mke2fs", "-q", "-t", "ext4", "-L", "persist", "-d", str(empty_dir), str(part_persist), "2M"],
+    check=True,
+  )
+  subprocess.run(
+    ["mke2fs", "-q", "-t", "ext4", "-L", "dsp_a", "-d", str(empty_dir), str(part_dsp), "2M"],
+    check=True,
+  )
+  with open(part_modem, "wb") as f:
+    f.truncate(2 * 1024 * 1024)
+  subprocess.run(
+    ["mkfs.vfat", "-n", "MODEM_A", str(part_modem)],
+    stdout=subprocess.DEVNULL,
     check=True,
   )
 
   disk_img = work_dir / "userdata-gpt.img"
   with open(disk_img, "wb") as f:
-    f.truncate(52 * 1024 * 1024)
+    f.truncate(60 * 1024 * 1024)
 
-  sfdisk_script = "label: gpt\nstart=2048, size=98304, name=userdata\n"
+  # Sector layout (512B sectors):
+  #   p1 userdata: 2048    .. +98304 (48 MiB)
+  #   p2 persist:  100352  .. +4096  (2 MiB)
+  #   p3 dsp_a:    104448  .. +4096  (2 MiB)
+  #   p4 modem_a:  108544  .. +4096  (2 MiB)
+  sfdisk_script = (
+    "label: gpt\n"
+    "start=2048, size=98304, name=userdata\n"
+    "start=100352, size=4096, name=persist\n"
+    "start=104448, size=4096, name=dsp_a\n"
+    "start=108544, size=4096, name=modem_a\n"
+  )
   subprocess.run(
     ["sfdisk", "--quiet", str(disk_img)],
     input=sfdisk_script.encode("utf-8"),
     check=True,
   )
 
-  # Splice ext4 partition into LBA 2048 (1 MiB offset)
-  with open(part_img, "rb") as src, open(disk_img, "r+b") as dst:
-    dst.seek(2048 * 512)
-    shutil.copyfileobj(src, dst, length=1024 * 1024)
+  with open(disk_img, "r+b") as dst:
+    for lba, img in (
+      (2048, part_userdata),
+      (100352, part_persist),
+      (104448, part_dsp),
+      (108544, part_modem),
+    ):
+      dst.seek(lba * 512)
+      with open(img, "rb") as src:
+        shutil.copyfileobj(src, dst, length=1024 * 1024)
+      img.unlink(missing_ok=True)
 
-  part_img.unlink(missing_ok=True)
   return disk_img
 
 
@@ -125,11 +169,13 @@ class VmController:
         "console=ttyAMA0",
         "fbcon=font:MINI4x6",
         "init=/sbin/init",
-        "loglevel=5",
+        "loglevel=6",
         "irqaffinity=0-1",
         "androidboot.slot_suffix=_a",
         "androidboot.serialno=0nixpilotvm",
         "systemd.show_status=true",
+        "systemd.tty.term.console=dumb",
+        "systemd.tty.term.ttyAMA0=dumb",
       ]
     )
 
@@ -160,8 +206,11 @@ class VmController:
         self.args.dtb,
       ]
 
+    # virtio-gpu and virtio-input require VirtIO 1.0 modern (QEMU virt defaults mmio to legacy 0.9!).
     # Note: in virtio-mmio, the LAST virtio-blk device becomes /dev/vda (root=/dev/vda).
     cmd += [
+      "-global",
+      "virtio-mmio.force-legacy=false",
       "-kernel",
       self.args.kernel,
       "-append",

@@ -373,7 +373,7 @@ static void mount_early_partitions(void) {
   struct dirent *de;
   while ((de = readdir(dir)) != NULL) {
     const char *name = de->d_name;
-    if (name[0] != 's' || name[1] != 'd' || name[2] < 'a' || name[2] > 'f' || name[3] < '0' || name[3] > '9') {
+    if ((name[0] != 's' && name[0] != 'v') || name[1] != 'd' || name[2] < 'a' || name[2] > 'f' || name[3] < '0' || name[3] > '9') {
       continue;
     }
     char partname[64];

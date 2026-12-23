@@ -163,14 +163,16 @@ impl TouchInput {
       return (rx * (LOGICAL_W as f32 - 1.0), ry * (LOGICAL_H as f32 - 1.0));
     }
     if self.canonical_zero {
-      // Exact inverse of mici 90° CW/CCW transpose:
-      // logical_x = 535 - raw_y, logical_y = 239 - raw_x
+      // Exact match to rcore_comma.c (`canonical_zero = 1` on mici / comma four):
+      // logical_x = (W - 1) - raw_y, logical_y = raw_x
       let lx = ((LOGICAL_W as i32 - 1) - raw_y).clamp(0, LOGICAL_W as i32 - 1) as f32;
-      let ly = ((LOGICAL_H as i32 - 1) - raw_x).clamp(0, LOGICAL_H as i32 - 1) as f32;
+      let ly = raw_x.clamp(0, LOGICAL_H as i32 - 1) as f32;
       (lx, ly)
     } else {
+      // Exact match to rcore_comma.c (`canonical_zero = 0` on tizi):
+      // logical_x = raw_y, logical_y = (H - 1) - raw_x
       let lx = raw_y.clamp(0, LOGICAL_W as i32 - 1) as f32;
-      let ly = raw_x.clamp(0, LOGICAL_H as i32 - 1) as f32;
+      let ly = ((LOGICAL_H as i32 - 1) - raw_x).clamp(0, LOGICAL_H as i32 - 1) as f32;
       (lx, ly)
     }
   }

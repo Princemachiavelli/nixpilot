@@ -300,8 +300,8 @@ in
       # disks/partitions (sd[a-f]*); create /dev/disk/by-partlabel/* directly from the kernel's
       # GPT PARTNAME uevent. External USB drives (sd[g-z]*) still get full persistent-storage rules.
       (pkgs.writeTextDir "lib/udev/rules.d/59-nixpilot-skip-blkid.rules" ''
-        SUBSYSTEM=="block", KERNEL=="sd[a-f]*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"
-        SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", KERNEL=="sd[a-f]*", ENV{PARTNAME}=="?*", SYMLINK+="disk/by-partlabel/$env{PARTNAME}"
+        SUBSYSTEM=="block", KERNEL=="[sv]d[a-f]*", ENV{UDEV_DISABLE_PERSISTENT_STORAGE_RULES_FLAG}="1"
+        SUBSYSTEM=="block", ENV{DEVTYPE}=="partition", KERNEL=="[sv]d[a-f]*", ENV{PARTNAME}=="?*", SYMLINK+="disk/by-partlabel/$env{PARTNAME}"
       '')
       # Run after 99-systemd.rules to clear SYSTEMD_WANTS for masked systemd-backlight@ on panel0-backlight.
       (pkgs.writeTextDir "lib/udev/rules.d/99-zz-nixpilot-backlight.rules" ''

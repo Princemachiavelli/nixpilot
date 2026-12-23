@@ -8,6 +8,7 @@
   qemu,
   novnc,
   e2fsprogs,
+  dosfstools,
   util-linux,
   python3,
   tfa ? null,
@@ -26,6 +27,7 @@ writeShellApplication {
   runtimeInputs = [
     qemu
     e2fsprogs
+    dosfstools
     util-linux
     python3
   ];

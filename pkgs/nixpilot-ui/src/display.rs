@@ -497,6 +497,8 @@ impl DrmDisplay {
       const TILE: usize = 16;
 
       if self.canonical_zero {
+        // Pure 270° CW (90° CCW) rotation for mici (top-down tiny-skia -> 240x536 portrait):
+        // lx = (W - 1) - py, ly = px  (matches rcore_comma.c OpenGL Y-up flipped to Y-down)
         let mut py0 = 0;
         while py0 < w {
           let py1 = (py0 + TILE).min(w);
@@ -508,7 +510,7 @@ impl DrmDisplay {
               let sx = (w - 1) - py;
               for px in px0..px1 {
                 unsafe {
-                  *drow.add(px) = Self::maybe_swap_rb(*src.add(((h - 1) - px) * w + sx), swap_rb);
+                  *drow.add(px) = Self::maybe_swap_rb(*src.add(px * w + sx), swap_rb);
                 }
               }
             }
@@ -517,6 +519,8 @@ impl DrmDisplay {
           py0 += TILE;
         }
       } else {
+        // Pure 90° CW rotation for tizi (top-down tiny-skia -> portrait):
+        // lx = py, ly = (H - 1) - px
         let mut py0 = 0;
         while py0 < w {
           let py1 = (py0 + TILE).min(w);
@@ -527,7 +531,7 @@ impl DrmDisplay {
               let drow = unsafe { dst.add(py * dst_stride) };
               for px in px0..px1 {
                 unsafe {
-                  *drow.add(px) = Self::maybe_swap_rb(*src.add(px * w + py), swap_rb);
+                  *drow.add(px) = Self::maybe_swap_rb(*src.add(((h - 1) - px) * w + py), swap_rb);
                 }
               }
             }
