@@ -180,6 +180,8 @@ in
         RestartSec = "3s";
       }
       // lib.optionalAttrs ((np.kernel or "agnos") != "agnos") {
+        Type = "notify";
+        WatchdogSec = "60s";
         NoNewPrivileges = true;
         CapabilityBoundingSet = "";
         ProtectSystem = "strict";

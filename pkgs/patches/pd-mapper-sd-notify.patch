@@ -1,0 +1,56 @@
+diff --git a/pd-mapper.c b/pd-mapper.c
+index 2e00518..f702101 100644
+--- a/pd-mapper.c
++++ b/pd-mapper.c
+@@ -40,7 +40,36 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <stddef.h>
+ #include <unistd.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++
++static void sd_notify_msg(const char *msg)
++{
++	const char *path = getenv("NOTIFY_SOCKET");
++	struct sockaddr_un sa;
++	size_t len;
++	int s;
++
++	if (!path || !path[0])
++		return;
++	memset(&sa, 0, sizeof(sa));
++	sa.sun_family = AF_UNIX;
++	len = strlen(path);
++	if (len >= sizeof(sa.sun_path))
++		return;
++	memcpy(sa.sun_path, path, len);
++	if (sa.sun_path[0] == '@')
++		sa.sun_path[0] = '\0';
++	s = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++	if (s < 0)
++		return;
++	sendto(s, msg, strlen(msg), MSG_NOSIGNAL, (struct sockaddr *)&sa,
++	       offsetof(struct sockaddr_un, sun_path) + len);
++	close(s);
++}
++
+ 
+ #include "assoc.h"
+ #include "json.h"
+@@ -430,8 +459,13 @@ int main(int argc, char **argv)
+ 		exit(1);
+ 	}
+ 
++	sd_notify_msg("READY=1");
++
+ 	for (;;) {
+-		ret = qrtr_poll(fd, -1);
++		ret = qrtr_poll(fd, 30000);
++		sd_notify_msg("WATCHDOG=1");
++		if (ret == 0)
++			continue;
+ 		if (ret < 0) {
+ 			if (errno == EINTR) {
+ 				continue;

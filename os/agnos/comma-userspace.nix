@@ -205,21 +205,67 @@ stdenv.mkDerivation {
     old_listen = "  server.listen(1)"
     new_listen = (
       "  server.listen(1)\n"
-      "  notify_sock = os.getenv('NOTIFY_SOCKET')\n"
-      "  if notify_sock:\n"
+      "  def _sd_notify(msg):\n"
+      "    ns = os.getenv('NOTIFY_SOCKET')\n"
+      "    if not ns:\n"
+      "      return\n"
       "    try:\n"
-      "      addr = ('\\0' + notify_sock[1:]) if notify_sock.startswith('@') else notify_sock\n"
-      "      with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as ns:\n"
-      "        ns.sendto(b'READY=1', addr)\n"
+      "      addr = ('\\0' + ns[1:]) if ns.startswith('@') else ns\n"
+      "      with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:\n"
+      "        s.sendto(msg, addr)\n"
       "    except OSError:\n"
-      "      pass"
+      "      pass\n"
+      "  _sd_notify(b'READY=1')\n"
+      "  _last_wd = time.monotonic()"
     )
     assert old_listen in src, "magic.py server.listen(1) not found"
     src = src.replace(old_listen, new_listen, 1)
+
+    old_accept_loop = "  while True:\n    dead = [t for t in list(clients) if not t.is_alive()]"
+    new_accept_loop = (
+      "  while True:\n"
+      "    if time.monotonic() - _last_wd >= 10.0:\n"
+      "      _sd_notify(b'WATCHDOG=1')\n"
+      "      _last_wd = time.monotonic()\n"
+      "    dead = [t for t in list(clients) if not t.is_alive()]"
+    )
+    assert old_accept_loop in src, "magic.py accept loop not found"
+    src = src.replace(old_accept_loop, new_accept_loop, 1)
     ''}
     p.write_text(src)
     py_compile.compile(str(p), doraise=True)
     PY
+        ${lib.optionalString mainline ''
+          # Patch brightnessd.py and power_monitor.py with sd_notify READY=1 + WATCHDOG=1 (zero deps)
+          ${buildPackages.python3}/bin/python3 - "$out/comma/brightnessd.py" "$out/comma/power_monitor.py" <<'PY'
+    import pathlib, py_compile, sys
+
+    HELPER = """
+    def _sd_notify(msg: bytes):
+      import socket as _sock
+      ns = os.getenv("NOTIFY_SOCKET")
+      if not ns:
+        return
+      try:
+        addr = ("\\0" + ns[1:]) if ns.startswith("@") else ns
+        with _sock.socket(_sock.AF_UNIX, _sock.SOCK_DGRAM) as s:
+          s.sendto(msg, addr)
+      except OSError:
+        pass
+    """
+
+    for path_str in sys.argv[1:]:
+      p = pathlib.Path(path_str)
+      src = p.read_text()
+      marker = 'if __name__ == "__main__":'
+      assert marker in src, f"main guard not found in {p}"
+      head, tail = src.split(marker, 1)
+      assert "  while True:" in tail, f"main while True not found in {p}"
+      tail = tail.replace("  while True:", "  _sd_notify(b'READY=1')\n  while True:\n    _sd_notify(b'WATCHDOG=1')", 1)
+      p.write_text(head + HELPER + "\n" + marker + tail)
+      py_compile.compile(str(p), doraise=True)
+    PY
+        ''}
         runHook postInstall
   '';
 

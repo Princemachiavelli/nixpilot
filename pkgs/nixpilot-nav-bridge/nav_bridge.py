@@ -903,6 +903,20 @@ def make_handler(
     return NavBridgeHandler
 
 
+def _sd_notify(msg: bytes) -> None:
+    ns = os.getenv("NOTIFY_SOCKET")
+    if not ns:
+        return
+    try:
+        import socket
+
+        addr = ("\0" + ns[1:]) if ns.startswith("@") else ns
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto(msg, addr)
+    except OSError:
+        pass
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="nixpilot local navigation destination HTTP bridge"
@@ -914,8 +928,12 @@ def main() -> None:
     store = ParamStore()
     telemetry = TelemetryReader(enabled=True)
     server = ThreadingHTTPServer((args.bind, args.port), make_handler(store, telemetry))
+    server.timeout = 10.0
+    _sd_notify(b"READY=1")
     try:
-        server.serve_forever()
+        while True:
+            server.handle_request()
+            _sd_notify(b"WATCHDOG=1")
     except KeyboardInterrupt:
         pass
     finally:

@@ -31,8 +31,11 @@ let
     NETWORKCTL = "${config.systemd.package}/bin/networkctl"
 
     def respond(obj):
-      sys.stdout.write(json.dumps(obj) + "\n")
-      sys.stdout.flush()
+      try:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+      except BrokenPipeError:
+        os._exit(0)
 
     raw = sys.stdin.readline(16384)
     if not raw:
@@ -523,8 +526,10 @@ in
         };
       };
 
-      # Harden AGNOS-originated commaUserspace services on mainline Linux 7.3 (DynamicUser + SupplementaryGroups).
+      # Harden AGNOS-originated commaUserspace services on mainline Linux 7.3 (DynamicUser + SupplementaryGroups + Type=notify + Watchdog).
       brightnessd.serviceConfig = {
+        Type = "notify";
+        WatchdogSec = "30s";
         User = "";
         DynamicUser = true;
         SupplementaryGroups = [ "video" ];
@@ -559,6 +564,8 @@ in
           "lte.service"
         ];
         serviceConfig = {
+          Type = "notify";
+          WatchdogSec = "60s";
           User = "";
           DynamicUser = true;
           SupplementaryGroups = [
@@ -595,6 +602,7 @@ in
 
       magic.serviceConfig = {
         Type = "notify";
+        WatchdogSec = "30s";
         NoNewPrivileges = true;
         CapabilityBoundingSet = "";
         ProtectSystem = "strict";
@@ -618,6 +626,8 @@ in
       };
 
       power_monitor.serviceConfig = {
+        Type = "notify";
+        WatchdogSec = "180s";
         ProtectSystem = "strict";
         ReadWritePaths = [
           "/data/params"
@@ -718,6 +728,8 @@ in
           ConditionPathExists = "/firmware/image";
         };
         serviceConfig = {
+          Type = "notify";
+          WatchdogSec = "90s";
           ExecStartPre = "${pkgs.coreutils}/bin/install -d -m 0755 /data/persist /data/persist/hlos_rfs /data/persist/hlos_rfs/shared /data/persist/rfs /data/persist/rfs/shared /data/persist/rfs/msm /data/persist/rfs/msm/adsp /data/persist/rfs/msm/mpss";
           ExecStart = "${npPkgs.tqftpserv}/bin/tqftpserv";
           StateDirectory = "tqftpserv";
@@ -767,6 +779,8 @@ in
           ConditionPathExists = "/firmware/image";
         };
         serviceConfig = {
+          Type = "notify";
+          WatchdogSec = "90s";
           DynamicUser = true;
           NoNewPrivileges = true;
           AmbientCapabilities = [ "CAP_NET_ADMIN" ];
@@ -871,6 +885,8 @@ in
           pkgs.gnused
         ];
         serviceConfig = {
+          Type = "notify";
+          WatchdogSec = "90s";
           DynamicUser = true;
           SupplementaryGroups = [ "gpio" ];
           NoNewPrivileges = true;

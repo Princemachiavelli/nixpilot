@@ -1,0 +1,65 @@
+diff --git a/tqftpserv.c b/tqftpserv.c
+index 9f7c15b..c0c1840 100644
+--- a/tqftpserv.c
++++ b/tqftpserv.c
+@@ -11,7 +11,37 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <stddef.h>
++#include <sys/time.h>
+ #include <unistd.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++
++static void sd_notify_msg(const char *msg)
++{
++	const char *path = getenv("NOTIFY_SOCKET");
++	struct sockaddr_un sa;
++	size_t len;
++	int s;
++
++	if (!path || !path[0])
++		return;
++	memset(&sa, 0, sizeof(sa));
++	sa.sun_family = AF_UNIX;
++	len = strlen(path);
++	if (len >= sizeof(sa.sun_path))
++		return;
++	memcpy(sa.sun_path, path, len);
++	if (sa.sun_path[0] == '@')
++		sa.sun_path[0] = '\0';
++	s = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++	if (s < 0)
++		return;
++	sendto(s, msg, strlen(msg), MSG_NOSIGNAL, (struct sockaddr *)&sa,
++	       offsetof(struct sockaddr_un, sun_path) + len);
++	close(s);
++}
++
+ 
+ #include "list.h"
+ #include "translate.h"
+@@ -629,7 +659,10 @@ int main(int argc, char **argv)
+ 		exit(1);
+ 	}
+ 
++	sd_notify_msg("READY=1");
++
+ 	for (;;) {
++		struct timeval tv = { .tv_sec = 30, .tv_usec = 0 };
+ 		FD_ZERO(&rfds);
+ 		FD_SET(fd, &rfds);
+ 		nfds = fd;
+@@ -644,7 +677,10 @@ int main(int argc, char **argv)
+ 			nfds = MAX(nfds, client->sock);
+ 		}
+ 
+-		ret = select(nfds + 1, &rfds, NULL, NULL, NULL);
++		ret = select(nfds + 1, &rfds, NULL, NULL, &tv);
++		sd_notify_msg("WATCHDOG=1");
++		if (ret == 0)
++			continue;
+ 		if (ret < 0) {
+ 			if (errno == EINTR) {
+ 				continue;

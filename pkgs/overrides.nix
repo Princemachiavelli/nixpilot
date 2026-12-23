@@ -153,6 +153,7 @@ in
   # agnos-builder#779: support /readonly/vendor/firmware_mnt/image/ and /readonly/vendor/firmware/ paths
   # and serve wlanmdsp.mbn from /lib/firmware/ath10k/WCN3990/hw1.0/wlanmdsp.mbn (linux-firmware).
   tqftpserv = prev.tqftpserv.overrideAttrs (o: {
+    patches = (o.patches or [ ]) ++ [ ./patches/tqftpserv-sd-notify.patch ];
     postPatch = (o.postPatch or "") + ''
       substituteInPlace translate.c \
         --replace-fail '#define READONLY_PATH	"/readonly/firmware/image/"' \

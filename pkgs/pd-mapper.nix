@@ -19,6 +19,8 @@ stdenv.mkDerivation {
     hash = "sha256-ThftrHet71P0Z4DTB/dYAMoeCEWzsESpTYLWvl/7kDU=";
   };
 
+  patches = [ ./patches/pd-mapper-sd-notify.patch ];
+
   buildInputs = [
     qrtr
     xz

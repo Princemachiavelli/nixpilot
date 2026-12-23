@@ -466,9 +466,28 @@ def main(argv: list[str] | None = None) -> int:
         config.stop_sign_enabled,
         args.status_file,
     )
+
+    def _sd_notify(msg: bytes) -> None:
+        ns = os.getenv("NOTIFY_SOCKET")
+        if not ns:
+            return
+        try:
+            import socket
+
+            addr = ("\0" + ns[1:]) if ns.startswith("@") else ns
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+                s.sendto(msg, addr)
+        except OSError:
+            pass
+
+    _sd_notify(b"READY=1")
+    last_wd = time.monotonic()
     try:
         while not stop.is_set():
             t0 = time.monotonic()
+            if t0 - last_wd >= 10.0:
+                _sd_notify(b"WATCHDOG=1")
+                last_wd = t0
             service.tick()
             elapsed = time.monotonic() - t0
             stop.wait(max(0.005, TICK_SECONDS - elapsed))

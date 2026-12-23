@@ -195,5 +195,37 @@ new_sync = """  def _sync_ports(self) -> bool:
 assert old_sync in src, "modem.py _sync_ports not found"
 src = src.replace(old_sync, new_sync, 1)
 
+# Emit systemd sd_notify READY=1 on startup and WATCHDOG=1 on every main-loop tick (zero deps).
+old_run = """  def run(self):
+    logging.info("starting")
+    self._publish_state(state=State.INITIALIZING.value)"""
+new_run = """  @staticmethod
+  def _sd_notify(msg: bytes):
+    sock_path = os.getenv("NOTIFY_SOCKET")
+    if not sock_path:
+      return
+    try:
+      import socket as _sock
+      addr = ("\\0" + sock_path[1:]) if sock_path.startswith("@") else sock_path
+      with _sock.socket(_sock.AF_UNIX, _sock.SOCK_DGRAM) as s:
+        s.sendto(msg, addr)
+    except OSError:
+      pass
+
+  def run(self):
+    logging.info("starting")
+    self._publish_state(state=State.INITIALIZING.value)
+    self._sd_notify(b"READY=1")"""
+assert old_run in src, "modem.py run() header not found"
+src = src.replace(old_run, new_run, 1)
+
+old_loop = """    while self.running:
+      try:"""
+new_loop = """    while self.running:
+      self._sd_notify(b"WATCHDOG=1")
+      try:"""
+assert old_loop in src, "modem.py run() loop not found"
+src = src.replace(old_loop, new_loop, 1)
+
 p.write_text(src)
 py_compile.compile(str(p), doraise=True)

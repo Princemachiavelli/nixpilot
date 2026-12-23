@@ -58,6 +58,20 @@ in
           Nice=10
           IOSchedulingClass=idle
         '')
+        # Per-unit drop-ins sort after service.d/10-agnos-background.conf for NixOS-generated
+        # units that sit on the early-boot critical path or answer interactive UI socket calls.
+        (pkgs.writeTextDir "lib/systemd/system/nixpilot-rtc-offset.service.d/20-priority.conf" ''
+          [Service]
+          Nice=0
+          IOSchedulingClass=best-effort
+          IOSchedulingPriority=4
+        '')
+        (pkgs.writeTextDir "lib/systemd/system/nixpilot-tetherd@.service.d/20-priority.conf" ''
+          [Service]
+          Nice=0
+          IOSchedulingClass=best-effort
+          IOSchedulingPriority=4
+        '')
       ];
       systemd.services = lib.genAttrs appUnits (_: {
         serviceConfig = {
