@@ -42,20 +42,17 @@ let
   nixpilotLaunch = pkgs.writeShellScript "nixpilot-launch" ''
     source /etc/profile || true
 
-    echo "nixpilot: waiting for magic (/tmp/drmfd.sock)"
-    for _ in $(seq 1 2000); do
-      [ -S /tmp/drmfd.sock ] && break
-      sleep 0.01
-    done
-    if [ -S /tmp/drmfd.sock ]; then
-      echo "nixpilot: magic ready after ''${SECONDS}s"
-    else
-      echo "nixpilot: timed out waiting for magic after ''${SECONDS}s"
-    fi
+    ${lib.optionalString ((cfg.kernel or "agnos") == "agnos") ''
+      echo "nixpilot: waiting for magic (/tmp/drmfd.sock)"
+      for _ in $(seq 1 2000); do
+        [ -S /tmp/drmfd.sock ] && break
+        sleep 0.01
+      done
+    ''}
 
     if ! mountpoint -q /data; then
       echo "nixpilot: /data not mounted, refusing to start openpilot" >&2
-      while true; do sleep 5; done
+      exit 1
     fi
 
     rm -f /data/scons_cache/config.lock || true
@@ -514,15 +511,21 @@ in
         };
       }
       (lib.mkIf cfg.launchFromStore {
-        comma.serviceConfig = {
-          # Clear stale msgq ring buffers on full stack start/restart (all PartOf=comma.service
-          # daemons — mapd, nixpilot-vasm, nixpilot-vision-signs — are stopped with comma.service
-          # and ordered After=comma.service, so no live mmap'd reader/writer is orphaned).
-          ExecStartPre = "${pkgs.bash}/bin/bash -c 'rm -f /dev/shm/msgq_*'";
-          ExecStart = lib.mkForce [
-            ""
-            "${pkgs.tmux}/bin/tmux new-session -s comma -d ${nixpilotLaunch}"
-          ];
+        comma = {
+          after = lib.optionals ((cfg.kernel or "agnos") != "agnos") [ "magic.service" ];
+          unitConfig = lib.optionalAttrs ((cfg.kernel or "agnos") != "agnos") {
+            RequiresMountsFor = "/data";
+          };
+          serviceConfig = {
+            # Clear stale msgq ring buffers on full stack start/restart (all PartOf=comma.service
+            # daemons — mapd, nixpilot-vasm, nixpilot-vision-signs — are stopped with comma.service
+            # and ordered After=comma.service, so no live mmap'd reader/writer is orphaned).
+            ExecStartPre = "${pkgs.bash}/bin/bash -c 'rm -f /dev/shm/msgq_*'";
+            ExecStart = lib.mkForce [
+              ""
+              "${pkgs.tmux}/bin/tmux new-session -s comma -d ${nixpilotLaunch}"
+            ];
+          };
         };
       })
     ];

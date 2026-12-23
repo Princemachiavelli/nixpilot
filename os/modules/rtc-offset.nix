@@ -28,10 +28,7 @@ in
   config = lib.mkIf config.services.chrony.enable {
     systemd.services.nixpilot-rtc-offset = {
       description = "Restore and persist PM8998 read-only RTC offset across reboots";
-      after = [
-        "local-fs.target"
-        "data.mount"
-      ];
+      after = lib.optionals (!isMainline) [ "local-fs.target" ] ++ [ "data.mount" ];
       before = [
         "sysinit.target"
         "chronyd.service"
@@ -54,6 +51,11 @@ in
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
+        # Runs Before=comma.service and sysinit.target; override 10-agnos-background.conf
+        # (Nice=10 / IOSchedulingClass=idle) so ProtectSystem=strict setup finishes in ~25ms.
+        Nice = 0;
+        IOSchedulingClass = "best-effort";
+        IOSchedulingPriority = 4;
         ExecStart = "${rtcOffsetScript} restore";
         ExecStop = "${rtcOffsetScript} save";
       }

@@ -245,23 +245,30 @@ in
         pkgs.gnugrep
         pkgs.coreutils
       ];
-      # Type=simple so waiting for the first default route never holds multi-user.target open.
+      # Type=simple + netlink `ip -o monitor route` (zero polling, never blocks multi-user.target).
       serviceConfig = {
         Type = "simple";
         ExecStart = pkgs.writeShellScript "nixpilot-boot-confirm" ''
-          for _ in $(seq 1 90); do
-            if ip route 2>/dev/null | grep -q '^default '; then
-              if [ -x /run/current-system/sw/bin/nixpilot-bootctl ]; then
-                /run/current-system/sw/bin/nixpilot-bootctl confirm || true
-              elif [ -x /run/current-system/sw/bin/qbootctl ]; then
-                /run/current-system/sw/bin/qbootctl -m || true
-              elif [ -x /run/current-system/sw/bin/abctl ]; then
-                /run/current-system/sw/bin/abctl --set_success || true
-              fi
-              exit 0
+          confirm_slot() {
+            if [ -x /run/current-system/sw/bin/nixpilot-bootctl ]; then
+              /run/current-system/sw/bin/nixpilot-bootctl confirm || true
+            elif [ -x /run/current-system/sw/bin/qbootctl ]; then
+              /run/current-system/sw/bin/qbootctl -m || true
+            elif [ -x /run/current-system/sw/bin/abctl ]; then
+              /run/current-system/sw/bin/abctl --set_success || true
             fi
-            sleep 2
-          done
+            exit 0
+          }
+          if ip route show default 2>/dev/null | grep -q '^default '; then
+            confirm_slot
+          fi
+          while IFS= read -r line; do
+            case "$line" in
+              default\ *|unicast\ default\ *)
+                confirm_slot
+                ;;
+            esac
+          done < <(timeout 180 ip -o monitor route)
           exit 0
         '';
       };
@@ -269,42 +276,60 @@ in
 
     # Automatically promote /run/current-system to /nix/var/nix/gcroots/nixpilot-last-working
     # after a completed drive with zero safety/car/panda/comma errors.
+    # On mainline kernels, driven purely by systemd.paths (inotify on IsOnroad — 0 B RAM & 0 wakeups parked).
     systemd.services.nixpilot-last-working = {
       description = "NixOS last-working specialisation drive watcher";
       after = [ "boot.service" ];
+      wantedBy = lib.optionals ((cfg.kernel or "agnos") == "agnos") [ "multi-user.target" ];
+      serviceConfig =
+        (
+          if (cfg.kernel or "agnos") != "agnos" then
+            {
+              Type = "oneshot";
+              User = "root";
+              Nice = 15;
+              ExecStart = "${lastWorkingPkg}/bin/nixpilot-last-working watch-once";
+            }
+          else
+            {
+              Type = "simple";
+              User = "root";
+              Nice = 15;
+              ExecStart = "${lastWorkingPkg}/bin/nixpilot-last-working watch";
+              Restart = "always";
+              RestartSec = "5s";
+            }
+        )
+        // lib.optionalAttrs ((cfg.kernel or "agnos") != "agnos") {
+          ProtectSystem = "strict";
+          ReadWritePaths = [
+            "/data/nixpilot"
+            "/nix/var/nix/gcroots"
+          ];
+          ProtectHome = true;
+          PrivateTmp = true;
+          PrivateDevices = true;
+          PrivateNetwork = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          ProtectKernelLogs = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
+          LockPersonality = true;
+          SystemCallArchitectures = "native";
+          CapabilityBoundingSet = [ "CAP_DAC_OVERRIDE" ];
+          RestrictAddressFamilies = [ "AF_UNIX" ];
+        };
+    };
+
+    systemd.paths.nixpilot-last-working = lib.mkIf ((cfg.kernel or "agnos") != "agnos") {
+      description = "Watch IsOnroad for event-driven last-working drive promotion";
       wantedBy = [ "multi-user.target" ];
-      serviceConfig = {
-        Type = "simple";
-        User = "root";
-        Nice = 15;
-        ExecStart = "${lastWorkingPkg}/bin/nixpilot-last-working watch";
-        Restart = "always";
-        RestartSec = "5s";
-      }
-      // lib.optionalAttrs ((cfg.kernel or "agnos") != "agnos") {
-        ProtectSystem = "strict";
-        ReadWritePaths = [
-          "/data/nixpilot"
-          "/nix/var/nix/gcroots"
-        ];
-        ProtectHome = true;
-        PrivateTmp = true;
-        PrivateDevices = true;
-        PrivateNetwork = true;
-        ProtectClock = true;
-        ProtectHostname = true;
-        ProtectKernelLogs = true;
-        ProtectKernelTunables = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictNamespaces = true;
-        RestrictRealtime = true;
-        RestrictSUIDSGID = true;
-        LockPersonality = true;
-        SystemCallArchitectures = "native";
-        CapabilityBoundingSet = [ "CAP_DAC_OVERRIDE" ];
-        RestrictAddressFamilies = [ "AF_UNIX" ];
-      };
+      pathConfig.PathChanged = [ "/data/params/d/IsOnroad" ];
     };
 
     # Socket-activated privileged helper so openpilot UI can switch profiles without sudo.

@@ -92,44 +92,6 @@ let
             "-DPYTHON3_CVPY_SUFFIX=.cpython-312-${pkgs.stdenv.hostPlatform.parsed.cpu.name}-linux-gnu.so"
           ];
       });
-
-  cdspInitScript = pkgs.writeShellScript "nixpilot-cdsp-init" ''
-    set -euo pipefail
-    # Ensure /dsp partition is mounted read-only (holds /dsp/cdsp/fastrpc_shell_3)
-    if ! mountpoint -q /dsp 2>/dev/null; then
-      for dev in /dev/disk/by-partlabel/dsp_a /dev/disk/by-partlabel/dsp_b /dev/disk/by-partlabel/dsp; do
-        if [ -b "$dev" ]; then
-          mkdir -p /dsp
-          mount -o ro "$dev" /dsp || true
-          break
-        fi
-      done
-    fi
-
-    # Boot CDSP remoteproc if present and offline
-    for rp in /sys/class/remoteproc/remoteproc*; do
-      [ -f "$rp/name" ] || continue
-      name="$(cat "$rp/name" 2>/dev/null || true)"
-      case "$name" in
-        *cdsp*|*turing*)
-          state="$(cat "$rp/state" 2>/dev/null || true)"
-          if [ "$state" = "offline" ]; then
-            echo start > "$rp/state" || true
-          fi
-          ;;
-      esac
-    done
-
-    # Load upstream Qualcomm FastRPC driver (/dev/fastrpc-cdsp)
-    modprobe fastrpc || true
-
-    # Wait briefly for /dev/fastrpc-cdsp to appear
-    for _ in $(seq 1 50); do
-      [ -e /dev/fastrpc-cdsp ] && exit 0
-      sleep 0.1
-    done
-    echo "nixpilot-cdsp-init: /dev/fastrpc-cdsp not present after 5s (continuing)" >&2
-  '';
 in
 {
   options.nixpilot.dsp = {
@@ -186,11 +148,13 @@ in
         ];
       }
       (lib.mkIf (resolvedMode == "mainline") {
+        boot.kernelModules = [ "fastrpc" ];
         environment.systemPackages = [ config.nixpilot.pkgs.qcom-fastrpc ];
 
-        # Mainline FastRPC character devices accessible to the `gpu` group (comma is in `gpu`)
+        # Mainline FastRPC character devices accessible to the `gpu` group (comma is in `gpu`);
+        # TAG+="systemd" exposes dev-fastrpc\x2dcdsp.device so cdsprpcd launches purely event-driven.
         services.udev.extraRules = ''
-          SUBSYSTEM=="misc", KERNEL=="fastrpc-cdsp*", GROUP="gpu", MODE="0660"
+          SUBSYSTEM=="misc", KERNEL=="fastrpc-cdsp*", GROUP="gpu", MODE="0660", TAG+="systemd"
           SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp*", GROUP="gpu", MODE="0660"
         '';
 
@@ -203,31 +167,14 @@ in
           "L+ /system/rfs/msm/cdsp/shared - - - - /data/persist/rfs/shared"
         ];
 
-        systemd.services.nixpilot-cdsp-init = {
-          description = "Initialize Qualcomm SDM845 CDSP remoteproc and mainline FastRPC";
-          after = [
-            "boot.service"
-            "systemd-udev-settle.service"
-          ];
-          before = [ "cdsprpcd.service" ];
-          wantedBy = [ "multi-user.target" ];
-          path = [
-            pkgs.kmod
-            pkgs.util-linux
-            pkgs.coreutils
-          ];
-          serviceConfig = {
-            Type = "oneshot";
-            RemainAfterExit = true;
-            ExecStart = cdspInitScript;
-          };
-        };
-
         systemd.services.cdsprpcd = {
           description = "Qualcomm Compute DSP FastRPC listener daemon (quic/fastrpc)";
-          after = [ "nixpilot-cdsp-init.service" ];
-          requires = [ "nixpilot-cdsp-init.service" ];
-          wantedBy = [ "multi-user.target" ];
+          bindsTo = [ "dev-fastrpc\\x2dcdsp.device" ];
+          after = [
+            "dev-fastrpc\\x2dcdsp.device"
+            "dsp.mount"
+          ];
+          wantedBy = [ "dev-fastrpc\\x2dcdsp.device" ];
           environment = {
             # cdsprpcd loads libcdsp_default_listener.so.1 dynamically via dlopen()
             LD_LIBRARY_PATH = "${config.nixpilot.pkgs.qcom-fastrpc}/lib";

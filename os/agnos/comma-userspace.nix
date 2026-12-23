@@ -200,7 +200,24 @@ stdenv.mkDerivation {
       rl.end_drawing()
       power_screen()"""
     assert old in src, "magic.py show_background block not found"
-    p.write_text(src.replace(old, new, 1))
+    src = src.replace(old, new, 1)
+    ${lib.optionalString mainline ''
+    old_listen = "  server.listen(1)"
+    new_listen = (
+      "  server.listen(1)\n"
+      "  notify_sock = os.getenv('NOTIFY_SOCKET')\n"
+      "  if notify_sock:\n"
+      "    try:\n"
+      "      addr = ('\\0' + notify_sock[1:]) if notify_sock.startswith('@') else notify_sock\n"
+      "      with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as ns:\n"
+      "        ns.sendto(b'READY=1', addr)\n"
+      "    except OSError:\n"
+      "      pass"
+    )
+    assert old_listen in src, "magic.py server.listen(1) not found"
+    src = src.replace(old_listen, new_listen, 1)
+    ''}
+    p.write_text(src)
     py_compile.compile(str(p), doraise=True)
     PY
         runHook postInstall

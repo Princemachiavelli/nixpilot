@@ -413,6 +413,15 @@ def watch_drive() -> None:
     )
 
 
+def cmd_watch_once(_args: argparse.Namespace) -> int:
+    try:
+        if read_param("IsOnroad") == "1":
+            watch_drive()
+    except Exception as e:  # noqa: BLE001
+        log(f"watcher error: {e}")
+    return 0
+
+
 def cmd_watch(_args: argparse.Namespace) -> int:
     log(
         f"watcher started (min dur={MIN_DURATION_S:.0f}s, dist={MIN_DISTANCE_M:.0f}m, "
@@ -447,6 +456,10 @@ def main() -> int:
         help="Restore driving settings snapshot from last-working metadata",
     )
     sub.add_parser("watch", help="Watch drives and auto-promote clean completed drives")
+    sub.add_parser(
+        "watch-once",
+        help="Watch a single active onroad drive (for systemd.paths event activation)",
+    )
 
     args = p.parse_args()
     if args.cmd == "status":
@@ -457,6 +470,8 @@ def main() -> int:
         return cmd_restore_params(args)
     if args.cmd == "watch":
         return cmd_watch(args)
+    if args.cmd == "watch-once":
+        return cmd_watch_once(args)
     return 1
 
 

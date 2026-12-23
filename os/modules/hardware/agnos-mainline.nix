@@ -239,6 +239,7 @@ in
       SUBSYSTEM=="spidev", MODE="0666"
       SUBSYSTEM=="i2c-dev", GROUP="gpio", MODE="0660"
       SUBSYSTEM=="gpio", KERNEL=="gpiochip*", GROUP="gpio", MODE="0660"
+      SUBSYSTEM=="rmtfs", KERNEL=="qcom_rmtfs_mem*", TAG+="systemd"
       SUBSYSTEM=="remoteproc", ACTION=="add", ATTR{recovery}="enabled"
       SUBSYSTEM=="tty", KERNEL=="ttyHS*", GROUP="gpio", MODE="0660"
       SUBSYSTEM=="tty", KERNEL=="ttyHS1", SYMLINK+="ttyHS0"
@@ -593,6 +594,7 @@ in
       };
 
       magic.serviceConfig = {
+        Type = "notify";
         NoNewPrivileges = true;
         CapabilityBoundingSet = "";
         ProtectSystem = "strict";
@@ -644,10 +646,10 @@ in
       };
 
       # Minimal declarative mainline boot.service (replaces mainline-boot.sh; preserves the boot.service
-      # ordering target shared with AGNOS 4.9 units): starts ADSP remoteproc if still offline after
-      # firmware.mount and asserts SOM_ST_IO (TLMM 49) high via libgpiod so panda/fan sees SOM awake.
+      # ordering target shared with AGNOS 4.9 units): starts ADSP & CDSP remoteprocs if still offline
+      # after firmware.mount and asserts SOM_ST_IO (TLMM 49) high via libgpiod so panda/fan sees SOM awake.
       boot = {
-        description = "SDM845 mainline ADSP wake and SOM_ST_IO assertion";
+        description = "SDM845 mainline ADSP/CDSP wake and SOM_ST_IO assertion";
         after = [
           "local-fs.target"
           "firmware.mount"
@@ -664,7 +666,7 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = [
-            "-${pkgs.bash}/bin/bash -c 'for rp in /sys/class/remoteproc/remoteproc*; do [ \"$(cat $rp/name 2>/dev/null)\" = adsp ] && [ \"$(cat $rp/state 2>/dev/null)\" = offline ] && echo start > $rp/state || true; done'"
+            "-${pkgs.bash}/bin/bash -c 'for rp in /sys/class/remoteproc/remoteproc*; do case \"$(cat $rp/name 2>/dev/null)\" in adsp|cdsp) [ \"$(cat $rp/state 2>/dev/null)\" = offline ] && echo start > $rp/state || true ;; esac; done'"
             "-${pkgs.bash}/bin/bash -c 'chip=$(basename /sys/bus/platform/devices/3400000.pinctrl/gpiochip* 2>/dev/null); [ -n \"$chip\" ] && ${pkgs.libgpiod}/bin/gpioset -c \"$chip\" -t0 49=1 || true'"
           ];
           TimeoutStopSec = 5;
@@ -677,7 +679,10 @@ in
         description = "Stage compact 2 MiB EFS copies in /run/rmtfs for Qualcomm rmtfs";
         after = [
           "firmware.mount"
-          "systemd-udevd.service"
+          "dev-disk-by\\x2dpartlabel-modemst1.device"
+          "dev-disk-by\\x2dpartlabel-modemst2.device"
+          "dev-disk-by\\x2dpartlabel-fsg.device"
+          "dev-disk-by\\x2dpartlabel-fsc.device"
         ];
         wants = [ "firmware.mount" ];
         before = [ "shutdown.target" ];
@@ -688,10 +693,7 @@ in
           DefaultDependencies = false;
           ConditionPathExists = "/firmware/image";
         };
-        path = [
-          pkgs.kmod
-          pkgs.coreutils
-        ];
+        path = [ pkgs.coreutils ];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
@@ -805,6 +807,7 @@ in
           "tqftpserv.service"
           "pd-mapper.service"
           "systemd-modules-load.service"
+          "dev-qcom_rmtfs_mem1.device"
         ];
         requires = [ "nixpilot-rmtfs-stage.service" ];
         wants = [
