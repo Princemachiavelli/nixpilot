@@ -25,20 +25,12 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
-from nixpilot_dsp.starpilot.spot_monitor.inference import (
-    DEFAULT_MODEL_PATH,
-    VASMInference,
-)
-from nixpilot_dsp.starpilot.spot_monitor.policy import (
-    Annotation,
-    WarningPolicy,
-    WarningState,
-    crop_for_side,
-    decode_annotation,
-)
+if TYPE_CHECKING:
+    import numpy as np
+    from nixpilot_dsp.starpilot.spot_monitor.inference import VASMInference
+    from nixpilot_dsp.starpilot.spot_monitor.policy import Annotation, WarningState
 
 LOG = logging.getLogger("nixpilot.vasm")
 
@@ -65,6 +57,8 @@ def _parse_annotation(doc: dict[str, Any]) -> Annotation | None:
     ann = doc.get("annotation")
     if not ann:
         return None
+    from nixpilot_dsp.starpilot.spot_monitor.policy import Annotation, decode_annotation
+
     if isinstance(ann, Annotation):
         return ann
     if isinstance(ann, dict):
@@ -86,6 +80,8 @@ def _parse_annotation(doc: dict[str, Any]) -> Annotation | None:
 
 
 def parse_config(doc: dict[str, Any]) -> VasmConfig:
+    from nixpilot_dsp.starpilot.spot_monitor.policy import WarningPolicy
+
     confidence = float(doc.get("confidence", 0.85))
     confirm = float(doc.get("confirmSeconds", doc.get("smoothSeconds", 0.30)))
     interval_ms = float(doc.get("intervalMs", 100.0))
@@ -132,6 +128,9 @@ def extract_nv12_crops(
     uv_offset: int,
     annotation: Annotation,
 ) -> dict[str, np.ndarray]:
+    import numpy as np
+    from nixpilot_dsp.starpilot.spot_monitor.policy import crop_for_side
+
     required = uv_offset + stride * (height // 2)
     if raw.size < required or stride < width or height <= 0 or width <= 0:
         raise ValueError("Invalid cabin NV12 VisionBuf geometry")
@@ -202,6 +201,8 @@ class VasmService:
         self._mono = mono_clock
         self._boot_ns = boot_clock
 
+        from nixpilot_dsp.starpilot.spot_monitor.policy import WarningPolicy
+
         self.config: VasmConfig = self._config_loader()
         self.policy = WarningPolicy(
             threshold=self.config.confidence, smooth_seconds=self.config.confirm_seconds
@@ -226,6 +227,8 @@ class VasmService:
             LOG.warning("Config reload failed: %s", err)
             return
         if updated != self.config:
+            from nixpilot_dsp.starpilot.spot_monitor.policy import WarningPolicy
+
             self.config = updated
             self.policy = WarningPolicy(
                 threshold=updated.confidence, smooth_seconds=updated.confirm_seconds
@@ -346,6 +349,8 @@ class VasmService:
         height = int(getattr(buf, "height", 0))
         stride = int(getattr(buf, "stride", width))
         uv_offset = int(getattr(buf, "uv_offset", stride * height))
+        import numpy as np
+
         raw = np.frombuffer(buf.data, dtype=np.uint8)
         annotation = self.config.annotation
         try:
@@ -445,6 +450,15 @@ def _make_cabin_client():
     return client if client.connect(False) else None
 
 
+def _make_vasm_inference(model_path: Path | None):
+    from nixpilot_dsp.starpilot.spot_monitor.inference import (
+        DEFAULT_MODEL_PATH,
+        VASMInference,
+    )
+
+    return VASMInference(model_path if model_path is not None else DEFAULT_MODEL_PATH)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Standalone Hexagon v65 DSP V-ASM daemon"
@@ -453,7 +467,7 @@ def main(argv: list[str] | None = None) -> int:
         "--config", type=Path, default=None, help="Path to V-ASM JSON configuration"
     )
     parser.add_argument(
-        "--model", type=Path, default=DEFAULT_MODEL_PATH, help="Path to vasm.dlc"
+        "--model", type=Path, default=None, help="Path to vasm.dlc"
     )
     parser.add_argument(
         "--params-dir",
@@ -478,31 +492,9 @@ def main(argv: list[str] | None = None) -> int:
     except OSError:
         pass
 
-    from openpilot.cereal import messaging
-
-    sm = messaging.SubMaster(
-        ["deviceState", "carState"],
-        ignore_alive=["carState"],
-        ignore_valid=["carState"],
-    )
-    service = VasmService(
-        config_loader=lambda: load_effective_config(args.config, args.params_dir),
-        inference_factory=lambda: VASMInference(args.model),
-        client_factory=_make_cabin_client,
-        submaster=sm,
-        publish_cereal=_make_cereal_publisher(),
-        status_path=args.status_file,
-    )
-
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda _s, _f: stop.set())
-
-    LOG.info(
-        "Starting nixpilot-vasm daemon (model=%s, status=%s)",
-        args.model,
-        args.status_file,
-    )
 
     def _sd_notify(msg: bytes) -> None:
         ns = os.getenv("NOTIFY_SOCKET")
@@ -517,19 +509,77 @@ def main(argv: list[str] | None = None) -> int:
         except OSError:
             pass
 
+    LOG.info(
+        "Starting nixpilot-vasm daemon (model=%s, status=%s)",
+        args.model,
+        args.status_file,
+    )
+    # Notify systemd immediately so cereal/numpy/DSP imports never block multi-user.target
+    # (numpy and nixpilot_dsp stay completely unloaded until the car actually goes onroad).
     _sd_notify(b"READY=1")
+
+    from openpilot.cereal import messaging
+
+    sm = messaging.SubMaster(
+        ["deviceState", "carState"],
+        ignore_alive=["carState"],
+        ignore_valid=["carState"],
+    )
+    publish_cereal = _make_cereal_publisher()
+    require_onroad = True
+    if args.config is not None and args.config.is_file():
+        try:
+            require_onroad = bool(json.loads(args.config.read_text()).get("requireOnroad", True))
+        except (OSError, ValueError):
+            pass
+
+    service: VasmService | None = None
     last_wd = time.monotonic()
+    last_offroad_write = 0.0
     try:
         while not stop.is_set():
             t0 = time.monotonic()
             if t0 - last_wd >= 10.0:
                 _sd_notify(b"WATCHDOG=1")
                 last_wd = t0
-            service.tick()
+            if service is None:
+                sm.update(0)
+                onroad = bool(sm.alive.get("deviceState", False) and sm["deviceState"].started)
+                if not require_onroad or onroad:
+                    service = VasmService(
+                        config_loader=lambda: load_effective_config(args.config, args.params_dir),
+                        inference_factory=lambda: _make_vasm_inference(args.model),
+                        client_factory=_make_cabin_client,
+                        submaster=sm,
+                        publish_cereal=publish_cereal,
+                        status_path=args.status_file,
+                    )
+                    service.tick()
+                else:
+                    payload = {
+                        "status": "offroad",
+                        "backend": "snpe_dsp",
+                        "displayLeft": False,
+                        "displayRight": False,
+                        "leftConfidence": 0.0,
+                        "rightConfidence": 0.0,
+                        "inferenceMs": 0.0,
+                        "frameId": 0,
+                        "monoTimeNs": int(t0 * 1e9),
+                        "error": "",
+                    }
+                    if publish_cereal is not None:
+                        publish_cereal(payload)
+                    if t0 - last_offroad_write >= STATUS_HEARTBEAT_SECONDS:
+                        write_status_json(args.status_file, payload)
+                        last_offroad_write = t0
+            else:
+                service.tick()
             elapsed = time.monotonic() - t0
             stop.wait(max(0.005, TICK_SECONDS - elapsed))
     finally:
-        service.close()
+        if service is not None:
+            service.close()
     return 0
 
 

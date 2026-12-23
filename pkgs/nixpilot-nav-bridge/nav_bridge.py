@@ -227,22 +227,28 @@ def compute_e2e_badge(
 
 
 class ParamStore:
-    """Thin wrapper around openpilot Params with a file-backed fallback for host tests."""
+    """Thin wrapper around openpilot Params with lazy init and a file-backed fallback."""
 
     def __init__(self, params_dir: Path | None = None):
         self._params_dir = params_dir
         self._params = None
-        if params_dir is None:
-            try:
-                from openpilot.common.params import Params
+        self._initialized = params_dir is not None
 
-                self._params = Params()
-            except (ImportError, OSError, RuntimeError):
-                self._params_dir = (
-                    Path(os.environ.get("PARAMS_ROOT", "/data/params")) / "d"
-                )
+    def _ensure_init(self) -> None:
+        if self._initialized:
+            return
+        self._initialized = True
+        try:
+            from openpilot.common.params import Params
+
+            self._params = Params()
+        except (ImportError, OSError, RuntimeError):
+            self._params_dir = (
+                Path(os.environ.get("PARAMS_ROOT", "/data/params")) / "d"
+            )
 
     def get_json(self, key: str) -> Any:
+        self._ensure_init()
         if self._params is not None:
             return self._params.get(key)
         assert self._params_dir is not None
@@ -255,6 +261,7 @@ class ParamStore:
             return None
 
     def get_bool(self, key: str) -> bool:
+        self._ensure_init()
         if self._params is not None:
             return bool(self._params.get_bool(key))
         assert self._params_dir is not None
@@ -262,6 +269,7 @@ class ParamStore:
         return p.exists() and p.read_text(encoding="utf-8").strip() == "1"
 
     def put_json(self, key: str, value: dict[str, Any]) -> None:
+        self._ensure_init()
         if self._params is not None:
             self._params.put(key, value, block=True)
             return
@@ -272,6 +280,7 @@ class ParamStore:
         os.replace(tmp, self._params_dir / key)
 
     def remove(self, key: str) -> None:
+        self._ensure_init()
         if self._params is not None:
             self._params.remove(key)
             return
@@ -284,51 +293,58 @@ class ParamStore:
 
 
 class TelemetryReader:
-    """Optional non-blocking cereal SubMaster reader for live GPS, nav, car, and modelV2 HUD data."""
+    """Optional non-blocking cereal SubMaster reader (lazily initialized on first snapshot)."""
 
     def __init__(self, enabled: bool = True):
         self._lock = threading.Lock()
+        self._enabled = enabled
+        self._initialized = not enabled
         self._sm = None
         self._advise_lane_prep = None
-        if enabled:
-            try:
-                from openpilot.cereal import messaging
 
-                self._sm = messaging.SubMaster(
-                    [
-                        "gpsLocation",
-                        "gpsLocationExternal",
-                        "navInstruction",
-                        "carState",
-                        "carControl",
-                        "modelV2",
-                    ]
-                )
-            except (ImportError, OSError, RuntimeError):
-                self._sm = None
-            try:
-                from openpilot.selfdrive.controls.lib.desire_helper import (
-                    advise_lane_prep,
-                )
+    def _ensure_init(self) -> None:
+        if self._initialized:
+            return
+        self._initialized = True
+        try:
+            from openpilot.cereal import messaging
 
-                self._advise_lane_prep = advise_lane_prep
-            except (ImportError, OSError, RuntimeError):
-                self._advise_lane_prep = None
+            self._sm = messaging.SubMaster(
+                [
+                    "gpsLocation",
+                    "gpsLocationExternal",
+                    "navInstruction",
+                    "carState",
+                    "carControl",
+                    "modelV2",
+                ]
+            )
+        except (ImportError, OSError, RuntimeError):
+            self._sm = None
+        try:
+            from openpilot.selfdrive.controls.lib.desire_helper import (
+                advise_lane_prep,
+            )
+
+            self._advise_lane_prep = advise_lane_prep
+        except (ImportError, OSError, RuntimeError):
+            self._advise_lane_prep = None
 
     def snapshot(self, include_hud: bool = False) -> dict[str, Any]:
-        if self._sm is None:
-            out: dict[str, Any] = {"gps": None, "instruction": None}
-            if include_hud:
-                out.update(
-                    {
-                        "car": None,
-                        "desires": None,
-                        "model": None,
-                        "lane_prep": ["", 0.0],
-                    }
-                )
-            return out
         with self._lock:
+            self._ensure_init()
+            if self._sm is None:
+                out: dict[str, Any] = {"gps": None, "instruction": None}
+                if include_hud:
+                    out.update(
+                        {
+                            "car": None,
+                            "desires": None,
+                            "model": None,
+                            "lane_prep": ["", 0.0],
+                        }
+                    )
+                return out
             self._sm.update(0)
             gps = None
             for src in ("gpsLocationExternal", "gpsLocation"):
@@ -917,23 +933,91 @@ def _sd_notify(msg: bytes) -> None:
         pass
 
 
+class _NavBridgeHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer with systemd socket-activation (LISTEN_FDS) and idle tracking."""
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_cls: type[BaseHTTPRequestHandler],
+        *,
+        listen_fd: int | None = None,
+    ) -> None:
+        self._activity_lock = threading.Lock()
+        self._active_requests = 0
+        self._last_activity = time.monotonic()
+        if listen_fd is not None:
+            import socket
+
+            super().__init__(server_address, handler_cls, bind_and_activate=False)
+            self.socket = socket.socket(fileno=listen_fd)
+            self.server_address = self.socket.getsockname()
+        else:
+            super().__init__(server_address, handler_cls)
+
+    def process_request_thread(self, request, client_address) -> None:
+        with self._activity_lock:
+            self._active_requests += 1
+            self._last_activity = time.monotonic()
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self._activity_lock:
+                self._active_requests -= 1
+                self._last_activity = time.monotonic()
+
+    def idle_seconds(self) -> float:
+        with self._activity_lock:
+            if self._active_requests > 0:
+                return 0.0
+            return time.monotonic() - self._last_activity
+
+
+def _systemd_listen_fd() -> int | None:
+    try:
+        pid = int(os.environ.get("LISTEN_PID", "0"))
+        fds = int(os.environ.get("LISTEN_FDS", "0"))
+    except ValueError:
+        return None
+    if pid == os.getpid() and fds >= 1:
+        return 3  # SD_LISTEN_FDS_START
+    return None
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="nixpilot local navigation destination HTTP bridge"
     )
     parser.add_argument("--bind", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8082)
+    parser.add_argument(
+        "--idle-timeout",
+        type=float,
+        default=0.0,
+        help="Exit cleanly after this many idle seconds (used with systemd socket activation)",
+    )
     args = parser.parse_args()
 
     store = ParamStore()
     telemetry = TelemetryReader(enabled=True)
-    server = ThreadingHTTPServer((args.bind, args.port), make_handler(store, telemetry))
+    listen_fd = _systemd_listen_fd()
+    server = _NavBridgeHTTPServer(
+        (args.bind, args.port),
+        make_handler(store, telemetry),
+        listen_fd=listen_fd,
+    )
     server.timeout = 10.0
     _sd_notify(b"READY=1")
     try:
         while True:
             server.handle_request()
             _sd_notify(b"WATCHDOG=1")
+            if (
+                listen_fd is not None
+                and args.idle_timeout > 0.0
+                and server.idle_seconds() >= args.idle_timeout
+            ):
+                break
     except KeyboardInterrupt:
         pass
     finally:

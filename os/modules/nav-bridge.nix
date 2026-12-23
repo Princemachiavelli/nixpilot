@@ -35,14 +35,21 @@ in
   config = lib.mkIf cfg.enable {
     networking.firewall.allowedTCPPorts = [ cfg.port ];
 
+    # Socket-activated on demand: 0ms / 0 RAM at boot; systemd listens on bindAddress:port and
+    # spawns nixpilot-nav-bridge.service on first HTTP connection (exits cleanly after 15m idle).
+    systemd.sockets.nixpilot-nav-bridge = {
+      description = "HTTP listener socket for nixpilot-nav-bridge (Tailscale / LAN)";
+      wantedBy = [ "sockets.target" ];
+      socketConfig = {
+        ListenStream = "${cfg.bindAddress}:${toString cfg.port}";
+        ReusePort = true;
+      };
+    };
+
     # Linux 4.9 + Linux 7.3 compatible unit (no systemd 5.x sandboxing directives like ProtectProc/PrivateTmp)
     systemd.services.nixpilot-nav-bridge = {
       description = "Local HTTP bridge for openpilot NavDestination (Tailscale / LAN)";
-      after = [
-        "boot.service"
-        "network.target"
-      ];
-      wantedBy = [ "multi-user.target" ];
+      after = [ "boot.service" ];
       environment = {
         PYTHONDONTWRITEBYTECODE = "1";
         PYTHONPATH = openpilotPythonPath;
@@ -51,8 +58,8 @@ in
         User = "comma";
         Group = "comma";
         Nice = 10;
-        ExecStart = "${navBridgeScript} --bind ${lib.escapeShellArg cfg.bindAddress} --port ${toString cfg.port}";
-        Restart = "always";
+        ExecStart = "${navBridgeScript} --bind ${lib.escapeShellArg cfg.bindAddress} --port ${toString cfg.port} --idle-timeout 900";
+        Restart = "on-failure";
         RestartSec = "3s";
       }
       // lib.optionalAttrs (config.nixpilot.isMainline or false) {

@@ -1,12 +1,13 @@
 # Ahead-of-time compiled ARM64 dcache_flush helper + sitecustomize import hook for tinygrad's
 # ops_qcom.KGSLIface.map(), avoiding shipping a ~1.45 GB runtime clang/LLVM toolchain just to
 # JIT-compile a 4-line `dc cvac` + `dsb sy` loop on every dmonitoringmodeld startup.
-{ stdenv }:
+{ stdenv, buildPackages }:
 stdenv.mkDerivation {
   name = "nixpilot-qcom-dcache-flush";
   strictDeps = true;
   dontUnpack = true;
   allowedReferences = [ ];
+  nativeBuildInputs = [ buildPackages.python312 ];
   buildPhase = ''
     cat > dcache_flush.c <<'EOF'
     #include <stdint.h>
@@ -83,5 +84,6 @@ stdenv.mkDerivation {
 
       sys.meta_path.insert(0, _OpsQcomFinder())
     EOF
+    python3 -m compileall -q -f -s "$out" --invalidation-mode checked-hash "$out"
   '';
 }

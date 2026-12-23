@@ -22,10 +22,10 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
-from nixpilot_dsp.starpilot.speed_limits.vision.dsp_signs import AcceleratedSignCore
+if TYPE_CHECKING:
+    import numpy as np
 
 LOG = logging.getLogger("nixpilot.vision_signs")
 
@@ -287,6 +287,8 @@ class VisionSignsService:
         height = int(getattr(buf, "height", 0))
         stride = int(getattr(buf, "stride", width))
         uv_offset = int(getattr(buf, "uv_offset", stride * height))
+        import numpy as np
+
         raw = np.frombuffer(buf.data, dtype=np.uint8)
         try:
             frame_bgr = self._convert_frame(
@@ -397,6 +399,20 @@ def _make_road_client():
     return client if client.connect(False) else None
 
 
+def _make_sign_core(config: VisionSignsConfig):
+    try:
+        import cv2
+
+        cv2.setNumThreads(1)
+    except ImportError:
+        pass
+    from nixpilot_dsp.starpilot.speed_limits.vision.dsp_signs import AcceleratedSignCore
+
+    return AcceleratedSignCore(
+        is_metric=config.is_metric, speed_enabled=config.speed_limit_enabled
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Standalone Hexagon v65 DSP Speed-Limit & STOP Sign daemon"
@@ -424,13 +440,6 @@ def main(argv: list[str] | None = None) -> int:
     except OSError:
         pass
 
-    try:
-        import cv2
-
-        cv2.setNumThreads(1)
-    except ImportError:
-        pass
-
     cfg_doc = (
         json.loads(args.config.read_text())
         if (args.config is not None and args.config.is_file())
@@ -438,34 +447,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     config = parse_config(cfg_doc)
 
-    from openpilot.cereal import messaging
-
-    sm = messaging.SubMaster(
-        ["deviceState", "carState"],
-        ignore_alive=["carState"],
-        ignore_valid=["carState"],
-    )
-    service = VisionSignsService(
-        config=config,
-        core_factory=lambda: AcceleratedSignCore(
-            is_metric=config.is_metric, speed_enabled=config.speed_limit_enabled
-        ),
-        client_factory=_make_road_client,
-        submaster=sm,
-        publish_cereal=_make_cereal_publisher(),
-        status_path=args.status_file,
-    )
-
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda _s, _f: stop.set())
-
-    LOG.info(
-        "Starting nixpilot-vision-signs daemon (speed=%s, stop=%s, status=%s)",
-        config.speed_limit_enabled,
-        config.stop_sign_enabled,
-        args.status_file,
-    )
 
     def _sd_notify(msg: bytes) -> None:
         ns = os.getenv("NOTIFY_SOCKET")
@@ -480,7 +464,32 @@ def main(argv: list[str] | None = None) -> int:
         except OSError:
             pass
 
+    LOG.info(
+        "Starting nixpilot-vision-signs daemon (speed=%s, stop=%s, status=%s)",
+        config.speed_limit_enabled,
+        config.stop_sign_enabled,
+        args.status_file,
+    )
+    # Notify systemd immediately so heavy cereal/OpenCV/DSP imports never block multi-user.target
+    # (numpy, cv2, and nixpilot_dsp remain completely unloaded while offroad).
     _sd_notify(b"READY=1")
+
+    from openpilot.cereal import messaging
+
+    sm = messaging.SubMaster(
+        ["deviceState", "carState"],
+        ignore_alive=["carState"],
+        ignore_valid=["carState"],
+    )
+    service = VisionSignsService(
+        config=config,
+        core_factory=lambda: _make_sign_core(config),
+        client_factory=_make_road_client,
+        submaster=sm,
+        publish_cereal=_make_cereal_publisher(),
+        status_path=args.status_file,
+    )
+
     last_wd = time.monotonic()
     try:
         while not stop.is_set():

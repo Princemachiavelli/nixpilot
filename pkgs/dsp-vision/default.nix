@@ -47,7 +47,7 @@ stdenv.mkDerivation {
 
   nativeBuildInputs = [
     buildPackages.patchelf
-    buildPackages.python3
+    buildPackages.python312
   ];
 
   buildInputs = [
@@ -146,6 +146,9 @@ stdenv.mkDerivation {
     #    (/dev/adsprpc-smd) and mainline Linux (/dev/fastrpc-cdsp), and regenerate SHA-256
     #    manifests for the NixOS-patched runners/libraries so integrity checks stay enforced.
     python3 ${./fixup_manifests.py} "$out" ${lib.escapeShellArg fastrpcMode}
+
+    # 5. Pre-compile deterministic hash-checked Python 3.12 bytecode for fast cold imports.
+    python3 -m compileall -q -f --invalidation-mode checked-hash "$out/nixpilot_dsp"
 
     runHook postInstall
   '';

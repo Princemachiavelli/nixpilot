@@ -404,7 +404,7 @@ in
             else
               "opendbc=${shortRev ps.opendbc.src} panda=${shortRev ps.panda.src}";
         in
-        pkgs.runCommand name { nativeBuildInputs = lib.optional overrideCar pkgs.python3; } ''
+        pkgs.runCommand name { nativeBuildInputs = [ pkgs.python312 ]; } ''
           set -euo pipefail
           link_dir() {
             local src="$1" dst="$2"
@@ -461,8 +461,10 @@ in
             cmp -s ${base}/panda/board/can.h ${panda-src}/board/can.h \
               || { echo "ERROR: panda/board/can.h differs from baseDevice; cannot share compiled openpilot-device"; exit 1; }
 
-            # Pure-Python opendbc source tree (~7.3 MB)
-            ln -s ${opendbc-src} $out/opendbc_repo
+            # Pure-Python opendbc source tree (~7.3 MB) with pre-compiled Python 3.12 bytecode
+            cp -r ${opendbc-src} $out/opendbc_repo
+            chmod -R u+w $out/opendbc_repo
+            python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' $out/opendbc_repo
 
             # Panda tree with variant's compiled STM32H7 firmware (~1.5 MB) and real constants.py
             link_dir ${panda-src} $out/panda board python
@@ -470,6 +472,7 @@ in
             ln -s ${panda-fw} $out/panda/board/obj
             link_dir ${panda-src}/python $out/panda/python __pycache__ constants.py
             cp ${panda-src}/python/constants.py $out/panda/python/constants.py
+            python3 -m compileall -q -f -r 0 --invalidation-mode checked-hash $out/panda/python
 
             # Refresh build.json channel metadata for this variant
             python3 ${./build_metadata.py} $out ${lib.escapeShellArg (builtins.toJSON openpilotArgs.buildMetadata)}
@@ -477,6 +480,12 @@ in
               printf '%s\n' "nix:${psName} openpilot=${base} ${carCommitTag}" > $out/git_src_commit
             ''}
           ''}
+
+          # Pre-compile Python 3.12 bytecode (.pyc) for materialized overlay directories whose
+          # __pycache__ was excluded above (e.g. openpilot/common/params.py, basedir.py).
+          for d in $out/openpilot $out/openpilot/common $out/openpilot/system $out/openpilot/system/loggerd $out/openpilot/selfdrive $out/openpilot/selfdrive/pandad ${lib.optionalString withModels "$out/openpilot/selfdrive/modeld"}; do
+            python3 -m compileall -q -f -r 0 --invalidation-mode checked-hash "$d"
+          done
 
           ${lib.optionalString (!overrideCar) ''
             ln -s ${base}/build.json $out/build.json
