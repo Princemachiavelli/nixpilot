@@ -75,11 +75,12 @@ impl Params {
         continue;
       }
       let (text, severity) = if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        let extra = v.get("extra").and_then(|x| x.as_str()).unwrap_or("");
         let t = v
           .get("text")
           .and_then(|x| x.as_str())
           .unwrap_or(trimmed)
-          .to_string();
+          .replace("%1", extra);
         let sev = v.get("severity").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
         (t, sev)
       } else {
