@@ -16,6 +16,29 @@ let
   mainlineRmtfsStage = pkgs.writeShellScript "nixpilot-rmtfs-stage" (
     builtins.readFile ./scripts/rmtfs-stage.sh
   );
+  kexecPrepScript = pkgs.writeShellScript "nixpilot-kexec-prep" (
+    builtins.readFile ./scripts/kexec-prep.sh
+  );
+  kexecLoadScript = pkgs.writeShellScript "nixpilot-kexec-load" (
+    builtins.readFile ./scripts/kexec-load.sh
+  );
+  nixpilotKexec = pkgs.writeShellScriptBin "nixpilot-kexec" ''
+    set -euo pipefail
+    target="''${1:-}"
+    if [ -z "$target" ] && [ -L /sbin/init ]; then
+      target=$(${pkgs.coreutils}/bin/dirname "$(${pkgs.coreutils}/bin/readlink -f /sbin/init)")
+    fi
+    if [ -z "$target" ] || [ ! -f "$target/kernel" ]; then
+      target=$(${pkgs.coreutils}/bin/readlink -f /run/current-system)
+    fi
+    if [ ! -f "$target/kernel" ]; then
+      echo "nixpilot-kexec: could not find kernel image in $target" >&2
+      exit 1
+    fi
+    echo "nixpilot-kexec: loading $target/kernel (--dtb=/sys/firmware/fdt --reuse-cmdline)"
+    ${pkgs.kexec-tools}/bin/kexec -l "$target/kernel" --dtb=/sys/firmware/fdt --reuse-cmdline
+    exec ${config.systemd.package}/bin/systemctl kexec
+  '';
   xblSplashImage = lib.optionalString (cfg.splashImage != null) (
     pkgs.runCommand "nixpilot-xbl-splash.img"
       {
@@ -588,6 +611,7 @@ in
       pkgs.kmod
       pkgs.iproute2
       pkgs.kexec-tools
+      nixpilotKexec
       nixpilotSyncSplash
     ];
 
@@ -1256,6 +1280,57 @@ in
           LockPersonality = true;
           SystemCallArchitectures = "native";
         };
+      };
+
+      # SDM845 pre-kexec DSP/MPSS/Wi-Fi teardown: ordered After=rmtfs/tqftpserv/pd-mapper so on
+      # shutdown (inverse order) ExecStop runs while QRTR daemons are still alive, stopping
+      # ADSP/CDSP/MPSS cleanly (~320 ms) and unbinding ath10k_snoc/qcom-venus before rmtfs stops.
+      # Exits immediately on normal reboot/poweroff/halt (zero boot or reboot overhead).
+      nixpilot-kexec-prep = {
+        description = "SDM845 pre-kexec DSP/MPSS/Wi-Fi teardown";
+        wantedBy = [ "multi-user.target" ];
+        after = [
+          "rmtfs.service"
+          "tqftpserv.service"
+          "pd-mapper.service"
+        ];
+        before = [ "shutdown.target" ];
+        conflicts = [ "shutdown.target" ];
+        restartIfChanged = false;
+        stopIfChanged = false;
+        unitConfig.DefaultDependencies = false;
+        path = [
+          config.systemd.package
+          pkgs.coreutils
+          pkgs.gnugrep
+          pkgs.iproute2
+        ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${pkgs.coreutils}/bin/true";
+          ExecStop = "${kexecPrepScript}";
+        };
+      };
+
+      # Override NixOS's stock prepare-kexec.service (which assumes initrd and /nix/var/nix/profiles/system)
+      # to unbind qcom_rmtfs_mem after rmtfs stops and load the active kernel + live FDT (when invoked
+      # via `systemctl isolate kexec.target` without a pre-loaded kernel).
+      # Note: never pre-load kexec at boot, because systemd's `reboot` redirects to kexec.target
+      # whenever /sys/kernel/kexec_loaded == 1 (which would bypass XBL/ABL & boot.img switches).
+      prepare-kexec = {
+        after = [
+          "rmtfs.service"
+          "nixpilot-kexec-prep.service"
+        ];
+        before = [ "systemd-kexec.service" ];
+        path = [
+          pkgs.kexec-tools
+          pkgs.coreutils
+        ];
+        script = lib.mkForce ''
+          exec ${kexecLoadScript}
+        '';
       };
 
       # Instant NTP burst whenever any interface (wlan0, ECM usb0, eth*, USB tether) installs a default route.

@@ -1,0 +1,127 @@
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+index 161b360..a43aad8 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -606,10 +606,19 @@ out:
+ 
+ static int a6xx_rpmh_start(struct a6xx_gmu *gmu)
+ {
++	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
++	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
++	u32 bitmask = adreno_is_a840(adreno_gpu) ? BIT(30) : BIT(16);
+ 	int ret;
+ 	u32 val;
+ 
+-	if (!test_and_clear_bit(GMU_STATUS_PDC_SLEEP, &gmu->status))
++	/*
++	 * Across kexec, the previous kernel's a6xx_rpmh_stop() left the GPU RSC
++	 * in PDC sleep while our fresh gmu->status has GMU_STATUS_PDC_SLEEP clear.
++	 * Check the hardware RSC sleep status bit as well so we always wake it.
++	 */
++	if (!test_and_clear_bit(GMU_STATUS_PDC_SLEEP, &gmu->status) &&
++	    !(gmu_read_rscc(gmu, REG_A6XX_GPU_RSCC_RSC_STATUS0_DRV0) & bitmask))
+ 		return 0;
+ 
+ 	gmu_write(gmu, REG_A6XX_GMU_RSCC_CONTROL_REQ, BIT(1));
+@@ -1347,7 +1356,9 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
+ 	enable_irq(gmu->gmu_irq);
+ 
+ 	/* Check to see if we are doing a cold or warm boot */
+-	if (adreno_is_a7xx(adreno_gpu) || adreno_is_a8xx(adreno_gpu)) {
++	if (!test_bit(GMU_STATUS_COLD_BOOT_DONE, &gmu->status)) {
++		status = GMU_COLD_BOOT;
++	} else if (adreno_is_a7xx(adreno_gpu) || adreno_is_a8xx(adreno_gpu)) {
+ 		status = a6xx_cx_misc_read(a6xx_gpu, REG_A7XX_CX_MISC_TCM_RET_CNTL) == 1 ?
+ 			GMU_WARM_BOOT : GMU_COLD_BOOT;
+ 	} else if (gmu->legacy) {
+@@ -1369,6 +1380,8 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
+ 	if (ret)
+ 		goto disable_irq;
+ 
++	set_bit(GMU_STATUS_COLD_BOOT_DONE, &gmu->status);
++
+ 	/*
+ 	 * Turn on the GMU firmware fault interrupt after we know the boot
+ 	 * sequence is successful
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.h b/drivers/gpu/drm/msm/adreno/a6xx_gmu.h
+index 3f96b10..e2bab20 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.h
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.h
+@@ -132,6 +132,8 @@ struct a6xx_gmu {
+ #define GMU_STATUS_OOB_PERF_SET 2
+ /* To track whether secure world init was done */
+ #define GMU_STATUS_SECURE_INIT	3
++/* To force a clean cold boot on first resume (including after kexec) */
++#define GMU_STATUS_COLD_BOOT_DONE 4
+ 	unsigned long status;
+ };
+ 
+diff --git a/drivers/net/wireless/ath/ath10k/qmi.c b/drivers/net/wireless/ath/ath10k/qmi.c
+index 0d74548..880dc15 100644
+--- a/drivers/net/wireless/ath/ath10k/qmi.c
++++ b/drivers/net/wireless/ath/ath10k/qmi.c
+@@ -99,6 +99,7 @@ static int ath10k_qmi_setup_msa_permissions(struct ath10k_qmi *qmi)
+ 			goto err_unmap;
+ 	}
+ 
++	qmi->msa_perm_set = true;
+ 	return 0;
+ 
+ err_unmap:
+@@ -111,11 +112,12 @@ static void ath10k_qmi_remove_msa_permission(struct ath10k_qmi *qmi)
+ {
+ 	int i;
+ 
+-	if (qmi->msa_fixed_perm)
++	if (qmi->msa_fixed_perm || !qmi->msa_perm_set)
+ 		return;
+ 
+ 	for (i = 0; i < qmi->nr_mem_region; i++)
+ 		ath10k_qmi_unmap_msa_permission(qmi, &qmi->mem_region[i]);
++	qmi->msa_perm_set = false;
+ }
+ 
+ static int ath10k_qmi_msa_mem_info_send_sync_msg(struct ath10k_qmi *qmi)
+@@ -1139,6 +1141,7 @@ int ath10k_qmi_deinit(struct ath10k *ar)
+ 	qmi->state = ATH10K_QMI_STATE_DEINIT;
+ 	qmi_handle_release(&qmi->qmi_hdl);
+ 	cancel_work_sync(&qmi->event_work);
++	ath10k_qmi_remove_msa_permission(qmi);
+ 	destroy_workqueue(qmi->event_wq);
+ 	kfree(qmi);
+ 	ar_snoc->qmi = NULL;
+diff --git a/drivers/net/wireless/ath/ath10k/qmi.h b/drivers/net/wireless/ath/ath10k/qmi.h
+index 0816eb4..af25000 100644
+--- a/drivers/net/wireless/ath/ath10k/qmi.h
++++ b/drivers/net/wireless/ath/ath10k/qmi.h
+@@ -107,6 +107,7 @@ struct ath10k_qmi {
+ 	char fw_build_timestamp[MAX_TIMESTAMP_LEN + 1];
+ 	struct ath10k_qmi_cal_data cal_data[MAX_NUM_CAL_V01];
+ 	bool msa_fixed_perm;
++	bool msa_perm_set;
+ 	bool no_msa_ready_indicator;
+ 	enum ath10k_qmi_state state;
+ };
+diff --git a/drivers/remoteproc/qcom_q6v5_mss.c b/drivers/remoteproc/qcom_q6v5_mss.c
+index 2f71ed2..6db5b6a 100644
+--- a/drivers/remoteproc/qcom_q6v5_mss.c
++++ b/drivers/remoteproc/qcom_q6v5_mss.c
+@@ -1237,6 +1237,18 @@ static int q6v5_mba_load(struct q6v5 *qproc)
+ 	 */
+ 	ret = q6v5_xfer_mem_ownership(qproc, &qproc->mpss_perm, false, true,
+ 				      qproc->mpss_phys, qproc->mpss_size);
++	if (ret == -EINVAL && qproc->mpss_perm == BIT(QCOM_SCM_VMID_HLOS)) {
++		/*
++		 * Across kexec, the previous kernel left mpss_mem assigned to
++		 * MSS_MSA (on secure devices it can only be reclaimed after
++		 * MBA boots and unlocks the XPU). Sync our shadow ownership
++		 * so MBA boots and q6v5_mpss_load() reclaims it cleanly.
++		 */
++		dev_info(qproc->dev,
++			 "mpss memory already owned by MSS_MSA (kexec), syncing ownership\n");
++		qproc->mpss_perm = BIT(QCOM_SCM_VMID_MSS_MSA);
++		ret = 0;
++	}
+ 	if (ret) {
+ 		dev_err(qproc->dev, "assigning Q6 access to mpss memory failed: %d\n", ret);
+ 		goto disable_active_clks;

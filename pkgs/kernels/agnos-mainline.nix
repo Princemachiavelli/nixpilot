@@ -339,6 +339,7 @@ in
         ./patches/ath-user-regd-linux73.patch
         ./patches/qcom-sdm845-boot-stats.patch
         ./patches/drm-msm-sdm845-cont-splash.patch
+        ./patches/qcom-sdm845-kexec.patch
       ];
     # Board DTS and out-of-tree drivers from agnos-builder#779 (matches build_kernel.sh),
     # plus Nix-managed USB-C dual-role OTG DTS fragment.
