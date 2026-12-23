@@ -67,7 +67,10 @@ pub struct StatusFade {
   w_dis: FirstOrderFilter,
   w_eng: FirstOrderFilter,
   w_ovr: FirstOrderFilter,
+  override_time: f64,
 }
+
+const OVERRIDE_HOLD_S: f64 = 0.3;
 
 impl StatusFade {
   pub fn new(rc: f32) -> Self {
@@ -75,7 +78,23 @@ impl StatusFade {
       w_dis: FirstOrderFilter::new(1.0, rc, true),
       w_eng: FirstOrderFilter::new(0.0, rc, true),
       w_ovr: FirstOrderFilter::new(0.0, rc, true),
+      override_time: -10.0,
     }
+  }
+
+  /// Mirrors `mici/onroad/status.py`: holds `Override` for 0.3s to prevent gas-tap color flapping.
+  pub fn update_at(&mut self, status: UiStatus, now: f64, dt: f32) {
+    let eff = if status == UiStatus::Override {
+      self.override_time = now;
+      UiStatus::Override
+    } else if status == UiStatus::Engaged && (now - self.override_time) < OVERRIDE_HOLD_S {
+      UiStatus::Override
+    } else {
+      status
+    };
+    self.w_dis.update(if eff == UiStatus::Disengaged { 1.0 } else { 0.0 }, dt);
+    self.w_eng.update(if eff == UiStatus::Engaged { 1.0 } else { 0.0 }, dt);
+    self.w_ovr.update(if eff == UiStatus::Override { 1.0 } else { 0.0 }, dt);
   }
 
   pub fn update(&mut self, status: UiStatus, dt: f32) {
@@ -337,6 +356,99 @@ impl HScroller {
   }
 }
 
+/// Vertical inertial scroller sharing `scroll_panel2.py` regression-fling & bounce physics
+/// (powers `OffroadAlerts`, `MiciFccModal`, and vertical dialogs).
+#[derive(Clone, Debug)]
+pub struct VScroller {
+  pub offset: f32,
+  pub velocity: f32,
+  pub content_h: f32,
+  pub dragging: bool,
+  pub dragged_dist: f32,
+  last_y: f32,
+  pos_samples: Vec<(f64, f32)>,
+  dy_samples: Vec<f32>,
+}
+
+impl VScroller {
+  pub fn new() -> Self {
+    Self {
+      offset: 0.0,
+      velocity: 0.0,
+      content_h: LOGICAL_H as f32,
+      dragging: false,
+      dragged_dist: 0.0,
+      last_y: 0.0,
+      pos_samples: Vec::with_capacity(FLING_VELOCITY_SAMPLES),
+      dy_samples: Vec::with_capacity(VELOCITY_BUF_CAP),
+    }
+  }
+
+  pub fn max_offset(&self) -> f32 {
+    (self.content_h - LOGICAL_H as f32).max(0.0)
+  }
+
+  pub fn handle_touch(&mut self, ev: &TouchEvent, enabled: bool) -> bool {
+    if !enabled || ev.slot != 0 {
+      return false;
+    }
+    if ev.pressed {
+      self.dragging = true;
+      self.dragged_dist = 0.0;
+      self.last_y = ev.y;
+      self.velocity = 0.0;
+      self.pos_samples.clear();
+      self.dy_samples.clear();
+      self.pos_samples.push((ev.hw_t, ev.y));
+    } else if ev.down && self.dragging {
+      let dy = ev.y - self.last_y;
+      self.dragged_dist += dy.abs();
+      let max_o = self.max_offset();
+      let over = self.offset < 0.0 || self.offset > max_o;
+      self.offset -= if over { dy * 0.25 } else { dy };
+      if self.dy_samples.len() >= VELOCITY_BUF_CAP {
+        self.dy_samples.remove(0);
+      }
+      self.dy_samples.push(dy);
+      if self.pos_samples.len() >= FLING_VELOCITY_SAMPLES {
+        self.pos_samples.remove(0);
+      }
+      self.pos_samples.push((ev.hw_t, ev.y));
+      self.last_y = ev.y;
+    } else if ev.released && self.dragging {
+      self.dragging = false;
+      let v = (-fit_velocity(&self.pos_samples)).clamp(-MAX_FLING_SPEED, MAX_FLING_SPEED);
+      self.velocity = if v.abs() <= LOW_SPEED_CUTOFF { 0.0 } else { v };
+      self.pos_samples.clear();
+      self.dy_samples.clear();
+    }
+    self.dragged_dist > 12.0
+  }
+
+  pub fn update(&mut self, dt: f32) {
+    let max_o = self.max_offset();
+    if !self.dragging {
+      if self.offset < 0.0 || self.offset > max_o {
+        let target = self.offset.clamp(0.0, max_o);
+        let factor = 1.0 - (-BOUNCE_RETURN_RATE * dt).exp();
+        let dist = target - self.offset;
+        self.offset += dist * factor;
+        self.velocity *= 1.0 - factor;
+        if dist.abs() < 1.0 && self.velocity.abs() < MIN_VELOCITY {
+          self.offset = target;
+          self.velocity = 0.0;
+        }
+      } else if self.velocity.abs() > MIN_VELOCITY {
+        self.offset += self.velocity * dt;
+        let alpha = 1.0 - (dt / (AUTO_SCROLL_TC + dt));
+        self.velocity *= alpha;
+      } else {
+        self.velocity = 0.0;
+      }
+    }
+  }
+}
+
 /// Top pill & swipe-down-to-dismiss gesture matching `system/ui/widgets/nav_widget.py`.
 #[derive(Clone, Debug)]
 pub struct NavChrome {
@@ -346,7 +458,10 @@ pub struct NavChrome {
   pub drag_start_x: f32,
   pub drag_start_y: f32,
   pub drag_dy: f32,
+  pub blocked: bool,
   pub dismissing: bool,
+  pub back_touch_area_pct: f32, // 0.65 default, 0.20 for keyboard, 1.0 for vertical scrollers
+  pub back_enabled: bool,
 }
 
 impl NavChrome {
@@ -358,12 +473,20 @@ impl NavChrome {
       drag_start_x: 0.0,
       drag_start_y: 0.0,
       drag_dy: 0.0,
+      blocked: false,
       dismissing: false,
+      back_touch_area_pct: 0.65,
+      back_enabled: true,
     }
   }
 
+  pub fn with_back_area(mut self, pct: f32) -> Self {
+    self.back_touch_area_pct = pct;
+    self
+  }
+
   pub fn handle_touch(&mut self, ev: &TouchEvent) -> bool {
-    if ev.slot != 0 || self.dismissing {
+    if ev.slot != 0 || self.dismissing || !self.back_enabled {
       return false;
     }
     if ev.pressed {
@@ -371,10 +494,22 @@ impl NavChrome {
       self.drag_start_y = ev.y;
       self.drag_dy = 0.0;
       self.dragging_down = false;
+      self.blocked = false;
     } else if ev.down {
+      if self.blocked {
+        return false;
+      }
       let dx = ev.x - self.drag_start_x;
       let dy = ev.y - self.drag_start_y;
-      if !self.dragging_down && self.drag_start_y < LOGICAL_H as f32 * 0.65 && dy > 22.0 && dx.abs() < 45.0 {
+      if !self.dragging_down && (dx.abs() > 60.0 || dy < -60.0) {
+        self.blocked = true;
+        return false;
+      }
+      if !self.dragging_down
+        && self.drag_start_y < LOGICAL_H as f32 * self.back_touch_area_pct
+        && dy > 22.0
+        && dx.abs() < 45.0
+      {
         self.dragging_down = true;
       }
       if self.dragging_down {
@@ -382,6 +517,7 @@ impl NavChrome {
         return true;
       }
     } else if ev.released {
+      self.blocked = false;
       if self.dragging_down {
         let should_dismiss = self.drag_dy > 75.0;
         self.dragging_down = false;
@@ -402,7 +538,8 @@ impl NavChrome {
       return self.y_filter.x >= LOGICAL_H as f32 - 2.0;
     }
     if self.dragging_down {
-      self.y_filter.set(self.drag_dy);
+      let disp = if self.drag_dy < 75.0 { self.drag_dy * 0.5 } else { self.drag_dy };
+      self.y_filter.set(disp);
     } else {
       self.y_filter.update(0.0, dt);
     }
@@ -410,14 +547,20 @@ impl NavChrome {
   }
 
   pub fn draw_handle(&self, canvas: &mut Canvas, now: f64) {
+    if !self.back_enabled {
+      return;
+    }
     let age = (now - self.shown_at) as f32;
     let alpha = if self.dragging_down {
       0.85
     } else if age < 2.0 {
       0.75
     } else {
-      (0.75 * (1.0 - ((age - 2.0) / 0.5).clamp(0.0, 1.0))).max(0.2)
+      (0.75 * (1.0 - ((age - 2.0) / 0.5).clamp(0.0, 1.0))).max(0.0)
     };
+    if alpha < 0.01 {
+      return;
+    }
     let y = self.y_filter.x + 8.0;
     canvas.fill_rounded_rect(
       RectF::new((LOGICAL_W as f32 - 205.0) * 0.5, y, 205.0, 8.0),
@@ -427,7 +570,8 @@ impl NavChrome {
   }
 }
 
-/// Visual rendering helpers for standard `mici` buttons.
+/// Visual rendering helpers for standard `mici` buttons (`BigButton`, `BigToggle`,
+/// `BigMultiToggle`, `GreyBigButton`, `InfoLayoutMici`, `WifiButton`, `ScanningButton`).
 pub fn draw_big_button(
   canvas: &mut Canvas,
   assets: &mut Assets,
@@ -440,21 +584,49 @@ pub fn draw_big_button(
   toggle_state: Option<bool>,
   grey_card: bool,
 ) {
+  draw_big_button_ex(
+    canvas,
+    assets,
+    rect,
+    title,
+    subtitle,
+    icon_rel,
+    pressed,
+    enabled,
+    toggle_state,
+    None,
+    grey_card,
+    None,
+    false,
+  );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_big_button_ex(
+  canvas: &mut Canvas,
+  assets: &mut Assets,
+  rect: RectF,
+  title: &str,
+  subtitle: &str,
+  icon_rel: Option<(&str, u32, u32)>,
+  pressed: bool,
+  enabled: bool,
+  toggle_state: Option<bool>,
+  multi_toggle: Option<(usize, usize)>, // (active_idx, count)
+  grey_card: bool,
+  title_fs_override: Option<f32>,
+  check_prefix: bool,
+) {
   let scale = if pressed && enabled { PRESSED_SCALE } else { 1.0 };
   let bx = rect.x + rect.w * (1.0 - scale) * 0.5;
   let by = rect.y + rect.h * (1.0 - scale) * 0.5;
 
   if grey_card {
+    // Matches `GreyBigButton` (`button.py:360-398`): rgba(255,255,255,0.15), no border
     canvas.fill_rounded_rect(
       RectF::new(bx, by, rect.w * scale, rect.h * scale),
-      32.0,
-      Rgba::new(40, 40, 44, 240),
-    );
-    canvas.stroke_rounded_rect(
-      RectF::new(bx, by, rect.w * scale, rect.h * scale),
-      32.0,
-      2.0,
-      Rgba::new(90, 90, 98, 120),
+      36.0,
+      Rgba::new(255, 255, 255, 38),
     );
   } else {
     let bg = if !enabled {
@@ -467,40 +639,71 @@ pub fn draw_big_button(
     canvas.draw_icon_scaled(assets, bg, bx, by, rect.w as u32, rect.h as u32, scale, 1.0);
   }
 
-  let pad_x = 34.0;
-  let pad_y = 22.0;
+  let pad_x = if grey_card { 30.0 } else { 40.0 };
+  let pad_y = 23.0;
   let fg = if enabled { Rgba::LABEL } else { Rgba::WHITE.with_alpha(0.35) };
 
-  // Right-side icon or toggle dot
+  // Right-side toggle pill(s) or icon
   let mut right_reserve = 0.0f32;
-  if let Some(checked) = toggle_state {
-    let dot = if checked {
-      "icons_mici/buttons/toggle_dot_enabled.png"
+  if let Some((active_idx, count)) = multi_toggle {
+    // Matches `BigMultiToggle` (`button.py:331-357`): stacked toggle_pill icons at y + i * 35
+    let pill_x = rect.x + rect.w - 84.0;
+    for i in 0..count {
+      let rel = if i == active_idx {
+        "icons_mici/buttons/toggle_pill_enabled.png"
+      } else {
+        "icons_mici/buttons/toggle_pill_disabled.png"
+      };
+      canvas.draw_icon(assets, rel, pill_x, by + i as f32 * 35.0, 84, 66, if enabled { 1.0 } else { 0.45 });
+    }
+    right_reserve = 88.0;
+  } else if let Some(checked) = toggle_state {
+    // Matches `BigToggle` (`button.py:301-323`): toggle_pill (84x66) flush top-right
+    let pill = if checked {
+      "icons_mici/buttons/toggle_pill_enabled.png"
     } else {
-      "icons_mici/buttons/toggle_dot_disabled.png"
+      "icons_mici/buttons/toggle_pill_disabled.png"
     };
-    canvas.draw_icon(assets, dot, rect.x + rect.w - 84.0, by + 18.0, 66, 66, 1.0);
-    right_reserve = 72.0;
+    canvas.draw_icon(assets, pill, rect.x + rect.w - 84.0, by, 84, 66, if enabled { 1.0 } else { 0.45 });
+    right_reserve = 88.0;
   } else if let Some((rel, iw, ih)) = icon_rel {
-    let ix = rect.x + rect.w - pad_x - iw as f32;
-    let iy = by + 22.0;
+    let ix = rect.x + rect.w - 30.0 - iw as f32;
+    let iy = by + 30.0;
     canvas.draw_icon(assets, rel, ix, iy, iw, ih, if enabled { 0.92 } else { 0.35 });
     right_reserve = iw as f32 + 12.0;
   }
 
-  let title_fs = if grey_card {
-    34.0
-  } else if title.len() <= 16 {
-    46.0
-  } else {
-    38.0
-  };
+  let title_fs = title_fs_override.unwrap_or_else(|| {
+    if grey_card {
+      36.0
+    } else if title.len() <= 18 {
+      48.0
+    } else {
+      42.0
+    }
+  });
 
-  if !subtitle.is_empty() {
+  if title.is_empty() && !subtitle.is_empty() && grey_card {
+    // Title-less GreyBigButton centers subtitle vertically (matches button.py:385)
+    canvas.draw_text_box(
+      assets,
+      RectF::new(rect.x + pad_x, by + 16.0, rect.w - pad_x * 2.0 - right_reserve, rect.h - 32.0),
+      subtitle,
+      FontWeight::Roman,
+      36.0,
+      Rgba::WHITE.with_alpha(0.9),
+      AlignH::Left,
+      AlignV::Middle,
+      true,
+      1.05,
+      0.0,
+      false,
+    );
+  } else if !subtitle.is_empty() {
     let title_w = (rect.w - pad_x * 2.0 - right_reserve).max(80.0);
     canvas.draw_text_box(
       assets,
-      RectF::new(rect.x + pad_x, by + pad_y, title_w, 72.0),
+      RectF::new(rect.x + pad_x, by + pad_y, title_w, 82.0),
       title,
       FontWeight::Bold,
       title_fs,
@@ -512,16 +715,26 @@ pub fn draw_big_button(
       0.0,
       false,
     );
-    let sub_fs = if grey_card { 28.0 } else { 32.0 };
-    let sub_y = if grey_card { by + 64.0 } else { by + rect.h - pad_y - 56.0 };
-    let sub_h = if grey_card { rect.h - 76.0 } else { 56.0 };
+    let sub_fs = 36.0;
+    let sub_y = if grey_card { by + 68.0 } else { by + rect.h - pad_y - 46.0 };
+    let sub_h = if grey_card { rect.h - 80.0 } else { 46.0 };
+    let mut sub_x = rect.x + pad_x;
+    if check_prefix {
+      canvas.draw_icon(assets, "icons_mici/setup/driver_monitoring/dm_check.png", sub_x, sub_y + 6.0, 32, 32, 1.0);
+      sub_x += 40.0;
+    }
+    let sub_col = if grey_card {
+      Rgba::WHITE.with_alpha(0.9)
+    } else {
+      Rgba::GREY.with_alpha(if enabled { 1.0 } else { 0.4 })
+    };
     canvas.draw_text_box(
       assets,
-      RectF::new(rect.x + pad_x, sub_y, rect.w - pad_x * 2.0, sub_h),
+      RectF::new(sub_x, sub_y, (rect.x + rect.w - pad_x - sub_x).max(60.0), sub_h),
       subtitle,
       FontWeight::Roman,
       sub_fs,
-      Rgba::GREY.with_alpha(if enabled { 1.0 } else { 0.4 }),
+      sub_col,
       AlignH::Left,
       if grey_card { AlignV::Top } else { AlignV::Bottom },
       true,
@@ -546,6 +759,219 @@ pub fn draw_big_button(
       false,
     );
   }
+}
+
+/// Borderless 2-row `InfoLayoutMici` (`widgets/info.py:8-31`) for Device & Software info.
+pub fn draw_info_panel(
+  canvas: &mut Canvas,
+  assets: &mut Assets,
+  rect: RectF,
+  title1: &str,
+  sub1: &str,
+  title2: &str,
+  sub2: &str,
+) {
+  canvas.draw_text_line(assets, FontWeight::Display, 44.0, rect.x + 12.0, rect.y + 4.0, title1, Rgba::WHITE, 0.0, false);
+  canvas.draw_text_box(
+    assets,
+    RectF::new(rect.x + 12.0, rect.y + 52.0, rect.w - 20.0, 38.0),
+    sub1,
+    FontWeight::Roman,
+    32.0,
+    Rgba::WHITE.with_alpha(0.585),
+    AlignH::Left,
+    AlignV::Top,
+    false,
+    1.0,
+    0.0,
+    false,
+  );
+  canvas.draw_text_line(assets, FontWeight::Display, 44.0, rect.x + 12.0, rect.y + 94.0, title2, Rgba::WHITE, 0.0, false);
+  canvas.draw_text_box(
+    assets,
+    RectF::new(rect.x + 12.0, rect.y + 142.0, rect.w - 20.0, 38.0),
+    sub2,
+    FontWeight::Roman,
+    32.0,
+    Rgba::WHITE.with_alpha(0.585),
+    AlignH::Left,
+    AlignV::Top,
+    false,
+    1.0,
+    0.0,
+    false,
+  );
+}
+
+/// Compute inline bottom-right 84x84 `ForgetButton` rect on a `WifiButton` (`wifi_ui.py:232-255`).
+pub fn wifi_forget_rect(card: RectF) -> RectF {
+  RectF::new(card.x + card.w - 84.0 - 12.0, card.y + card.h - 84.0 - 12.0, 84.0, 84.0)
+}
+
+/// Dedicated `WifiButton` renderer matching `mici/layouts/settings/network/wifi_ui.py`:
+/// top-left `WifiIcon` (48x36) + `new/lock.png` (21x27), scrolling title at `x+98`,
+/// `dm_check.png` when connected, and inline 84x84 trash `ForgetButton` on saved networks.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_wifi_button(
+  canvas: &mut Canvas,
+  assets: &mut Assets,
+  rect: RectF,
+  ssid: &str,
+  subtitle: &str,
+  strength: u8,
+  secured: bool,
+  connected: bool,
+  show_forget: bool,
+  enabled: bool,
+  pressed: bool,
+  forget_pressed: bool,
+) {
+  let scale = if pressed && enabled && !forget_pressed { PRESSED_SCALE } else { 1.0 };
+  let bx = rect.x + rect.w * (1.0 - scale) * 0.5;
+  let by = rect.y + rect.h * (1.0 - scale) * 0.5;
+  let bg = if !enabled {
+    "icons_mici/buttons/button_rectangle_disabled.png"
+  } else if pressed && !forget_pressed {
+    "icons_mici/buttons/button_rectangle_pressed.png"
+  } else {
+    "icons_mici/buttons/button_rectangle.png"
+  };
+  canvas.draw_icon_scaled(assets, bg, bx, by, rect.w as u32, rect.h as u32, scale, 1.0);
+
+  // Top-left Wi-Fi strength icon (bucketed matching wifi_ui.py:57 -> <25 low, <75 med, >=75 full)
+  let w_icon = if strength >= 75 {
+    "icons_mici/settings/network/wifi_strength_full.png"
+  } else if strength >= 25 {
+    "icons_mici/settings/network/wifi_strength_medium.png"
+  } else {
+    "icons_mici/settings/network/wifi_strength_low.png"
+  };
+  canvas.draw_icon(assets, w_icon, rect.x + 30.0, by + 30.0, 48, 36, 0.92);
+  if secured {
+    canvas.draw_icon(assets, "icons_mici/settings/network/new/lock.png", rect.x + 30.0 + 30.0, by + 30.0 + 14.0, 21, 27, 0.95);
+  }
+
+  // Title at x + 98
+  let disp_ssid = crate::network::normalize_ssid(ssid);
+  canvas.draw_text_box(
+    assets,
+    RectF::new(rect.x + 98.0, by + 24.0, rect.w - 122.0, 62.0),
+    &disp_ssid,
+    FontWeight::Bold,
+    44.0,
+    Rgba::LABEL,
+    AlignH::Left,
+    AlignV::Top,
+    false,
+    0.95,
+    0.0,
+    false,
+  );
+
+  // Bottom-left subtitle (+ dm_check when connected)
+  let mut sx = rect.x + 36.0;
+  let sy = by + rect.h - 62.0;
+  if connected {
+    canvas.draw_icon(assets, "icons_mici/setup/driver_monitoring/dm_check.png", sx, sy + 6.0, 32, 32, 1.0);
+    sx += 40.0;
+  }
+  let sub_w = if show_forget {
+    (rect.x + rect.w - 104.0 - sx).max(80.0)
+  } else {
+    (rect.x + rect.w - 30.0 - sx).max(80.0)
+  };
+  let sub_col = if enabled { Rgba::WHITE.with_alpha(0.9) } else { Rgba::WHITE.with_alpha(0.585) };
+  canvas.draw_text_box(
+    assets,
+    RectF::new(sx, sy, sub_w, 44.0),
+    subtitle,
+    if enabled { FontWeight::SemiBold } else { FontWeight::Roman },
+    32.0,
+    sub_col,
+    AlignH::Left,
+    AlignV::Middle,
+    false,
+    1.0,
+    0.0,
+    false,
+  );
+
+  // Inline bottom-right 84x84 ForgetButton (trash.png)
+  if show_forget {
+    let fr = wifi_forget_rect(rect);
+    let fbg = if forget_pressed {
+      "icons_mici/settings/network/new/forget_button_pressed.png"
+    } else {
+      "icons_mici/settings/network/new/forget_button.png"
+    };
+    canvas.draw_icon(assets, fbg, fr.x, fr.y, 84, 84, 1.0);
+    canvas.draw_icon(
+      assets,
+      "icons_mici/settings/network/new/trash.png",
+      fr.x + (84.0 - 29.0) * 0.5,
+      fr.y + (84.0 - 35.0) * 0.5,
+      29,
+      35,
+      1.0,
+    );
+  }
+}
+
+/// 3-dot bouncing `ScanningButton` (`wifi_ui.py:15-33, 258-270`).
+pub fn draw_scanning_button(canvas: &mut Canvas, assets: &mut Assets, rect: RectF, label: &str, now: f64) {
+  canvas.draw_icon(assets, "icons_mici/buttons/button_rectangle_disabled.png", rect.x, rect.y, rect.w as u32, rect.h as u32, 1.0);
+  let cx = rect.x + rect.w * 0.5;
+  let cy = rect.y + 62.0;
+  for i in 0..3 {
+    let phase = (now * 4.5 - i as f64 * 0.7) as f32;
+    let dy = -phase.sin().max(0.0) * 11.2;
+    let dx = (i as f32 - 1.0) * 24.0;
+    canvas.fill_circle(cx + dx, cy + dy, 8.0, Rgba::WHITE.with_alpha(0.85));
+  }
+  canvas.draw_text_box(
+    assets,
+    RectF::new(rect.x + 28.0, rect.y + rect.h - 68.0, rect.w - 56.0, 48.0),
+    label,
+    FontWeight::Roman,
+    32.0,
+    Rgba::WHITE.with_alpha(0.6),
+    AlignH::Center,
+    AlignV::Middle,
+    false,
+    1.0,
+    0.0,
+    false,
+  );
+}
+
+/// Split a long description string into `GreyBigButton`-sized pages for `SettingDescriptionDialog`.
+pub fn split_description_cards(desc: &str) -> Vec<String> {
+  let mut cards = Vec::new();
+  for para in desc.split('\n') {
+    let trimmed = para.trim();
+    if trimmed.is_empty() {
+      continue;
+    }
+    let mut cur = String::new();
+    for word in trimmed.split_whitespace() {
+      if !cur.is_empty() && cur.len() + 1 + word.len() > 88 {
+        cards.push(cur);
+        cur = word.to_string();
+      } else {
+        if !cur.is_empty() {
+          cur.push(' ');
+        }
+        cur.push_str(word);
+      }
+    }
+    if !cur.is_empty() {
+      cards.push(cur);
+    }
+  }
+  if cards.is_empty() {
+    cards.push(desc.to_string());
+  }
+  cards
 }
 
 pub fn draw_big_circle_button(
@@ -597,16 +1023,22 @@ pub fn draw_big_circle_button(
   }
 }
 
-/// Slide-left-to-confirm bar (`BigConfirmationDialog` / `RedBigSlider`).
+/// Slide-left-to-confirm bar (`BigConfirmationDialog` / `RedBigSlider`, matches `slider.py`):
+/// uses `slider_bg.png` (520x180) + `button_circle{,_red}{,_pressed}.png` (180x180), handle-only
+/// drag initiation, 50% threshold, smooth snap/reset filter, 0.2s confirm delay, and `exit_on_confirm`.
 #[derive(Clone, Debug)]
 pub struct ConfirmSlider {
   pub title: String,
   pub icon_rel: String,
   pub red: bool,
+  pub exit_on_confirm: bool,
   pub progress: f32, // 0.0 (right rest) -> 1.0 (slid left = confirmed)
+  progress_filter: FirstOrderFilter,
   pub dragging: bool,
   drag_start_x: f32,
+  confirm_pending_at: Option<f64>,
   pub confirmed: bool,
+  pub fired: bool,
 }
 
 impl ConfirmSlider {
@@ -615,31 +1047,40 @@ impl ConfirmSlider {
       title,
       icon_rel,
       red,
+      exit_on_confirm: true,
       progress: 0.0,
+      progress_filter: FirstOrderFilter::new(0.0, 0.06, true),
       dragging: false,
       drag_start_x: 0.0,
+      confirm_pending_at: None,
       confirmed: false,
+      fired: false,
     }
   }
 
+  pub fn with_exit_on_confirm(mut self, exit: bool) -> Self {
+    self.exit_on_confirm = exit;
+    self
+  }
+
   pub fn handle_touch(&mut self, ev: &TouchEvent) -> bool {
-    if ev.slot != 0 || self.confirmed {
+    if ev.slot != 0 || self.confirmed || self.confirm_pending_at.is_some() {
       return false;
     }
-    let track_span = 330.0f32;
-    if ev.pressed && ev.y > 40.0 {
+    let track_span = 340.0f32;
+    if ev.pressed && ev.y >= 30.0 && ev.x >= LOGICAL_W as f32 - 200.0 {
       self.dragging = true;
       self.drag_start_x = ev.x;
       return true;
     } else if ev.down && self.dragging {
       let dx = self.drag_start_x - ev.x; // slide left
       self.progress = (dx / track_span).clamp(0.0, 1.0);
+      self.progress_filter.x = self.progress;
       return true;
     } else if ev.released && self.dragging {
       self.dragging = false;
-      if self.progress >= 0.78 {
-        self.progress = 1.0;
-        self.confirmed = true;
+      if self.progress >= 0.50 {
+        self.confirm_pending_at = Some(ev.t);
       } else {
         self.progress = 0.0;
       }
@@ -648,62 +1089,56 @@ impl ConfirmSlider {
     false
   }
 
-  pub fn render(&self, canvas: &mut Canvas, assets: &mut Assets, y_off: f32, now: f64) {
-    let rect = RectF::new(16.0, 46.0 + y_off, LOGICAL_W as f32 - 32.0, 168.0);
-    let bg = if self.red {
-      Rgba::new(175, 22, 28, 240)
-    } else {
-      Rgba::new(42, 44, 52, 245)
-    };
-    canvas.fill_rounded_rect(rect, 84.0, bg);
-    canvas.stroke_rounded_rect(
-      rect,
-      84.0,
-      2.0,
-      if self.red {
-        Rgba::new(255, 80, 80, 160)
-      } else {
-        Rgba::new(255, 255, 255, 70)
-      },
-    );
+  pub fn update(&mut self, now: f64, dt: f32) {
+    if let Some(t0) = self.confirm_pending_at {
+      self.progress = self.progress_filter.update(1.0, dt);
+      if now - t0 >= 0.20 && !self.confirmed {
+        self.progress = 1.0;
+        self.confirmed = true;
+      }
+    } else if !self.dragging {
+      self.progress = self.progress_filter.update(0.0, dt);
+    }
+  }
 
-    // Animated shimmer alpha on prompt label
+  pub fn render(&self, canvas: &mut Canvas, assets: &mut Assets, y_off: f32, now: f64) {
+    let rect = RectF::new(8.0, 30.0 + y_off, 520.0, 180.0);
+    canvas.draw_icon(assets, "icons_mici/buttons/slider_bg.png", rect.x, rect.y, 520, 180, 1.0);
+
+    // Animated shimmer alpha on prompt label (right-aligned left of handle)
     let pulse = 0.55 + 0.45 * (0.5 + 0.5 * ((now * 3.0) as f32).sin());
     let text_alpha = (1.0 - self.progress * 1.4).clamp(0.0, 1.0) * pulse;
     canvas.draw_text_box(
       assets,
-      RectF::new(rect.x + 28.0, rect.y + 18.0, rect.w - 190.0, rect.h - 36.0),
+      RectF::new(rect.x + 24.0, rect.y + 18.0, rect.w - 206.0, rect.h - 36.0),
       &self.title,
-      FontWeight::Bold,
-      38.0,
+      FontWeight::Display,
+      44.0,
       Rgba::WHITE.with_alpha(text_alpha),
-      AlignH::Left,
+      AlignH::Right,
       AlignV::Middle,
       true,
-      0.95,
+      0.88,
       0.0,
       false,
     );
 
-    // Draggable circular knob (starts on right, slides left)
-    let knob_r = 72.0;
-    let right_cx = rect.x + rect.w - knob_r - 12.0;
-    let left_cx = rect.x + knob_r + 12.0;
-    let cx = right_cx + (left_cx - right_cx) * self.progress;
-    let cy = rect.y + rect.h * 0.5;
-    let knob_col = if self.red {
-      Rgba::new(235, 35, 45, 255)
-    } else {
-      Rgba::new(72, 76, 86, 255)
+    // Draggable 180x180 circular handle (starts on right, slides left)
+    let right_x = rect.x + rect.w - 180.0;
+    let left_x = rect.x;
+    let hx = right_x + (left_x - right_x) * self.progress;
+    let hy = rect.y;
+    let scale = if self.dragging { PRESSED_SCALE } else { 1.0 };
+    let bx = hx + 180.0 * (1.0 - scale) * 0.5;
+    let by = hy + 180.0 * (1.0 - scale) * 0.5;
+    let knob_bg = match (self.red, self.dragging) {
+      (true, true) => "icons_mici/buttons/button_circle_red_pressed.png",
+      (true, false) => "icons_mici/buttons/button_circle_red.png",
+      (false, true) => "icons_mici/buttons/button_circle_pressed.png",
+      (false, false) => "icons_mici/buttons/button_circle.png",
     };
-    canvas.fill_circle(cx, cy, knob_r, knob_col);
-    canvas.stroke_rounded_rect(
-      RectF::new(cx - knob_r, cy - knob_r, knob_r * 2.0, knob_r * 2.0),
-      knob_r,
-      2.0,
-      Rgba::new(255, 255, 255, 65),
-    );
-    canvas.draw_icon(assets, &self.icon_rel, cx - 30.0, cy - 30.0, 60, 60, 0.96);
+    canvas.draw_icon_scaled(assets, knob_bg, bx, by, 180, 180, scale, 1.0);
+    canvas.draw_icon(assets, &self.icon_rel, hx + (180.0 - 60.0) * 0.5, hy + (180.0 - 60.0) * 0.5, 60, 60, 0.96);
   }
 }
 

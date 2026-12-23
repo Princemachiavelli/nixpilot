@@ -17,6 +17,7 @@ const VISIONIPC_MAX_FDS: usize = 128;
 const DMA_BUF_IOCTL_SYNC: libc::c_ulong = 0x4008_6200;
 const DMA_BUF_SYNC_READ: u64 = 1 << 0;
 const DMA_BUF_SYNC_START: u64 = 0 << 2;
+const DMA_BUF_SYNC_END: u64 = 1 << 2;
 
 #[repr(C)]
 struct DmaBufSync {
@@ -80,6 +81,15 @@ impl MappedVisionBuf {
   pub fn sync_from_device(&self) {
     let sync = DmaBufSync {
       flags: DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ,
+    };
+    unsafe {
+      let _ = libc::ioctl(self.fd, DMA_BUF_IOCTL_SYNC as _, &sync);
+    }
+  }
+
+  pub fn sync_end_from_device(&self) {
+    let sync = DmaBufSync {
+      flags: DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ,
     };
     unsafe {
       let _ = libc::ioctl(self.fd, DMA_BUF_IOCTL_SYNC as _, &sync);
@@ -169,7 +179,9 @@ pub struct VisionIpcClient {
   pkt_buf: Vec<u8>,
   last_idx: Option<usize>,
   pub last_extra: VisionIpcBufExtra,
+  pub last_frame_time: Option<std::time::Instant>,
   last_connect_try: Option<std::time::Instant>,
+  last_reopen_check: Option<std::time::Instant>,
 }
 
 impl VisionIpcClient {
@@ -184,8 +196,19 @@ impl VisionIpcClient {
       pkt_buf: Vec::with_capacity(64),
       last_idx: None,
       last_extra: VisionIpcBufExtra::default(),
+      last_frame_time: None,
       last_connect_try: None,
+      last_reopen_check: None,
     }
+  }
+
+  pub fn clear_latest(&mut self) {
+    if let Some(i) = self.last_idx.take() {
+      if let Some(b) = self.buffers.get(i) {
+        b.sync_end_from_device();
+      }
+    }
+    self.last_frame_time = None;
   }
 
   pub fn try_connect(&mut self) -> bool {
@@ -201,6 +224,8 @@ impl VisionIpcClient {
     self.last_idx = None;
     if self.sock.is_none() {
       self.sock = SubSocket::new(&endpoint_name(&self.name, self.stream_type), true).ok();
+    } else if let Some(s) = self.sock.as_mut() {
+      s.check_reopen();
     }
     let Some(fd) = connect_seqpacket(&ipc_path(&self.name)) else {
       return false;
@@ -322,6 +347,21 @@ impl VisionIpcClient {
         return false;
       }
     }
+    let now = std::time::Instant::now();
+    if let Some(sock) = self.sock.as_mut() {
+      let stale = self
+        .last_frame_time
+        .map(|t| now.duration_since(t) > std::time::Duration::from_secs(2))
+        .unwrap_or(true);
+      let can_check = self
+        .last_reopen_check
+        .map(|t| now.duration_since(t) > std::time::Duration::from_secs(1))
+        .unwrap_or(true);
+      if stale && can_check {
+        self.last_reopen_check = Some(now);
+        sock.check_reopen();
+      }
+    }
     let Some(sock) = self.sock.as_mut() else {
       return false;
     };
@@ -334,12 +374,20 @@ impl VisionIpcClient {
     let pkt: VisionIpcPacket = unsafe { ptr::read_unaligned(self.pkt_buf.as_ptr() as *const VisionIpcPacket) };
     if pkt.idx >= self.buffers.len() || self.buffers[pkt.idx].server_id != pkt.server_id {
       self.connected = false;
-      self.last_idx = None;
+      self.clear_latest();
       return false;
+    }
+    if let Some(prev) = self.last_idx {
+      if prev != pkt.idx {
+        if let Some(b) = self.buffers.get(prev) {
+          b.sync_end_from_device();
+        }
+      }
     }
     self.buffers[pkt.idx].sync_from_device();
     self.last_idx = Some(pkt.idx);
     self.last_extra = pkt.extra;
+    self.last_frame_time = Some(now);
     true
   }
 

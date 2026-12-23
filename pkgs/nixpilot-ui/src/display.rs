@@ -378,7 +378,7 @@ impl DrmDisplay {
       mode: found_mode,
       bufs: [b0, b1],
       back: 0,
-      needs_modeset: true,
+      needs_modeset: magic_sock < 0,
       canonical_zero,
     })
   }

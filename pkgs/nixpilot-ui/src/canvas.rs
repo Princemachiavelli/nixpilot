@@ -261,6 +261,40 @@ impl Assets {
     self.icons.get(&key)
   }
 
+  /// Render inverted QR code (white modules on transparent black OLED background, 0 quiet zone),
+  /// matching `openpilot/selfdrive/ui/mici/widgets/qr.py`.
+  pub fn qr_pixmap_inverted(&mut self, data: &str, target_px: u32) -> Option<&Pixmap> {
+    let key = (format!("inv:{}", data), target_px);
+    if !self.qrs.contains_key(&key) {
+      if let Ok(code) = QrCode::new(data.as_bytes()) {
+        let dim = code.width();
+        let scale = (target_px as usize / dim.max(1)).max(1);
+        let side = (dim * scale) as u32;
+        if let Some(mut pm) = Pixmap::new(side, side) {
+          pm.fill(Color::TRANSPARENT);
+          let px = pm.pixels_mut();
+          let white = PremultipliedColorU8::from_rgba(255, 255, 255, 255).unwrap();
+          for y in 0..dim {
+            for x in 0..dim {
+              if code[(x, y)] == qrcode::Color::Dark {
+                let x0 = x * scale;
+                let y0 = y * scale;
+                for dy in 0..scale {
+                  let row = (y0 + dy) * (side as usize);
+                  for dx in 0..scale {
+                    px[row + x0 + dx] = white;
+                  }
+                }
+              }
+            }
+          }
+          self.qrs.insert(key.clone(), pm);
+        }
+      }
+    }
+    self.qrs.get(&key)
+  }
+
   pub fn qr_pixmap(&mut self, data: &str, target_px: u32) -> Option<&Pixmap> {
     let key = (data.to_string(), target_px);
     if !self.qrs.contains_key(&key) {
@@ -933,18 +967,20 @@ impl Canvas {
     }
   }
 
-  /// Direct fast CPU NV12 -> RGBA8888 blit into `dst_rect` with contrast/gamma LUT and saturation.
-  pub fn blit_nv12(
+  /// Direct fast CPU NV12 -> RGBA8888 blit from explicit `src_rect` (in source pixels) into `dst`,
+  /// applying per-channel RGB contrast/gamma LUT and chroma saturation (matches `mici/onroad/cameraview.py`).
+  pub fn blit_nv12_src(
     &mut self,
     y_plane: &[u8],
     uv_plane: &[u8],
     src_w: usize,
     src_h: usize,
     stride: usize,
+    src_rect: RectF,
     dst: RectF,
     flip_x: bool,
     sat_256: i32,
-    y_lut: &[u8; 256],
+    rgb_lut: &[u8; 256],
   ) {
     if src_w == 0 || src_h == 0 || stride == 0 || dst.w <= 0.0 || dst.h <= 0.0 {
       return;
@@ -958,47 +994,78 @@ impl Canvas {
       return;
     }
 
-    // Center-crop to preserve aspect ratio inside dst
-    let src_ar = src_w as f32 / src_h as f32;
-    let dst_ar = dst.w / dst.h;
-    let (crop_x, crop_y, crop_w, crop_h) = if src_ar > dst_ar {
-      let cw = src_h as f32 * dst_ar;
-      ((src_w as f32 - cw) * 0.5, 0.0, cw, src_h as f32)
-    } else {
-      let ch = src_w as f32 / dst_ar;
-      (0.0, (src_h as f32 - ch) * 0.5, src_w as f32, ch)
-    };
-
     let pixels = self.pixmap.pixels_mut();
+    let black = PremultipliedColorU8::from_rgba(0, 0, 0, 255).unwrap();
     for dy in dy0..dy1 {
-      let v_frac = (dy as f32 - dst.y) / dst.h;
-      let sy = (crop_y + v_frac * crop_h).clamp(0.0, (src_h - 1) as f32) as usize;
+      let v_frac = (dy as f32 + 0.5 - dst.y) / dst.h;
+      let sy_f = src_rect.y + v_frac * src_rect.h;
+      let dst_row = dy * LOGICAL_W;
+      if sy_f < 0.0 || sy_f >= src_h as f32 {
+        for dx in dx0..dx1 {
+          pixels[dst_row + dx] = black;
+        }
+        continue;
+      }
+      let sy = sy_f as usize;
       let y_row = sy * stride;
       let uv_row = (sy >> 1) * stride;
-      let dst_row = dy * LOGICAL_W;
       for dx in dx0..dx1 {
-        let mut u_frac = (dx as f32 - dst.x) / dst.w;
+        let mut u_frac = (dx as f32 + 0.5 - dst.x) / dst.w;
         if flip_x {
           u_frac = 1.0 - u_frac;
         }
-        let sx = (crop_x + u_frac * crop_w).clamp(0.0, (src_w - 1) as f32) as usize;
+        let sx_f = src_rect.x + u_frac * src_rect.w;
+        if sx_f < 0.0 || sx_f >= src_w as f32 {
+          pixels[dst_row + dx] = black;
+          continue;
+        }
+        let sx = sx_f as usize;
         let y_idx = y_row + sx;
         let uv_idx = uv_row + (sx & !1);
         if y_idx >= y_plane.len() || uv_idx + 1 >= uv_plane.len() {
           continue;
         }
-        let yv = y_lut[y_plane[y_idx] as usize] as i32;
+        let yv = y_plane[y_idx] as i32;
         let cb = ((uv_plane[uv_idx] as i32 - 128) * sat_256) >> 8;
         let cr = ((uv_plane[uv_idx + 1] as i32 - 128) * sat_256) >> 8;
-        let r = (yv + ((359 * cr) >> 8)).clamp(0, 255) as u8;
-        let g = (yv - ((88 * cb + 183 * cr) >> 8)).clamp(0, 255) as u8;
-        let b = (yv + ((454 * cb) >> 8)).clamp(0, 255) as u8;
+        let r = rgb_lut[(yv + ((359 * cr) >> 8)).clamp(0, 255) as usize];
+        let g = rgb_lut[(yv - ((88 * cb + 183 * cr) >> 8)).clamp(0, 255) as usize];
+        let b = rgb_lut[(yv + ((454 * cb) >> 8)).clamp(0, 255) as usize];
         pixels[dst_row + dx] = PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap();
       }
     }
   }
 
-  /// Blit `mapsd` 1-channel grayscale map (256x256) with openpilot MAP_COLORS LUT.
+  /// Direct fast CPU NV12 -> RGBA8888 blit with automatic aspect-preserving center-crop.
+  pub fn blit_nv12(
+    &mut self,
+    y_plane: &[u8],
+    uv_plane: &[u8],
+    src_w: usize,
+    src_h: usize,
+    stride: usize,
+    dst: RectF,
+    flip_x: bool,
+    sat_256: i32,
+    rgb_lut: &[u8; 256],
+  ) {
+    if src_w == 0 || src_h == 0 || dst.w <= 0.0 || dst.h <= 0.0 {
+      return;
+    }
+    let src_ar = src_w as f32 / src_h as f32;
+    let dst_ar = dst.w / dst.h;
+    let src_rect = if src_ar > dst_ar {
+      let cw = src_h as f32 * dst_ar;
+      RectF::new((src_w as f32 - cw) * 0.5, 0.0, cw, src_h as f32)
+    } else {
+      let ch = src_w as f32 / dst_ar;
+      RectF::new(0.0, (src_h as f32 - ch) * 0.5, src_w as f32, ch)
+    };
+    self.blit_nv12_src(y_plane, uv_plane, src_w, src_h, stride, src_rect, dst, flip_x, sat_256, rgb_lut);
+  }
+
+  /// Blit `mapsd` 1-channel grayscale map (256x256) 1:1 ego-anchored (`EGO=(128,192)`, 18px below ego)
+  /// with exact `mici/onroad/navigation.py` dimming (`0.45x`) and route highlight (`127..=129` -> `(72,235,132)`).
   pub fn blit_map_gray(&mut self, gray: &[u8], src_w: usize, src_h: usize, stride: usize, dst: RectF) {
     if src_w == 0 || src_h == 0 || stride == 0 || dst.w <= 0.0 || dst.h <= 0.0 {
       return;
@@ -1011,21 +1078,24 @@ impl Canvas {
     if dx0 >= dx1 || dy0 >= dy1 {
       return;
     }
+    // 1:1 pixel crop centered on ego X (src_w/2) with bottom edge 18px below ego Y (src_h*3/4 = 192)
+    let ego_x = src_w as f32 * 0.5;
+    let ego_y = src_h as f32 * 0.75;
+    let crop_x0 = (ego_x - dst.w * 0.5).clamp(0.0, (src_w as f32 - dst.w).max(0.0));
+    let crop_y0 = (ego_y + 18.0 - dst.h).clamp(0.0, (src_h as f32 - dst.h).max(0.0));
     let pixels = self.pixmap.pixels_mut();
     for dy in dy0..dy1 {
-      let sy = (((dy as f32 - dst.y) / dst.h) * src_h as f32).clamp(0.0, (src_h - 1) as f32) as usize;
+      let sy = (crop_y0 + (dy as f32 - dst.y)).clamp(0.0, (src_h - 1) as f32) as usize;
       let dst_row = dy * LOGICAL_W;
       let src_row = sy * stride;
       for dx in dx0..dx1 {
-        let sx = (((dx as f32 - dst.x) / dst.w) * src_w as f32).clamp(0.0, (src_w - 1) as f32) as usize;
+        let sx = (crop_x0 + (dx as f32 - dst.x)).clamp(0.0, (src_w - 1) as f32) as usize;
         let v = *gray.get(src_row + sx).unwrap_or(&0);
-        // Dark map palette: 0=bg, 1-127=roads, 128-254=route cyan/green, 255=cursor
-        let (r, g, b) = match v {
-          0 => (12, 14, 18),
-          1..=63 => (36, 40, 48),
-          64..=127 => (68, 74, 86),
-          128..=220 => (0, 210, 120),
-          _ => (255, 255, 255),
+        let (r, g, b) = if (127..=129).contains(&v) {
+          (72, 235, 132)
+        } else {
+          let dim = ((v as f32) * 0.45).round().clamp(0.0, 255.0) as u8;
+          (dim, dim, dim)
         };
         pixels[dst_row + dx] = PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap();
       }
@@ -1063,9 +1133,21 @@ impl Canvas {
 pub fn build_road_y_lut() -> [u8; 256] {
   let mut lut = [0u8; 256];
   for i in 0..256 {
-    // Slight contrast/gamma boost matching mici/onroad/cameraview.py
+    // Matches mici/onroad/cameraview.py: 1.2x contrast + c^(1/1.28) gamma
     let x = i as f32 / 255.0;
-    let y = x.powf(0.92).clamp(0.0, 1.0);
+    let c = ((x - 0.5) * 1.2 + 0.5).clamp(0.0, 1.0);
+    let y = c.powf(1.0 / 1.28).clamp(0.0, 1.0);
+    lut[i] = (y * 255.0).round() as u8;
+  }
+  lut
+}
+
+pub fn build_cabin_lut() -> [u8; 256] {
+  let mut lut = [0u8; 256];
+  for i in 0..256 {
+    // Driver camera brightening curve (lifts dark cabin shadows cleanly)
+    let x = i as f32 / 255.0;
+    let y = x.powf(0.65).clamp(0.0, 1.0);
     lut[i] = (y * 255.0).round() as u8;
   }
   lut

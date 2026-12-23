@@ -1,10 +1,48 @@
-//! Atomic `/data/params/d/` persistence, Nixpilot `/BUILD` & specialisation metadata,
-//! and `/dev/shm/modem` state reader.
+//! Atomic `/data/params/d/` persistence, `params_keys.h` defaults, Nixpilot `/BUILD`
+//! & specialisation metadata, and offroad alert parsing.
 
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Mirrors non-empty defaults from `openpilot/common/params_keys.h`.
+pub fn default_str(key: &str) -> Option<&'static str> {
+  match key {
+    "OpenpilotEnabledToggle" | "AlwaysOnLateral" | "GsmMetered" => Some("1"),
+    "InitialCruiseSpeedKph" => Some("40"),
+    "LongitudinalPersonality" => Some("1"),
+    "CompletedTrainingVersion" | "HasAcceptedTerms" => Some("0"),
+    _ => None,
+  }
+}
+
+#[derive(Clone, Debug)]
+pub struct OffroadAlertItem {
+  pub key: String,
+  pub title: String,
+  pub body: String,
+  pub full_text: String,
+  pub severity: i32, // -1=update, 0=normal/orange, 1+=critical/red
+  pub icon: Option<String>,
+}
+
+/// Split an alert string at the first sentence boundary (matching `offroad_alerts.py`).
+pub fn split_alert_text(text: &str) -> (String, String) {
+  let trimmed = text.trim();
+  let bytes = trimmed.as_bytes();
+  for i in 0..bytes.len() {
+    if matches!(bytes[i], b'.' | b'!' | b'?') {
+      let next = i + 1;
+      if next >= bytes.len() || bytes[next].is_ascii_whitespace() {
+        let title = trimmed[..next].trim().to_string();
+        let body = trimmed[next..].trim().to_string();
+        return (title, body);
+      }
+    }
+  }
+  (trimmed.to_string(), String::new())
+}
 
 pub struct Params {
   dir: PathBuf,
@@ -23,16 +61,22 @@ impl Params {
   }
 
   pub fn get_str(&self, key: &str) -> Option<String> {
-    let bytes = self.get_bytes(key)?;
-    let s = String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_string();
-    Some(s)
+    if let Some(bytes) = self.get_bytes(key) {
+      let s = String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_string();
+      return Some(s);
+    }
+    default_str(key).map(|s| s.to_string())
+  }
+
+  pub fn get_int(&self, key: &str) -> Option<i32> {
+    self.get_str(key)?.trim().parse::<i32>().ok()
   }
 
   pub fn get_bool(&self, key: &str) -> bool {
-    self
-      .get_bytes(key)
-      .map(|b| b.first() == Some(&b'1'))
-      .unwrap_or(false)
+    if let Some(bytes) = self.get_bytes(key) {
+      return bytes.first() == Some(&b'1');
+    }
+    default_str(key).map(|s| s == "1").unwrap_or(false)
   }
 
   pub fn put_bytes(&self, key: &str, data: &[u8]) {
@@ -56,9 +100,24 @@ impl Params {
     let _ = fs::remove_file(self.dir.join(key));
   }
 
-  /// List active Offroad_* alert keys with their JSON payloads.
-  pub fn active_offroad_alerts(&self) -> Vec<(String, String, i32)> {
+  /// List active Offroad_* alerts plus `UpdateAvailable` (matching `offroad_alerts.py`).
+  pub fn active_offroad_alerts(&self) -> Vec<OffroadAlertItem> {
     let mut out = Vec::new();
+    if self.get_bool("UpdateAvailable") {
+      let desc = self
+        .get_str("UpdaterNewDescription")
+        .unwrap_or_else(|| "Update ready to install. Tap to reboot.".to_string());
+      let full = format!("Update available. {}", desc.trim());
+      let (title, body) = split_alert_text(&full);
+      out.push(OffroadAlertItem {
+        key: "UpdateAvailable".to_string(),
+        title,
+        body,
+        full_text: full,
+        severity: -1,
+        icon: Some("icons_mici/settings/device/green_wheel.png".to_string()),
+      });
+    }
     let Ok(rd) = fs::read_dir(&self.dir) else {
       return out;
     };
@@ -74,7 +133,7 @@ impl Params {
       if trimmed.is_empty() {
         continue;
       }
-      let (text, severity) = if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+      let (text, severity, icon) = if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
         let extra = v.get("extra").and_then(|x| x.as_str()).unwrap_or("");
         let t = v
           .get("text")
@@ -82,14 +141,32 @@ impl Params {
           .unwrap_or(trimmed)
           .replace("%1", extra);
         let sev = v.get("severity").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
-        (t, sev)
+        let ic = v.get("icon").and_then(|x| x.as_str()).map(|s| s.to_string());
+        (t, sev, ic)
       } else {
-        (trimmed.to_string(), 0)
+        (trimmed.to_string(), 0, None)
       };
-      out.push((name, text, severity));
+      let (title, body) = split_alert_text(&text);
+      out.push(OffroadAlertItem {
+        key: name,
+        title,
+        body,
+        full_text: text,
+        severity,
+        icon,
+      });
     }
-    out.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    out.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.key.cmp(&b.key)));
     out
+  }
+}
+
+pub fn read_uname_release() -> String {
+  let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
+  if unsafe { libc::uname(&mut uts) } == 0 {
+    unsafe { std::ffi::CStr::from_ptr(uts.release.as_ptr()).to_string_lossy().into_owned() }
+  } else {
+    String::new()
   }
 }
 

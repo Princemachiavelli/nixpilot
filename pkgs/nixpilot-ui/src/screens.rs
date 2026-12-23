@@ -1,30 +1,39 @@
 //! Complete `mici` screen hierarchy & navigation stack:
 //! - Root horizontal snapping scroller: Home (`MiciHomeLayout`) <-> Onroad (`AugmentedRoadView`)
-//! - Offroad Alerts (`MiciOffroadAlerts`)
-//! - Settings Carousel: Profiles (Nixpilot), Driving (+ Initial Cruise Speed), Network
-//!   (+ Wi-Fi scan/connect/forget + eSIM/modem status), Device (+ Pair/Prime QR, Cabin Preview,
-//!   FCC Regulatory, Reset Calibration, Reboot, Power Off), Software, Firehose, Developer (+ Jetlink)
-//! - Reusable Modals: Info/Description Dialog, Slide-to-Confirm Dialog, Text Input + MiciKeyboard.
+//! - Vertical `OffroadAlerts` (`MiciOffroadAlerts`) with interactive taps & severity icons
+//! - Settings Carousel: Profiles (Nixpilot), Driving (+ Initial Max Speed), Network
+//!   (+ Wi-Fi cards with inline ForgetButton + eSIM/modem), Device (+ Pair/Prime inverted JWT QR,
+//!   Cabin Preview, vertical FCC/IC Regulatory, Reset Calibration, Reboot, Power Off),
+//!   Software (+ Target Branch picker), Firehose, Developer (+ GitHub SSH key fetch, Jetlink)
+//! - Reusable Modals: Info Dialog, multi-card `SettingDescriptionDialog`, `ConfirmSlider`
+//!   (with `EngagedConfirm` guard & `exit_on_confirm`), Text Input + `MiciKeyboard` (20% back zone).
 
 use crate::canvas::{AlignH, AlignV, Assets, Canvas, FontWeight, RectF, Rgba};
 use crate::display::{LOGICAL_H, LOGICAL_W};
 use crate::input::TouchEvent;
-use crate::network::{iface_ipv4, read_modem_snapshot, request_profile_switch, signal_updater, NetworkController};
+use crate::network::{
+  fetch_github_ssh_keys_async, fetch_pair_qr_url_async, iface_ipv4, normalize_ssid,
+  read_modem_snapshot, request_profile_switch, signal_updater, NetworkController,
+};
 use crate::onroad::OnroadRenderer;
 use crate::params::{
   list_nixpilot_profiles, read_last_working, read_nixpilot_build, read_profile_meta,
-  read_trial_state, system_time_valid,
+  read_trial_state, read_uname_release, system_time_valid, LastWorking,
 };
-use crate::state::{NetType, UiState};
+use crate::state::{ChestnutState, NetType, PrimeType, UiState};
 use crate::widgets::{
-  draw_big_button, draw_big_circle_button, ConfirmSlider, HScroller, InputDialog, NavChrome,
+  draw_big_button_ex, draw_big_circle_button, draw_info_panel, draw_scanning_button,
+  draw_wifi_button, split_description_cards, wifi_forget_rect, ConfirmSlider, HScroller,
+  InputDialog, NavChrome, VScroller,
 };
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 const HOME_PAD: f32 = 8.0;
 const ALERTS_ZONE_W: f32 = 180.0;
 const ONROAD_DELAY: f64 = 2.5;
+const QR_REFRESH_INTERVAL: f64 = 300.0;
 
 #[derive(Clone, Debug)]
 enum ConfirmAction {
@@ -46,10 +55,40 @@ enum InputAction {
   GithubUsername,
 }
 
+#[derive(Clone, Debug)]
+struct ProfilesCache {
+  profiles: Vec<String>,
+  metas: HashMap<String, HashMap<String, String>>,
+  last_working: Option<LastWorking>,
+  trial_state: String,
+  kernel_rel: String,
+  wlan_ip: String,
+  ts_ip: String,
+}
+
+impl ProfilesCache {
+  fn load() -> Self {
+    let profiles = list_nixpilot_profiles();
+    let mut metas = HashMap::new();
+    for p in &profiles {
+      metas.insert(p.clone(), read_profile_meta(p));
+    }
+    Self {
+      profiles,
+      metas,
+      last_working: read_last_working(),
+      trial_state: read_trial_state(),
+      kernel_rel: read_uname_release(),
+      wlan_ip: iface_ipv4("wlan0"),
+      ts_ip: iface_ipv4("tailscale0"),
+    }
+  }
+}
+
 enum Screen {
   OffroadAlerts {
     chrome: NavChrome,
-    scroller: HScroller,
+    scroller: VScroller,
   },
   Settings {
     chrome: NavChrome,
@@ -58,7 +97,7 @@ enum Screen {
   Profiles {
     chrome: NavChrome,
     scroller: HScroller,
-    profiles: Vec<String>,
+    cache: ProfilesCache,
     switching: Option<String>,
   },
   Driving {
@@ -68,7 +107,7 @@ enum Screen {
   InitialCruiseSpeed {
     chrome: NavChrome,
     scroller: HScroller,
-    options: Vec<i32>,
+    options: Vec<i32>, // in current display units (40..=145 kph or 25..=90 mph)
   },
   Network {
     chrome: NavChrome,
@@ -90,17 +129,24 @@ enum Screen {
   PrimeQr {
     chrome: NavChrome,
     scroller: HScroller,
+    url: Arc<Mutex<Option<String>>>,
+    fetched_at: f64,
   },
   CabinPreview {
     chrome: NavChrome,
   },
   Regulatory {
     chrome: NavChrome,
-    scroller: HScroller,
+    scroller: VScroller,
   },
   Software {
     chrome: NavChrome,
     scroller: HScroller,
+  },
+  BranchSelect {
+    chrome: NavChrome,
+    scroller: HScroller,
+    branches: Vec<String>,
   },
   Firehose {
     chrome: NavChrome,
@@ -109,6 +155,17 @@ enum Screen {
   Developer {
     chrome: NavChrome,
     scroller: HScroller,
+  },
+  AlphaLongConfirm {
+    chrome: NavChrome,
+    scroller: HScroller,
+  },
+  Description {
+    chrome: NavChrome,
+    scroller: HScroller,
+    title: String,
+    icon: Option<(&'static str, u32, u32)>,
+    cards: Vec<String>,
   },
   Dialog {
     chrome: NavChrome,
@@ -119,6 +176,7 @@ enum Screen {
     chrome: NavChrome,
     slider: ConfirmSlider,
     action: ConfirmAction,
+    require_disengaged: bool,
   },
   Input {
     chrome: NavChrome,
@@ -143,8 +201,11 @@ impl Screen {
       | Screen::CabinPreview { chrome }
       | Screen::Regulatory { chrome, .. }
       | Screen::Software { chrome, .. }
+      | Screen::BranchSelect { chrome, .. }
       | Screen::Firehose { chrome, .. }
       | Screen::Developer { chrome, .. }
+      | Screen::AlphaLongConfirm { chrome, .. }
+      | Screen::Description { chrome, .. }
       | Screen::Dialog { chrome, .. }
       | Screen::Confirm { chrome, .. }
       | Screen::Input { chrome, .. } => chrome,
@@ -166,13 +227,34 @@ impl Screen {
       | Screen::CabinPreview { chrome }
       | Screen::Regulatory { chrome, .. }
       | Screen::Software { chrome, .. }
+      | Screen::BranchSelect { chrome, .. }
       | Screen::Firehose { chrome, .. }
       | Screen::Developer { chrome, .. }
+      | Screen::AlphaLongConfirm { chrome, .. }
+      | Screen::Description { chrome, .. }
       | Screen::Dialog { chrome, .. }
       | Screen::Confirm { chrome, .. }
       | Screen::Input { chrome, .. } => chrome,
     }
   }
+}
+
+enum ItemKind {
+  Button,
+  Circle,
+  GreyCard,
+  InfoPanel {
+    title2: String,
+    sub2: String,
+  },
+  WifiCard {
+    ssid: String,
+    strength: u8,
+    secured: bool,
+    connected: bool,
+    forget_id: Option<i32>,
+  },
+  ScanningCard,
 }
 
 struct CarouselItem {
@@ -181,10 +263,12 @@ struct CarouselItem {
   subtitle: String,
   icon: Option<(&'static str, u32, u32)>,
   enabled: bool,
-  circle: bool,
+  kind: ItemKind,
   red: bool,
-  grey: bool,
   toggle: Option<bool>,
+  multi_toggle: Option<(usize, usize)>,
+  title_fs: Option<f32>,
+  check_prefix: bool,
   width: f32,
   description: &'static str,
 }
@@ -197,10 +281,12 @@ impl CarouselItem {
       subtitle: subtitle.into(),
       icon: None,
       enabled: true,
-      circle: false,
+      kind: ItemKind::Button,
       red: false,
-      grey: false,
       toggle: None,
+      multi_toggle: None,
+      title_fs: None,
+      check_prefix: false,
       width: 402.0,
       description: "",
     }
@@ -213,6 +299,21 @@ impl CarouselItem {
 
   fn with_toggle(mut self, checked: bool) -> Self {
     self.toggle = Some(checked);
+    self
+  }
+
+  fn with_multi_toggle(mut self, active: usize, count: usize) -> Self {
+    self.multi_toggle = Some((active, count));
+    self
+  }
+
+  fn with_title_fs(mut self, fs: f32) -> Self {
+    self.title_fs = Some(fs);
+    self
+  }
+
+  fn with_check_prefix(mut self, v: bool) -> Self {
+    self.check_prefix = v;
     self
   }
 
@@ -233,10 +334,40 @@ impl CarouselItem {
       subtitle: subtitle.into(),
       icon: None,
       enabled: true,
-      circle: false,
+      kind: ItemKind::GreyCard,
       red: false,
-      grey: true,
       toggle: None,
+      multi_toggle: None,
+      title_fs: None,
+      check_prefix: false,
+      width,
+      description: "",
+    }
+  }
+
+  fn info_panel(
+    id: impl Into<String>,
+    t1: impl Into<String>,
+    s1: impl Into<String>,
+    t2: impl Into<String>,
+    s2: impl Into<String>,
+    width: f32,
+  ) -> Self {
+    Self {
+      id: id.into(),
+      title: t1.into(),
+      subtitle: s1.into(),
+      icon: None,
+      enabled: false,
+      kind: ItemKind::InfoPanel {
+        title2: t2.into(),
+        sub2: s2.into(),
+      },
+      red: false,
+      toggle: None,
+      multi_toggle: None,
+      title_fs: None,
+      check_prefix: false,
       width,
       description: "",
     }
@@ -249,13 +380,19 @@ impl CarouselItem {
       subtitle: String::new(),
       icon: Some((icon, iw, ih)),
       enabled: true,
-      circle: true,
+      kind: ItemKind::Circle,
       red,
-      grey: false,
       toggle,
+      multi_toggle: None,
+      title_fs: None,
+      check_prefix: false,
       width: 180.0,
       description: "",
     }
+  }
+
+  fn is_clickable(&self) -> bool {
+    self.enabled && !matches!(self.kind, ItemKind::GreyCard | ItemKind::InfoPanel { .. } | ItemKind::ScanningCard)
   }
 }
 
@@ -274,6 +411,8 @@ pub struct App {
   press_x: f32,
   press_y: f32,
   long_press_fired: bool,
+  ssh_fetch_loading: bool,
+  ssh_fetch_res: Arc<Mutex<Option<Result<String, String>>>>,
   pub fps_ema: f32,
   active_touches: Vec<(f32, f32)>,
 }
@@ -297,27 +436,81 @@ impl App {
       press_x: 0.0,
       press_y: 0.0,
       long_press_fired: false,
+      ssh_fetch_loading: false,
+      ssh_fetch_res: Arc::new(Mutex::new(None)),
       fps_ema: 60.0,
       active_touches: Vec::new(),
     }
   }
 
+  fn clear_stack_clean(&mut self, st: &mut UiState) {
+    let had_cabin = self.stack.iter().any(|s| matches!(s, Screen::CabinPreview { .. }));
+    self.stack.clear();
+    if had_cabin {
+      st.params.put_bool("IsDriverViewEnabled", false);
+    }
+  }
+
+  fn push_info_dialog(&mut self, now: f64, title: impl Into<String>, body: impl Into<String>) {
+    self.stack.push(Screen::Dialog {
+      chrome: NavChrome::new(now),
+      title: title.into(),
+      body: body.into(),
+    });
+  }
+
+  fn push_engaged_confirm(
+    &mut self,
+    st: &UiState,
+    now: f64,
+    disengage_verb: &str,
+    title: String,
+    icon: &'static str,
+    red: bool,
+    exit_on_confirm: bool,
+    action: ConfirmAction,
+  ) {
+    if st.engaged {
+      self.push_info_dialog(now, "", format!("Disengage to {}", disengage_verb));
+    } else {
+      self.stack.push(Screen::Confirm {
+        chrome: NavChrome::new(now),
+        slider: ConfirmSlider::new(title, icon.into(), red).with_exit_on_confirm(exit_on_confirm),
+        action,
+        require_disengaged: true,
+      });
+    }
+  }
+
+  fn push_prime_qr(&mut self, st: &UiState, now: f64) {
+    let dongle = st.params.get_str("DongleId").unwrap_or_default();
+    if dongle.is_empty() || dongle == "UnregisteredDevice" {
+      self.push_info_dialog(now, "not registered", "Connect to Wi-Fi or LTE to register this device before pairing.");
+      return;
+    }
+    if !system_time_valid() {
+      self.push_info_dialog(now, "time not synced", "Connect to Wi-Fi or LTE to sync system time before pairing.");
+      return;
+    }
+    let url = Arc::new(Mutex::new(None));
+    fetch_pair_qr_url_async(dongle, url.clone());
+    self.stack.push(Screen::PrimeQr {
+      chrome: NavChrome::new(now),
+      scroller: HScroller::new(None, true),
+      url,
+      fetched_at: now,
+    });
+  }
+
   pub fn open_screen_for_demo(&mut self, name: &str, now: f64) {
     self.stack.clear();
     match name {
-      "home" => {
-        self.root_scroller.scroll_to(0.0, false);
-      }
-      "onroad" => {
-        self.root_scroller.scroll_to(LOGICAL_W as f32, false);
-      }
+      "home" => self.root_scroller.scroll_to(0.0, false),
+      "onroad" => self.root_scroller.scroll_to(LOGICAL_W as f32, false),
       "settings" => {
         let mut chrome = NavChrome::new(now);
         chrome.y_filter.set(0.0);
-        self.stack.push(Screen::Settings {
-          chrome,
-          scroller: HScroller::new(None, true),
-        });
+        self.stack.push(Screen::Settings { chrome, scroller: HScroller::new(None, true) });
       }
       "profiles" => {
         let mut chrome = NavChrome::new(now);
@@ -325,36 +518,27 @@ impl App {
         self.stack.push(Screen::Profiles {
           chrome,
           scroller: HScroller::new(None, true),
-          profiles: list_nixpilot_profiles(),
+          cache: ProfilesCache::load(),
           switching: None,
         });
       }
       "driving" => {
         let mut chrome = NavChrome::new(now);
         chrome.y_filter.set(0.0);
-        self.stack.push(Screen::Driving {
-          chrome,
-          scroller: HScroller::new(None, true),
-        });
+        self.stack.push(Screen::Driving { chrome, scroller: HScroller::new(None, true) });
       }
       "network" => {
         let mut chrome = NavChrome::new(now);
         chrome.y_filter.set(0.0);
-        self.stack.push(Screen::Network {
-          chrome,
-          scroller: HScroller::new(None, true),
-        });
+        self.stack.push(Screen::Network { chrome, scroller: HScroller::new(None, true) });
       }
       "developer" => {
         let mut chrome = NavChrome::new(now);
         chrome.y_filter.set(0.0);
-        self.stack.push(Screen::Developer {
-          chrome,
-          scroller: HScroller::new(None, true),
-        });
+        self.stack.push(Screen::Developer { chrome, scroller: HScroller::new(None, true) });
       }
       "keyboard" => {
-        let mut chrome = NavChrome::new(now);
+        let mut chrome = NavChrome::new(now).with_back_area(0.20);
         chrome.y_filter.set(0.0);
         self.stack.push(Screen::Input {
           chrome,
@@ -369,6 +553,7 @@ impl App {
           chrome,
           slider: ConfirmSlider::new("slide to\nreboot".into(), "icons_mici/settings/device/reboot.png".into(), false),
           action: ConfirmAction::Reboot,
+          require_disengaged: false,
         });
       }
       _ => {}
@@ -380,6 +565,28 @@ impl App {
       self.fps_ema = self.fps_ema * 0.9 + (1.0 / dt) * 0.1;
     }
     self.active_touches = active_pts;
+
+    // Poll async GitHub SSH key fetch completion
+    if self.ssh_fetch_loading {
+      let done = self.ssh_fetch_res.lock().ok().and_then(|mut g| g.take());
+      if let Some(res) = done {
+        self.ssh_fetch_loading = false;
+        match res {
+          Ok(_) => st.refresh_params(),
+          Err(msg) => self.push_info_dialog(st.now, "ssh keys error", msg),
+        }
+      }
+    }
+
+    // Interactive timeout auto-navigation (matches main.py:124-135)
+    if st.interactive_timed_out {
+      self.clear_stack_clean(st);
+      if st.started && !st.standstill {
+        self.root_scroller.scroll_to(LOGICAL_W as f32, true);
+      } else if !st.started {
+        self.root_scroller.scroll_to(0.0, false);
+      }
+    }
 
     // Onroad transitions
     if st.started != self.prev_started {
@@ -393,23 +600,20 @@ impl App {
     }
     if let Some(t0) = self.onroad_delay_at {
       if st.now - t0 >= ONROAD_DELAY {
-        self.stack.clear();
+        self.clear_stack_clean(st);
         self.root_scroller.scroll_to(LOGICAL_W as f32, true);
         self.onroad_delay_at = None;
       }
     }
     if st.started && !st.standstill && self.prev_standstill {
-      self.stack.clear();
+      self.clear_stack_clean(st);
       self.root_scroller.scroll_to(LOGICAL_W as f32, true);
     }
     self.prev_standstill = st.standstill;
 
-    // Update cabin preview override timeout
+    // Cabin preview interactive timeout override (IsDriverViewEnabled written ONCE on enter/exit!)
     let in_cabin = matches!(self.stack.last(), Some(Screen::CabinPreview { .. }));
     st.interactive_timeout_override = if in_cabin { Some(300.0) } else { None };
-    if in_cabin {
-      st.params.put_bool("IsDriverViewEnabled", true);
-    }
 
     // Handle touch events
     for ev in events {
@@ -417,35 +621,19 @@ impl App {
       self.handle_touch(ev, st);
     }
 
-    // Check long-press (0.45s) on pressed carousel item
+    // Check long-press (0.45s) on pressed carousel item -> SettingDescriptionDialog (real title & cards!)
     if let Some(pid) = self.pressed_id.clone() {
       if !self.long_press_fired && st.now - self.press_start >= 0.45 {
         self.long_press_fired = true;
         self.pressed_id = None;
-        if let Some(ssid) = pid.strip_prefix("wifi_conn:") {
-          let nid = self
-            .net
-            .wifi
-            .lock()
-            .ok()
-            .and_then(|w| w.networks.iter().find(|n| n.ssid == ssid).and_then(|n| n.network_id));
-          if let Some(nid) = nid {
-            self.stack.push(Screen::Confirm {
-              chrome: NavChrome::new(st.now),
-              slider: ConfirmSlider::new(
-                format!("slide to forget\n{}", ssid),
-                "icons_mici/settings/network/forget.png".into(),
-                true,
-              ),
-              action: ConfirmAction::ForgetWifi(nid),
-            });
-          }
-        } else if let Some(desc) = self.find_description(&pid, st) {
+        if let Some((title, desc, icon)) = self.find_item_description(&pid, st) {
           if !desc.is_empty() {
-            self.stack.push(Screen::Dialog {
+            self.stack.push(Screen::Description {
               chrome: NavChrome::new(st.now),
-              title: pid.replace('_', " "),
-              body: desc.to_string(),
+              scroller: HScroller::new(None, true),
+              title,
+              icon,
+              cards: split_description_cards(desc),
             });
           }
         }
@@ -461,7 +649,7 @@ impl App {
     }
 
     let mut pop_top = false;
-    let mut pending_confirm: Option<ConfirmAction> = None;
+    let mut pending_confirm: Option<(ConfirmAction, bool)> = None;
     let mut pending_input: Option<(InputAction, String)> = None;
 
     if let Some(top) = self.stack.last_mut() {
@@ -469,30 +657,53 @@ impl App {
         pop_top = true;
       }
       match top {
-        Screen::OffroadAlerts { scroller, .. }
-        | Screen::Settings { scroller, .. }
+        Screen::OffroadAlerts { scroller, chrome } | Screen::Regulatory { scroller, chrome } => {
+          scroller.update(dt);
+          chrome.back_enabled = scroller.offset <= 2.0;
+        }
+        Screen::Settings { scroller, .. }
         | Screen::Profiles { scroller, .. }
         | Screen::Driving { scroller, .. }
         | Screen::InitialCruiseSpeed { scroller, .. }
         | Screen::Network { scroller, .. }
         | Screen::EsimStatus { scroller, .. }
         | Screen::Device { scroller, .. }
-        | Screen::PrimeQr { scroller, .. }
-        | Screen::Regulatory { scroller, .. }
         | Screen::Software { scroller, .. }
+        | Screen::BranchSelect { scroller, .. }
         | Screen::Firehose { scroller, .. }
-        | Screen::Developer { scroller, .. } => scroller.update(dt),
+        | Screen::Developer { scroller, .. }
+        | Screen::AlphaLongConfirm { scroller, .. }
+        | Screen::Description { scroller, .. } => scroller.update(dt),
+        Screen::PrimeQr { scroller, url, fetched_at, .. } => {
+          scroller.update(dt);
+          if st.now - *fetched_at >= QR_REFRESH_INTERVAL {
+            *fetched_at = st.now;
+            if let Some(dongle) = st.params.get_str("DongleId") {
+              fetch_pair_qr_url_async(dongle, url.clone());
+            }
+          }
+        }
         Screen::WifiList { scroller, last_scan, .. } => {
           scroller.update(dt);
-          if st.now - *last_scan > 6.0 {
+          let is_connecting = self
+            .net
+            .wifi
+            .lock()
+            .map(|w| w.connecting_ssid.is_some())
+            .unwrap_or(false);
+          if !is_connecting && st.now - *last_scan > 5.0 {
             *last_scan = st.now;
             self.net.refresh_async(true);
           }
         }
-        Screen::Confirm { slider, action, .. } => {
-          if slider.confirmed {
-            pending_confirm = Some(action.clone());
-            pop_top = true;
+        Screen::Confirm { slider, action, require_disengaged, .. } => {
+          slider.update(st.now, dt);
+          if slider.confirmed && !slider.fired {
+            slider.fired = true;
+            pending_confirm = Some((action.clone(), *require_disengaged));
+            if slider.exit_on_confirm {
+              pop_top = true;
+            }
           }
         }
         Screen::Input { dialog, action, .. } => {
@@ -511,8 +722,12 @@ impl App {
         st.params.put_bool("IsDriverViewEnabled", false);
       }
     }
-    if let Some(act) = pending_confirm {
-      self.execute_confirm(act, st);
+    if let Some((act, req_dis)) = pending_confirm {
+      if req_dis && st.engaged {
+        self.push_info_dialog(st.now, "", "Disengage before confirming.");
+      } else {
+        self.execute_confirm(act, st);
+      }
     }
     if let Some((act, val)) = pending_input {
       self.execute_input(act, val, st);
@@ -521,10 +736,6 @@ impl App {
 
   fn handle_touch(&mut self, ev: &TouchEvent, st: &mut UiState) {
     if self.stack.is_empty() {
-      // Root horizontal scroller (Home <-> Onroad).
-      // Only allow onroad's swipe-left-to-bookmark gesture when settled on the Onroad page
-      // and NOT mid-drag on root_scroller (otherwise crossing 50% mid-drag steals ev.released
-      // and freezes root_scroller halfway between Home and Onroad!).
       let settled_on_onroad = !self.root_scroller.dragging
         && self.root_scroller.offset >= LOGICAL_W as f32 - 8.0
         && self.root_scroller.target_offset.is_none();
@@ -536,12 +747,10 @@ impl App {
       let dragged = self.root_scroller.handle_touch(ev, !self.onroad.swiping_left);
       if ev.released && !dragged {
         if !on_onroad {
-          // Home tap
-          let alerts_cnt = st.params.active_offroad_alerts().len();
-          if ev.x > LOGICAL_W as f32 - ALERTS_ZONE_W && alerts_cnt > 0 {
+          if ev.x > LOGICAL_W as f32 - ALERTS_ZONE_W && !st.cached_offroad_alerts.is_empty() {
             self.stack.push(Screen::OffroadAlerts {
-              chrome: NavChrome::new(ev.t),
-              scroller: HScroller::new(None, true),
+              chrome: NavChrome::new(ev.t).with_back_area(1.0),
+              scroller: VScroller::new(),
             });
           } else {
             self.net.refresh_async(false);
@@ -551,7 +760,6 @@ impl App {
             });
           }
         } else {
-          // Tap onroad -> snap back to Home
           self.root_scroller.scroll_to(0.0, true);
         }
       }
@@ -562,6 +770,25 @@ impl App {
     let chrome_handled = self.stack.last_mut().unwrap().chrome_mut().handle_touch(ev);
     if chrome_handled {
       self.pressed_id = None;
+      return;
+    }
+
+    // Handle vertical scroller screens (OffroadAlerts, Regulatory)
+    if matches!(self.stack.last(), Some(Screen::OffroadAlerts { .. } | Screen::Regulatory { .. })) {
+      let (is_alerts, v_offset, dragged) = match self.stack.last_mut().unwrap() {
+        Screen::OffroadAlerts { scroller, .. } => {
+          let d = scroller.handle_touch(ev, true);
+          (true, scroller.offset, d)
+        }
+        Screen::Regulatory { scroller, .. } => {
+          let d = scroller.handle_touch(ev, true);
+          (false, scroller.offset, d)
+        }
+        _ => (false, 0.0, false),
+      };
+      if is_alerts && ev.released && !dragged {
+        self.handle_offroad_alert_tap(v_offset, ev.y, st, ev.t);
+      }
       return;
     }
 
@@ -580,11 +807,10 @@ impl App {
       _ => {}
     }
 
-    // Carousel screen interaction
+    // Horizontal carousel screen interaction
     let items = self.build_top_items(st);
-    let offset = match self.stack.last_mut().unwrap() {
-      Screen::OffroadAlerts { scroller, .. }
-      | Screen::Settings { scroller, .. }
+    let (offset, dragged) = match self.stack.last_mut().unwrap() {
+      Screen::Settings { scroller, .. }
       | Screen::Profiles { scroller, .. }
       | Screen::Driving { scroller, .. }
       | Screen::InitialCruiseSpeed { scroller, .. }
@@ -593,15 +819,17 @@ impl App {
       | Screen::EsimStatus { scroller, .. }
       | Screen::Device { scroller, .. }
       | Screen::PrimeQr { scroller, .. }
-      | Screen::Regulatory { scroller, .. }
       | Screen::Software { scroller, .. }
+      | Screen::BranchSelect { scroller, .. }
       | Screen::Firehose { scroller, .. }
-      | Screen::Developer { scroller, .. } => {
-        let dragged = scroller.handle_touch(ev, true);
-        if dragged {
+      | Screen::Developer { scroller, .. }
+      | Screen::AlphaLongConfirm { scroller, .. }
+      | Screen::Description { scroller, .. } => {
+        let d = scroller.handle_touch(ev, true);
+        if d {
           self.pressed_id = None;
         }
-        (scroller.offset, dragged)
+        (scroller.offset, d)
       }
       _ => (0.0, false),
     };
@@ -611,13 +839,13 @@ impl App {
       self.press_x = ev.x;
       self.press_y = ev.y;
       self.long_press_fired = false;
-      self.pressed_id = hit_test_carousel(&items, offset.0, ev.x, ev.y);
+      self.pressed_id = hit_test_carousel(&items, offset, ev.x, ev.y);
     } else if ev.down {
       if (ev.x - self.press_x).hypot(ev.y - self.press_y) > 16.0 {
         self.pressed_id = None;
       }
     } else if ev.released {
-      let clicked = if !offset.1 && !self.long_press_fired {
+      let clicked = if !dragged && !self.long_press_fired {
         self.pressed_id.take()
       } else {
         self.pressed_id = None;
@@ -629,6 +857,39 @@ impl App {
     }
   }
 
+  fn handle_offroad_alert_tap(&mut self, v_offset: f32, ty: f32, st: &mut UiState, now: f64) {
+    let alerts = st.cached_offroad_alerts.clone();
+    let mut y = 26.0 - v_offset;
+    for a in &alerts {
+      let h = estimate_alert_card_h(&a.title, &a.body);
+      if ty >= y && ty <= y + h {
+        match a.key.as_str() {
+          "UpdateAvailable" => {
+            st.params.put_bool("DoReboot", true);
+          }
+          "Offroad_Pairing" => {
+            self.push_prime_qr(st, now);
+          }
+          "Offroad_ExcessiveActuation" => {
+            self.push_engaged_confirm(
+              st,
+              now,
+              "uninstall",
+              "slide to\nuninstall".into(),
+              "icons_mici/settings/device/uninstall.png",
+              false,
+              false,
+              ConfirmAction::Uninstall,
+            );
+          }
+          _ => {}
+        }
+        return;
+      }
+      y += h + 12.0;
+    }
+  }
+
   fn build_top_items(&self, st: &UiState) -> Vec<CarouselItem> {
     let Some(top) = self.stack.last() else {
       return Vec::new();
@@ -636,12 +897,12 @@ impl App {
     self.build_items_for(top, st)
   }
 
-  fn find_description(&self, id: &str, st: &UiState) -> Option<&'static str> {
+  fn find_item_description(&self, id: &str, st: &UiState) -> Option<(String, &'static str, Option<(&'static str, u32, u32)>)> {
     self
       .build_top_items(st)
       .into_iter()
-      .find(|i| i.id == id)
-      .map(|i| i.description)
+      .find(|i| i.id == id && !i.description.is_empty())
+      .map(|i| (i.title, i.description, i.icon))
   }
 
   fn build_items_for(&self, screen: &Screen, st: &UiState) -> Vec<CarouselItem> {
@@ -652,68 +913,87 @@ impl App {
           let prof = self.build_info.get("profile").cloned().unwrap_or_else(|| "base".into());
           items.push(
             CarouselItem::rect_btn("profiles", "profiles", prof)
+              .with_title_fs(60.0)
               .with_icon("icons_mici/settings/software.png", 64, 75),
           );
         }
         items.push(
           CarouselItem::rect_btn("driving", "driving", "")
+            .with_title_fs(64.0)
             .with_icon("icons_mici/wheel.png", 64, 64),
         );
         items.push(
           CarouselItem::rect_btn("network", "network", "")
+            .with_title_fs(64.0)
             .with_icon("icons_mici/settings/network/wifi_strength_full.png", 76, 56),
         );
         items.push(
           CarouselItem::rect_btn("device", "device", "")
+            .with_title_fs(64.0)
             .with_icon("icons_mici/settings/device_icon.png", 72, 58),
         );
         items.push(
           CarouselItem::rect_btn("software", "software", "")
+            .with_title_fs(64.0)
             .with_icon("icons_mici/settings/software.png", 64, 75),
         );
         items.push(
           CarouselItem::rect_btn("firehose", "firehose", "")
+            .with_title_fs(64.0)
             .with_icon("icons_mici/settings/firehose.png", 52, 62),
         );
         items.push(
           CarouselItem::rect_btn("developer", "developer", "")
+            .with_title_fs(64.0)
             .with_icon("icons_mici/settings/developer_icon.png", 64, 60),
         );
         items
       }
-      Screen::Profiles { profiles, switching, .. } => {
+      Screen::Profiles { cache, switching, .. } => {
         let active = self.build_info.get("profile").map(|s| s.as_str()).unwrap_or("base");
         let active_k = self.build_info.get("kernel").map(|s| s.as_str()).unwrap_or("");
-        let lw = read_last_working();
         let mut items = Vec::new();
-        let lw_sub = match &lw {
-          None => "none recorded yet".to_string(),
-          Some(l) if l.active => format!("active · {} ({})", l.profile, l.rev),
-          Some(l) => {
-            if l.distance_mi > 0.0 {
-              format!("{} · {} · {:.1}mi", l.profile, l.rev, l.distance_mi)
-            } else {
-              format!("{} · {}", l.profile, l.rev)
+        let lw_sub = if switching.as_deref() == Some("last-working") {
+          let needs_rb = cache
+            .last_working
+            .as_ref()
+            .map(|l| !active_k.is_empty() && !l.kernel.is_empty() && l.kernel != active_k)
+            .unwrap_or(false);
+          if needs_rb { "rebooting...".to_string() } else { "reverting...".to_string() }
+        } else {
+          match &cache.last_working {
+            None => "none recorded yet".to_string(),
+            Some(l) if l.active => format!("active · {} ({})", l.profile, l.rev),
+            Some(l) => {
+              if l.distance_mi > 0.0 {
+                format!("{} · {} · {:.1}mi", l.profile, l.rev, l.distance_mi)
+              } else {
+                format!("{} · {}", l.profile, l.rev)
+              }
             }
           }
         };
-        let lw_enabled = lw.as_ref().map(|l| !l.active).unwrap_or(false) && !st.started && switching.is_none();
+        let lw_enabled = cache.last_working.as_ref().map(|l| !l.active).unwrap_or(false) && switching.is_none();
         items.push(
           CarouselItem::rect_btn("revert_lw", "revert: last working", lw_sub)
             .with_icon("icons_mici/setup/warning.png", 64, 64)
             .with_enabled(lw_enabled)
             .with_desc("Revert to the pinned NixOS specialisation from the last clean drive."),
         );
-        for name in profiles {
+        for name in &cache.profiles {
           let is_act = name == active;
-          let meta = read_profile_meta(name);
-          let needs_rb = !active_k.is_empty() && meta.get("kernel").map(|k| k.as_str() != active_k).unwrap_or(false);
+          let meta = cache.metas.get(name);
+          let needs_rb = !active_k.is_empty()
+            && meta
+              .and_then(|m| m.get("kernel"))
+              .map(|k| k.as_str() != active_k)
+              .unwrap_or(false);
           let sub = if switching.as_deref() == Some(name.as_str()) {
             if needs_rb { "rebooting...".to_string() } else { "switching...".to_string() }
           } else if is_act {
             "active".to_string()
           } else {
-            profile_desc(name, needs_rb)
+            profile_desc(name, needs_rb, meta.and_then(|m| m.get("kernel")).map(|s| s.as_str()))
           };
           let icon = if is_act {
             ("icons_mici/setup/driver_monitoring/dm_check.png", 64, 64)
@@ -723,23 +1003,25 @@ impl App {
           items.push(
             CarouselItem::rect_btn(format!("prof:{}", name), name, sub)
               .with_icon(icon.0, icon.1, icon.2)
-              .with_enabled(is_act || (!st.started && switching.is_none())),
+              .with_enabled(is_act || switching.is_none())
+              .with_desc("Switch NixOS specialisation. Cross-kernel switches use 2-try automatic rollback."),
           );
         }
         let rev = self.build_info.get("nixpilot_rev").map(|s| s.as_str()).unwrap_or("unknown");
-        let trial = read_trial_state();
-        let wlan = iface_ipv4("wlan0");
-        let ts = iface_ipv4("tailscale0");
-        let mut status = format!("{} · {}", active, rev);
-        if !trial.is_empty() && trial != "confirmed" {
-          status.push_str(&format!(" ({})", trial));
+        let mut status = format!("{} · {} · {}", active, rev, cache.kernel_rel);
+        if !cache.trial_state.is_empty() && cache.trial_state != "confirmed" {
+          status.push_str(&format!(" ({})", cache.trial_state));
         }
-        status.push_str(&format!("\nwifi {}  ts {}", wlan, ts));
+        if let Some(lw) = &cache.last_working {
+          status.push_str(&format!("\nlast ok: {} ({})", lw.profile, lw.rev));
+        }
+        status.push_str(&format!("\nwifi: {}  ts: {}", cache.wlan_ip, cache.ts_ip));
         items.push(CarouselItem::grey_card("nix_status", "nixpilot status", status, 476.0));
         items
       }
       Screen::Driving { .. } => {
-        let pers_lbl = match st.personality_param {
+        let cur_pers = if st.started { st.personality } else { st.personality_param };
+        let pers_lbl = match cur_pers {
           0 => "aggressive",
           2 => "relaxed",
           _ => "standard",
@@ -748,19 +1030,22 @@ impl App {
         if !st.cp.loaded || st.has_longitudinal_control() {
           items.push(
             CarouselItem::rect_btn("personality", "driving personality", pers_lbl)
-              .with_desc("Standard is recommended. Aggressive follows closer; Relaxed accelerates gentler."),
+              .with_multi_toggle(cur_pers, 3)
+              .with_desc("Standard is recommended. Aggressive follows closer and accelerates faster; Relaxed leaves more space."),
           );
         }
         if st.cp.loaded && st.has_longitudinal_control() && !st.cp.pcm_cruise {
-          let kph = st.params.get_str("InitialCruiseSpeedKph").and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
-          let val = if kph <= 0 {
-            "off".to_string()
-          } else if st.is_metric {
-            format!("{} km/h", kph)
+          let kph = st.params.get_int("InitialCruiseSpeedKph").unwrap_or(40).clamp(40, 145);
+          let val = if st.is_metric {
+            format!("{} kph", kph)
           } else {
             format!("{} mph", (kph as f32 * 0.621371).round() as i32)
           };
-          items.push(CarouselItem::rect_btn("init_cruise", "initial cruise speed", val));
+          items.push(
+            CarouselItem::rect_btn("init_cruise", "initial max speed", val)
+              .with_icon("icons_mici/longitudinal/speed_dial.png", 75, 64)
+              .with_desc("The initial max speed set when engaging openpilot from a stop or below this speed."),
+          );
         }
         let show_subaru = !st.cp.loaded
           || (st.cp.brand == "subaru" && !st.has_longitudinal_control() && (st.cp.safety_param_0 & 32) != 0);
@@ -804,33 +1089,62 @@ impl App {
         items
       }
       Screen::InitialCruiseSpeed { options, .. } => {
-        let cur = st.params.get_str("InitialCruiseSpeedKph").and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+        let cur_kph = st.params.get_int("InitialCruiseSpeedKph").unwrap_or(40).clamp(40, 145);
+        let cur_disp = if st.is_metric {
+          cur_kph
+        } else {
+          ((cur_kph as f32 * 0.621371) / 5.0).round() as i32 * 5
+        };
+        let unit = if st.is_metric { "kph" } else { "mph" };
         options
           .iter()
           .map(|&v| {
-            let lbl = if v == 0 {
-              "off".to_string()
-            } else if st.is_metric {
-              format!("{} km/h", v)
-            } else {
-              format!("{} mph", v)
-            };
-            CarouselItem::rect_btn(format!("set_ics:{}", v), lbl, if v == cur { "selected" } else { "" })
+            CarouselItem::rect_btn(
+              format!("set_ics:{}", v),
+              format!("{} {}", v, unit),
+              if v == cur_disp { "selected" } else { "" },
+            )
+            .with_check_prefix(v == cur_disp)
           })
           .collect()
       }
       Screen::Network { .. } => {
         let w = self.net.wifi.lock().map(|g| g.clone()).unwrap_or_default();
         let modem = read_modem_snapshot();
-        let wifi_sub = if !w.active_ssid.is_empty() {
-          if !w.ipv4_address.is_empty() {
-            format!("{} · {}", w.active_ssid, w.ipv4_address)
+        let (wifi_title, wifi_sub, wifi_icon) = if w.tethering_active {
+          (
+            w.tethering_ssid.clone(),
+            if !w.ipv4_address.is_empty() { w.ipv4_address.clone() } else { "tethering".to_string() },
+            ("icons_mici/settings/network/wifi_strength_full.png", 64, 47),
+          )
+        } else if let Some(ref c) = w.connecting_ssid {
+          (
+            normalize_ssid(c),
+            "connecting...".to_string(),
+            ("icons_mici/settings/network/wifi_strength_medium.png", 64, 47),
+          )
+        } else if !w.active_ssid.is_empty() {
+          let strength = w.networks.iter().find(|n| n.ssid == w.active_ssid).map(|n| n.strength).unwrap_or(80);
+          let ic = if strength >= 75 {
+            "icons_mici/settings/network/wifi_strength_full.png"
+          } else if strength >= 25 {
+            "icons_mici/settings/network/wifi_strength_medium.png"
           } else {
-            w.active_ssid.clone()
-          }
+            "icons_mici/settings/network/wifi_strength_low.png"
+          };
+          (
+            normalize_ssid(&w.active_ssid),
+            if !w.ipv4_address.is_empty() { w.ipv4_address.clone() } else { "obtaining IP...".to_string() },
+            (ic, 64, 47),
+          )
         } else {
-          "not connected".to_string()
+          (
+            "wi-fi".to_string(),
+            "not connected".to_string(),
+            ("icons_mici/settings/network/wifi_strength_slash.png", 64, 56),
+          )
         };
+
         let esim_sub = if !modem.operator.is_empty() {
           if !modem.ip.is_empty() {
             format!("{} · {}", modem.operator, modem.ip)
@@ -840,60 +1154,129 @@ impl App {
         } else if !modem.ip.is_empty() {
           modem.ip.clone()
         } else {
-          "cellular / eSIM".to_string()
+          "not connected".to_string()
         };
-        vec![
-          CarouselItem::rect_btn("wifi_list", "wi-fi", wifi_sub)
-            .with_icon("icons_mici/settings/network/wifi_strength_full.png", 76, 56),
-          CarouselItem::rect_btn("esim_ui", "cellular / eSIM", esim_sub)
-            .with_icon("icons_mici/settings/network/cell_strength_full.png", 60, 40),
+        let cell_icon = if modem.ip.is_empty() {
+          "icons_mici/settings/network/cell_strength_none.png"
+        } else if modem.signal_dbm >= -85 {
+          "icons_mici/settings/network/cell_strength_full.png"
+        } else if modem.signal_dbm >= -95 {
+          "icons_mici/settings/network/cell_strength_high.png"
+        } else if modem.signal_dbm >= -105 {
+          "icons_mici/settings/network/cell_strength_medium.png"
+        } else {
+          "icons_mici/settings/network/cell_strength_low.png"
+        };
+
+        let metered_idx = match w.metered.as_str() {
+          "metered" => 1,
+          "unmetered" => 2,
+          _ => 0,
+        };
+        let mut items = vec![
+          CarouselItem::rect_btn("wifi_list", wifi_title, wifi_sub).with_icon(wifi_icon.0, wifi_icon.1, wifi_icon.2),
+          CarouselItem::rect_btn("esim_ui", "cellular / eSIM", esim_sub).with_icon(cell_icon, 64, 47),
           CarouselItem::rect_btn("net_metered", "network usage", &w.metered)
-            .with_enabled(!w.tethering_active && !w.active_ssid.is_empty())
+            .with_multi_toggle(metered_idx, 3)
+            .with_enabled(!w.tethering_active && !w.ipv4_address.is_empty())
             .with_desc("Metered prevents large uploads on this Wi-Fi connection."),
           CarouselItem::rect_btn("tethering_toggle", "enable tethering", "")
             .with_toggle(w.tethering_active)
             .with_desc("Share internet connection through a Wi-Fi hotspot."),
-          CarouselItem::rect_btn("tethering_pw", "tethering password", "edit")
-            .with_icon("icons_mici/settings/network/tethering.png", 64, 54),
-          CarouselItem::rect_btn("p:GsmRoaming", "enable roaming", "")
-            .with_toggle(st.params.get_bool("GsmRoaming")),
-          CarouselItem::rect_btn("gsm_apn", "apn settings", st.params.get_str("GsmApn").unwrap_or_else(|| "auto".into())),
-          CarouselItem::rect_btn("p:GsmMetered", "cellular metered", "")
-            .with_toggle(st.params.get_bool("GsmMetered")),
-        ]
+          CarouselItem::rect_btn("tethering_pw", "tethering password", "")
+            .with_icon("icons_mici/settings/network/tethering.png", 64, 54)
+            .with_desc("Change the password used by your device's Wi-Fi hotspot."),
+        ];
+        // Hide advanced cellular settings on full comma Prime (matches network_layout.py:113-117)
+        if !st.prime_type.is_full_prime() {
+          items.push(
+            CarouselItem::rect_btn("p:GsmRoaming", "enable roaming", "")
+              .with_toggle(st.params.get_bool("GsmRoaming"))
+              .with_desc("Allow cellular data while roaming on partner networks."),
+          );
+          items.push(
+            CarouselItem::rect_btn("gsm_apn", "apn settings", "edit")
+              .with_desc("Configure a custom cellular Access Point Name (leave blank for automatic)."),
+          );
+          items.push(
+            CarouselItem::rect_btn("p:GsmMetered", "cellular metered", "")
+              .with_toggle(st.params.get_bool("GsmMetered"))
+              .with_desc("Treat cellular connection as metered to prevent large driving data uploads."),
+          );
+        }
+        items
       }
       Screen::WifiList { .. } => {
         let w = self.net.wifi.lock().map(|g| g.clone()).unwrap_or_default();
         let mut items = Vec::new();
         for n in &w.networks {
-          let sub = if n.connected {
-            if !w.ipv4_address.is_empty() {
-              format!("connected · {} · {}%", w.ipv4_address, n.strength)
+          let err_msg = w
+            .connect_error
+            .as_ref()
+            .filter(|(s, _)| s == &n.ssid)
+            .map(|(_, e)| e.as_str());
+          let is_conn_attempt = w.connecting_ssid.as_deref() == Some(n.ssid.as_str());
+          let (sub, card_enabled) = if n.is_tethering {
+            ("tethering".to_string(), false)
+          } else if is_conn_attempt {
+            ("connecting...".to_string(), false)
+          } else if n.connected {
+            let s = if !w.ipv4_address.is_empty() {
+              format!("connected · {}", w.ipv4_address)
             } else {
-              format!("connected · {}%", n.strength)
-            }
+              "connected".to_string()
+            };
+            (s, false)
+          } else if n.unsupported {
+            ("unsupported".to_string(), false)
+          } else if let Some(err) = err_msg {
+            (err.to_string(), true)
           } else if n.saved {
-            format!("saved · {}%", n.strength)
+            ("connect".to_string(), true)
           } else {
-            format!("{}%{}", n.strength, if n.secured { " · secured" } else { "" })
+            (format!("{}%", n.strength), true)
           };
-          let icon = if n.strength >= 75 {
-            "icons_mici/settings/network/wifi_strength_full.png"
-          } else if n.strength >= 45 {
-            "icons_mici/settings/network/wifi_strength_medium.png"
-          } else {
-            "icons_mici/settings/network/wifi_strength_low.png"
-          };
-          items.push(
-            CarouselItem::rect_btn(format!("wifi_conn:{}", n.ssid), &n.ssid, sub)
-              .with_icon(icon, 54, 40),
-          );
+          items.push(CarouselItem {
+            id: format!("wifi_conn:{}", n.ssid),
+            title: n.ssid.clone(),
+            subtitle: sub,
+            icon: None,
+            enabled: card_enabled,
+            kind: ItemKind::WifiCard {
+              ssid: n.ssid.clone(),
+              strength: n.strength,
+              secured: n.secured,
+              connected: n.connected,
+              forget_id: if n.is_tethering { None } else { n.network_id },
+            },
+            red: false,
+            toggle: None,
+            multi_toggle: None,
+            title_fs: None,
+            check_prefix: false,
+            width: 402.0,
+            description: "",
+          });
         }
-        items.push(CarouselItem::rect_btn(
-          "wifi_rescan",
-          if w.scanning { "scanning..." } else { "rescan wi-fi" },
-          &w.status_msg,
-        ));
+        items.push(CarouselItem {
+          id: "wifi_scanning".into(),
+          title: String::new(),
+          subtitle: if w.status_msg.is_empty() || w.scanning {
+            "searching for networks".into()
+          } else {
+            w.status_msg.clone()
+          },
+          icon: None,
+          enabled: false,
+          kind: ItemKind::ScanningCard,
+          red: false,
+          toggle: None,
+          multi_toggle: None,
+          title_fs: None,
+          check_prefix: false,
+          width: 402.0,
+          description: "",
+        });
         items
       }
       Screen::EsimStatus { .. } => {
@@ -926,129 +1309,219 @@ impl App {
       Screen::Device { .. } => {
         let dongle = st.params.get_str("DongleId").unwrap_or_else(|| "N/A".into());
         let serial = st.params.get_str("HardwareSerial").unwrap_or_else(|| "N/A".into());
-        let prime_type = st.params.get_str("PrimeType").unwrap_or_else(|| "0".into());
-        let pair_sub = match prime_type.as_str() {
-          "2" | "3" => "prime",
-          "4" => "prime lite",
-          _ => "connect.comma.ai",
+        let (pair_title, pair_sub, pair_icon) = if st.prime_type.is_paired() {
+          let sub = match st.prime_type {
+            PrimeType::Lite => "prime lite",
+            PrimeType::Magenta | PrimeType::Blue | PrimeType::MagentaNew | PrimeType::Purple => "prime",
+            _ => "upgrade to prime",
+          };
+          ("paired", sub, ("icons_mici/settings/comma_icon.png", 33, 60))
+        } else {
+          ("pair to connect", "connect.comma.ai", ("icons_mici/settings/comma_icon.png", 33, 60))
         };
         let mut items = vec![
-          CarouselItem::grey_card("dev_info", "device ID", format!("{}\nserial: {}", dongle, serial), 420.0),
-          CarouselItem::rect_btn("pair", "pair to connect", pair_sub)
-            .with_icon("icons_mici/settings/comma_icon.png", 33, 60),
+          CarouselItem::info_panel("dev_info", "device ID", dongle, "serial", serial, 380.0),
+          CarouselItem::rect_btn("pair", pair_title, pair_sub)
+            .with_icon(pair_icon.0, pair_icon.1, pair_icon.2)
+            .with_desc("Pair your device with comma connect to view drives and manage prime."),
           CarouselItem::rect_btn("p:IsMetric", "use metric units", "")
-            .with_toggle(st.is_metric),
+            .with_toggle(st.is_metric)
+            .with_desc("Display speed in km/h instead of mph."),
           CarouselItem::rect_btn("p:RecordFront", "record & upload cabin camera", "")
             .with_toggle(st.params.get_bool("RecordFront"))
-            .with_enabled(!st.engaged && !st.params.get_bool("RecordFrontLock")),
+            .with_enabled(!st.engaged && !st.params.get_bool("RecordFrontLock"))
+            .with_desc("Upload data from the driver facing camera to help improve the driver monitoring algorithm."),
           CarouselItem::rect_btn("p:RecordAudio", "record & upload mic audio", "")
             .with_toggle(st.params.get_bool("RecordAudio"))
-            .with_enabled(!st.engaged),
+            .with_enabled(!st.engaged)
+            .with_desc("Record and upload microphone audio while driving."),
           CarouselItem::rect_btn("cabin_preview", "driver\ncamera preview", "")
             .with_icon("icons_mici/settings/device/cameras.png", 64, 64)
-            .with_enabled(!st.started),
+            .with_enabled(!st.started)
+            .with_desc("Preview the driver facing camera to ensure the driver is clearly visible."),
           CarouselItem::rect_btn("regulatory", "regulatory info", "")
-            .with_icon("icons_mici/settings/device/info.png", 64, 64),
+            .with_icon("icons_mici/settings/device/info.png", 64, 64)
+            .with_desc("View FCC and ISED Canada regulatory compliance information."),
           CarouselItem::rect_btn("reset_calib", "reset calibration", "")
             .with_icon("icons_mici/settings/device/lkas.png", 122, 64)
-            .with_enabled(!st.engaged),
-          CarouselItem::circle_btn("reboot", "icons_mici/settings/device/reboot.png", 64, 70, false, None)
-            .with_enabled(!st.engaged),
+            .with_desc("Reset camera extrinsics calibration. Requires driving above 15 mph to recalibrate."),
+          CarouselItem::circle_btn("reboot", "icons_mici/settings/device/reboot.png", 64, 70, false, None),
         ];
         if !st.ignition {
-          items.push(
-            CarouselItem::circle_btn("poweroff", "icons_mici/settings/device/power.png", 64, 66, true, None)
-              .with_enabled(!st.engaged),
-          );
+          items.push(CarouselItem::circle_btn("poweroff", "icons_mici/settings/device/power.png", 64, 66, true, None));
         }
         items
       }
-      Screen::PrimeQr { .. } => {
-        let dongle = st.params.get_str("DongleId").unwrap_or_else(|| "unregistered".into());
-        vec![
-          CarouselItem::grey_card("qr_card", "pair device", format!("https://connect.comma.ai/?pair={}", dongle), 476.0),
-        ]
-      }
-      Screen::Regulatory { .. } => {
-        vec![
-          CarouselItem::grey_card(
-            "fcc",
-            "FCC / Regulatory",
-            "comma four (mici)\nFCC ID: 2A27G-MICI\nIC: 27775-MICI\nComplies with Part 15 FCC Rules.",
-            476.0,
-          ),
-        ]
-      }
+      Screen::PrimeQr { .. } => vec![
+        CarouselItem::grey_card("qr_slot", "", "", 220.0),
+        CarouselItem::grey_card(
+          "qr_finish",
+          "finish setup",
+          "scan QR code or visit connect.comma.ai",
+          440.0,
+        ),
+        CarouselItem::grey_card(
+          "qr_info",
+          "",
+          "connect lets you review recent driving footage and bookmark events.",
+          460.0,
+        ),
+      ],
       Screen::Software { .. } => {
-        let ver = st.params.get_str("Version").unwrap_or_else(|| "unknown".into());
-        let branch = st.params.get_str("GitBranch").unwrap_or_else(|| "nixpilot".into());
-        let commit: String = st.params.get_str("GitCommit").unwrap_or_default().chars().take(7).collect();
+        let cur_desc = st.params.get_str("UpdaterCurrentDescription").unwrap_or_default();
+        let (ver_line, branch_line) = if let Some((l1, l2)) = cur_desc.split_once(" / ") {
+          (l1.trim().to_string(), l2.trim().to_string())
+        } else {
+          let ver = st.params.get_str("Version").unwrap_or_else(|| "unknown".into());
+          let branch = st.params.get_str("GitBranch").unwrap_or_else(|| "nixpilot".into());
+          let commit: String = st.params.get_str("GitCommit").unwrap_or_default().chars().take(7).collect();
+          (ver, format!("{} ({})", branch, commit))
+        };
         let state = st.params.get_str("UpdaterState").unwrap_or_else(|| "idle".into());
+        let fetch_avail = st.params.get_bool("UpdaterFetchAvailable");
+        let failed_cnt = st.params.get_int("UpdateFailedCount").unwrap_or(0);
+        let check_title = if fetch_avail {
+          "download update"
+        } else if failed_cnt > 0 {
+          "failed to update"
+        } else {
+          "check for update"
+        };
         let mut items = vec![
-          CarouselItem::grey_card("sw_info", "openpilot", format!("{} · {}\ncommit {} · {}", ver, branch, commit, state), 450.0),
-          CarouselItem::rect_btn("check_update", "check for update", &state)
-            .with_icon("icons_mici/settings/software.png", 64, 75),
+          CarouselItem::info_panel("sw_info", "version", ver_line, "branch", branch_line, 380.0),
+          CarouselItem::rect_btn("check_update", check_title, &state)
+            .with_icon("icons_mici/settings/device/update.png", 64, 75)
+            .with_enabled(!st.started),
         ];
-        if st.params.get_bool("UpdateAvailable") {
-          items.push(CarouselItem::rect_btn("install_update", "install update", "reboot to apply"));
+        if !st.started && st.params.get_bool("UpdateAvailable") {
+          let new_desc = st
+            .params
+            .get_str("UpdaterNewDescription")
+            .unwrap_or_else(|| "reboot to apply".into());
+          items.push(
+            CarouselItem::rect_btn("install_update", "install now", new_desc)
+              .with_icon("icons_mici/settings/device/reboot.png", 64, 70),
+          );
+        }
+        let target_branch = st
+          .params
+          .get_str("UpdaterTargetBranch")
+          .filter(|s| !s.is_empty())
+          .or_else(|| st.params.get_str("GitBranch"))
+          .unwrap_or_else(|| "default".into());
+        if st.params.get_str("UpdaterAvailableBranches").map(|s| !s.trim().is_empty()).unwrap_or(false) {
+          items.push(
+            CarouselItem::rect_btn("target_branch", "target branch", target_branch)
+              .with_enabled(!st.started)
+              .with_desc("Select the git branch to download openpilot updates from."),
+          );
         }
         items.push(
           CarouselItem::rect_btn("uninstall", "uninstall openpilot", "")
-            .with_icon("icons_mici/setup/warning.png", 64, 64)
-            .with_enabled(!st.started),
+            .with_icon("icons_mici/settings/device/uninstall.png", 64, 64)
+            .with_desc("Remove openpilot and reset device software."),
         );
         items
       }
+      Screen::BranchSelect { branches, .. } => {
+        let cur = st.params.get_str("UpdaterTargetBranch").unwrap_or_default();
+        branches
+          .iter()
+          .map(|b| {
+            CarouselItem::rect_btn(format!("set_branch:{}", b), b, if b == &cur { "selected" } else { "" })
+              .with_check_prefix(b == &cur)
+          })
+          .collect()
+      }
       Screen::Firehose { .. } => {
+        // Exact JSON key is `"firehose"` (firehose.py:55), NOT `"segments"`!
         let count = st
           .params
           .get_str("ApiCache_FirehoseStats")
           .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-          .and_then(|v| v.get("segments").and_then(|x| x.as_i64()))
+          .and_then(|v| v.get("firehose").and_then(|x| x.as_i64()))
           .unwrap_or(0);
-        vec![
-          CarouselItem::grey_card("fh_status", "firehose training", "active", 380.0),
-          CarouselItem::grey_card("fh_count", "uploaded segments", format!("{} segments", count), 380.0),
-          CarouselItem::grey_card("fh_desc", "about firehose", "Connect to Wi-Fi while parked to upload driving data and improve openpilot.", 476.0),
-        ]
+        let active = !st.net_metered && st.net_type != NetType::None;
+        let mut items = vec![
+          CarouselItem::grey_card(
+            "fh_status",
+            "firehose mode",
+            if active { "active" } else { "connect to an\nunmetered network" },
+            440.0,
+          )
+          .with_icon("icons_mici/settings/firehose.png", 52, 62)
+          .with_check_prefix(active),
+        ];
+        if count > 0 {
+          items.push(CarouselItem::grey_card(
+            "fh_count",
+            "uploaded segments:",
+            format_with_commas(count),
+            400.0,
+          ));
+        }
+        items.push(CarouselItem::grey_card(
+          "fh_c1",
+          "",
+          "Firehose training maximizes your training data uploads to improve openpilot's driving models.",
+          476.0,
+        ));
+        items.push(CarouselItem::grey_card(
+          "fh_c2",
+          "",
+          "More data means better models. Connect to Wi-Fi while parked to upload driving segments.",
+          476.0,
+        ));
+        items
       }
       Screen::Developer { .. } => {
-        let gh = st.params.get_str("GithubUsername").filter(|s| !s.is_empty()).unwrap_or_else(|| "not set".into());
-        let jl = match st.params.get_str("JetlinkLink").as_deref() {
-          Some("1") => "usb",
-          Some("2") => "ios",
+        let gh = if self.ssh_fetch_loading {
+          "loading...".to_string()
+        } else {
+          st.params.get_str("GithubUsername").filter(|s| !s.is_empty()).unwrap_or_else(|| "not set".into())
+        };
+        let jl_idx = st.params.get_int("JetlinkLink").unwrap_or(0).clamp(0, 2) as usize;
+        let jl = match jl_idx {
+          1 => "usb",
+          2 => "ios",
           _ => "off",
         };
         let mut items = vec![
           CarouselItem::circle_btn("p:AdbEnabled", "icons_mici/adb_short.png", 82, 82, false, Some(st.params.get_bool("AdbEnabled")))
-            .with_enabled(!st.started)
+            .with_enabled(!st.started && jl_idx == 0)
             .with_desc("Enable Android Debug Bridge (ADB) over USB or network."),
           CarouselItem::circle_btn("p:SshEnabled", "icons_mici/ssh_short.png", 82, 82, false, Some(st.params.get_bool("SshEnabled")))
             .with_desc("Enable SSH access using your configured GitHub SSH keys."),
           CarouselItem::rect_btn("ssh_keys", "ssh keys", gh)
-            .with_icon("icons_mici/settings/developer/ssh.png", 56, 64),
+            .with_icon("icons_mici/settings/developer/ssh.png", 56, 64)
+            .with_enabled(!self.ssh_fetch_loading)
+            .with_desc("Enter your GitHub username to download your public SSH keys from github.com/<user>.keys."),
         ];
         if !st.is_release {
           items.push(
             CarouselItem::rect_btn("p:JoystickDebugMode", "joystick debug\nmode", "")
               .with_toggle(st.params.get_bool("JoystickDebugMode"))
-              .with_enabled(!st.started),
+              .with_enabled(!st.started)
+              .with_desc("Use a joystick to manually send gas, brake, and steering commands for testing."),
           );
           items.push(
             CarouselItem::rect_btn("p:LongitudinalManeuverMode", "longitudinal maneuver mode", "")
               .with_toggle(st.params.get_bool("LongitudinalManeuverMode"))
-              .with_enabled(!st.started && st.has_longitudinal_control()),
+              .with_enabled(!st.started && st.cp.loaded && st.has_longitudinal_control())
+              .with_desc("Run repeatable longitudinal acceleration and braking test maneuvers."),
           );
           items.push(
             CarouselItem::rect_btn("p:LateralManeuverMode", "lateral maneuver mode", "")
               .with_toggle(st.params.get_bool("LateralManeuverMode"))
-              .with_enabled(!st.started),
+              .with_enabled(!st.started && st.cp.loaded)
+              .with_desc("Run repeatable lateral steering test maneuvers."),
           );
           if st.cp.alpha_long_available {
             items.push(
               CarouselItem::rect_btn("alpha_long", "alpha longitudinal", "")
-                .with_toggle(st.params.get_bool("AlphaLongitudinalEnabled"))
-                .with_enabled(!st.engaged),
+                .with_toggle(st.alpha_long_enabled)
+                .with_enabled(!st.engaged)
+                .with_desc("Enable experimental openpilot longitudinal control (disables stock AEB on some cars)."),
             );
           }
         }
@@ -1060,43 +1533,76 @@ impl App {
         if !st.is_release {
           items.push(
             CarouselItem::rect_btn("p:NavigationEnabled", "navigation (alpha)", "")
-              .with_toggle(st.navigation_enabled),
+              .with_toggle(st.navigation_enabled)
+              .with_desc("Enable split-screen turn-by-turn navigation panel onroad."),
           );
         }
         items.push(
           CarouselItem::rect_btn("jetlink_cycle", "jetlink", jl)
-            .with_icon("icons_mici/chestnut_green.png", 54, 40)
+            .with_multi_toggle(jl_idx, 3)
             .with_enabled(!st.started)
             .with_desc("Run large driving models over USB-C on an external host (off / usb / ios)."),
         );
         items
       }
-      Screen::OffroadAlerts { .. } => {
-        let alerts = st.params.active_offroad_alerts();
-        if alerts.is_empty() {
-          vec![CarouselItem::grey_card("no_alerts", "all clear", "No active offroad alerts.", 440.0)]
-        } else {
-          alerts
-            .into_iter()
-            .map(|(k, text, sev)| {
-              let mut c = CarouselItem::grey_card(format!("alert:{}", k), k.trim_start_matches("Offroad_"), text, 460.0);
-              if sev > 0 {
-                c.red = true;
-              }
-              c
-            })
-            .collect()
+      Screen::AlphaLongConfirm { .. } => vec![
+        CarouselItem::grey_card(
+          "al_1",
+          "alpha longitudinal",
+          "On this car, openpilot longitudinal control is in alpha and may disable stock AEB.",
+          476.0,
+        ),
+        CarouselItem::grey_card(
+          "al_2",
+          "stay alert",
+          "You remain responsible for safe vehicle operation at all times.",
+          476.0,
+        ),
+        CarouselItem::circle_btn(
+          "alpha_long_confirm_btn",
+          "icons_mici/setup/driver_monitoring/dm_check.png",
+          64,
+          64,
+          false,
+          None,
+        ),
+      ],
+      Screen::Description { title, icon, cards, .. } => {
+        let mut items = vec![CarouselItem::grey_card("desc_head", title, "scroll for details", 420.0)];
+        if let Some((rel, iw, ih)) = icon {
+          items[0].icon = Some((rel, *iw, *ih));
         }
+        for (i, c) in cards.iter().enumerate() {
+          items.push(CarouselItem::grey_card(format!("desc_{}", i), "", c, 476.0));
+        }
+        items
       }
       _ => Vec::new(),
     }
   }
 
   fn handle_carousel_click(&mut self, id: &str, st: &mut UiState, now: f64) {
-    // Generic boolean param toggles (`p:<Key>`)
+    // Generic boolean param toggles (`p:<Key>`) with mutual exclusion for test modes
     if let Some(key) = id.strip_prefix("p:") {
-      let cur = st.params.get_bool(key);
-      st.params.put_bool(key, !cur);
+      let next = !st.params.get_bool(key);
+      st.params.put_bool(key, next);
+      if next {
+        match key {
+          "JoystickDebugMode" => {
+            st.params.put_bool("LongitudinalManeuverMode", false);
+            st.params.put_bool("LateralManeuverMode", false);
+          }
+          "LongitudinalManeuverMode" => {
+            st.params.put_bool("JoystickDebugMode", false);
+            st.params.put_bool("LateralManeuverMode", false);
+          }
+          "LateralManeuverMode" => {
+            st.params.put_bool("JoystickDebugMode", false);
+            st.params.put_bool("LongitudinalManeuverMode", false);
+          }
+          _ => {}
+        }
+      }
       if matches!(
         key,
         "AlwaysOnLateral"
@@ -1105,6 +1611,7 @@ impl App {
           | "OpenpilotEnabledToggle"
           | "RecordFront"
           | "RecordAudio"
+          | "JoystickDebugMode"
           | "LongitudinalManeuverMode"
           | "LateralManeuverMode"
       ) {
@@ -1120,7 +1627,7 @@ impl App {
         self.stack.push(Screen::Profiles {
           chrome: NavChrome::new(now),
           scroller: HScroller::new(None, true),
-          profiles: list_nixpilot_profiles(),
+          cache: ProfilesCache::load(),
           switching: None,
         });
       }
@@ -1152,15 +1659,23 @@ impl App {
         scroller: HScroller::new(None, true),
       }),
       "revert_lw" => {
+        if st.started {
+          self.push_info_dialog(now, "park first", "Park the vehicle before reverting NixOS profiles.");
+          return;
+        }
+        let active_k = self.build_info.get("kernel").map(|s| s.as_str()).unwrap_or("");
         if let Some(lw) = read_last_working() {
+          let needs_rb = !active_k.is_empty() && !lw.kernel.is_empty() && lw.kernel != active_k;
+          let title = if needs_rb {
+            format!("reboot: revert\n{}", lw.profile)
+          } else {
+            format!("slide: revert\n{} ({})", lw.profile, lw.rev)
+          };
           self.stack.push(Screen::Confirm {
             chrome: NavChrome::new(now),
-            slider: ConfirmSlider::new(
-              format!("slide: revert\n{}", lw.profile),
-              "icons_mici/setup/warning.png".into(),
-              false,
-            ),
+            slider: ConfirmSlider::new(title, "icons_mici/setup/warning.png".into(), false),
             action: ConfirmAction::RevertLastWorking,
+            require_disengaged: true,
           });
         }
       }
@@ -1168,13 +1683,25 @@ impl App {
         let name = s.trim_start_matches("prof:").to_string();
         let active = self.build_info.get("profile").map(|x| x.as_str()).unwrap_or("base");
         if name != active {
+          if st.started {
+            self.push_info_dialog(now, "park first", "Park the vehicle before switching NixOS profiles.");
+            return;
+          }
+          let active_k = self.build_info.get("kernel").map(|x| x.as_str()).unwrap_or("");
+          let meta = read_profile_meta(&name);
+          let needs_rb = !active_k.is_empty()
+            && meta.get("kernel").map(|k| k.as_str() != active_k).unwrap_or(false);
           let is_long = name == "long" || name.ends_with("-long");
-          let title = if is_long {
+          let title = if needs_rb && is_long {
+            format!("reboot: {}\n(no AEB)", name)
+          } else if needs_rb {
+            format!("reboot: {}\n(2-try)", name)
+          } else if is_long {
             format!("slide: {}\n(no AEB)", name)
           } else {
             format!("slide to switch:\n{}", name)
           };
-          let icon = if is_long {
+          let icon = if is_long || needs_rb {
             "icons_mici/setup/warning.png"
           } else {
             "icons_mici/setup/driver_monitoring/dm_check.png"
@@ -1183,16 +1710,23 @@ impl App {
             chrome: NavChrome::new(now),
             slider: ConfirmSlider::new(title, icon.into(), is_long),
             action: ConfirmAction::SwitchProfile(name),
+            require_disengaged: true,
           });
         }
       }
       "personality" => {
-        let next = (st.personality_param + 1) % 3;
+        let cur = if st.started { st.personality } else { st.personality_param };
+        let next = (cur + 1) % 3;
         st.params.put_str("LongitudinalPersonality", &next.to_string());
         st.refresh_params();
       }
       "init_cruise" => {
-        let opts: Vec<i32> = std::iter::once(0).chain((20..=140).step_by(5)).collect();
+        // Exact display-unit ranges matching `initial_cruise_speed.py` (NO 0/"off"!)
+        let opts: Vec<i32> = if st.is_metric {
+          (40..=145).step_by(5).collect()
+        } else {
+          (25..=90).step_by(5).collect()
+        };
         self.stack.push(Screen::InitialCruiseSpeed {
           chrome: NavChrome::new(now),
           scroller: HScroller::new(None, true),
@@ -1201,7 +1735,7 @@ impl App {
       }
       s if s.starts_with("set_ics:") => {
         if let Ok(v) = s.trim_start_matches("set_ics:").parse::<i32>() {
-          let kph = if st.is_metric || v == 0 { v } else { (v as f32 * 1.60934).round() as i32 };
+          let kph = if st.is_metric { v } else { (v as f32 * 1.60934).round() as i32 }.clamp(40, 145);
           st.params.put_str("InitialCruiseSpeedKph", &kph.to_string());
           self.stack.pop();
         }
@@ -1214,34 +1748,33 @@ impl App {
           last_scan: now,
         });
       }
-      "wifi_rescan" => self.net.refresh_async(true),
       s if s.starts_with("wifi_conn:") => {
         let ssid = s.trim_start_matches("wifi_conn:").to_string();
-        let found = self
+        let (found, needs_reauth) = self
           .net
           .wifi
           .lock()
           .ok()
-          .and_then(|w| w.networks.iter().find(|n| n.ssid == ssid).cloned());
+          .map(|w| {
+            let net = w.networks.iter().find(|n| n.ssid == ssid).cloned();
+            let bad_pw = w
+              .connect_error
+              .as_ref()
+              .map(|(es, msg)| es == &ssid && msg.contains("password"))
+              .unwrap_or(false);
+            (net, bad_pw)
+          })
+          .unwrap_or((None, false));
         if let Some(n) = found {
-          if n.connected {
-            if let Some(nid) = n.network_id {
-              self.stack.push(Screen::Confirm {
-                chrome: NavChrome::new(now),
-                slider: ConfirmSlider::new(
-                  format!("slide to forget\n{}", n.ssid),
-                  "icons_mici/settings/network/forget.png".into(),
-                  true,
-                ),
-                action: ConfirmAction::ForgetWifi(nid),
-              });
-            }
-          } else if n.saved || !n.secured {
+          if n.connected || n.is_tethering || n.unsupported {
+            return;
+          }
+          if (n.saved && !needs_reauth) || !n.secured {
             self.net.connect_async(n.ssid, None, n.network_id);
           } else {
             self.stack.push(Screen::Input {
-              chrome: NavChrome::new(now),
-              dialog: InputDialog::new(format!("password for {}...", n.ssid), String::new(), 8, 63),
+              chrome: NavChrome::new(now).with_back_area(0.20),
+              dialog: InputDialog::new(format!("password for {}...", normalize_ssid(&n.ssid)), String::new(), 8, 63),
               action: InputAction::WifiPassword(n.ssid),
             });
           }
@@ -1249,10 +1782,22 @@ impl App {
       }
       s if s.starts_with("wifi_forget:") => {
         if let Ok(nid) = s.trim_start_matches("wifi_forget:").parse::<i32>() {
+          let ssid = self
+            .net
+            .wifi
+            .lock()
+            .ok()
+            .and_then(|w| w.networks.iter().find(|n| n.network_id == Some(nid)).map(|n| normalize_ssid(&n.ssid)))
+            .unwrap_or_else(|| "wi-fi".into());
           self.stack.push(Screen::Confirm {
             chrome: NavChrome::new(now),
-            slider: ConfirmSlider::new("slide to\nforget wi-fi".into(), "icons_mici/settings/network/forget.png".into(), true),
+            slider: ConfirmSlider::new(
+              format!("slide to forget\n{}", ssid),
+              "icons_mici/settings/network/new/trash.png".into(),
+              true,
+            ),
             action: ConfirmAction::ForgetWifi(nid),
+            require_disengaged: false,
           });
         }
       }
@@ -1279,12 +1824,12 @@ impl App {
           let w = self.net.wifi.lock().map(|g| g.clone()).unwrap_or_default();
           (w.tethering_active, w.tethering_password)
         };
-        self.net.set_tethering_async(!cur, pw);
+        self.net.set_tethering_async(!cur, pw, !st.prime_type.is_full_prime());
       }
       "tethering_pw" => {
         let cur = self.net.wifi.lock().map(|g| g.tethering_password.clone()).unwrap_or_default();
         self.stack.push(Screen::Input {
-          chrome: NavChrome::new(now),
+          chrome: NavChrome::new(now).with_back_area(0.20),
           dialog: InputDialog::new("enter password...".into(), cur, 8, 63),
           action: InputAction::TetheringPassword,
         });
@@ -1292,25 +1837,12 @@ impl App {
       "gsm_apn" => {
         let cur = st.params.get_str("GsmApn").unwrap_or_default();
         self.stack.push(Screen::Input {
-          chrome: NavChrome::new(now),
+          chrome: NavChrome::new(now).with_back_area(0.20),
           dialog: InputDialog::new("enter APN...".into(), cur, 0, 64),
           action: InputAction::GsmApn,
         });
       }
-      "pair" => {
-        if !system_time_valid() {
-          self.stack.push(Screen::Dialog {
-            chrome: NavChrome::new(now),
-            title: "time not synced".into(),
-            body: "Connect to Wi-Fi or LTE to sync system time before pairing.".into(),
-          });
-        } else {
-          self.stack.push(Screen::PrimeQr {
-            chrome: NavChrome::new(now),
-            scroller: HScroller::new(None, false),
-          });
-        }
-      }
+      "pair" => self.push_prime_qr(st, now),
       "cabin_preview" => {
         st.params.put_bool("IsDriverViewEnabled", true);
         self.stack.push(Screen::CabinPreview {
@@ -1318,55 +1850,122 @@ impl App {
         });
       }
       "regulatory" => self.stack.push(Screen::Regulatory {
-        chrome: NavChrome::new(now),
-        scroller: HScroller::new(None, false),
+        chrome: NavChrome::new(now).with_back_area(1.0),
+        scroller: VScroller::new(),
       }),
-      "reset_calib" => self.stack.push(Screen::Confirm {
-        chrome: NavChrome::new(now),
-        slider: ConfirmSlider::new("slide to\nreset".into(), "icons_mici/settings/device/lkas.png".into(), false),
-        action: ConfirmAction::ResetCalibration,
-      }),
-      "reboot" => self.stack.push(Screen::Confirm {
-        chrome: NavChrome::new(now),
-        slider: ConfirmSlider::new("slide to\nreboot".into(), "icons_mici/settings/device/reboot.png".into(), false),
-        action: ConfirmAction::Reboot,
-      }),
-      "poweroff" => self.stack.push(Screen::Confirm {
-        chrome: NavChrome::new(now),
-        slider: ConfirmSlider::new("slide to\npower off".into(), "icons_mici/settings/device/power.png".into(), true),
-        action: ConfirmAction::PowerOff,
-      }),
-      "check_update" => signal_updater(libc::SIGUSR1),
+      "reset_calib" => self.push_engaged_confirm(
+        st,
+        now,
+        "reset calibration",
+        "slide to\nreset".into(),
+        "icons_mici/settings/device/lkas.png",
+        false,
+        true,
+        ConfirmAction::ResetCalibration,
+      ),
+      "reboot" => self.push_engaged_confirm(
+        st,
+        now,
+        "reboot",
+        "slide to\nreboot".into(),
+        "icons_mici/settings/device/reboot.png",
+        false,
+        false,
+        ConfirmAction::Reboot,
+      ),
+      "poweroff" => self.push_engaged_confirm(
+        st,
+        now,
+        "power off",
+        "slide to\npower off".into(),
+        "icons_mici/settings/device/power.png",
+        true,
+        false,
+        ConfirmAction::PowerOff,
+      ),
+      "check_update" => {
+        if !system_time_valid() {
+          self.push_info_dialog(now, "time not synced", "Please connect to Wi-Fi to update.");
+        } else if st.params.get_bool("UpdaterFetchAvailable") {
+          signal_updater(libc::SIGHUP);
+        } else {
+          signal_updater(libc::SIGUSR1);
+        }
+      }
       "install_update" => {
         st.params.put_bool("DoReboot", true);
       }
-      "uninstall" => self.stack.push(Screen::Confirm {
-        chrome: NavChrome::new(now),
-        slider: ConfirmSlider::new("slide to\nuninstall".into(), "icons_mici/setup/warning.png".into(), true),
-        action: ConfirmAction::Uninstall,
-      }),
+      "target_branch" => {
+        let branches: Vec<String> = st
+          .params
+          .get_str("UpdaterAvailableBranches")
+          .unwrap_or_default()
+          .split(',')
+          .map(|s| s.trim().to_string())
+          .filter(|s| !s.is_empty())
+          .collect();
+        if !branches.is_empty() {
+          self.stack.push(Screen::BranchSelect {
+            chrome: NavChrome::new(now),
+            scroller: HScroller::new(None, true),
+            branches,
+          });
+        }
+      }
+      s if s.starts_with("set_branch:") => {
+        let b = s.trim_start_matches("set_branch:");
+        st.params.put_str("UpdaterTargetBranch", b);
+        signal_updater(libc::SIGUSR1);
+        self.stack.pop();
+      }
+      "uninstall" => self.push_engaged_confirm(
+        st,
+        now,
+        "uninstall",
+        "slide to\nuninstall".into(),
+        "icons_mici/settings/device/uninstall.png",
+        false,
+        false,
+        ConfirmAction::Uninstall,
+      ),
       "ssh_keys" => {
+        if !system_time_valid() {
+          self.push_info_dialog(now, "time not synced", "Please connect to Wi-Fi to fetch your key.");
+          return;
+        }
         let cur = st.params.get_str("GithubUsername").unwrap_or_default();
         self.stack.push(Screen::Input {
-          chrome: NavChrome::new(now),
+          chrome: NavChrome::new(now).with_back_area(0.20),
           dialog: InputDialog::new("GitHub username...".into(), cur, 0, 40),
           action: InputAction::GithubUsername,
         });
       }
       "alpha_long" => {
-        if st.params.get_bool("AlphaLongitudinalEnabled") {
+        if st.alpha_long_enabled {
           st.params.put_bool("AlphaLongitudinalEnabled", false);
           st.params.put_bool("OnroadCycleRequested", true);
+          st.refresh_params();
         } else {
-          self.stack.push(Screen::Confirm {
+          self.stack.push(Screen::AlphaLongConfirm {
             chrome: NavChrome::new(now),
-            slider: ConfirmSlider::new("enable alpha\nlong (no AEB)".into(), "icons_mici/setup/warning.png".into(), true),
-            action: ConfirmAction::EnableAlphaLong,
+            scroller: HScroller::new(None, true),
           });
         }
       }
+      "alpha_long_confirm_btn" => {
+        self.stack.push(Screen::Confirm {
+          chrome: NavChrome::new(now),
+          slider: ConfirmSlider::new(
+            "enable alpha\nlongitudinal".into(),
+            "icons_mici/setup/driver_monitoring/dm_check.png".into(),
+            false,
+          ),
+          action: ConfirmAction::EnableAlphaLong,
+          require_disengaged: true,
+        });
+      }
       "jetlink_cycle" => {
-        let cur = st.params.get_str("JetlinkLink").and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+        let cur = st.params.get_int("JetlinkLink").unwrap_or(0);
         let next = (cur + 1) % 3;
         st.params.put_str("JetlinkLink", &next.to_string());
       }
@@ -1383,11 +1982,13 @@ impl App {
         request_profile_switch(&name, true);
       }
       ConfirmAction::RevertLastWorking => {
+        if let Some(Screen::Profiles { switching, .. }) = self.stack.last_mut() {
+          *switching = Some("last-working".to_string());
+        }
         request_profile_switch("last-working", true);
       }
       ConfirmAction::ForgetWifi(nid) => {
         self.net.forget_async(nid);
-        self.net.refresh_async(true);
       }
       ConfirmAction::ResetCalibration => {
         for k in ["CalibrationParams", "LiveTorqueParameters", "LiveParametersV2", "LiveDelay"] {
@@ -1401,6 +2002,10 @@ impl App {
       ConfirmAction::EnableAlphaLong => {
         st.params.put_bool("AlphaLongitudinalEnabled", true);
         st.params.put_bool("OnroadCycleRequested", true);
+        st.refresh_params();
+        if matches!(self.stack.last(), Some(Screen::AlphaLongConfirm { .. })) {
+          self.stack.pop();
+        }
       }
     }
   }
@@ -1411,14 +2016,9 @@ impl App {
         self.net.connect_async(ssid, Some(val), None);
       }
       InputAction::TetheringPassword => {
-        if let Ok(mut w) = self.net.wifi.lock() {
-          w.tethering_password = val.clone();
-        }
-        let _ = crate::network::tetherd_call(serde_json::json!({
-          "op": "save_json",
-          "target": "tethering",
-          "data": { "password": val }
-        }));
+        self
+          .net
+          .save_tethering_password_async(val, !st.prime_type.is_full_prime());
       }
       InputAction::GsmApn => {
         let t = val.trim();
@@ -1434,7 +2034,8 @@ impl App {
           st.params.remove("GithubUsername");
           st.params.remove("GithubSshKeys");
         } else {
-          st.params.put_str("GithubUsername", &user);
+          self.ssh_fetch_loading = true;
+          fetch_github_ssh_keys_async(user, self.ssh_fetch_res.clone());
         }
       }
     }
@@ -1460,12 +2061,12 @@ impl App {
     // 2. Render top screen(s) on NavStack
     let len = self.stack.len();
     if len >= 2 && top_y > 1.0 {
-      self.render_screen_idx(len - 2, canvas, assets, st);
+      self.render_screen_idx(len - 2, canvas, assets, st, dt);
       let dim = ((1.0 - top_y / LOGICAL_H as f32) * 0.65).clamp(0.0, 0.65);
       canvas.fill_rect(RectF::new(0.0, 0.0, LOGICAL_W as f32, LOGICAL_H as f32), Rgba::BLACK.with_alpha(dim));
     }
     if len >= 1 {
-      self.render_screen_idx(len - 1, canvas, assets, st);
+      self.render_screen_idx(len - 1, canvas, assets, st, dt);
     }
 
     // 3. Software night-dim overlay below 30% backlight
@@ -1496,7 +2097,7 @@ impl App {
     canvas.draw_text_line(
       assets,
       FontWeight::Display,
-      92.0,
+      96.0,
       rect.x + HOME_PAD - 2.0,
       title_y,
       "openpilot",
@@ -1505,32 +2106,48 @@ impl App {
       false,
     );
 
-    // Version + branch + Nixpilot profile/rev line
-    let ver = st.params.get_str("Version").unwrap_or_else(|| "0.10".into());
-    let branch = st.params.get_str("GitBranch").unwrap_or_else(|| "mainline".into());
-    let prof = self.build_info.get("profile").map(|s| s.as_str()).unwrap_or("mainline");
-    let rev = self.build_info.get("nixpilot_rev").map(|s| s.as_str()).unwrap_or("");
-    let nix_line = if rev.is_empty() {
-      format!("nix:{}", prof)
+    // Version + commit date + branch + Nixpilot profile/rev line
+    let ver = st.params.get_str("Version").unwrap_or_default();
+    let branch = st.params.get_str("GitBranch").unwrap_or_default();
+    let date_raw = st.params.get_str("GitCommitDate").unwrap_or_default();
+    let date_short = format_git_date_short(&date_raw);
+    let ver_line = if date_short.is_empty() {
+      ver.clone()
+    } else if ver.is_empty() {
+      date_short
     } else {
-      format!("nix:{} ({})", prof, rev)
+      format!("{} {}", ver, date_short)
     };
+    let branch_disp = if st.is_release { "release".to_string() } else { branch.clone() };
 
     let ver_y = rect.y + 84.0 + 22.0 * (1.0 - p_ver).powi(3);
-    let (vw, _) = assets.measure_text(FontWeight::Roman, 34.0, &ver, 0.0);
-    canvas.draw_text_line(assets, FontWeight::Roman, 34.0, rect.x + HOME_PAD, ver_y, &ver, Rgba::WHITE.with_alpha(p_ver), 0.0, false);
-    let branch_x = rect.x + HOME_PAD + vw + 14.0;
-    let branch_max_w = (rect.x + rect.w - HOME_PAD - branch_x).max(40.0);
-    let mut branch_fit = branch.clone();
-    while assets.measure_text(FontWeight::Roman, 34.0, &branch_fit, 0.0).0 > branch_max_w && branch_fit.len() > 4 {
-      branch_fit.pop();
+    if !ver_line.is_empty() || !branch_disp.is_empty() {
+      let (vw, _) = assets.measure_text(FontWeight::Roman, 34.0, &ver_line, 0.0);
+      canvas.draw_text_line(assets, FontWeight::Roman, 34.0, rect.x + HOME_PAD, ver_y, &ver_line, Rgba::WHITE.with_alpha(p_ver), 0.0, false);
+      let branch_x = rect.x + HOME_PAD + vw + 14.0;
+      let branch_max_w = (rect.x + rect.w - HOME_PAD - branch_x).max(40.0);
+      let mut branch_fit = branch_disp.clone();
+      while assets.measure_text(FontWeight::Roman, 34.0, &branch_fit, 0.0).0 > branch_max_w && branch_fit.len() > 4 {
+        branch_fit.pop();
+      }
+      if branch_fit.len() < branch_disp.len() {
+        branch_fit.pop();
+        branch_fit.push('…');
+      }
+      canvas.draw_text_line(assets, FontWeight::Roman, 34.0, branch_x, ver_y, &branch_fit, Rgba::GREY.with_alpha(p_ver), 0.0, false);
     }
-    if branch_fit.len() < branch.len() {
-      branch_fit.pop();
-      branch_fit.push('…');
+
+    if !st.is_release {
+      let line2 = if let Some(prof) = self.build_info.get("profile") {
+        let rev = self.build_info.get("nixpilot_rev").map(|s| s.as_str()).unwrap_or("");
+        if rev.is_empty() { format!("nix:{}", prof) } else { format!("nix:{} ({})", prof, rev) }
+      } else {
+        st.params.get_str("GitCommit").unwrap_or_default().chars().take(7).collect()
+      };
+      if !line2.is_empty() {
+        canvas.draw_text_line(assets, FontWeight::Roman, 32.0, rect.x + HOME_PAD, ver_y + 38.0, &line2, Rgba::GREY.with_alpha(p_ver), 0.0, false);
+      }
     }
-    canvas.draw_text_line(assets, FontWeight::Roman, 34.0, branch_x, ver_y, &branch_fit, Rgba::GREY.with_alpha(p_ver), 0.0, false);
-    canvas.draw_text_line(assets, FontWeight::Roman, 32.0, rect.x + HOME_PAD, ver_y + 38.0, &nix_line, Rgba::GREY.with_alpha(p_ver), 0.0, false);
 
     // Bottom status bar icons (staggered fade-in)
     let mut x = rect.x + HOME_PAD;
@@ -1539,12 +2156,10 @@ impl App {
       (((t - (0.7 + idx as f32 * 0.1)) / 0.5).clamp(0.0, 1.0)) * 0.9
     };
 
-    // Settings gear
     canvas.draw_icon(assets, "icons_mici/settings.png", x, footer_y, 48, 48, icon_alpha(0));
     x += 66.0;
 
-    // Network signal icon
-    let (net_rel, nw, nh) = match st.net_type {
+    let (net_rel, nw, nh, y_nudge) = match st.net_type {
       NetType::Wifi => (
         match st.net_strength {
           0 => "icons_mici/settings/network/wifi_strength_none.png",
@@ -1554,6 +2169,7 @@ impl App {
         },
         54u32,
         40u32,
+        0.0f32,
       ),
       NetType::Cell2G | NetType::Cell3G | NetType::Cell4G | NetType::Cell5G => (
         match st.net_strength {
@@ -1565,21 +2181,36 @@ impl App {
         },
         60u32,
         40u32,
+        0.0f32,
       ),
-      _ => ("icons_mici/settings/network/wifi_strength_slash.png", 54, 47),
+      _ => ("icons_mici/settings/network/wifi_strength_slash.png", 54, 47, -3.5),
     };
-    canvas.draw_icon(assets, net_rel, x, footer_y + (48.0 - nh as f32) * 0.5, nw, nh, icon_alpha(1));
+    canvas.draw_icon(assets, net_rel, x, footer_y + (48.0 - nh as f32) * 0.5 + y_nudge, nw, nh, icon_alpha(1));
     x += nw as f32 + 18.0;
 
     let mut idx = 2usize;
-    if st.chestnut_loading {
-      let pulse = 0.35 + 0.65 * (0.5 - 0.5 * ((st.now * 6.0) as f32).cos());
-      canvas.draw_icon(assets, "icons_mici/chestnut.png", x, footer_y + 4.0, 68, 40, icon_alpha(idx) * pulse);
-      x += 84.0;
-      idx += 1;
-    } else if st.chestnut_active || st.chestnut_present {
-      canvas.draw_icon(assets, "icons_mici/chestnut_green.png", x, footer_y + 4.0, 54, 40, icon_alpha(idx));
-      x += 72.0;
+    match st.chestnut_state {
+      ChestnutState::Loading => {
+        let pulse = 0.35 + 0.65 * (0.5 - 0.5 * ((st.now * 6.0) as f32).cos());
+        canvas.draw_icon(assets, "icons_mici/chestnut.png", x, footer_y + 4.0, 68, 40, icon_alpha(idx) * pulse);
+        x += 84.0;
+        idx += 1;
+      }
+      ChestnutState::Uncompiled | ChestnutState::Failed => {
+        canvas.draw_icon(assets, "icons_mici/chestnut_orange.png", x, footer_y + 4.0, 68, 40, icon_alpha(idx));
+        x += 84.0;
+        idx += 1;
+      }
+      ChestnutState::Active => {
+        canvas.draw_icon(assets, "icons_mici/chestnut_green.png", x, footer_y + 4.0, 54, 40, icon_alpha(idx));
+        x += 72.0;
+        idx += 1;
+      }
+      ChestnutState::Disconnected => {}
+    }
+    if st.is_body {
+      canvas.draw_icon(assets, "icons_mici/body.png", x, footer_y + 5.0, 54, 37, icon_alpha(idx));
+      x += 70.0;
       idx += 1;
     }
     if st.recording_audio {
@@ -1587,14 +2218,22 @@ impl App {
       idx += 1;
     }
 
-    // Alerts pill (bottom right)
-    let alerts = st.params.active_offroad_alerts();
+    // Alerts pill (cached 1Hz — zero 60Hz read_dir — with highest_severity_icon)
+    let alerts = &st.cached_offroad_alerts;
     if !alerts.is_empty() {
       let px = rect.x + rect.w - 104.0 - HOME_PAD;
       let py = rect.y + rect.h - 52.0;
       let pa = ((t - (0.7 + idx as f32 * 0.1)) / 0.5).clamp(0.0, 1.0);
+      let top_sev = alerts.iter().map(|a| a.severity).max().unwrap_or(0);
+      let pill_icon = if top_sev > 0 {
+        "icons_mici/setup/red_warning.png"
+      } else if top_sev == 0 {
+        "icons_mici/setup/orange_warning.png"
+      } else {
+        "icons_mici/settings/device/green_wheel.png"
+      };
       canvas.draw_icon(assets, "icons_mici/alerts_pill.png", px, py, 104, 52, pa);
-      canvas.draw_icon(assets, "icons_mici/setup/warning.png", px + 12.0, py + 8.0, 36, 36, pa);
+      canvas.draw_icon(assets, pill_icon, px + 12.0, py + 8.0, 36, 36, pa);
       canvas.draw_text_box(
         assets,
         RectF::new(px + 40.0, py, 64.0, 52.0),
@@ -1612,12 +2251,134 @@ impl App {
     }
   }
 
-  fn render_screen_idx(&mut self, idx: usize, canvas: &mut Canvas, assets: &mut Assets, st: &UiState) {
+  fn render_screen_idx(&mut self, idx: usize, canvas: &mut Canvas, assets: &mut Assets, st: &UiState, dt: f32) {
     let y_off = self.stack[idx].chrome().y_filter.x;
 
-    match &self.stack[idx] {
+    match &mut self.stack[idx] {
       Screen::CabinPreview { .. } => {
-        self.onroad.render_cabin_preview(canvas, assets, st, y_off);
+        self.onroad.render_cabin_preview(canvas, assets, st, y_off, dt);
+        self.stack[idx].chrome().draw_handle(canvas, st.now);
+        return;
+      }
+      Screen::OffroadAlerts { scroller, .. } => {
+        canvas.fill_rect(RectF::new(0.0, y_off, LOGICAL_W as f32, LOGICAL_H as f32), Rgba::BLACK);
+        let alerts = &st.cached_offroad_alerts;
+        if alerts.is_empty() {
+          canvas.draw_text_box(
+            assets,
+            RectF::new(0.0, y_off, LOGICAL_W as f32, LOGICAL_H as f32),
+            "no alerts",
+            FontWeight::Display,
+            65.0,
+            Rgba::WHITE.with_alpha(0.65),
+            AlignH::Center,
+            AlignV::Middle,
+            false,
+            1.0,
+            0.0,
+            false,
+          );
+          scroller.content_h = LOGICAL_H as f32;
+        } else {
+          let mut y = 26.0 - scroller.offset;
+          let mut total_h = 26.0f32;
+          for a in alerts {
+            let h = estimate_alert_card_h(&a.title, &a.body);
+            if y + h > -10.0 && y < LOGICAL_H as f32 + 10.0 {
+              let r = RectF::new(8.0, y + y_off, 520.0, h);
+              let bg = if a.severity > 0 {
+                Rgba::new(160, 24, 30, 230)
+              } else {
+                Rgba::new(255, 255, 255, 38)
+              };
+              canvas.fill_rounded_rect(r, 28.0, bg);
+              let ic = a.icon.as_deref().unwrap_or(if a.severity > 0 {
+                "icons_mici/setup/red_warning.png"
+              } else {
+                "icons_mici/setup/orange_warning.png"
+              });
+              canvas.draw_icon(assets, ic, r.x + r.w - 76.0, r.y + 16.0, 56, 56, 0.95);
+              canvas.draw_text_box(
+                assets,
+                RectF::new(r.x + 22.0, r.y + 16.0, r.w - 110.0, 68.0),
+                &a.title,
+                FontWeight::SemiBold,
+                32.0,
+                Rgba::WHITE,
+                AlignH::Left,
+                AlignV::Top,
+                true,
+                1.0,
+                0.0,
+                false,
+              );
+              if !a.body.is_empty() {
+                canvas.draw_text_box(
+                  assets,
+                  RectF::new(r.x + 22.0, r.y + 62.0, r.w - 44.0, h - 72.0),
+                  &a.body,
+                  FontWeight::Roman,
+                  26.0,
+                  Rgba::WHITE.with_alpha(0.85),
+                  AlignH::Left,
+                  AlignV::Top,
+                  true,
+                  1.06,
+                  0.0,
+                  false,
+                );
+              }
+            }
+            y += h + 12.0;
+            total_h += h + 12.0;
+          }
+          scroller.content_h = (total_h + 24.0).max(LOGICAL_H as f32);
+        }
+        self.stack[idx].chrome().draw_handle(canvas, st.now);
+        return;
+      }
+      Screen::Regulatory { scroller, .. } => {
+        canvas.fill_rect(RectF::new(0.0, y_off, LOGICAL_W as f32, LOGICAL_H as f32), Rgba::BLACK);
+        let y0 = 24.0 - scroller.offset + y_off;
+        canvas.draw_icon(assets, "icons_mici/settings/device/fcc_logo.png", 20.0, y0, 76, 64, 0.95);
+        canvas.draw_text_box(
+          assets,
+          RectF::new(110.0, y0, LOGICAL_W as f32 - 130.0, 120.0),
+          "HVIN: comma four\nFCC ID: 2BFC6-MICI\nIC: 32232-MICI",
+          FontWeight::SemiBold,
+          28.0,
+          Rgba::WHITE,
+          AlignH::Left,
+          AlignV::Top,
+          true,
+          1.08,
+          0.0,
+          false,
+        );
+        let legal = "Contains FCC ID: XMR2023EG916QGL\nContains IC: 10224A-023EG916QGL\n\n\
+          This device complies with Part 15 of the FCC Rules and ISED Canada licence-exempt RSS standards. \
+          Operation is subject to the following two conditions: (1) this device may not cause harmful interference, \
+          and (2) this device must accept any interference received, including interference that may cause undesired operation.\n\n\
+          Le présent appareil est conforme aux CNR d'ISDE Canada applicables aux appareils radio exempts de licence. \
+          L'exploitation est autorisée aux deux conditions suivantes: (1) l'appareil ne doit pas produire de brouillage, \
+          et (2) l'appareil doit accepter tout brouillage radioélectrique subi.";
+        let lines = assets.wrap_lines(FontWeight::Roman, 24.0, legal, LOGICAL_W as f32 - 40.0, 0.0);
+        let legal_h: f32 = lines.len() as f32 * 28.0 + 20.0;
+        canvas.draw_text_box(
+          assets,
+          RectF::new(20.0, y0 + 104.0, LOGICAL_W as f32 - 40.0, legal_h),
+          legal,
+          FontWeight::Roman,
+          24.0,
+          Rgba::WHITE.with_alpha(0.82),
+          AlignH::Left,
+          AlignV::Top,
+          true,
+          1.12,
+          0.0,
+          false,
+        );
+        scroller.content_h = (130.0f32 + legal_h + 36.0).max(LOGICAL_H as f32);
         self.stack[idx].chrome().draw_handle(canvas, st.now);
         return;
       }
@@ -1625,12 +2386,21 @@ impl App {
         let title = title.clone();
         let body = body.clone();
         canvas.fill_rect(RectF::new(0.0, y_off, LOGICAL_W as f32, LOGICAL_H as f32), Rgba::BLACK);
-        canvas.fill_rounded_rect(RectF::new(16.0, 32.0 + y_off, LOGICAL_W as f32 - 32.0, 192.0), 28.0, Rgba::new(34, 36, 42, 255));
-        if !title.is_empty() {
-          canvas.draw_text_box(assets, RectF::new(36.0, 44.0 + y_off, LOGICAL_W as f32 - 72.0, 44.0), &title, FontWeight::Bold, 34.0, Rgba::WHITE, AlignH::Left, AlignV::Top, false, 1.0, 0.0, false);
-        }
-        let by = if title.is_empty() { 48.0 } else { 92.0 };
-        canvas.draw_text_box(assets, RectF::new(36.0, by + y_off, LOGICAL_W as f32 - 72.0, 122.0), &body, FontWeight::Roman, 26.0, Rgba::GREY, AlignH::Left, AlignV::Top, true, 1.08, 0.0, false);
+        draw_big_button_ex(
+          canvas,
+          assets,
+          RectF::new(30.0, 30.0 + y_off, 476.0, 180.0),
+          &title,
+          &body,
+          None,
+          false,
+          true,
+          None,
+          None,
+          true,
+          None,
+          false,
+        );
         self.stack[idx].chrome().draw_handle(canvas, st.now);
         return;
       }
@@ -1647,33 +2417,23 @@ impl App {
         self.stack[idx].chrome().draw_handle(canvas, st.now);
         return;
       }
-      Screen::PrimeQr { .. } => {
-        let dongle = st.params.get_str("DongleId").unwrap_or_else(|| "unregistered".into());
-        let url = format!("https://connect.comma.ai/?pair={}", dongle);
-        canvas.fill_rect(RectF::new(0.0, y_off, LOGICAL_W as f32, LOGICAL_H as f32), Rgba::BLACK);
-        if let Some(qr) = assets.qr_pixmap(&url, 184).cloned() {
-          canvas.fill_rounded_rect(RectF::new(22.0, 30.0 + y_off, qr.width() as f32 + 12.0, qr.height() as f32 + 12.0), 14.0, Rgba::WHITE);
-          canvas.draw_pixmap_at(&qr, 28.0, 36.0 + y_off, 1.0, 1.0);
-        }
-        canvas.draw_text_box(assets, RectF::new(230.0, 44.0 + y_off, 290.0, 56.0), "pair device", FontWeight::Bold, 40.0, Rgba::WHITE, AlignH::Left, AlignV::Top, false, 1.0, 0.0, false);
-        canvas.draw_text_box(assets, RectF::new(230.0, 102.0 + y_off, 290.0, 110.0), "Scan with comma connect to pair your comma four.", FontWeight::Roman, 26.0, Rgba::GREY, AlignH::Left, AlignV::Top, true, 1.05, 0.0, false);
-        self.stack[idx].chrome().draw_handle(canvas, st.now);
-        return;
-      }
       _ => {}
     }
 
-    // Horizontal carousel screen
+    // Horizontal carousel screen (including PrimeQr inverted QR + cards)
     let items = self.build_items_for(&self.stack[idx], st);
-    let mut total_w = 18.0f32;
+    let mut total_w = 20.0f32;
     for it in &items {
-      total_w += it.width + 16.0;
+      total_w += it.width + 20.0;
     }
-    total_w += 8.0;
 
-    let offset = match &mut self.stack[idx] {
-      Screen::OffroadAlerts { scroller, .. }
-      | Screen::Settings { scroller, .. }
+    let (offset, prime_url_opt) = match &mut self.stack[idx] {
+      Screen::PrimeQr { scroller, url, .. } => {
+        scroller.content_w = total_w.max(LOGICAL_W as f32);
+        let u = url.lock().ok().and_then(|g| g.clone());
+        (scroller.offset, Some(u))
+      }
+      Screen::Settings { scroller, .. }
       | Screen::Profiles { scroller, .. }
       | Screen::Driving { scroller, .. }
       | Screen::InitialCruiseSpeed { scroller, .. }
@@ -1681,48 +2441,93 @@ impl App {
       | Screen::WifiList { scroller, .. }
       | Screen::EsimStatus { scroller, .. }
       | Screen::Device { scroller, .. }
-      | Screen::Regulatory { scroller, .. }
       | Screen::Software { scroller, .. }
+      | Screen::BranchSelect { scroller, .. }
       | Screen::Firehose { scroller, .. }
-      | Screen::Developer { scroller, .. } => {
+      | Screen::Developer { scroller, .. }
+      | Screen::AlphaLongConfirm { scroller, .. }
+      | Screen::Description { scroller, .. } => {
         scroller.content_w = total_w.max(LOGICAL_W as f32);
-        scroller.offset
+        (scroller.offset, None)
       }
-      _ => 0.0,
+      _ => (0.0, None),
     };
 
     canvas.fill_rect(RectF::new(0.0, y_off, LOGICAL_W as f32, LOGICAL_H as f32), Rgba::BLACK);
 
-    let mut x = 18.0 - offset;
+    let mut x = 20.0 - offset;
     for it in &items {
       if x + it.width > -20.0 && x < LOGICAL_W as f32 + 20.0 {
-        let r = RectF::new(x, 34.0 + y_off, it.width, 180.0);
-        let pressed = self.pressed_id.as_deref() == Some(it.id.as_str());
-        if it.circle {
-          if let Some((rel, iw, ih)) = it.icon {
-            draw_big_circle_button(canvas, assets, r, rel, iw, ih, pressed, it.enabled, it.red, it.toggle);
+        let r = RectF::new(x, 30.0 + y_off, it.width, 180.0);
+        if it.id == "qr_slot" {
+          if let Some(Some(url)) = &prime_url_opt {
+            if let Some(qr) = assets.qr_pixmap_inverted(url, 210).cloned() {
+              let qx = x + (it.width - qr.width() as f32) * 0.5;
+              let qy = (LOGICAL_H as f32 - qr.height() as f32) * 0.5 + y_off;
+              canvas.draw_pixmap_at(&qr, qx, qy, 1.0, 1.0);
+            }
+          } else {
+            canvas.draw_text_box(assets, r, "generating\nQR...", FontWeight::Medium, 28.0, Rgba::GREY, AlignH::Center, AlignV::Middle, true, 1.0, 0.0, false);
           }
-        } else {
-          draw_big_button(
-            canvas,
-            assets,
-            r,
-            &it.title,
-            &it.subtitle,
-            it.icon,
-            pressed,
-            it.enabled,
-            it.toggle,
-            it.grey,
-          );
+          x += it.width + 20.0;
+          continue;
+        }
+        let pressed = self.pressed_id.as_deref() == Some(it.id.as_str());
+        match &it.kind {
+          ItemKind::Circle => {
+            if let Some((rel, iw, ih)) = it.icon {
+              draw_big_circle_button(canvas, assets, r, rel, iw, ih, pressed, it.enabled, it.red, it.toggle);
+            }
+          }
+          ItemKind::InfoPanel { title2, sub2 } => {
+            draw_info_panel(canvas, assets, r, &it.title, &it.subtitle, title2, sub2);
+          }
+          ItemKind::WifiCard { ssid, strength, secured, connected, forget_id } => {
+            let f_pressed = forget_id
+              .map(|fid| self.pressed_id.as_deref() == Some(format!("wifi_forget:{}", fid).as_str()))
+              .unwrap_or(false);
+            draw_wifi_button(
+              canvas,
+              assets,
+              r,
+              ssid,
+              &it.subtitle,
+              *strength,
+              *secured,
+              *connected,
+              forget_id.is_some(),
+              it.enabled,
+              pressed,
+              f_pressed,
+            );
+          }
+          ItemKind::ScanningCard => {
+            draw_scanning_button(canvas, assets, r, &it.subtitle, st.now);
+          }
+          ItemKind::GreyCard | ItemKind::Button => {
+            draw_big_button_ex(
+              canvas,
+              assets,
+              r,
+              &it.title,
+              &it.subtitle,
+              it.icon,
+              pressed,
+              it.enabled,
+              it.toggle,
+              it.multi_toggle,
+              matches!(it.kind, ItemKind::GreyCard),
+              it.title_fs,
+              it.check_prefix,
+            );
+          }
         }
       }
-      x += it.width + 16.0;
+      x += it.width + 20.0;
     }
 
     match &self.stack[idx] {
-      Screen::OffroadAlerts { scroller, .. }
-      | Screen::Settings { scroller, .. }
+      Screen::Settings { scroller, .. }
       | Screen::Profiles { scroller, .. }
       | Screen::Driving { scroller, .. }
       | Screen::InitialCruiseSpeed { scroller, .. }
@@ -1730,10 +2535,13 @@ impl App {
       | Screen::WifiList { scroller, .. }
       | Screen::EsimStatus { scroller, .. }
       | Screen::Device { scroller, .. }
-      | Screen::Regulatory { scroller, .. }
+      | Screen::PrimeQr { scroller, .. }
       | Screen::Software { scroller, .. }
+      | Screen::BranchSelect { scroller, .. }
       | Screen::Firehose { scroller, .. }
-      | Screen::Developer { scroller, .. } => scroller.draw_indicator(canvas, y_off),
+      | Screen::Developer { scroller, .. }
+      | Screen::AlphaLongConfirm { scroller, .. }
+      | Screen::Description { scroller, .. } => scroller.draw_indicator(canvas, y_off),
       _ => {}
     }
 
@@ -1742,20 +2550,70 @@ impl App {
 }
 
 fn hit_test_carousel(items: &[CarouselItem], offset: f32, tx: f32, ty: f32) -> Option<String> {
-  if ty < 26.0 || ty > 224.0 {
+  if ty < 22.0 || ty > 224.0 {
     return None;
   }
-  let mut x = 18.0 - offset;
+  let mut x = 20.0 - offset;
   for it in items {
-    if tx >= x && tx <= x + it.width && it.enabled && !it.grey {
-      return Some(it.id.clone());
+    let r = RectF::new(x, 30.0, it.width, 180.0);
+    if tx >= r.x && tx <= r.x + r.w {
+      // Check inline ForgetButton inside WifiCard first (always tappable even on connected card!)
+      if let ItemKind::WifiCard { forget_id: Some(nid), .. } = it.kind {
+        let fr = wifi_forget_rect(r);
+        if tx >= fr.x && tx <= fr.x + fr.w && ty >= fr.y && ty <= fr.y + fr.h {
+          return Some(format!("wifi_forget:{}", nid));
+        }
+      }
+      if it.is_clickable() {
+        return Some(it.id.clone());
+      }
+      return None;
     }
-    x += it.width + 16.0;
+    x += it.width + 20.0;
   }
   None
 }
 
-fn profile_desc(name: &str, needs_reboot: bool) -> String {
+fn estimate_alert_card_h(title: &str, body: &str) -> f32 {
+  let title_lines = ((title.len() as f32 / 22.0).ceil() as f32).clamp(1.0, 2.0);
+  if body.is_empty() {
+    (56.0 + title_lines * 34.0).max(96.0)
+  } else {
+    let body_lines = ((body.len() as f32 / 34.0).ceil() as f32).clamp(1.0, 8.0);
+    (68.0 + body_lines * 30.0).max(120.0)
+  }
+}
+
+fn format_with_commas(n: i64) -> String {
+  let s = n.to_string();
+  let mut out = String::new();
+  for (i, ch) in s.chars().rev().enumerate() {
+    if i > 0 && i % 3 == 0 && ch != '-' {
+      out.push(',');
+    }
+    out.push(ch);
+  }
+  out.chars().rev().collect()
+}
+
+fn format_git_date_short(raw: &str) -> String {
+  // Format "'1700000000 2026-12-23 08:00:00 -0800'" -> "Dec 23"
+  let cleaned = raw.trim().trim_matches('\'');
+  let date_part = cleaned.split_whitespace().nth(1).unwrap_or("");
+  let mut parts = date_part.split('-');
+  let _y = parts.next();
+  let m = parts.next().and_then(|s| s.parse::<usize>().ok());
+  let d = parts.next().and_then(|s| s.parse::<u32>().ok());
+  const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  if let (Some(m), Some(d)) = (m, d) {
+    if (1..=12).contains(&m) {
+      return format!("{} {:02}", MONTHS[m - 1], d);
+    }
+  }
+  String::new()
+}
+
+fn profile_desc(name: &str, needs_reboot: bool, kernel: Option<&str>) -> String {
   match name {
     "base" => "stock ACC + angle LKAS + mapd".into(),
     "sng" => "Gen2 SNG auto-resume + AEB".into(),
@@ -1766,7 +2624,7 @@ fn profile_desc(name: &str, needs_reboot: bool) -> String {
     "mainline-pix-long" => "7.3 · openpilot long (no AEB)".into(),
     _ => {
       if needs_reboot {
-        "reboot required".into()
+        format!("reboot: {}", kernel.unwrap_or("NixOS"))
       } else {
         "NixOS specialisation".into()
       }
