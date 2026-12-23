@@ -637,11 +637,23 @@ impl Backlight {
     let max_b = fs::read_to_string("/sys/class/backlight/panel0-backlight/max_brightness")
       .ok()
       .and_then(|s| s.trim().parse::<f32>().ok())
-      .unwrap_or(1023.0);
+      .unwrap_or(1023.0)
+      .max(1.0);
+    // Seed initial power & brightness from sysfs so Frame 1 doesn't issue redundant writes
+    // that block on the panel driver's mutex while async boot gamma calibration runs.
+    let last_power = fs::read_to_string("/sys/class/backlight/panel0-backlight/bl_power")
+      .ok()
+      .and_then(|s| s.trim().parse::<i32>().ok())
+      .map(|v| v == 0);
+    let last_pct = fs::read_to_string("/sys/class/backlight/panel0-backlight/brightness")
+      .ok()
+      .and_then(|s| s.trim().parse::<f32>().ok())
+      .map(|raw| ((raw / max_b) * 100.0).round() as i32)
+      .unwrap_or(-1);
     Self {
-      max_brightness: max_b.max(1.0),
-      last_pct: -1,
-      last_power: None,
+      max_brightness: max_b,
+      last_pct,
+      last_power,
     }
   }
 

@@ -386,21 +386,3 @@ index 889a096..13c55e3 100644
  	/* Looks ok, so add the device to the domain */
  	arm_smmu_master_install_s2crs(cfg, S2CR_TYPE_TRANS,
  				      smmu_domain->cfg.cbndx, fwspec);
-diff --git a/drivers/gpu/drm/msm/msm_kms.c b/drivers/gpu/drm/msm/msm_kms.c
-index e5d0ea6..41ae8e3 100644
---- a/drivers/gpu/drm/msm/msm_kms.c
-+++ b/drivers/gpu/drm/msm/msm_kms.c
-@@ -373,6 +373,13 @@ void msm_kms_shutdown(struct platform_device *pdev)
- 	 * msm_drm_init, drm_dev->registered is used as an indicator that the
- 	 * shutdown will be successful.
- 	 */
-+	/*
-+	 * On warm reboot, keep the OLED lit with the shutdown splash right up
-+	 * until PSCI SYSTEM_RESET pulls the rails (saves ~250ms panel-off blank).
-+	 */
-+	if (system_state == SYSTEM_RESTART)
-+		return;
-+
- 	if (drm && drm->registered && priv->kms)
- 		drm_atomic_helper_shutdown(drm);
- }

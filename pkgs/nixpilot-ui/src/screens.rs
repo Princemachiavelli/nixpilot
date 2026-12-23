@@ -427,7 +427,8 @@ impl App {
       onroad: OnroadRenderer::new(),
       net: NetworkController::new(),
       build_info: read_nixpilot_build(),
-      wake_start: now,
+      // Start slightly into the fade-in so Frame 1 on DRM handoff is immediately visible (never pure black).
+      wake_start: now - 0.35,
       prev_started: false,
       prev_standstill: true,
       onroad_delay_at: None,

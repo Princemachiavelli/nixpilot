@@ -1,5 +1,5 @@
 diff --git a/drivers/gpu/drm/panel/panel-dwo-240x536.c b/drivers/gpu/drm/panel/panel-dwo-240x536.c
-index b40f012..2f3e745 100644
+index b40f012..61fb3b6 100644
 --- a/drivers/gpu/drm/panel/panel-dwo-240x536.c
 +++ b/drivers/gpu/drm/panel/panel-dwo-240x536.c
 @@ -9,6 +9,8 @@
@@ -131,9 +131,9 @@ index b40f012..2f3e745 100644
  	ctx->display_off = true;
 +	ctx->gamma_pending = false;
 +	mutex_unlock(&ctx->lock);
-+
-+	cancel_work_sync(&ctx->gamma_work);
  
++	cancel_work_sync(&ctx->gamma_work);
++
 +	mutex_lock(&ctx->lock);
  	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
  	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
@@ -141,24 +141,36 @@ index b40f012..2f3e745 100644
  	mutex_unlock(&ctx->lock);
  	return 0;
  }
-@@ -238,6 +326,16 @@ static int dwo_240x536_bl_update_status(struct backlight_device *bl)
+@@ -217,6 +305,16 @@ static int dwo_240x536_bl_update_status(struct backlight_device *bl)
+ 	if (!ctx->prepared)
+ 		goto out_unlock;
+ 
++	if (ctx->gamma_pending && !ctx->boot_bl_seen && brightness > 0) {
++		/*
++		 * 1st call is backlight_enable() inside drm_atomic_commit during cont_splash:
++		 * preserve XBL brightness (0xA5=165) without blipping to default 208 until
++		 * userspace writes brightness post-handoff.
++		 */
++		ctx->boot_bl_seen = true;
++		goto out_unlock;
++	}
++
+ 	max_brightness = (bl->props.max_brightness * ctx->max_brightness_percent) / 100;
+ 	brightness = min(brightness, max_brightness);
+ 
+@@ -238,6 +336,11 @@ static int dwo_240x536_bl_update_status(struct backlight_device *bl)
  		ctx->display_off = true;
  	}
  
-+	if (!ret && ctx->gamma_pending && brightness > 0) {
-+		if (!ctx->boot_bl_seen) {
-+			/* 1st call is backlight_enable() inside drm_atomic_commit; wait for userspace write post-handoff. */
-+			ctx->boot_bl_seen = true;
-+		} else {
-+			ctx->gamma_pending = false;
-+			schedule_work(&ctx->gamma_work);
-+		}
++	if (!ret && ctx->gamma_pending && ctx->boot_bl_seen && brightness > 0) {
++		ctx->gamma_pending = false;
++		schedule_work(&ctx->gamma_work);
 +	}
 +
  out_unlock:
  	mutex_unlock(&ctx->lock);
  	return ret;
-@@ -287,8 +385,70 @@ static ssize_t max_brightness_percent_store(struct device *dev,
+@@ -287,8 +390,70 @@ static ssize_t max_brightness_percent_store(struct device *dev,
  }
  static DEVICE_ATTR_RW(max_brightness_percent);
  
@@ -229,7 +241,7 @@ index b40f012..2f3e745 100644
  	NULL,
  };
  
-@@ -356,7 +516,7 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
+@@ -356,7 +521,7 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
  		s32 cmd_len = (s32)get_unaligned_le32(buf + offset);
  		size_t cmd_total;
  		const u8 *cmd;
@@ -238,7 +250,7 @@ index b40f012..2f3e745 100644
  		u16 tx_len;
  		ssize_t xfer_ret;
  
-@@ -374,6 +534,7 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
+@@ -374,6 +539,7 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
  
  		cmd = buf + offset + sizeof(u32);
  		dtype = cmd[0];
@@ -246,7 +258,7 @@ index b40f012..2f3e745 100644
  		wait_ms = cmd[4];
  		tx_len = get_unaligned_be16(&cmd[5]);
  
-@@ -409,7 +570,8 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
+@@ -409,7 +575,8 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
  			break;
  		}
  
@@ -256,7 +268,7 @@ index b40f012..2f3e745 100644
  			msleep(wait_ms);
  
  		offset += cmd_total;
-@@ -456,6 +618,7 @@ static int dwo_240x536_probe(struct mipi_dsi_device *dsi)
+@@ -456,6 +623,7 @@ static int dwo_240x536_probe(struct mipi_dsi_device *dsi)
  		return PTR_ERR(ctx);
  
  	mutex_init(&ctx->lock);
@@ -264,7 +276,7 @@ index b40f012..2f3e745 100644
  	ctx->max_brightness_percent = 100;
  
  	ctx->supplies[0].supply = "vddio";
-@@ -465,11 +628,23 @@ static int dwo_240x536_probe(struct mipi_dsi_device *dsi)
+@@ -465,11 +633,23 @@ static int dwo_240x536_probe(struct mipi_dsi_device *dsi)
  	if (ret < 0)
  		return dev_err_probe(dev, ret, "Failed to get regulators\n");
  
@@ -289,7 +301,7 @@ index b40f012..2f3e745 100644
  	ctx->dsi = dsi;
  	mipi_dsi_set_drvdata(dsi, ctx);
  
-@@ -503,6 +678,7 @@ static void dwo_240x536_remove(struct mipi_dsi_device *dsi)
+@@ -503,6 +683,7 @@ static void dwo_240x536_remove(struct mipi_dsi_device *dsi)
  	struct dwo_240x536 *ctx = mipi_dsi_get_drvdata(dsi);
  	int ret;
  
