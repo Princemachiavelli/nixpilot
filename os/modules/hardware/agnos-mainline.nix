@@ -206,12 +206,30 @@ in
 {
   config = lib.mkIf (cfg.kernel == "agnos-mainline") {
     boot.kernelPackages = npPkgs.agnosMainlineKernelPackagesFor cfg.camera;
+    # Enforce mainline module blacklists in userspace (/etc/modprobe.d) instead of kernel cmdline
+    # `module_blacklist=` so udev skips them cleanly without kernel KERN_ERR "is blacklisted" noise.
+    boot.blacklistedKernelModules = [
+      "qcom_rng"
+      "qcom_eud"
+      "qcom_wdt"
+      "qcom_pbs"
+      "qcom_pd_mapper"
+      "pmic_glink"
+      "qcom_usb_vbus_regulator"
+      "nvmem_sec_qfprom"
+      "pm8916_wdt"
+    ]
+    ++ lib.optional (!(cfg.dsp.enable or false)) "fastrpc";
+    # Defer qcom_q6v5_pas from udev coldplug (before firmware.mount) to boot.service (After=firmware.mount)
+    # via explicit `modprobe qcom_q6v5_pas` so adsp/cdsp auto-boot cleanly without -ENOENT (-2).
+    boot.extraModprobeConfig = ''
+      blacklist qcom_q6v5_pas
+    '';
     boot.kernelModules = [
       "qrtr"
       "qrtr_smd"
       "qrtr_tun"
       "qcom_rmtfs_mem"
-      "qcom_q6v5_pas"
       "qcom_q6v5_mss"
       "ath10k_snoc"
       "venus_core"
@@ -676,6 +694,7 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = [
+            "-${pkgs.kmod}/bin/modprobe qcom_q6v5_pas"
             "-${pkgs.bash}/bin/bash -c 'for rp in /sys/class/remoteproc/remoteproc*; do case \"$(cat $rp/name 2>/dev/null)\" in adsp|cdsp) [ \"$(cat $rp/state 2>/dev/null)\" = offline ] && echo start > $rp/state || true ;; esac; done'"
             "-${pkgs.bash}/bin/bash -c 'chip=$(basename /sys/bus/platform/devices/3400000.pinctrl/gpiochip* 2>/dev/null); [ -n \"$chip\" ] && ${pkgs.libgpiod}/bin/gpioset -c \"$chip\" -t0 49=1 || true'"
           ];

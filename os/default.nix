@@ -67,7 +67,6 @@ let
       kernelType,
       device ? "mici",
       quietBoot ? false,
-      enableDsp ? false,
     }:
     let
       fbRotate = if device == "mici" then "3" else "1";
@@ -76,20 +75,6 @@ let
           "console=ttyMSM0,115200n8 fbcon=rotate:${fbRotate} fbcon=font:SUN12x22 quiet loglevel=3 panic=0 reboot=cold systemd.show_status=false"
         else
           "console=tty0 console=ttyMSM0,115200n8 fbcon=rotate:${fbRotate} fbcon=font:SUN12x22 loglevel=6 panic=0 reboot=cold systemd.show_status=true";
-      mainlineBlacklist = lib.concatStringsSep "," (
-        [
-          "qcom_rng"
-          "qcom_eud"
-          "qcom_wdt"
-          "qcom_pbs"
-          "qcom_pd_mapper"
-          "pmic_glink"
-          "qcom_usb_vbus_regulator"
-          "nvmem_sec_qfprom"
-        ]
-        ++ lib.optional (!enableDsp) "fastrpc"
-        ++ [ "pm8916_wdt" ]
-      );
     in
     {
       agnos = ''console=ttyMSM0,115200n8 isolcpus=6,7 irqaffinity=0-1 quiet loglevel=3 earlycon=msm_geni_serial,0xA84000 androidboot.hardware=qcom androidboot.console=ttyMSM0 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 service_locator.enable=1 androidboot.selinux=permissive firmware_class.path=/firmware/image net.ifnames=0 dyndbg=""'';
@@ -98,7 +83,8 @@ let
         + lib.optionalString quietBoot " quiet loglevel=3"
         + " earlycon=msm_geni_serial,0xA84000 androidboot.hardware=qcom androidboot.console=ttyMSM0 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 service_locator.enable=1 androidboot.selinux=permissive net.ifnames=0";
       # From commaai/agnos-builder#779 build_kernel.sh plus irqaffinity=0-1 for isolation.nix
-      agnos-mainline = "${mainlineConsole} isolcpus=6,7 irqaffinity=0-1 firmware_class.path=/firmware/image net.ifnames=0 module_blacklist=${mainlineBlacklist}";
+      # (module blacklists live in /etc/modprobe.d via boot.blacklistedKernelModules to avoid KERN_ERR logs).
+      agnos-mainline = "${mainlineConsole} isolcpus=6,7 irqaffinity=0-1 firmware_class.path=/firmware/image net.ifnames=0";
     }
     .${kernelType};
 
@@ -144,7 +130,6 @@ let
             kernelType
             device
             quietBoot
-            enableDsp
             ;
         };
       }

@@ -1,0 +1,74 @@
+diff --git a/openpilot/system/manager/manager.py b/openpilot/system/manager/manager.py
+index bd92c32..cff0985 100755
+--- a/openpilot/system/manager/manager.py
++++ b/openpilot/system/manager/manager.py
+@@ -2,6 +2,7 @@
+ import datetime
+ import os
+ import signal
++import socket
+ import sys
+ import time
+ import traceback
+@@ -21,6 +22,18 @@ from openpilot.common.version import get_build_metadata
+ from openpilot.common.hardware.hw import Paths
+ 
+ 
++def _sd_notify(msg: bytes) -> None:
++  ns = os.getenv("NOTIFY_SOCKET")
++  if not ns:
++    return
++  try:
++    addr = ("\0" + ns[1:]) if ns.startswith("@") else ns
++    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
++      s.sendto(msg, addr)
++  except OSError:
++    pass
++
++
+ def manager_init() -> None:
+   save_bootlog()
+ 
+@@ -119,12 +132,14 @@ def manager_thread() -> None:
+ 
+   params.put_bool("IsOffroad", True, block=True)
+   ensure_running(managed_processes.values(), False, params=params, CP=sm['carParams'], not_run=ignore)
++  _sd_notify(b"READY=1")
+ 
+   started_prev = False
+   ignition_prev = False
+ 
+   while True:
+     sm.update(1000)
++    _sd_notify(b"WATCHDOG=1")
+ 
+     started = sm['deviceState'].started
+ 
+@@ -181,17 +196,25 @@ def main() -> None:
+   if os.getenv("PREPAREONLY") is not None:
+     return
+ 
+-  # SystemExit on sigterm
+-  signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(1))
++  # Clean exit on SIGTERM (systemd stop/restart); non-zero exit on crash triggers Restart=on-failure
++  def _handle_sigterm(signum, frame):
++    _sd_notify(b"STOPPING=1")
++    sys.exit(0)
++  signal.signal(signal.SIGTERM, _handle_sigterm)
+ 
++  crashed = False
+   try:
+     manager_thread()
+   except Exception:
++    crashed = True
+     traceback.print_exc()
+     cloudlog.exception("crash")
+   finally:
+     manager_cleanup()
+ 
++  if crashed:
++    sys.exit(1)
++
+   params = Params()
+   if params.get_bool("DoUninstall"):
+     cloudlog.warning("uninstalling")

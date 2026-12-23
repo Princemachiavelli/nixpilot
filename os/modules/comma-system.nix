@@ -36,11 +36,10 @@ let
     exec "${cfg.python}/bin/python3" "$@"
   '';
 
-  # Direct-from-/nix/store openpilot launcher for Native NixOS: keeps /data/openpilot completely untouched
-  # for the stock AGNOS fallback slot, skips AGNOS/git OTA updates, and marks the A/B boot slot successful
-  # only after /data, magic.service, and the Nix openpilot tree are ready.
-  nixpilotLaunch = pkgs.writeShellScript "nixpilot-launch" ''
-    source /etc/profile || true
+  # Pre-start setup for Native NixOS comma.service (ExecStartPre): cleans stale msgq buffers and
+  # scons locks, verifies /data, seeds declarative /data/params/d/*, and updates /data/pythonpath.
+  nixpilotPrepare = pkgs.writeShellScript "nixpilot-prepare" ''
+    rm -f /dev/shm/msgq_* || true
 
     ${lib.optionalString ((cfg.kernel or "agnos") == "agnos") ''
       echo "nixpilot: waiting for magic (/tmp/drmfd.sock)"
@@ -50,7 +49,7 @@ let
       done
     ''}
 
-    if ! mountpoint -q /data; then
+    if ! ${pkgs.util-linux}/bin/mountpoint -q /data; then
       echo "nixpilot: /data not mounted, refusing to start openpilot" >&2
       exit 1
     fi
@@ -123,6 +122,26 @@ let
         ) cfg.params.force
       )
     )}
+
+    DIR=${cfg.openpilot}
+    if { [ -e /dev/kgsl-3d0 ] || [ -e /dev/dri/renderD128 ]; } && \
+       [ ! -f "$DIR/openpilot/starpilot/models/catalog.py" ] && \
+       [ ! -f "$DIR/openpilot/selfdrive/modeld/models/driving_tinygrad.pkl" ]; then
+      echo "nixpilot: WARNING: $DIR does not include pre-compiled QCOM models (driving_tinygrad.pkl); modeld will fail on device hardware. Use *-with-models-* for on-device Native NixOS builds." >&2
+    fi
+
+    ln -sfn "$DIR" /data/pythonpath
+  '';
+
+  # Direct-from-/nix/store openpilot exec wrapper: loads NixOS profile + launch_env.sh + optional
+  # MAPBOX_TOKEN and execs manager.py directly (becoming MainPID under systemd when commaNotify = true).
+  nixpilotExec = pkgs.writeShellScript "nixpilot-exec" ''
+    source /etc/profile || true
+
+    DIR=${cfg.openpilot}
+    if [ -f "$DIR/launch_env.sh" ]; then
+      source "$DIR/launch_env.sh"
+    fi
     ${lib.optionalString (cfg.mapboxTokenFile != null) ''
       if [ -r ${lib.escapeShellArg cfg.mapboxTokenFile} ]; then
         mb_token=$(sed -n '1s/^MAPBOX_TOKEN=//; 1p' ${lib.escapeShellArg cfg.mapboxTokenFile} | tr -d '[:space:]')
@@ -132,16 +151,6 @@ let
       fi
     ''}
 
-    DIR=${cfg.openpilot}
-    if { [ -e /dev/kgsl-3d0 ] || [ -e /dev/dri/renderD128 ]; } && \
-       [ ! -f "$DIR/openpilot/starpilot/models/catalog.py" ] && \
-       [ ! -f "$DIR/openpilot/selfdrive/modeld/models/driving_tinygrad.pkl" ]; then
-      echo "nixpilot: WARNING: $DIR does not include pre-compiled QCOM models (driving_tinygrad.pkl); modeld will fail on device hardware. Use *-with-models-* for on-device Native NixOS builds." >&2
-    fi
-    if [ -f "$DIR/launch_env.sh" ]; then
-      source "$DIR/launch_env.sh"
-    fi
-
     export PATH="${cfg.python}/bin:$PATH"
     export PYTHONDONTWRITEBYTECODE=1
     export PYTHONPATH="${openpilotPythonPath}"
@@ -149,9 +158,9 @@ let
       lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}\n") (tinygradEnv // cfg.extraEnv)
     )}
 
-    ln -sfn "$DIR" /data/pythonpath
-
-    tmux capture-pane -pq -S-1000 > /tmp/launch_log 2>/dev/null || true
+    ${lib.optionalString (!cfg.commaNotify) ''
+      tmux capture-pane -pq -S-1000 > /tmp/launch_log 2>/dev/null || true
+    ''}
 
     cd "$DIR/openpilot/system/manager"
     exec "${cfg.python}/bin/python3" ./manager.py
@@ -200,6 +209,11 @@ in
       type = lib.types.bool;
       default = true;
       description = "Launch openpilot directly from cfg.openpilot in /nix/store instead of /data/continue.sh, leaving /data/openpilot untouched for the stock AGNOS fallback slot";
+    };
+    commaNotify = lib.mkOption {
+      type = lib.types.bool;
+      default = (cfg.kernel or "agnos") == "agnos-mainline";
+      description = "Supervise openpilot manager.py directly under systemd (Type=notify, WatchdogSec=30s, Restart=on-failure, journald logs) instead of detached tmux (requires 0006-manager-sd-notify.patch).";
     };
     disableUpdates = lib.mkOption {
       type = lib.types.bool;
@@ -517,14 +531,33 @@ in
             RequiresMountsFor = "/data";
           };
           serviceConfig = {
-            # Clear stale msgq ring buffers on full stack start/restart (all PartOf=comma.service
-            # daemons — mapd, nixpilot-vasm, nixpilot-vision-signs — are stopped with comma.service
-            # and ordered After=comma.service, so no live mmap'd reader/writer is orphaned).
-            ExecStartPre = "${pkgs.bash}/bin/bash -c 'rm -f /dev/shm/msgq_*'";
+            # Clear stale msgq ring buffers, seed declarative params, and link /data/pythonpath
+            # before manager.py starts (all PartOf=comma.service daemons — mapd, nixpilot-vasm,
+            # nixpilot-vision-signs — stop with comma.service and start After=comma.service).
+            ExecStartPre = "${nixpilotPrepare}";
             ExecStart = lib.mkForce [
               ""
-              "${pkgs.tmux}/bin/tmux new-session -s comma -d ${nixpilotLaunch}"
+              (
+                if cfg.commaNotify then
+                  "${nixpilotExec}"
+                else
+                  "${pkgs.tmux}/bin/tmux new-session -s comma -d ${nixpilotExec}"
+              )
             ];
+          }
+          // lib.optionalAttrs cfg.commaNotify {
+            Type = lib.mkForce "notify";
+            # manager.py's unblock_stdout() calls os.forkpty() so the child sends READY=1/WATCHDOG=1
+            # while the parent forwards SIGTERM and exit status cleanly.
+            NotifyAccess = "all";
+            RemainAfterExit = lib.mkForce false;
+            WatchdogSec = "30s";
+            TimeoutStartSec = "180s";
+            TimeoutStopSec = lib.mkForce 15;
+            KillMode = "mixed";
+            Restart = "on-failure";
+            RestartSec = 2;
+            ExecStop = lib.mkForce [ "" ];
           };
         };
       })
