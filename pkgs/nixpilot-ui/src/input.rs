@@ -54,7 +54,10 @@ pub struct TouchEvent {
   pub pressed: bool,
   pub released: bool,
   pub down: bool,
+  /// Monotonic app clock (seconds since UI start, matches `UiState::now`).
   pub t: f64,
+  /// Microsecond-accurate kernel evdev event timestamp for velocity regression.
+  pub hw_t: f64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -258,6 +261,13 @@ impl TouchInput {
             }
           }
           EV_SYN if ev.code == SYN_REPORT => {
+            // Use the kernel's microsecond-accurate evdev timestamp so multiple FocalTech
+            // touch packets read in one frame keep true inter-sample dt for fling velocity.
+            let ev_t = if ev.tv_sec != 0 || ev.tv_usec != 0 {
+              ev.tv_sec as f64 + (ev.tv_usec as f64) * 1e-6
+            } else {
+              now
+            };
             for slot_idx in 0..MAX_SLOTS {
               let s = &mut self.slots[slot_idx];
               if !s.dirty {
@@ -279,6 +289,7 @@ impl TouchInput {
                   released,
                   down,
                   t: now,
+                  hw_t: ev_t,
                 });
               }
             }

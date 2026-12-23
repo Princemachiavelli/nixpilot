@@ -154,6 +154,7 @@ pub struct UiState {
   pub is_body: bool,
   pub is_metric: bool,
   pub is_release: bool,
+  pub always_on_dm: bool,
   pub recording_audio: bool,
   pub navigation_enabled: bool,
   pub nav_destination_set: bool,
@@ -279,6 +280,7 @@ impl UiState {
       is_body: false,
       is_metric: false,
       is_release: false,
+      always_on_dm: false,
       recording_audio: false,
       navigation_enabled: false,
       nav_destination_set: false,
@@ -360,6 +362,7 @@ impl UiState {
   pub fn refresh_params(&mut self) {
     self.is_metric = self.params.get_bool("IsMetric");
     self.is_release = self.params.get_bool("IsReleaseBranch");
+    self.always_on_dm = self.params.get_bool("AlwaysOnDM");
     self.recording_audio = self.params.get_bool("RecordAudio");
     self.navigation_enabled = self.params.get_bool("NavigationEnabled");
     self.nav_destination_set = self

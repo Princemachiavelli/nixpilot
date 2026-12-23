@@ -169,6 +169,7 @@ pub struct VisionIpcClient {
   pkt_buf: Vec<u8>,
   last_idx: Option<usize>,
   pub last_extra: VisionIpcBufExtra,
+  last_connect_try: Option<std::time::Instant>,
 }
 
 impl VisionIpcClient {
@@ -183,10 +184,18 @@ impl VisionIpcClient {
       pkt_buf: Vec::with_capacity(64),
       last_idx: None,
       last_extra: VisionIpcBufExtra::default(),
+      last_connect_try: None,
     }
   }
 
   pub fn try_connect(&mut self) -> bool {
+    let now = std::time::Instant::now();
+    if let Some(prev) = self.last_connect_try {
+      if now.duration_since(prev) < std::time::Duration::from_millis(500) {
+        return false;
+      }
+    }
+    self.last_connect_try = Some(now);
     self.connected = false;
     self.buffers.clear();
     self.last_idx = None;
@@ -196,6 +205,23 @@ impl VisionIpcClient {
     let Some(fd) = connect_seqpacket(&ipc_path(&self.name)) else {
       return false;
     };
+    let tv = libc::timeval { tv_sec: 0, tv_usec: 100_000 };
+    unsafe {
+      libc::setsockopt(
+        fd,
+        libc::SOL_SOCKET,
+        libc::SO_RCVTIMEO,
+        (&tv as *const libc::timeval) as *const libc::c_void,
+        std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+      );
+      libc::setsockopt(
+        fd,
+        libc::SOL_SOCKET,
+        libc::SO_SNDTIMEO,
+        (&tv as *const libc::timeval) as *const libc::c_void,
+        std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+      );
+    }
 
     // Send requested stream type
     let mut req = self.stream_type;

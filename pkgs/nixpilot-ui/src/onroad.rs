@@ -194,7 +194,7 @@ pub struct OnroadRenderer {
 
   // Bookmark swipe-left
   pub swiping_left: bool,
-  bm_dragging: bool,
+  pub bm_dragging: bool,
   bm_start_x: f32,
   bm_cur_x: f32,
   bm_triggered_at: f64,
@@ -454,10 +454,10 @@ impl OnroadRenderer {
     self.render_torque_bar(canvas, st, content, has_alert, dt);
     self.render_dsp_vision_hud(canvas, assets, st, content);
     self.render_set_speed(canvas, assets, st, content, !has_alert, dt);
-    self.render_right_badges(canvas, assets, st, content);
+    self.render_right_badges(canvas, assets, st, content, !show_nav && !has_alert);
 
     // 5. Confidence ball
-    self.render_confidence_ball(canvas, content, has_alert, dt);
+    self.render_confidence_ball(canvas, content, show_nav || has_alert, dt);
 
     // 6. Alert overlay
     self.render_alert(canvas, assets, st, content, dt);
@@ -708,15 +708,17 @@ impl OnroadRenderer {
     }
   }
 
-  fn render_right_badges(&self, canvas: &mut Canvas, assets: &mut Assets, st: &UiState, rect: RectF) {
+  fn render_right_badges(&self, canvas: &mut Canvas, assets: &mut Assets, st: &UiState, rect: RectF, show_conf_rail: bool) {
     let conv = if st.is_metric { MS_TO_KPH } else { MS_TO_MPH };
     let v_ego = if st.v_ego_cluster_seen { st.v_ego_cluster } else { st.v_ego };
     let speed = (v_ego * conv).max(0.0);
+    // Reserve rightmost 48px vertical rail for the confidence ball so badges never overlap it
+    let right_pad = if show_conf_rail { 48.0 } else { 14.0 };
 
     // mapd LIMIT / NEXT / CRV at top-right
     let sign_w = 68.0;
     let sign_h = 82.0;
-    let sx = rect.x + rect.w - sign_w - 14.0;
+    let sx = rect.x + rect.w - sign_w - right_pad;
     let sy = rect.y + 12.0;
     let mapd_lim = if st.mapd.tile_loaded && st.mapd.speed_limit > 0.0 {
       st.mapd.speed_limit * conv
@@ -750,19 +752,19 @@ impl OnroadRenderer {
       let lbl = format!("CRV {}", crv.round() as i32);
       let (tw, _) = assets.measure_text(FontWeight::Bold, 16.0, &lbl, 0.0);
       let cw = sign_w.max(tw + 14.0);
-      let cx = rect.x + rect.w - cw - 14.0;
+      let cx = rect.x + rect.w - cw - right_pad;
       let cy = sy + if mapd_lim > 0.5 { sign_h + 6.0 } else { 0.0 };
       canvas.fill_rounded_rect(RectF::new(cx, cy, cw, 28.0), 9.0, Rgba::new(245, 185, 25, 235));
       canvas.draw_text_box(assets, RectF::new(cx, cy, cw, 28.0), &lbl, FontWeight::Bold, 16.0, Rgba::new(20, 20, 20, 255), AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
     }
 
-    // Stacked bottom-right pills: road name, MADS, Early E2E
+    // Stacked bottom-right pills: road name, MADS, Early E2E (clear of right-edge confidence ball)
     let mut bottom_y = rect.y + rect.h - 12.0;
     if st.mapd.tile_loaded && !st.mapd.road_name.is_empty() {
       let lbl: String = st.mapd.road_name.chars().take(22).collect();
       let (tw, _) = assets.measure_text(FontWeight::SemiBold, 20.0, &lbl, 0.0);
       let (pw, ph) = (tw + 18.0, 28.0);
-      let px = rect.x + rect.w - pw - 12.0;
+      let px = rect.x + rect.w - pw - right_pad;
       let py = bottom_y - ph;
       bottom_y = py - 6.0;
       canvas.fill_rounded_rect(RectF::new(px, py, pw, ph), 12.0, Rgba::new(0, 0, 0, 150));
@@ -780,7 +782,7 @@ impl OnroadRenderer {
       let bg = if st.lat_active { Rgba::new(25, 165, 70, 210) } else { Rgba::new(45, 45, 45, 195) };
       let (tw, _) = assets.measure_text(FontWeight::SemiBold, 16.0, lbl, 0.0);
       let (pw, ph) = (tw + 16.0, 26.0);
-      let px = rect.x + rect.w - pw - 12.0;
+      let px = rect.x + rect.w - pw - right_pad;
       let py = bottom_y - ph;
       bottom_y = py - 6.0;
       canvas.fill_rounded_rect(RectF::new(px, py, pw, ph), 11.0, bg);
@@ -802,7 +804,7 @@ impl OnroadRenderer {
       };
       let (tw, _) = assets.measure_text(FontWeight::SemiBold, 16.0, lbl, 0.0);
       let (pw, ph) = (tw + 16.0, 26.0);
-      let px = rect.x + rect.w - pw - 12.0;
+      let px = rect.x + rect.w - pw - right_pad;
       let py = bottom_y - ph;
       canvas.fill_rounded_rect(RectF::new(px, py, pw, ph), 11.0, bg);
       canvas.draw_text_box(assets, RectF::new(px, py, pw, ph), lbl, FontWeight::SemiBold, 16.0, Rgba::WHITE, AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
@@ -943,24 +945,43 @@ impl OnroadRenderer {
   }
 
   fn render_left_panel(&mut self, canvas: &mut Canvas, assets: &mut Assets, st: &UiState, rect: RectF, onroad: bool, dt: f32) {
-    // 1. DMoji (top of side panel)
-    let dm_active = onroad && st.dm.active_vision;
-    let dm_alpha = self.dm_fade.update(if dm_active { 1.0 } else { 0.35 }, dt);
+    // 1. DMoji (top of side panel) — matches `mici/onroad/driver_state.py` + `augmented_road_view.py:322`.
+    // Active on ignitionOn (onroad) whenever driverMonitoringState is vision policy; stays bright
+    // even while disengaged when AlwaysOnDM=1.
+    let dm_active = onroad && (st.dm.active_vision || st.dm.face_detected);
+    let dimmed = if !onroad {
+      1.0
+    } else if st.always_on_dm {
+      0.0
+    } else {
+      self.status.weight(UiStatus::Disengaged)
+    };
+    let target_fade = if !dm_active {
+      0.35
+    } else {
+      1.0 - 0.65 * dimmed
+    };
+    let dm_alpha = self.dm_fade.update(target_fade, dt);
     let dm_cx = rect.x + rect.w * 0.5;
-    let dm_cy = rect.y + 38.0;
-    let warn = st.alert.as_ref().map(|a| a.alert_type.contains("driverDistracted")).unwrap_or(false);
+    let dm_cy = rect.y + 36.0;
+    let warn = st.alert.as_ref().map(|a| a.alert_type.contains("driverDistracted") || a.alert_type.contains("driverUnresponsive")).unwrap_or(false);
     let w_val = self.dm_warn.update(if warn { 1.0 } else { 0.0 }, dt);
     let person_col = Rgba::lerp(Rgba::WHITE, Rgba::ORANGE, w_val).with_alpha(0.9 * dm_alpha);
     canvas.draw_icon_tinted_rot(assets, "icons_mici/onroad/driver_monitoring/dm_person.png", dm_cx, dm_cy, 52, 52, false, 0.0, person_col);
 
-    if dm_active {
+    if dm_active && dimmed < 0.99 {
       let unfull = st.dm.awareness_pct < 95.0 || warn;
       let green_amt = self.dm_color.update(if unfull { 0.0 } else { 1.0 }, dt);
-      let cone_col = Rgba::lerp(Rgba::ORANGE, Rgba::GREEN, green_amt).with_alpha(dm_alpha);
+      let cone_col = Rgba::lerp(Rgba::ORANGE, Rgba::GREEN, green_amt).with_alpha(dm_alpha * (1.0 - dimmed));
       let pitch = st.dm.pitch + 10.0f32.to_radians();
-      let yaw = st.dm.yaw * if st.dm.is_rhd { 1.0 } else { -1.0 };
+      let yaw = (st.dm.yaw - (-0.08)) * if st.dm.is_rhd { 1.0 } else { -1.0 };
       let rot = (pitch * 2.0).atan2(yaw).to_degrees();
-      let r_deg = self.dm_rot.update(rot, dt);
+      // Wrap angle difference across ±180° cleanly
+      let mut diff = (rot - self.dm_rot.x + 180.0).rem_euclid(360.0) - 180.0;
+      if !diff.is_finite() {
+        diff = 0.0;
+      }
+      let r_deg = self.dm_rot.update(self.dm_rot.x + diff, dt);
       canvas.draw_icon_tinted_rot(assets, "icons_mici/onroad/driver_monitoring/dm_cone.png", dm_cx, dm_cy, 52, 52, false, r_deg - 90.0, cone_col);
     }
 

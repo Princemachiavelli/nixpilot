@@ -109,7 +109,39 @@ impl StatusFade {
   }
 }
 
-/// Horizontal inertial scroller with optional page-snapping and edge bounce.
+const FLING_VELOCITY_SAMPLES: usize = 6;
+const VELOCITY_BUF_CAP: usize = 12;
+const REJECT_DECELERATION_FACTOR: f32 = 3.0;
+const MIN_VELOCITY: f32 = 10.0;
+const LOW_SPEED_CUTOFF: f32 = 180.0; // MIN_VELOCITY_FOR_CLICKING * 1.5 (scroll_panel2.py)
+const MAX_FLING_SPEED: f32 = 2400.0;
+const AUTO_SCROLL_TC: f32 = 0.18;
+const BOUNCE_RETURN_RATE: f32 = 10.0;
+const SNAP_RATE: f32 = 6.3;
+
+/// Least-squares linear regression slope through recent `(t, pos)` samples (matches `scroll_panel2.py::fit_velocity`).
+fn fit_velocity(samples: &[(f64, f32)]) -> f32 {
+  if samples.len() < 2 {
+    return 0.0;
+  }
+  let n = samples.len() as f64;
+  let mean_t = samples.iter().map(|(t, _)| *t).sum::<f64>() / n;
+  let mean_p = samples.iter().map(|(_, p)| *p as f64).sum::<f64>() / n;
+  let mut var_t = 0.0;
+  let mut cov = 0.0;
+  for &(t, p) in samples {
+    let dt = t - mean_t;
+    var_t += dt * dt;
+    cov += dt * (p as f64 - mean_p);
+  }
+  if var_t < 1e-9 {
+    return 0.0;
+  }
+  (cov / var_t) as f32
+}
+
+/// Horizontal inertial scroller with `scroll_panel2.py` regression fling, dirty-lift rejection,
+/// optional page-snapping, and edge bounce.
 #[derive(Clone, Debug)]
 pub struct HScroller {
   pub offset: f32,
@@ -118,8 +150,11 @@ pub struct HScroller {
   pub content_w: f32,
   pub dragging: bool,
   pub dragged_dist: f32,
+  drag_start_offset: f32,
   last_x: f32,
   last_t: f64,
+  pos_samples: Vec<(f64, f32)>,
+  dx_samples: Vec<f32>,
   pub snap_page_w: Option<f32>,
   pub show_indicator: bool,
 }
@@ -133,8 +168,11 @@ impl HScroller {
       content_w: LOGICAL_W as f32,
       dragging: false,
       dragged_dist: 0.0,
+      drag_start_offset: 0.0,
       last_x: 0.0,
       last_t: 0.0,
+      pos_samples: Vec::with_capacity(FLING_VELOCITY_SAMPLES),
+      dx_samples: Vec::with_capacity(VELOCITY_BUF_CAP),
       snap_page_w,
       show_indicator,
     }
@@ -163,57 +201,122 @@ impl HScroller {
     if ev.pressed {
       self.dragging = true;
       self.dragged_dist = 0.0;
+      self.drag_start_offset = self.offset;
       self.last_x = ev.x;
-      self.last_t = ev.t;
+      self.last_t = ev.hw_t;
       self.velocity = 0.0;
       self.target_offset = None;
+      self.pos_samples.clear();
+      self.dx_samples.clear();
+      self.pos_samples.push((ev.hw_t, ev.x));
     } else if ev.down && self.dragging {
       let dx = ev.x - self.last_x;
-      let dt = (ev.t - self.last_t).max(0.001) as f32;
       self.dragged_dist += dx.abs();
       let max_o = self.max_offset();
       let over = self.offset < 0.0 || self.offset > max_o;
-      self.offset -= if over { dx * 0.35 } else { dx };
-      self.velocity = 0.6 * self.velocity + 0.4 * (-dx / dt);
+      self.offset -= if over { dx * 0.25 } else { dx };
+      if self.dx_samples.len() >= VELOCITY_BUF_CAP {
+        self.dx_samples.remove(0);
+      }
+      self.dx_samples.push(dx);
+      if self.pos_samples.len() >= FLING_VELOCITY_SAMPLES {
+        self.pos_samples.remove(0);
+      }
+      self.pos_samples.push((ev.hw_t, ev.x));
       self.last_x = ev.x;
-      self.last_t = ev.t;
+      self.last_t = ev.hw_t;
     } else if ev.released && self.dragging {
       self.dragging = false;
+      // Reject high deceleration (swipe -> stop finger -> lift, or dirty lift spike)
+      let mut high_decel = false;
+      if self.dx_samples.len() > 2 {
+        let half = (self.dx_samples.len() / 2).max(1);
+        let (max_idx, max_abs) = self.dx_samples[..half]
+          .iter()
+          .enumerate()
+          .fold((0usize, 0.0f32), |(bi, bv), (i, &v)| {
+            let a = v.abs();
+            if a > bv { (i, a) } else { (bi, bv) }
+          });
+        let (min_idx, min_abs) = self
+          .dx_samples
+          .iter()
+          .enumerate()
+          .fold((0usize, f32::MAX), |(bi, bv), (i, &v)| {
+            let a = v.abs();
+            if a < bv { (i, a) } else { (bi, bv) }
+          });
+        if min_abs * REJECT_DECELERATION_FACTOR < max_abs && max_idx < min_idx {
+          high_decel = true;
+        }
+      }
+
+      // Negate finger velocity because scrolling right moves offset positive while finger moves left (-x)
+      let v = (-fit_velocity(&self.pos_samples)).clamp(-MAX_FLING_SPEED, MAX_FLING_SPEED);
+      let low_speed = v.abs() <= LOW_SPEED_CUTOFF;
+      self.velocity = if high_decel || low_speed { 0.0 } else { v };
+      self.pos_samples.clear();
+      self.dx_samples.clear();
+
       if let Some(pw) = self.snap_page_w {
-        let projected = self.offset + self.velocity * 0.18;
-        let page = (projected / pw).round().max(0.0);
-        self.target_offset = Some((page * pw).clamp(0.0, self.max_offset()));
+        let max_page = (self.max_offset() / pw).round().max(0.0);
+        let start_page = (self.drag_start_offset / pw).round().clamp(0.0, max_page);
+        let delta = self.offset - start_page * pw;
+        let target_page = if delta > pw * 0.2 || self.velocity > 260.0 {
+          (start_page + 1.0).min(max_page)
+        } else if delta < -pw * 0.2 || self.velocity < -260.0 {
+          (start_page - 1.0).max(0.0)
+        } else {
+          start_page
+        };
+        self.target_offset = Some((target_page * pw).clamp(0.0, self.max_offset()));
         self.velocity = 0.0;
       }
     }
-    self.dragged_dist > 14.0
+    self.dragged_dist > 12.0
   }
 
   pub fn update(&mut self, dt: f32) {
     let max_o = self.max_offset();
     if let Some(tgt) = self.target_offset {
       let diff = tgt - self.offset;
-      if diff.abs() < 0.5 {
+      if diff.abs() < 1.0 {
         self.offset = tgt;
         self.target_offset = None;
       } else {
-        self.offset += diff * (dt * 12.0).clamp(0.0, 1.0);
+        let factor = 1.0 - (-SNAP_RATE * dt).exp();
+        self.offset += diff * factor;
       }
       return;
     }
     if !self.dragging {
-      if self.velocity.abs() > 5.0 {
+      // Self-healing invariant for paged scrollers (e.g. Home <-> Onroad): never stay stranded
+      // between pages if a gesture was interrupted.
+      if let Some(pw) = self.snap_page_w {
+        let nearest = ((self.offset / pw).round() * pw).clamp(0.0, max_o);
+        if (self.offset - nearest).abs() > 1.0 {
+          self.target_offset = Some(nearest);
+          self.velocity = 0.0;
+          return;
+        }
+      }
+      let out_of_bounds = self.offset < 0.0 || self.offset > max_o;
+      if out_of_bounds {
+        let target = self.offset.clamp(0.0, max_o);
+        let factor = 1.0 - (-BOUNCE_RETURN_RATE * dt).exp();
+        let dist = target - self.offset;
+        self.offset += dist * factor;
+        self.velocity *= 1.0 - factor;
+        if dist.abs() < 1.0 && self.velocity.abs() < MIN_VELOCITY {
+          self.offset = target;
+          self.velocity = 0.0;
+        }
+      } else if self.velocity.abs() > MIN_VELOCITY {
         self.offset += self.velocity * dt;
-        self.velocity *= (-4.5 * dt).exp();
+        let alpha = 1.0 - (dt / (AUTO_SCROLL_TC + dt));
+        self.velocity *= alpha;
       } else {
         self.velocity = 0.0;
-      }
-      if self.offset < 0.0 {
-        self.offset += (0.0 - self.offset) * (dt * 14.0).clamp(0.0, 1.0);
-        self.velocity *= 0.5;
-      } else if self.offset > max_o {
-        self.offset += (max_o - self.offset) * (dt * 14.0).clamp(0.0, 1.0);
-        self.velocity *= 0.5;
       }
     }
   }

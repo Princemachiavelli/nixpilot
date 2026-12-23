@@ -503,11 +503,18 @@ impl App {
 
   fn handle_touch(&mut self, ev: &TouchEvent, st: &mut UiState) {
     if self.stack.is_empty() {
-      // Root horizontal scroller (Home <-> Onroad)
-      let on_onroad = self.root_scroller.offset > LOGICAL_W as f32 * 0.5;
-      if on_onroad && self.onroad.handle_touch(ev, st.started) {
+      // Root horizontal scroller (Home <-> Onroad).
+      // Only allow onroad's swipe-left-to-bookmark gesture when settled on the Onroad page
+      // and NOT mid-drag on root_scroller (otherwise crossing 50% mid-drag steals ev.released
+      // and freezes root_scroller halfway between Home and Onroad!).
+      let settled_on_onroad = !self.root_scroller.dragging
+        && self.root_scroller.offset >= LOGICAL_W as f32 - 8.0
+        && self.root_scroller.target_offset.is_none();
+      if (settled_on_onroad || self.onroad.bm_dragging) && self.onroad.handle_touch(ev, st.started) {
+        self.root_scroller.dragging = false;
         return;
       }
+      let on_onroad = self.root_scroller.offset > LOGICAL_W as f32 * 0.5;
       let dragged = self.root_scroller.handle_touch(ev, !self.onroad.swiping_left);
       if ev.released && !dragged {
         if !on_onroad {
