@@ -59,6 +59,25 @@ new_start = """  start)
 
     ;;"""
 
+old_tlmm = """if ! detect_tlmm; then
+  echo "lte.sh: could not detect TLMM (3400000.pinctrl) GPIO controller; refusing to toggle wrong GPIO" >&2
+  exit 1
+fi"""
+
+new_tlmm = """for _tlmm_try in $(seq 1 40); do
+  if detect_tlmm; then
+    break
+  fi
+  sleep 0.05
+done
+if [ -z "$TLMM_CHIP" ] && [ -z "$TLMM_BASE" ]; then
+  echo "lte.sh: could not detect TLMM (3400000.pinctrl) GPIO controller; refusing to toggle wrong GPIO" >&2
+  exit 1
+fi"""
+
+assert old_tlmm in src, "lte.sh detect_tlmm block not found"
+src = src.replace(old_tlmm, new_tlmm, 1)
+
 assert old_start in src, "lte.sh start) case block not found"
 src = src.replace(old_start, new_start, 1)
 

@@ -5,13 +5,15 @@ set -euo pipefail
 RTC_EPOCH="/sys/class/rtc/rtc0/since_epoch"
 STATE="/data/nixpilot/rtc-offset"
 RESET_FLAG="/run/nixpilot-rtc/reset"
+BOOT_TYPE_FILE="/run/nixpilot-rtc/boot-type"
 MIN_VALID=1767225600 # 2026-01-01 UTC
 
 case "${1:-}" in
   restore)
     [ -r "$RTC_EPOCH" ] || exit 0
+    mkdir -p "$(dirname "$RESET_FLAG")" 2>/dev/null || true
     if [ ! -r "$STATE" ]; then
-      mkdir -p "$(dirname "$RESET_FLAG")" 2>/dev/null || true
+      printf 'cold-no-state\n' > "$BOOT_TYPE_FILE" 2>/dev/null || true
       touch "$RESET_FLAG" 2>/dev/null || true
       exit 0
     fi
@@ -23,16 +25,17 @@ case "${1:-}" in
     if [ "$rtc_now" -ge "$rtc_saved" ] && [ $((rtc_now - rtc_saved)) -lt 31536000 ]; then
       delta=$((rtc_now - rtc_saved))
       target=$((wall_saved + delta))
+      printf 'warm delta=%s\n' "$delta" > "$BOOT_TYPE_FILE" 2>/dev/null || true
       if [ $((target - now)) -gt 1 ] || [ $((now - target)) -gt 1 ]; then
         date -u -s "@$target" >/dev/null
         echo "nixpilot-rtc: restored wall clock from PM8998 rtc0 (+${delta}s since save -> $(date -u -Is))"
       fi
     else
+      printf 'cold-rtc-reset rtc_now=%s rtc_saved=%s\n' "$rtc_now" "$rtc_saved" > "$BOOT_TYPE_FILE" 2>/dev/null || true
       if [ "$wall_saved" -gt "$now" ]; then
         date -u -s "@$wall_saved" >/dev/null
         echo "nixpilot-rtc: rtc0 reset (power loss); advanced clock floor to $(date -u -Is)"
       fi
-      mkdir -p "$(dirname "$RESET_FLAG")" 2>/dev/null || true
       touch "$RESET_FLAG" 2>/dev/null || true
     fi
     ;;

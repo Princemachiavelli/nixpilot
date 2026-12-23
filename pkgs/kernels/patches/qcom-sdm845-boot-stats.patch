@@ -1,0 +1,174 @@
+diff --git a/drivers/soc/qcom/Kconfig b/drivers/soc/qcom/Kconfig
+index 2b52415..2faa5d1 100644
+--- a/drivers/soc/qcom/Kconfig
++++ b/drivers/soc/qcom/Kconfig
+@@ -327,3 +327,11 @@ config QCOM_UBWC_CONFIG
+ 	  (UBWC) engines across various IP blocks, which need to be initialized
+ 	  with coherent configuration data. This module functions as a single
+ 	  source of truth for that information.
++
++config QCOM_BOOT_STATS
++	bool "Qualcomm SDM845 IMEM boot_stats reader"
++	depends on ARCH_QCOM
++	help
++	  Read Qualcomm PBL/XBL/ABL boot KPI timestamps from SDM845 IMEM
++	  (qcom,sdm845-boot-stats) and expose them via /sys/kernel/qcom_boot_stats
++	  without requiring CONFIG_DEVMEM.
+diff --git a/drivers/soc/qcom/Makefile b/drivers/soc/qcom/Makefile
+index 798643b..bc811d2 100644
+--- a/drivers/soc/qcom/Makefile
++++ b/drivers/soc/qcom/Makefile
+@@ -41,3 +41,4 @@ qcom_ice-objs			+= ice.o
+ obj-$(CONFIG_QCOM_INLINE_CRYPTO_ENGINE)	+= qcom_ice.o
+ obj-$(CONFIG_QCOM_PBS) +=	qcom-pbs.o
+ obj-$(CONFIG_QCOM_UBWC_CONFIG) += ubwc_config.o
++obj-$(CONFIG_QCOM_BOOT_STATS) += boot_stats.o
+diff --git a/drivers/soc/qcom/boot_stats.c b/drivers/soc/qcom/boot_stats.c
+new file mode 100644
+index 0000000..9c0558e
+--- /dev/null
++++ b/drivers/soc/qcom/boot_stats.c
+@@ -0,0 +1,143 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Qualcomm SDM845 IMEM boot_stats reader (no /dev/mem required).
++ * Reads the 32.768 kHz MPM sleep-counter KPI timestamps populated by PBL/XBL/ABL
++ * in IMEM (0x146bf6b0 on SDM845) and exposes them at /sys/kernel/qcom_boot_stats.
++ */
++
++#include <linux/clk.h>
++#include <linux/device.h>
++#include <linux/io.h>
++#include <linux/kobject.h>
++#include <linux/math64.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/sysfs.h>
++
++struct qcom_boot_stats_raw {
++	u32 bootloader_start;
++	u32 bootloader_end;
++	u32 bootloader_display;
++	u32 bootloader_load_kernel;
++};
++
++static struct qcom_boot_stats_raw cached_stats;
++static unsigned long cached_clk_hz = 32768;
++static bool stats_ready;
++
++static u64 ticks_to_ms(u32 ticks, unsigned long hz)
++{
++	return div_u64((u64)ticks * 1000ULL + (hz / 2), hz);
++}
++
++static ssize_t qcom_boot_stats_show(struct kobject *kobj,
++				    struct kobj_attribute *attr, char *buf)
++{
++	u64 start_ms, end_ms, disp_ms, load_ms, abl_ms;
++
++	if (!stats_ready)
++		return -ENODEV;
++
++	start_ms = ticks_to_ms(cached_stats.bootloader_start, cached_clk_hz);
++	end_ms = ticks_to_ms(cached_stats.bootloader_end, cached_clk_hz);
++	disp_ms = ticks_to_ms(cached_stats.bootloader_display, cached_clk_hz);
++	load_ms = ticks_to_ms(cached_stats.bootloader_load_kernel, cached_clk_hz);
++	abl_ms = (end_ms >= start_ms) ? (end_ms - start_ms) : 0;
++
++	return sysfs_emit(buf,
++		"sleep_clk_hz=%lu\n"
++		"bootloader_start_ticks=%u\n"
++		"bootloader_end_ticks=%u\n"
++		"bootloader_display_ticks=%u\n"
++		"bootloader_load_kernel_ticks=%u\n"
++		"bootloader_start_ms=%llu\n"
++		"bootloader_end_ms=%llu\n"
++		"bootloader_display_ms=%llu\n"
++		"bootloader_load_kernel_ms=%llu\n"
++		"abl_duration_ms=%llu\n",
++		cached_clk_hz,
++		cached_stats.bootloader_start,
++		cached_stats.bootloader_end,
++		cached_stats.bootloader_display,
++		cached_stats.bootloader_load_kernel,
++		start_ms, end_ms, disp_ms, load_ms, abl_ms);
++}
++
++static struct kobj_attribute qcom_boot_stats_attr =
++	__ATTR(qcom_boot_stats, 0444, qcom_boot_stats_show, NULL);
++
++static int qcom_boot_stats_probe(struct platform_device *pdev)
++{
++	struct resource *res;
++	void __iomem *base;
++	struct clk *clk;
++	unsigned long rate = 0;
++	int ret;
++
++	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	if (!res)
++		return -EINVAL;
++
++	/* Shared IMEM syscon parent owns the range; avoid request_mem_region conflicts. */
++	base = devm_ioremap(&pdev->dev, res->start, resource_size(res));
++	if (!base)
++		return -ENOMEM;
++
++	clk = devm_clk_get_optional(&pdev->dev, NULL);
++	if (!IS_ERR_OR_NULL(clk))
++		rate = clk_get_rate(clk);
++	cached_clk_hz = rate ? rate : 32768;
++
++	cached_stats.bootloader_start = readl_relaxed(base + 0x00);
++	cached_stats.bootloader_end = readl_relaxed(base + 0x04);
++	cached_stats.bootloader_display = readl_relaxed(base + 0x08);
++	cached_stats.bootloader_load_kernel = readl_relaxed(base + 0x0c);
++	stats_ready = true;
++
++	ret = sysfs_create_file(kernel_kobj, &qcom_boot_stats_attr.attr);
++	if (ret)
++		dev_warn(&pdev->dev, "failed to create /sys/kernel/qcom_boot_stats: %d\n", ret);
++
++	dev_info(&pdev->dev,
++		 "KPI: pre-abl=%llums abl=%llums display=%llums load_kernel=%llums total_pre_linux=%llums (hz=%lu)\n",
++		 ticks_to_ms(cached_stats.bootloader_start, cached_clk_hz),
++		 ticks_to_ms(cached_stats.bootloader_end >= cached_stats.bootloader_start ?
++			     cached_stats.bootloader_end - cached_stats.bootloader_start : 0,
++			     cached_clk_hz),
++		 ticks_to_ms(cached_stats.bootloader_display, cached_clk_hz),
++		 ticks_to_ms(cached_stats.bootloader_load_kernel, cached_clk_hz),
++		 ticks_to_ms(cached_stats.bootloader_end, cached_clk_hz),
++		 cached_clk_hz);
++
++	return 0;
++}
++
++static void qcom_boot_stats_remove(struct platform_device *pdev)
++{
++	sysfs_remove_file(kernel_kobj, &qcom_boot_stats_attr.attr);
++}
++
++static const struct of_device_id qcom_boot_stats_of_match[] = {
++	{ .compatible = "qcom,sdm845-boot-stats" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, qcom_boot_stats_of_match);
++
++static struct platform_driver qcom_boot_stats_driver = {
++	.probe = qcom_boot_stats_probe,
++	.remove = qcom_boot_stats_remove,
++	.driver = {
++		.name = "qcom_boot_stats",
++		.of_match_table = qcom_boot_stats_of_match,
++	},
++};
++
++static int __init qcom_boot_stats_init(void)
++{
++	return platform_driver_register(&qcom_boot_stats_driver);
++}
++late_initcall(qcom_boot_stats_init);
++
++MODULE_DESCRIPTION("Qualcomm SDM845 IMEM boot_stats reader");
++MODULE_LICENSE("GPL");

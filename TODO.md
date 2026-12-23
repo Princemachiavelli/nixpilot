@@ -28,7 +28,7 @@ Generic nixpilot build, deployment, OS, and fork items. Vehicle-specific checkli
 
 ## Pre-Linux Boot & Bootloader
 
-- [ ] **Port Qualcomm `boot_stats` driver (no `/dev/mem`).** Port Qualcomm's IMEM `boot_stats` reader (reading `boot_stats` offsets in SDM845 IMEM + `MPM_SLEEP_TIMETICK_COUNT` 32.768 kHz counter) as a small mainline kernel driver / sysfs or debugfs interface so pre-Linux stage durations (PBL, XBL/SBL, ABL, kernel entry) can be measured cleanly without `CONFIG_DEVMEM` / `devmem`.
+- [x] **Port Qualcomm `boot_stats` driver (no `/dev/mem`).** Implemented `pkgs/kernels/patches/qcom-sdm845-boot-stats.patch` (`CONFIG_QCOM_BOOT_STATS`, DT node `boot-stats@3f6b0` under `sram@14680000`) exposing PBL/XBL/ABL 32.768 kHz IMEM timestamps at `/sys/kernel/qcom_boot_stats` without `CONFIG_DEVMEM`, collected automatically into journald and `/data/nixpilot/boot-metrics.jsonl` by `nixpilot-boot-confirm.service`.
 - [ ] **Replace ABL with newer EDK2 or alternative bootloader.** Evaluate replacing stock Qualcomm ABL (`abl_a`/`abl_b`) on comma four (`mici`) with a modern/stripped EDK2 build or a minimal alternative bootloader (e.g., U-Boot / `uniLoader` / custom fast-path chainloader) to remove unnecessary UEFI/fastboot delays and shrink pre-Linux boot latency.
 - [ ] **Investigate replacing XBL/FBL (RE required).** Flagged as a longer-term possibility: even earlier bootloader stages (FBL/XBL) could potentially be replaced if we reverse-engineer how comma four's SDM845 initializes DDR/UFS/clocks/PMIC and verify whether secure-boot fuses / chain-of-trust checks allow unsigned or self-signed early-stage images.
 
