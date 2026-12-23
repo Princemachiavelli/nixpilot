@@ -398,7 +398,9 @@ in
 
     # Stage 2 perlless boot: mount /etc via erofs + overlayfs (eliminates Perl setup-etc.pl in stage-2)
     # and manage users with Rust userborn (eliminates Perl update-users-groups.pl).
+    # Leave time.timeZone unmanaged so LTE NITZ updates /etc/localtime in /.rw-etc/upper dynamically.
     system.etc.overlay.enable = lib.mkDefault true;
+    time.timeZone = lib.mkDefault null;
     users.mutableUsers = lib.mkDefault false;
     services.userborn.enable = lib.mkDefault true;
 
@@ -531,6 +533,21 @@ in
           };
         };
 
+    systemd.paths.nixpilot-timezone = {
+      description = "Watch LTE NITZ timezone updates from modem.service";
+      wantedBy = [
+        "paths.target"
+        "modem.service"
+      ];
+      before = [
+        "modem.service"
+        "shutdown.target"
+      ];
+      conflicts = [ "shutdown.target" ];
+      unitConfig.DefaultDependencies = false;
+      pathConfig.PathChanged = "/run/modem-tz/timezone";
+    };
+
     systemd.services = {
       # Ensure firmware-dependent modules (qcom_q6v5_pas, venus, snd_soc_sdm845) load after /firmware mounts.
       systemd-modules-load.after = [ "firmware.mount" ];
@@ -629,6 +646,7 @@ in
           # (lpa.py) UID 1000 under Linux fs.protected_regular=2 in sticky /dev/shm.
           User = "comma";
           Group = "comma";
+          RuntimeDirectory = "modem-tz";
           SupplementaryGroups = [
             "dialout"
             "chrony"
@@ -661,29 +679,34 @@ in
         };
       };
 
-      magic.serviceConfig = {
-        Type = "notify";
-        WatchdogSec = "30s";
-        NoNewPrivileges = true;
-        CapabilityBoundingSet = "";
-        ProtectSystem = "strict";
-        ReadWritePaths = [
-          "/tmp"
-          "/sys/class/backlight"
-        ];
-        ProtectHome = true;
-        PrivateNetwork = true;
-        ProtectClock = true;
-        ProtectHostname = true;
-        ProtectKernelLogs = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictNamespaces = true;
-        RestrictRealtime = true;
-        RestrictSUIDSGID = true;
-        LockPersonality = true;
-        SystemCallArchitectures = "native";
-        RestrictAddressFamilies = [ "AF_UNIX" ];
+      magic = {
+        # Never restart the boot splash on live NixOS switches while openpilot UI holds DRM master.
+        restartIfChanged = false;
+        stopIfChanged = false;
+        serviceConfig = {
+          Type = "notify";
+          WatchdogSec = "30s";
+          NoNewPrivileges = true;
+          CapabilityBoundingSet = "";
+          ProtectSystem = "strict";
+          ReadWritePaths = [
+            "/tmp"
+            "/sys/class/backlight"
+          ];
+          ProtectHome = true;
+          PrivateNetwork = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          ProtectKernelLogs = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
+          LockPersonality = true;
+          SystemCallArchitectures = "native";
+          RestrictAddressFamilies = [ "AF_UNIX" ];
+        };
       };
 
       power_monitor.serviceConfig = {
@@ -1083,6 +1106,53 @@ in
             "CAP_CHOWN"
             "CAP_FOWNER"
           ];
+        };
+      };
+
+      # Apply validated LTE NITZ timezone from /run/modem-tz/timezone to /etc/localtime (persists
+      # in /.rw-etc/upper across reboots/switches while keeping modem.service 100% unprivileged).
+      nixpilot-timezone = {
+        description = "Apply LTE NITZ timezone to /etc/localtime";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = pkgs.writeShellScript "nixpilot-timezone" ''
+            set -euo pipefail
+            [ -r /run/modem-tz/timezone ] || exit 0
+            IFS= read -r tz < /run/modem-tz/timezone || true
+            case "$tz" in
+              UTC|Etc/GMT[+-][1-9]|Etc/GMT[+-]1[0-4]|America/St_Johns|Asia/Tehran|Asia/Kabul|Asia/Kolkata|Asia/Kathmandu|Asia/Yangon|Australia/Darwin|Australia/Adelaide|Pacific/Chatham) ;;
+              *)
+                echo "nixpilot-timezone: ignoring invalid timezone: $tz" >&2
+                exit 1
+                ;;
+            esac
+            target="/etc/zoneinfo/$tz"
+            [ -f "$target" ] || exit 1
+            cur="$(${pkgs.coreutils}/bin/readlink /etc/localtime 2>/dev/null || true)"
+            if [ "$cur" != "$target" ]; then
+              ${pkgs.coreutils}/bin/ln -sfn "$target" /etc/localtime
+              echo "nixpilot-timezone: /etc/localtime -> $target"
+            fi
+          '';
+          NoNewPrivileges = true;
+          CapabilityBoundingSet = "";
+          ProtectSystem = "strict";
+          ReadWritePaths = [ "/etc" ];
+          ProtectHome = true;
+          PrivateTmp = true;
+          PrivateDevices = true;
+          PrivateNetwork = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          ProtectKernelLogs = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
+          LockPersonality = true;
+          SystemCallArchitectures = "native";
         };
       };
 

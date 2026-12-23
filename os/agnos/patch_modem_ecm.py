@@ -316,6 +316,47 @@ new_connected = """    self._poll()
     self._feed_chrony_nitz()
     return State.CONNECTED
 
+  _FRAC_TZ = {
+    -14: "America/St_Johns",
+    -10: "America/St_Johns",
+    14: "Asia/Tehran",
+    18: "Asia/Kabul",
+    22: "Asia/Kolkata",
+    23: "Asia/Kathmandu",
+    26: "Asia/Yangon",
+    38: "Australia/Darwin",
+    42: "Australia/Adelaide",
+    51: "Pacific/Chatham",
+  }
+
+  def _update_nitz_timezone(self, tzq: int):
+    if tzq == 0:
+      tz = "UTC"
+    elif tzq % 4 == 0:
+      hours = tzq // 4
+      if not (-12 <= hours <= 14):
+        return
+      tz = f"Etc/GMT{-hours:+d}"
+    else:
+      tz = self._FRAC_TZ.get(tzq)
+      if not tz:
+        return
+    if tz == getattr(self, "_last_tz", None):
+      return
+    tz_dir = "/run/modem-tz"
+    if not os.path.isdir(tz_dir):
+      return
+    try:
+      tmp = os.path.join(tz_dir, "timezone.tmp")
+      dst = os.path.join(tz_dir, "timezone")
+      with open(tmp, "w", encoding="utf-8") as f:
+        f.write(tz + "\\n")
+      os.replace(tmp, dst)
+      self._last_tz = tz
+      logging.info(f"NITZ timezone -> {tz} (utc_offset={tzq / 4:+.2f}h)")
+    except OSError as e:
+      logging.debug(f"NITZ timezone write failed: {e}")
+
   def _feed_chrony_nitz(self):
     now_m = time.monotonic()
     if now_m - getattr(self, "_last_nitz_t", -1e9) < 30.0:
@@ -331,6 +372,7 @@ new_connected = """    self._poll()
       yr, mo, dy, hr, mn, sc, tzq = (int(m.group(i)) for i in range(1, 8))
       if yr < 2026:
         return
+      self._update_nitz_timezone(tzq)
       utc_ts = float(calendar.timegm((yr, mo, dy, hr, mn, sc, 0, 0, 0)) - tzq * 900)
       sys_now = time.time()
       tv_sec = int(sys_now)
