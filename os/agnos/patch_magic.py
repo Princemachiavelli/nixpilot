@@ -22,7 +22,28 @@ def show_background(tex, pos):
   rl.end_drawing()
   power_screen()"""
 
-NEW_SHOW_BACKGROUND = r'''def _nixpilot_boot_label():
+NEW_SHOW_BACKGROUND = r'''def _nixpilot_shutdown_mode():
+  import subprocess
+  for cmd in ("/run/current-system/sw/bin/systemctl", "systemctl"):
+    try:
+      out = subprocess.check_output(
+        [cmd, "list-jobs", "--no-legend"],
+        stderr=subprocess.DEVNULL,
+        text=True,
+        timeout=0.3,
+      )
+      if "kexec.target" in out:
+        return "Kexec..."
+      if "reboot.target" in out:
+        return "Restarting..."
+      if "poweroff.target" in out or "halt.target" in out:
+        return "Shutting down..."
+      return None
+    except Exception:
+      continue
+  return None
+
+def _nixpilot_boot_label(shutdown_check=False):
   slot = "?"
   try:
     for tok in open("/proc/cmdline").read().split():
@@ -31,6 +52,10 @@ NEW_SHOW_BACKGROUND = r'''def _nixpilot_boot_label():
         break
   except Exception:
     pass
+  if shutdown_check:
+    mode = _nixpilot_shutdown_mode()
+    if mode:
+      return f"NixOS  slot {slot} - {mode}"
   status = ""
   try:
     import fcntl
@@ -58,15 +83,19 @@ NEW_SHOW_BACKGROUND = r'''def _nixpilot_boot_label():
     pass
   return f"NixOS  slot {slot}{status}"
 
-def show_background(tex, pos):
+def show_background(tex, pos, shutdown_check=False):
   rl.begin_drawing()
   rl.clear_background(rl.BLACK)
   rl.draw_texture(tex, int(pos.x), int(pos.y), rl.WHITE)
   try:
-    label = _nixpilot_boot_label()
+    label = _nixpilot_boot_label(shutdown_check=shutdown_check)
+    color = rl.RED if "slot _b" in label else rl.SKYBLUE
     fs = max(20, rl.get_screen_width() // 24)
     tw = rl.measure_text(label, fs)
-    rl.draw_text(label, (rl.get_screen_width() - tw) // 2, rl.get_screen_height() - fs - 16, fs, rl.SKYBLUE)
+    lx = (rl.get_screen_width() - tw) // 2
+    ly = rl.get_screen_height() - fs - 12
+    rl.draw_text(label, lx + 1, ly + 1, fs, rl.BLACK)
+    rl.draw_text(label, lx, ly, fs, color)
   except Exception:
     pass
   rl.end_drawing()
@@ -96,6 +125,9 @@ NEW_ACCEPT_LOOP = (
     "    dead = [t for t in list(clients) if not t.is_alive()]"
 )
 
+OLD_REDRAW = "      show_background(tex, pos)"
+NEW_REDRAW = "      show_background(tex, pos, shutdown_check=True)"
+
 OLD_HANDOFF = '    client.sendmsg([b"x"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [drm_master_dup]).tobytes())])'
 NEW_HANDOFF = (
     '    client.sendmsg([b"x"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [drm_master_dup]).tobytes())])\n'
@@ -112,6 +144,8 @@ def main() -> None:
   src = args.path.read_text()
   assert OLD_SHOW_BACKGROUND in src, f"magic.py show_background block not found in {args.path}"
   src = src.replace(OLD_SHOW_BACKGROUND, NEW_SHOW_BACKGROUND, 1)
+  if OLD_REDRAW in src:
+    src = src.replace(OLD_REDRAW, NEW_REDRAW, 1)
 
   if args.notify:
     assert OLD_LISTEN in src, f"magic.py server.listen(1) not found in {args.path}"

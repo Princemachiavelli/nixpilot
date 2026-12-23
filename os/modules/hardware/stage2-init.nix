@@ -28,6 +28,7 @@ let
     "udevd"
     "agnosHardware"
     "agnosHardwareMainline"
+    "nixpilotSplash" # switch-to-configuration only (skipped on cold boot by C stage2-init)
     "binsh"
     "modprobe"
     "usrbinenv"

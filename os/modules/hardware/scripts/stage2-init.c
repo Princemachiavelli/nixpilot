@@ -580,6 +580,27 @@ int main(int argc, char *argv[]) {
    * so systemd inherits them mounted immediately without waiting for udev coldplug. */
   mount_early_partitions();
 
+  /* Cache factory OLED gamma curves in panel-dwo-240x536 before DRM starts (~0.1ms)
+   * so dwo_240x536_prepare() applies them pre-video-mode in ~15ms instead of 2.9s. */
+  {
+    int gfd = open("/persist/comma/dwo_gamma_curves", O_RDONLY | O_CLOEXEC);
+    if (gfd >= 0) {
+      char gbuf[1024];
+      ssize_t gn = read(gfd, gbuf, sizeof(gbuf));
+      close(gfd);
+      if (gn > 0) {
+        write_sysfs_if_exists("/sys/class/backlight/panel0-backlight/gamma_curves", gbuf, (size_t)gn);
+      }
+    }
+  }
+
+  /* Grant early DRM/backlight/touch access before udev coldplug finishes (~300ms win for magic/UI). */
+  (void)chmod("/dev/dri/card0", 0666);
+  (void)chmod("/sys/class/backlight/panel0-backlight/brightness", 0666);
+  (void)chmod("/sys/class/backlight/panel0-backlight/bl_power", 0666);
+  (void)chmod("/dev/input/event0", 0666);
+  (void)chmod("/dev/input/event1", 0666);
+
   /* 8. Record booted/current system symlinks in /run and exec systemd. */
   if (symlink_atomic_if_changed("/run/booted-system", system_config) != 0 ||
       symlink_atomic_if_changed("/run/current-system", system_config) != 0) {

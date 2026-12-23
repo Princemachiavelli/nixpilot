@@ -57,8 +57,10 @@ in
       wants = lib.mkForce [ "network.target" ];
       serviceConfig = {
         ExecStartPre = [ "${pkgs.coreutils}/bin/mkdir -p /data/tailscale" ];
-        # Avoid 30s control-plane disconnect stall on reboot after Wi-Fi tears down.
-        TimeoutStopSec = "3s";
+        # Avoid 4.8s control-plane disconnect + `tailscaled --cleanup` stall on reboot
+        # after Wi-Fi tears down; tailscaled reconciles stale netfilter rules on startup.
+        ExecStopPost = lib.mkForce "";
+        TimeoutStopSec = "500ms";
       };
     };
 

@@ -1,0 +1,406 @@
+diff --git a/drivers/clk/qcom/dispcc-sdm845.c b/drivers/clk/qcom/dispcc-sdm845.c
+index f371edc..fa7ac46 100644
+--- a/drivers/clk/qcom/dispcc-sdm845.c
++++ b/drivers/clk/qcom/dispcc-sdm845.c
+@@ -762,7 +762,6 @@ static struct gdsc mdss_gdsc = {
+ 	.en_rest_wait_val = 0x5,
+ 	.pd = {
+ 		.name = "mdss_gdsc",
+-		.flags = GENPD_FLAG_NO_STAY_ON,
+ 	},
+ 	.pwrsts = PWRSTS_OFF_ON,
+ 	.flags = HW_CTRL | POLL_CFG_GDSCR,
+@@ -855,10 +854,23 @@ static int disp_cc_sdm845_probe(struct platform_device *pdev)
+ 	if (IS_ERR(regmap))
+ 		return PTR_ERR(regmap);
+ 
+-	disp_cc_pll0_config.l = 0x2c;
+-	disp_cc_pll0_config.alpha = 0xcaaa;
++	{
++		u32 gdscr = 0, pll_mode = 0;
+ 
+-	clk_fabia_pll_configure(&disp_cc_pll0, regmap, &disp_cc_pll0_config);
++		regmap_read(regmap, mdss_gdsc.gdscr, &gdscr);
++		regmap_read(regmap, disp_cc_pll0.offset, &pll_mode);
++		dev_info(&pdev->dev,
++			 "dispcc probe: mdss_gdsc=0x%08x pll0_mode=0x%08x\n",
++			 gdscr, pll_mode);
++
++		if (!(pll_mode & BIT(0))) {
++			disp_cc_pll0_config.l = 0x2c;
++			disp_cc_pll0_config.alpha = 0xcaaa;
++
++			clk_fabia_pll_configure(&disp_cc_pll0, regmap,
++						&disp_cc_pll0_config);
++		}
++	}
+ 
+ 	/* Enable hardware clock gating for DSI and MDP clocks */
+ 	regmap_update_bits(regmap, 0x8000, 0x7f0, 0x7f0);
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
+index 2ac517d..83c3f30 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
+@@ -460,11 +460,45 @@ static void dpu_encoder_phys_vid_enable(struct dpu_encoder_phys *phys_enc)
+ 	if (WARN_ON(!phys_enc->hw_intf->ops.enable_timing))
+ 		return;
+ 
++	struct dpu_hw_intf_status intf_status = { 0 };
++	bool adopt_splash = false;
++
++	if (phys_enc->dpu_kms->cont_splash_active && phys_enc->hw_intf->ops.get_status) {
++		phys_enc->hw_intf->ops.get_status(phys_enc->hw_intf, &intf_status);
++		adopt_splash = !!intf_status.is_en;
++	}
++
+ 	dpu_encoder_helper_split_config(phys_enc, phys_enc->hw_intf->idx);
+ 
+ 	dpu_encoder_helper_phys_setup_cdm(phys_enc, fmt, CDM_CDWN_OUTPUT_HDMI);
+ 
+-	dpu_encoder_phys_vid_setup_timing_engine(phys_enc);
++	if (adopt_splash) {
++		struct dpu_hw_intf_cfg intf_cfg = { 0 };
++		unsigned long lock_flags;
++
++		if (phys_enc->hw_cdm)
++			intf_cfg.cdm = phys_enc->hw_cdm->idx;
++		intf_cfg.intf = phys_enc->hw_intf->idx;
++		if (phys_enc->split_role == ENC_ROLE_MASTER)
++			intf_cfg.intf_master = phys_enc->hw_intf->idx;
++		intf_cfg.intf_mode_sel = DPU_CTL_MODE_SEL_VID;
++		intf_cfg.mode_3d = dpu_encoder_helper_get_3d_blend_mode(phys_enc);
++		intf_cfg.dsc = dpu_encoder_helper_get_dsc(phys_enc);
++		if (intf_cfg.mode_3d && phys_enc->hw_pp->merge_3d)
++			intf_cfg.merge_3d = phys_enc->hw_pp->merge_3d->idx;
++
++		spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
++		phys_enc->hw_ctl->ops.setup_intf_cfg(phys_enc->hw_ctl, &intf_cfg);
++		if (phys_enc->hw_intf->ops.bind_pingpong_blk)
++			phys_enc->hw_intf->ops.bind_pingpong_blk(phys_enc->hw_intf,
++								 phys_enc->hw_pp->idx);
++		spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
++		dev_info(phys_enc->dpu_kms->dev->dev,
++			 "DPU INTF_%d adopting live continuous splash timing\n",
++			 phys_enc->hw_intf->idx - INTF_0);
++	} else {
++		dpu_encoder_phys_vid_setup_timing_engine(phys_enc);
++	}
+ 
+ 	/*
+ 	 * For single flush cases (dual-ctl or pp-split), skip setting the
+@@ -499,7 +533,7 @@ skip_flush:
+ 
+ 	/* ctl_flush & timing engine enable will be triggered by framework */
+ 	if (phys_enc->enable_state == DPU_ENC_DISABLED)
+-		phys_enc->enable_state = DPU_ENC_ENABLING;
++		phys_enc->enable_state = adopt_splash ? DPU_ENC_ENABLED : DPU_ENC_ENABLING;
+ }
+ 
+ static int dpu_encoder_phys_vid_wait_for_tx_complete(
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index da3556e..812c06d 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -486,6 +486,12 @@ static void dpu_kms_complete_commit(struct msm_kms *kms, unsigned crtc_mask)
+ 	for_each_crtc_mask(dpu_kms->dev, crtc, crtc_mask)
+ 		dpu_crtc_complete_commit(crtc);
+ 
++	if (dpu_kms->cont_splash_active && crtc_mask) {
++		dpu_kms->cont_splash_active = false;
++		pm_runtime_put(&dpu_kms->pdev->dev);
++		dev_info(dpu_kms->dev->dev, "DPU continuous splash handoff complete\n");
++	}
++
+ 	DPU_ATRACE_END("kms_complete_commit");
+ }
+ 
+@@ -1279,7 +1285,26 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
+ 
+ 	dpu_vbif_init_memtypes(dpu_kms);
+ 
+-	pm_runtime_put_sync(&dpu_kms->pdev->dev);
++	for (int i = 0; i < ARRAY_SIZE(dpu_kms->rm.hw_intf); i++) {
++		struct dpu_hw_intf *hw_intf = dpu_kms->rm.hw_intf[i];
++		struct dpu_hw_intf_status s = { 0 };
++
++		if (!hw_intf || !hw_intf->ops.get_status)
++			continue;
++		hw_intf->ops.get_status(hw_intf, &s);
++		if (s.is_en) {
++			dpu_kms->cont_splash_active = true;
++			dev_info(dev->dev,
++				 "DPU continuous splash active on INTF_%d (frame=%u line=%u)\n",
++				 hw_intf->idx - INTF_0, s.frame_count, s.line_count);
++			break;
++		}
++	}
++
++	if (!dpu_kms->cont_splash_active) {
++		dev_info(dev->dev, "DPU probe: no active bootloader INTF\n");
++		pm_runtime_put_sync(&dpu_kms->pdev->dev);
++	}
+ 
+ 	return 0;
+ 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h
+index e39831a..9ff6e58 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h
+@@ -85,6 +85,7 @@ struct dpu_kms {
+ 	struct dpu_hw_mdp *hw_mdp;
+ 
+ 	bool has_danger_ctrl;
++	bool cont_splash_active;
+ 
+ 	struct platform_device *pdev;
+ 	bool rpm_enabled;
+diff --git a/drivers/gpu/drm/msm/dsi/dsi.h b/drivers/gpu/drm/msm/dsi/dsi.h
+index 93c028a..0f41d48 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi.h
++++ b/drivers/gpu/drm/msm/dsi/dsi.h
+@@ -76,6 +76,7 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
+ 			struct msm_dsi_phy_shared_timings *phy_shared_timings,
+ 			bool is_bonded_dsi, struct msm_dsi_phy *phy);
+ int msm_dsi_host_power_off(struct mipi_dsi_host *host);
++bool msm_dsi_host_is_cont_splash(struct mipi_dsi_host *host);
+ int msm_dsi_host_set_display_mode(struct mipi_dsi_host *host,
+ 				  const struct drm_display_mode *mode);
+ enum drm_mode_status msm_dsi_host_check_dsc(struct mipi_dsi_host *host,
+@@ -143,6 +144,8 @@ void msm_dsi_phy_driver_unregister(void);
+ int msm_dsi_phy_enable(struct msm_dsi_phy *phy,
+ 			struct msm_dsi_phy_clk_request *clk_req,
+ 			struct msm_dsi_phy_shared_timings *shared_timings);
++int msm_dsi_phy_adopt_cont_splash(struct msm_dsi_phy *phy,
++				  struct msm_dsi_phy_shared_timings *shared_timings);
+ void msm_dsi_phy_disable(struct msm_dsi_phy *phy);
+ void msm_dsi_phy_set_usecase(struct msm_dsi_phy *phy,
+ 			     enum msm_dsi_phy_usecase uc);
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+index d92659d..8faf31f 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -186,6 +186,7 @@ struct msm_dsi_host {
+ 	bool registered;
+ 	bool power_on;
+ 	bool enabled;
++	bool cont_splash;
+ 	int irq;
+ };
+ 
+@@ -2095,6 +2096,34 @@ int msm_dsi_host_init(struct msm_dsi *msm_dsi)
+ 
+ 	msm_dsi->id = msm_host->id;
+ 
++	/* Detect bootloader-active DSI video stream (continuous splash) and claim its clocks/regulators */
++	if (pm_runtime_resume_and_get(&pdev->dev) == 0) {
++		u32 ctrl = dsi_read(msm_host, REG_DSI_CTRL);
++		u32 mask = DSI_CTRL_ENABLE | DSI_CTRL_VID_MODE_EN;
++
++		if ((ctrl & mask) == mask) {
++			if (regulator_bulk_enable(cfg->num_regulators, msm_host->supplies) == 0) {
++				if (msm_host->cfg_hnd->ops->link_clk_enable(msm_host) == 0) {
++					pinctrl_pm_select_default_state(&pdev->dev);
++					msm_host->cont_splash = true;
++					dev_info(&pdev->dev,
++						 "DSI%d continuous splash active (ctrl=0x%x)\n",
++						 msm_host->id, ctrl);
++				} else {
++					regulator_bulk_disable(cfg->num_regulators, msm_host->supplies);
++					pm_runtime_put(&pdev->dev);
++				}
++			} else {
++				pm_runtime_put(&pdev->dev);
++			}
++		} else {
++			dev_info(&pdev->dev,
++				 "DSI%d probe: no continuous splash (ctrl=0x%x)\n",
++				 msm_host->id, ctrl);
++			pm_runtime_put(&pdev->dev);
++		}
++	}
++
+ 	DBG("Dsi Host %d initialized", msm_host->id);
+ 	return 0;
+ }
+@@ -2104,6 +2133,12 @@ void msm_dsi_host_destroy(struct mipi_dsi_host *host)
+ 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+ 
+ 	DBG("");
++	if (msm_host->cont_splash) {
++		msm_host->cont_splash = false;
++		msm_host->cfg_hnd->ops->link_clk_disable(msm_host);
++		pm_runtime_put(&msm_host->pdev->dev);
++		regulator_bulk_disable(msm_host->cfg_hnd->cfg->num_regulators, msm_host->supplies);
++	}
+ 	if (msm_host->workqueue) {
+ 		destroy_workqueue(msm_host->workqueue);
+ 		msm_host->workqueue = NULL;
+@@ -2181,7 +2216,8 @@ int msm_dsi_host_xfer_prepare(struct mipi_dsi_host *host,
+ 	 * mdp clock need to be enabled to receive dsi interrupt
+ 	 */
+ 	pm_runtime_get_sync(&msm_host->pdev->dev);
+-	cfg_hnd->ops->link_clk_set_rate(msm_host);
++	if (!msm_host->power_on)
++		cfg_hnd->ops->link_clk_set_rate(msm_host);
+ 	cfg_hnd->ops->link_clk_enable(msm_host);
+ 
+ 	/* TODO: vote for bus bandwidth */
+@@ -2436,10 +2472,23 @@ void msm_dsi_host_disable_irq(struct mipi_dsi_host *host)
+ 	disable_irq(msm_host->irq);
+ }
+ 
++bool msm_dsi_host_is_cont_splash(struct mipi_dsi_host *host)
++{
++	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
++
++	return msm_host->cont_splash;
++}
++
+ int msm_dsi_host_enable(struct mipi_dsi_host *host)
+ {
+ 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+ 
++	if (msm_host->cont_splash) {
++		msm_host->cont_splash = false;
++		msm_host->enabled = true;
++		return 0;
++	}
++
+ 	dsi_op_mode_config(msm_host,
+ 		!!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO), true);
+ 
+@@ -2503,6 +2552,13 @@ int msm_dsi_host_power_on(struct mipi_dsi_host *host,
+ 
+ 	msm_host->byte_intf_clk_div_2 = phy_shared_timings->byte_intf_clk_div_2;
+ 
++	if (msm_host->cont_splash) {
++		msm_dsi_sfpb_config(msm_host, true);
++		msm_host->power_on = true;
++		mutex_unlock(&msm_host->dev_mutex);
++		return 0;
++	}
++
+ 	msm_dsi_sfpb_config(msm_host, true);
+ 
+ 	ret = regulator_bulk_enable(msm_host->cfg_hnd->cfg->num_regulators,
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_manager.c b/drivers/gpu/drm/msm/dsi/dsi_manager.c
+index 959daa8..bbcb04f 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_manager.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_manager.c
+@@ -162,6 +162,10 @@ dsi_mgr_phy_enable(int id,
+ 				return ret;
+ 			}
+ 		}
++	} else if (msm_dsi_host_is_cont_splash(msm_dsi->host)) {
++		ret = msm_dsi_phy_adopt_cont_splash(msm_dsi->phy, &shared_timings[id]);
++		if (ret)
++			return ret;
+ 	} else {
+ 		msm_dsi_host_reset_phy(msm_dsi->host);
+ 		ret = enable_phy(msm_dsi, &shared_timings[id]);
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
+index 1fb3899..db2f18c 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
+@@ -797,6 +797,31 @@ res_en_fail:
+ 	return ret;
+ }
+ 
++int msm_dsi_phy_adopt_cont_splash(struct msm_dsi_phy *phy,
++				  struct msm_dsi_phy_shared_timings *shared_timings)
++{
++	struct device *dev;
++	int ret;
++
++	if (!phy)
++		return -EINVAL;
++
++	dev = &phy->pdev->dev;
++	ret = pm_runtime_resume_and_get(dev);
++	if (ret)
++		return ret;
++
++	ret = regulator_bulk_enable(phy->cfg->num_regulators, phy->supplies);
++	if (ret) {
++		pm_runtime_put(dev);
++		return ret;
++	}
++
++	memset(shared_timings, 0, sizeof(*shared_timings));
++	shared_timings->byte_intf_clk_div_2 = true;
++	return 0;
++}
++
+ void msm_dsi_phy_disable(struct msm_dsi_phy *phy)
+ {
+ 	if (!phy || !phy->cfg->ops.disable)
+diff --git a/drivers/iommu/arm/arm-smmu/arm-smmu.c b/drivers/iommu/arm/arm-smmu/arm-smmu.c
+index 889a096..13c55e3 100644
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu.c
+@@ -1162,6 +1162,37 @@ static void arm_smmu_master_install_s2crs(struct arm_smmu_master_cfg *cfg,
+ 	}
+ }
+ 
++static void arm_smmu_map_of_splash_region(struct iommu_domain *domain,
++					  struct device *dev)
++{
++	struct device_node *np;
++	struct resource r;
++	size_t sz;
++	int ret;
++
++	if (!dev || !dev->of_node || domain->type != IOMMU_DOMAIN_UNMANAGED)
++		return;
++
++	np = of_parse_phandle(dev->of_node, "memory-region", 0);
++	if (!np)
++		return;
++
++	if (of_node_name_prefix(np, "splash_region") &&
++	    of_address_to_resource(np, 0, &r) == 0) {
++		sz = PAGE_ALIGN(resource_size(&r));
++		if (!iommu_iova_to_phys(domain, r.start)) {
++			ret = iommu_map(domain, r.start, r.start, sz,
++					IOMMU_READ | IOMMU_NOEXEC, GFP_KERNEL);
++			if (ret)
++				dev_warn(dev, "cont_splash pre-attach iommu_map %pR failed: %d\n",
++					 &r, ret);
++			else
++				dev_info(dev, "cont_splash pre-attach identity-mapped %pR\n", &r);
++		}
++	}
++	of_node_put(np);
++}
++
+ static int arm_smmu_attach_dev(struct iommu_domain *domain, struct device *dev,
+ 			       struct iommu_domain *old)
+ {
+@@ -1202,6 +1233,9 @@ static int arm_smmu_attach_dev(struct iommu_domain *domain, struct device *dev,
+ 		goto rpm_put;
+ 	}
+ 
++	/* Map bootloader splash framebuffer before switching S2CR BYPASS -> TRANS */
++	arm_smmu_map_of_splash_region(domain, dev);
++
+ 	/* Looks ok, so add the device to the domain */
+ 	arm_smmu_master_install_s2crs(cfg, S2CR_TYPE_TRANS,
+ 				      smmu_domain->cfg.cbndx, fwspec);
+diff --git a/drivers/gpu/drm/msm/msm_kms.c b/drivers/gpu/drm/msm/msm_kms.c
+index e5d0ea6..41ae8e3 100644
+--- a/drivers/gpu/drm/msm/msm_kms.c
++++ b/drivers/gpu/drm/msm/msm_kms.c
+@@ -373,6 +373,13 @@ void msm_kms_shutdown(struct platform_device *pdev)
+ 	 * msm_drm_init, drm_dev->registered is used as an indicator that the
+ 	 * shutdown will be successful.
+ 	 */
++	/*
++	 * On warm reboot, keep the OLED lit with the shutdown splash right up
++	 * until PSCI SYSTEM_RESET pulls the rails (saves ~250ms panel-off blank).
++	 */
++	if (system_state == SYSTEM_RESTART)
++		return;
++
+ 	if (drm && drm->registered && priv->kms)
+ 		drm_atomic_helper_shutdown(drm);
+ }

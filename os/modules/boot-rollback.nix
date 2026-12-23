@@ -141,6 +141,11 @@ let
       ${lastWorkingPkg}/bin/nixpilot-last-working restore-params || true
     fi
 
+    # Sync dual-slot XBL splash + EnvDxe/brightness patch (read-first, writes only when changed).
+    if [ -x "$target/sw/bin/nixpilot-sync-splash" ]; then
+      "$target/sw/bin/nixpilot-sync-splash" || true
+    fi
+
     # Cross-kernel or updated boot.img switch: flash boot_<slot>, arm NixOS 2-try boot counter + ABL retries, and reboot
     if { [ -n "$cur_kernel" ] && [ -n "$target_kernel" ] && [ "$cur_kernel" != "$target_kernel" ]; } || \
        { [ -n "$cur_boot_img" ] && [ -n "$target_boot_img" ] && [ "$cur_boot_img" != "$target_boot_img" ]; }; then
@@ -266,6 +271,8 @@ in
         pkgs.iproute2
         pkgs.gnugrep
         pkgs.coreutils
+        pkgs.chrony
+        pkgs.util-linux
         config.systemd.package
       ];
       # Type=simple + netlink `ip -o monitor route` (zero polling, never blocks multi-user.target).
@@ -281,6 +288,7 @@ in
             elif [ -x /run/current-system/sw/bin/abctl ]; then
               /run/current-system/sw/bin/abctl --set_success || true
             fi
+            ${cfg.python}/bin/python3 ${./scripts/boot-metrics.py} || true
             exit 0
           }
           if ip route show default 2>/dev/null | grep -q '^default '; then

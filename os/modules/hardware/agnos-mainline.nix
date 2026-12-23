@@ -16,6 +16,39 @@ let
   mainlineRmtfsStage = pkgs.writeShellScript "nixpilot-rmtfs-stage" (
     builtins.readFile ./scripts/rmtfs-stage.sh
   );
+  xblSplashImage = lib.optionalString (cfg.splashImage != null) (
+    pkgs.runCommand "nixpilot-xbl-splash.img"
+      {
+        nativeBuildInputs = [
+          (pkgs.buildPackages.python3.withPackages (p: [ p.pillow ]))
+        ];
+      }
+      ''
+        python3 ${../../../scripts/make-splash-img.py} ${cfg.splashImage} $out \
+          --label-a "NixOS  slot _a" \
+          --label-b "NixOS  slot _b"
+      ''
+  );
+  nixpilotSyncSplash = pkgs.writeShellScriptBin "nixpilot-sync-splash" ''
+    set -euo pipefail
+    [ -b /dev/disk/by-partlabel/splash ] || exit 0
+    ${lib.optionalString (cfg.splashImage != null) ''
+      img="${xblSplashImage}"
+      sz=$(${pkgs.coreutils}/bin/stat -c%s "$img")
+      want=$(${pkgs.coreutils}/bin/sha256sum "$img" | ${pkgs.gawk}/bin/awk '{print $1}')
+      cur=$(${pkgs.coreutils}/bin/head -c "$sz" /dev/disk/by-partlabel/splash | ${pkgs.coreutils}/bin/sha256sum | ${pkgs.gawk}/bin/awk '{print $1}')
+      if [ "$cur" != "$want" ]; then
+        echo "nixpilot-sync-splash: updating /dev/disk/by-partlabel/splash ($sz bytes, sha256=''${want:0:12})"
+        ${pkgs.coreutils}/bin/dd if="$img" of=/dev/disk/by-partlabel/splash bs=4096 conv=fsync status=none
+      fi
+    ''}
+    for slot in a b; do
+      dev="/dev/disk/by-partlabel/xbl_$slot"
+      [ -b "$dev" ] || continue
+      ${cfg.python}/bin/python3 ${../../../scripts/patch-xbl-splash.py} \
+        --slot "$slot" --brightness 0xA5 --in-place-if-needed "$dev" "$dev"
+    done
+  '';
   migrateWifiToWpa = pkgs.writeScript "migrate-wifi-to-wpa" ''
     #!${cfg.python}/bin/python3
     ${builtins.readFile ../scripts/migrate-wifi-to-wpa.py}
@@ -249,6 +282,14 @@ in
         echo -n "/firmware/image" > /sys/module/firmware_class/parameters/path
       fi
       mkdir -p /lib && ln -sfn ${fwPkgs.mainlineFirmware}/lib/firmware /lib/firmware
+    '';
+
+    system.activationScripts.nixpilotSplash = lib.stringAfter [ "agnosHardwareMainline" ] ''
+      # Sync dual-slot XBL splash partition + unsigned XBL EnvDxe/brightness patch only during
+      # live switch-to-configuration (never during early boot) and only when content differs.
+      if [ -n "''${NIXOS_ACTION:-}" ] && [ -b /dev/disk/by-partlabel/splash ]; then
+        ${nixpilotSyncSplash}/bin/nixpilot-sync-splash || true
+      fi
     '';
 
     # Mask unused systemd generators on comma four (keep fstab, getty, debug, run).
@@ -546,6 +587,8 @@ in
       pkgs.ethtool
       pkgs.kmod
       pkgs.iproute2
+      pkgs.kexec-tools
+      nixpilotSyncSplash
     ];
 
     systemd.sockets.nixpilot-tetherd =
@@ -721,6 +764,9 @@ in
         restartIfChanged = false;
         stopIfChanged = false;
         serviceConfig = {
+          # Factory OLED gamma curves are now cached by stage2-init and applied in-kernel inside
+          # dwo_240x536_prepare() before DSI video mode (~15ms), avoiding magic.py's 2.9s stall.
+          OpenFile = "";
           Type = "notify";
           WatchdogSec = "30s";
           NoNewPrivileges = true;

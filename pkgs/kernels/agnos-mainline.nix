@@ -34,6 +34,29 @@ let
       /delete-node/ opp-710000000;
     };
 
+    /* Qualcomm ABL looks up `/reserved-memory/splash_region` (not `framebuffer@9d400000`) to
+     * patch continuous-splash FB address/size and preserve display handoff across ExitBootServices. */
+    &{/reserved-memory} {
+      /delete-node/ framebuffer@9d400000;
+
+      splash_region: splash_region@9d400000 {
+        reg = <0x0 0x9d400000 0x0 0x2400000>;
+        no-map;
+      };
+    };
+
+    &mdss {
+      memory-region = <&splash_region>;
+    };
+
+    &{/soc@0/sram@14680000} {
+      boot-stats@3f6b0 {
+        compatible = "qcom,sdm845-boot-stats";
+        reg = <0x3f6b0 0x20>;
+        clocks = <&sleep_clk>;
+      };
+    };
+
     &pmi8998_charger {
       interrupts = <0x2 0x13 0x4 IRQ_TYPE_EDGE_BOTH>,
                    <0x2 0x12 0x2 IRQ_TYPE_EDGE_BOTH>,
@@ -133,6 +156,12 @@ let
     "BLK_DEV_THROTTLING"
     "DEBUG_INFO_NONE"
     "CPU_FREQ_DEFAULT_GOV_PERFORMANCE"
+    "NFT_FIB"
+    "NFT_FIB_IPV4"
+    "NFT_FIB_IPV6"
+    "QCOM_BOOT_STATS"
+    "KEXEC"
+    "KEXEC_FILE"
   ];
 
   # Prune unused arm64 defconfig subsystems (PCIe, UEFI, SATA, RAID, MTD/MMC, CROS_EC, SCMI,
@@ -171,8 +200,6 @@ let
     "NUMA"
     "HIBERNATION"
     "PARAVIRT"
-    "KEXEC"
-    "KEXEC_FILE"
     "CRASH_DUMP"
     "ARCH_ASPEED"
     "ARCH_MICROCHIP"
@@ -310,6 +337,8 @@ in
       ++ [
         ./patches/qcom-smbx-typec-force-sink.patch
         ./patches/ath-user-regd-linux73.patch
+        ./patches/qcom-sdm845-boot-stats.patch
+        ./patches/drm-msm-sdm845-cont-splash.patch
       ];
     # Board DTS and out-of-tree drivers from agnos-builder#779 (matches build_kernel.sh),
     # plus Nix-managed USB-C dual-role OTG DTS fragment.
@@ -322,6 +351,7 @@ in
       chmod u+w drivers/gpu/drm/panel/panel-dwo-240x536.c drivers/power/supply/qcom_smbx.c
       # Use `git apply` (strict hunk-count & zero-fuzz validation) so malformed patches always fail hard.
       ${final.buildPackages.git}/bin/git apply ${./patches/panel-dwo-max-brightness-percent.patch}
+      ${final.buildPackages.git}/bin/git apply ${./patches/panel-dwo-cont-splash.patch}
       ${final.buildPackages.git}/bin/git apply ${./patches/qcom-smbx-system-dfl-wq.patch}
       cp ${agnos-builder-mainline}/kernel/drivers/cam-*.c ${agnos-builder-mainline}/kernel/drivers/cam-*.h drivers/media/i2c/
       cp ${agnos-builder-mainline}/kernel/drivers/qcom-pmi8998-fg.c drivers/power/supply/
@@ -398,7 +428,8 @@ in
               POWER_RESET_MSM=y POWER_RESET_QCOM_PON=y \
               SERIAL_QCOM_GENI_CONSOLE=y I2C_QCOM_GENI=y SPI_QCOM_GENI=y SPI_SPIDEV=y \
               TOUCHSCREEN_EDT_FT5X06=y LEDS_QCOM_FLASH=y \
-              QCOM_TSENS=y QCOM_LMH=y QCOM_LLCC=y QCOM_OCMEM=y ARM_QCOM_CPUFREQ_HW=y \
+              QCOM_TSENS=y QCOM_LMH=y QCOM_LLCC=y QCOM_OCMEM=y QCOM_BOOT_STATS=y KEXEC=y KEXEC_FILE=y ARM_QCOM_CPUFREQ_HW=y \
+              NFT_FIB=y NFT_FIB_IPV4=y NFT_FIB_IPV6=y \
               QCOM_Q6V5_MSS=m QCOM_Q6V5_PAS=m QCOM_FASTRPC=m SND_SOC_SDM845=m \
               ATH10K_SNOC=m ATH_USER_REGD=y BT_HCIUART_QCA=y \
               VIDEO_QCOM_VENUS=m DMABUF_HEAPS_SYSTEM=y DMABUF_HEAPS_CMA=y \

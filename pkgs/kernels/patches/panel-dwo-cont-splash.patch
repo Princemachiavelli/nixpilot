@@ -1,0 +1,299 @@
+diff --git a/drivers/gpu/drm/panel/panel-dwo-240x536.c b/drivers/gpu/drm/panel/panel-dwo-240x536.c
+index b40f012..2f3e745 100644
+--- a/drivers/gpu/drm/panel/panel-dwo-240x536.c
++++ b/drivers/gpu/drm/panel/panel-dwo-240x536.c
+@@ -9,6 +9,8 @@
+ #include <linux/backlight.h>
+ #include <linux/debugfs.h>
+ #include <linux/delay.h>
++#include <linux/ktime.h>
++#include <linux/workqueue.h>
+ #include <linux/fs.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/mod_devicetable.h>
+@@ -43,6 +45,12 @@ struct dwo_240x536 {
+ 	u8 max_brightness_percent;
+ 	bool prepared;
+ 	bool display_off;
++	bool boot_on;
++	u16 gamma_curves[3][25];
++	bool gamma_loaded;
++	bool gamma_pending;
++	bool boot_bl_seen;
++	struct work_struct gamma_work;
+ };
+ 
+ static inline struct dwo_240x536 *to_dwo_240x536(struct drm_panel *panel)
+@@ -113,6 +121,71 @@ static int dwo_240x536_off(struct dwo_240x536 *ctx)
+ 	return dsi_ctx.accum_err;
+ }
+ 
++
++static const u8 dwo_gamma_addr[3][25][2] = {
++	{
++		{0x00, 0x01}, {0x02, 0x03}, {0x04, 0x05}, {0x06, 0x07}, {0x08, 0x09},
++		{0x0A, 0x0B}, {0x0C, 0x0D}, {0x0E, 0x0F}, {0x10, 0x11}, {0x12, 0x13},
++		{0x14, 0x15}, {0x16, 0x17}, {0x18, 0x19}, {0x1A, 0x1B}, {0x1C, 0x1D},
++		{0x1E, 0x1F}, {0x20, 0x21}, {0x22, 0x23}, {0x24, 0x25}, {0x26, 0x27},
++		{0x28, 0x29}, {0x2A, 0x2B}, {0x2D, 0x2F}, {0x30, 0x31}, {0x32, 0x33},
++	},
++	{
++		{0x34, 0x35}, {0x36, 0x37}, {0x38, 0x39}, {0x3A, 0x3B}, {0x3D, 0x3F},
++		{0x40, 0x41}, {0x42, 0x43}, {0x44, 0x45}, {0x46, 0x47}, {0x48, 0x49},
++		{0x4A, 0x4B}, {0x4C, 0x4D}, {0x4E, 0x4F}, {0x50, 0x51}, {0x52, 0x53},
++		{0x54, 0x55}, {0x56, 0x58}, {0x59, 0x5A}, {0x5B, 0x5C}, {0x5D, 0x5E},
++		{0x5F, 0x60}, {0x61, 0x62}, {0x63, 0x64}, {0x65, 0x66}, {0x67, 0x68},
++	},
++	{
++		{0x69, 0x6A}, {0x6B, 0x6C}, {0x6D, 0x6E}, {0x6F, 0x70}, {0x71, 0x72},
++		{0x73, 0x74}, {0x75, 0x76}, {0x77, 0x78}, {0x79, 0x7A}, {0x7B, 0x7C},
++		{0x7D, 0x7E}, {0x7F, 0x80}, {0x81, 0x82}, {0x83, 0x84}, {0x85, 0x86},
++		{0x87, 0x88}, {0x89, 0x8A}, {0x8B, 0x8C}, {0x8D, 0x8E}, {0x8F, 0x90},
++		{0x91, 0x92}, {0x93, 0x94}, {0x95, 0x96}, {0x97, 0x98}, {0x99, 0x9A},
++	},
++};
++
++static void dwo_240x536_apply_gamma_locked(struct dwo_240x536 *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	ktime_t t0;
++	int c, i;
++
++	if (!ctx->gamma_loaded)
++		return;
++
++	t0 = ktime_get();
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfe, 0xa2);
++	for (c = 0; c < 3; c++) {
++		for (i = 24; i >= 0; i--) {
++			u16 val = ctx->gamma_curves[c][i];
++			u8 msb[2] = { dwo_gamma_addr[c][i][0], (val >> 8) & 0xff };
++			u8 lsb[2] = { dwo_gamma_addr[c][i][1], val & 0xff };
++
++			mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, msb, sizeof(msb));
++			mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, lsb, sizeof(lsb));
++		}
++	}
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfe, 0xa0);
++
++	if (dsi_ctx.accum_err)
++		dev_warn(&ctx->dsi->dev, "gamma calibration failed: %d\n", dsi_ctx.accum_err);
++	else
++		dev_info(&ctx->dsi->dev, "applied factory gamma curves in %lld ms\n",
++			 ktime_ms_delta(ktime_get(), t0));
++}
++
++static void dwo_240x536_gamma_work_fn(struct work_struct *work)
++{
++	struct dwo_240x536 *ctx = container_of(work, struct dwo_240x536, gamma_work);
++
++	mutex_lock(&ctx->lock);
++	if (ctx->prepared && ctx->gamma_loaded)
++		dwo_240x536_apply_gamma_locked(ctx);
++	mutex_unlock(&ctx->lock);
++}
++
+ static int dwo_240x536_prepare(struct drm_panel *panel)
+ {
+ 	struct dwo_240x536 *ctx = to_dwo_240x536(panel);
+@@ -120,6 +193,16 @@ static int dwo_240x536_prepare(struct drm_panel *panel)
+ 
+ 	mutex_lock(&ctx->lock);
+ 
++	if (ctx->boot_on) {
++		/* Panel + regulators are already active from bootloader continuous splash. */
++		ctx->boot_on = false;
++		ctx->prepared = true;
++		ctx->display_off = false;
++		ctx->gamma_pending = ctx->gamma_loaded;
++		ctx->boot_bl_seen = false;
++		goto out_unlock;
++	}
++
+ 	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+ 	if (ret < 0)
+ 		goto out_unlock;
+@@ -139,6 +222,8 @@ static int dwo_240x536_prepare(struct drm_panel *panel)
+ 
+ 	ctx->prepared = true;
+ 	ctx->display_off = false;
++	ctx->gamma_pending = false;
++	dwo_240x536_apply_gamma_locked(ctx);
+ 
+ out_unlock:
+ 	mutex_unlock(&ctx->lock);
+@@ -165,13 +250,16 @@ static int dwo_240x536_unprepare(struct drm_panel *panel)
+ 	struct dwo_240x536 *ctx = to_dwo_240x536(panel);
+ 
+ 	mutex_lock(&ctx->lock);
+-
+ 	ctx->prepared = false;
+ 	ctx->display_off = true;
++	ctx->gamma_pending = false;
++	mutex_unlock(&ctx->lock);
++
++	cancel_work_sync(&ctx->gamma_work);
+ 
++	mutex_lock(&ctx->lock);
+ 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
+ 	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
+-
+ 	mutex_unlock(&ctx->lock);
+ 	return 0;
+ }
+@@ -238,6 +326,16 @@ static int dwo_240x536_bl_update_status(struct backlight_device *bl)
+ 		ctx->display_off = true;
+ 	}
+ 
++	if (!ret && ctx->gamma_pending && brightness > 0) {
++		if (!ctx->boot_bl_seen) {
++			/* 1st call is backlight_enable() inside drm_atomic_commit; wait for userspace write post-handoff. */
++			ctx->boot_bl_seen = true;
++		} else {
++			ctx->gamma_pending = false;
++			schedule_work(&ctx->gamma_work);
++		}
++	}
++
+ out_unlock:
+ 	mutex_unlock(&ctx->lock);
+ 	return ret;
+@@ -287,8 +385,70 @@ static ssize_t max_brightness_percent_store(struct device *dev,
+ }
+ static DEVICE_ATTR_RW(max_brightness_percent);
+ 
++static ssize_t gamma_curves_show(struct device *dev,
++				 struct device_attribute *attr, char *buf)
++{
++	struct backlight_device *bl = to_backlight_device(dev);
++	struct dwo_240x536 *ctx = bl_get_data(bl);
++	bool loaded;
++
++	mutex_lock(&ctx->lock);
++	loaded = ctx->gamma_loaded;
++	mutex_unlock(&ctx->lock);
++
++	return sysfs_emit(buf, "%s\n", loaded ? "loaded" : "empty");
++}
++
++static ssize_t gamma_curves_store(struct device *dev,
++				  struct device_attribute *attr,
++				  const char *buf, size_t count)
++{
++	struct backlight_device *bl = to_backlight_device(dev);
++	struct dwo_240x536 *ctx = bl_get_data(bl);
++	u16 parsed[3][25];
++	const char *p = buf;
++	const char *end = buf + count;
++	int idx = 0;
++
++	while (p < end && idx < 75) {
++		char tok[16];
++		size_t tlen = 0;
++		u16 val;
++		int ret;
++
++		while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
++			p++;
++		if (p >= end)
++			break;
++		while (p < end && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') {
++			if (tlen + 1 >= sizeof(tok))
++				return -EINVAL;
++			tok[tlen++] = *p++;
++		}
++		tok[tlen] = '\0';
++		ret = kstrtou16(tok, 16, &val);
++		if (ret)
++			return ret;
++		parsed[idx / 25][idx % 25] = val;
++		idx++;
++	}
++
++	if (idx != 75)
++		return -EINVAL;
++
++	mutex_lock(&ctx->lock);
++	memcpy(ctx->gamma_curves, parsed, sizeof(parsed));
++	ctx->gamma_loaded = true;
++	mutex_unlock(&ctx->lock);
++
++	return count;
++}
++static DEVICE_ATTR_RW(gamma_curves);
++
++
+ static struct attribute *dwo_240x536_bl_attrs[] = {
+ 	&dev_attr_max_brightness_percent.attr,
++	&dev_attr_gamma_curves.attr,
+ 	NULL,
+ };
+ 
+@@ -356,7 +516,7 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
+ 		s32 cmd_len = (s32)get_unaligned_le32(buf + offset);
+ 		size_t cmd_total;
+ 		const u8 *cmd;
+-		u8 dtype, wait_ms;
++		u8 dtype, last, wait_ms;
+ 		u16 tx_len;
+ 		ssize_t xfer_ret;
+ 
+@@ -374,6 +534,7 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
+ 
+ 		cmd = buf + offset + sizeof(u32);
+ 		dtype = cmd[0];
++		last = cmd[1];
+ 		wait_ms = cmd[4];
+ 		tx_len = get_unaligned_be16(&cmd[5]);
+ 
+@@ -409,7 +570,8 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
+ 			break;
+ 		}
+ 
+-		if (wait_ms)
++		/* Qualcomm dsi-panel batch header: last=0x0f batches without per-cmd sleep (only sleep on end-of-batch). */
++		if (wait_ms && last != 0x0f)
+ 			msleep(wait_ms);
+ 
+ 		offset += cmd_total;
+@@ -456,6 +618,7 @@ static int dwo_240x536_probe(struct mipi_dsi_device *dsi)
+ 		return PTR_ERR(ctx);
+ 
+ 	mutex_init(&ctx->lock);
++	INIT_WORK(&ctx->gamma_work, dwo_240x536_gamma_work_fn);
+ 	ctx->max_brightness_percent = 100;
+ 
+ 	ctx->supplies[0].supply = "vddio";
+@@ -465,11 +628,23 @@ static int dwo_240x536_probe(struct mipi_dsi_device *dsi)
+ 	if (ret < 0)
+ 		return dev_err_probe(dev, ret, "Failed to get regulators\n");
+ 
+-	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
++	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
+ 	if (IS_ERR(ctx->reset_gpio))
+ 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio),
+ 				     "Failed to get reset-gpios\n");
+ 
++	if (gpiod_get_value_cansleep(ctx->reset_gpio) > 0) {
++		ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
++		if (ret < 0)
++			return dev_err_probe(dev, ret, "Failed to adopt boot regulators\n");
++		ctx->boot_on = true;
++		ctx->prepared = true;
++		ctx->display_off = false;
++		dev_info(dev, "DWO panel active from bootloader (continuous splash)\n");
++	} else {
++		gpiod_direction_output(ctx->reset_gpio, 0);
++	}
++
+ 	ctx->dsi = dsi;
+ 	mipi_dsi_set_drvdata(dsi, ctx);
+ 
+@@ -503,6 +678,7 @@ static void dwo_240x536_remove(struct mipi_dsi_device *dsi)
+ 	struct dwo_240x536 *ctx = mipi_dsi_get_drvdata(dsi);
+ 	int ret;
+ 
++	cancel_work_sync(&ctx->gamma_work);
+ 	debugfs_remove_recursive(ctx->debugfs_dir);
+ 
+ 	ret = mipi_dsi_detach(dsi);

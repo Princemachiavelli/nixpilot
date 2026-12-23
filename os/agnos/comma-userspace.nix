@@ -62,7 +62,11 @@ stdenv.mkDerivation {
                      $out/comma/power_monitor.py
               # Start DRM splash (magic.service) right after local-fs.target in parallel with boot.service
               # (/dev/dri/card0 is ready at ~0.84s; magic does not need ADSP/CDSP remoteproc wake).
+              # Also remove Conflicts=/Before=shutdown.target so magic.service keeps the splash on screen
+              # throughout shutdown/unmounts until systemd-shutdown hands off to hardware reboot().
               sed -i -e 's|^After=boot.service$|After=local-fs.target|' \
+                     -e '/^Before=shutdown\.target$/d' \
+                     -e '/^Conflicts=shutdown\.target$/d' \
                      $out/lib/systemd/system/magic.service
               # Start LTE/modem early (systemd drop-ins cannot clear After= with an empty value).
               sed -i -e 's|^After=boot.service network.target$|After=systemd-udev-trigger.service|' \
