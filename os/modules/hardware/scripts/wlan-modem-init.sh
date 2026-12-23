@@ -3,8 +3,6 @@
 set +e
 shopt -s nullglob
 
-# Brief settle for tqftpserv/pd-mapper/rmtfs QRTR service registration
-sleep 0.5
 echo "wlan-modem: loading qcom_q6v5_mss"
 modprobe -q qcom_q6v5_mss 2>/dev/null || echo "wlan-modem: modprobe qcom_q6v5_mss failed" >&2
 
@@ -21,7 +19,6 @@ done
 
 if [ -n "$modem_rp" ]; then
   [ -w "$modem_rp/recovery" ] && echo enabled > "$modem_rp/recovery" 2>/dev/null || true
-  sleep 1
   state=$(cat "$modem_rp/state" 2>/dev/null || true)
   if [ "$state" = "offline" ] && [ -w "$modem_rp/state" ]; then
     echo "wlan-modem: starting modem remoteproc ($modem_rp)"
@@ -30,19 +27,18 @@ if [ -n "$modem_rp" ]; then
   start=$SECONDS
   until state=$(cat "$modem_rp/state" 2>/dev/null); [ "$state" = "running" ]; do
     (( SECONDS - start >= 15 )) && break
-    sleep 0.2
+    sleep 0.1
   done
   echo "wlan-modem: modem remoteproc state=${state:-unknown}"
 else
   echo "wlan-modem: no modem remoteproc node found" >&2
 fi
 
-# Wait briefly for WLAN QMI service 69 to load wlanmdsp.mbn via tqftpserv
-sleep 2
+# ath10k_snoc registers a QMI lookup callback for WLAN service 69 asynchronously, so load immediately
 echo "wlan-modem: loading ath10k_snoc"
 modprobe -q ath10k_snoc 2>/dev/null || echo "wlan-modem: modprobe ath10k_snoc failed" >&2
 
-for _ in $(seq 1 40); do
+for _ in $(seq 1 200); do
   if [ -d /sys/class/net/wlan0 ]; then
     if s=$(cat /sys/devices/soc0/serial_number 2>/dev/null) && [ -n "$s" ]; then
       printf -v h "%06x" $((s & 0xffffff))
@@ -59,7 +55,7 @@ for _ in $(seq 1 40); do
     fi
     exit 0
   fi
-  sleep 0.5
+  sleep 0.1
 done
 echo "wlan-modem: wlan0 not up after 20s" >&2
 exit 0

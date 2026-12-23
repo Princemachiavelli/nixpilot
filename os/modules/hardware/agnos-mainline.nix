@@ -552,38 +552,45 @@ in
         ];
       };
 
-      modem.serviceConfig = {
-        User = "";
-        DynamicUser = true;
-        SupplementaryGroups = [
-          "dialout"
-          "comma"
+      # Start modem.service immediately alongside lte.service (do not serialize behind Wi-Fi/network.target).
+      modem = {
+        unitConfig.After = [
+          ""
+          "lte.service"
         ];
-        UMask = "0002";
-        NoNewPrivileges = true;
-        CapabilityBoundingSet = "";
-        ProtectSystem = "strict";
-        ReadWritePaths = [
-          "/dev/shm"
-          "-/data/etc"
-        ];
-        ProtectHome = true;
-        PrivateTmp = true;
-        ProtectClock = true;
-        ProtectHostname = true;
-        ProtectKernelLogs = true;
-        ProtectKernelTunables = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictNamespaces = true;
-        RestrictRealtime = true;
-        RestrictSUIDSGID = true;
-        LockPersonality = true;
-        SystemCallArchitectures = "native";
-        RestrictAddressFamilies = [
-          "AF_UNIX"
-          "AF_NETLINK"
-        ];
+        serviceConfig = {
+          User = "";
+          DynamicUser = true;
+          SupplementaryGroups = [
+            "dialout"
+            "comma"
+          ];
+          UMask = "0002";
+          NoNewPrivileges = true;
+          CapabilityBoundingSet = "";
+          ProtectSystem = "strict";
+          ReadWritePaths = [
+            "/dev/shm"
+            "-/data/etc"
+          ];
+          ProtectHome = true;
+          PrivateTmp = true;
+          ProtectClock = true;
+          ProtectHostname = true;
+          ProtectKernelLogs = true;
+          ProtectKernelTunables = true;
+          ProtectKernelModules = true;
+          ProtectControlGroups = true;
+          RestrictNamespaces = true;
+          RestrictRealtime = true;
+          RestrictSUIDSGID = true;
+          LockPersonality = true;
+          SystemCallArchitectures = "native";
+          RestrictAddressFamilies = [
+            "AF_UNIX"
+            "AF_NETLINK"
+          ];
+        };
       };
 
       magic.serviceConfig = {
@@ -670,11 +677,10 @@ in
       nixpilot-rmtfs-stage = {
         description = "Stage compact 2 MiB EFS copies in /run/rmtfs for Qualcomm rmtfs";
         after = [
-          "boot.service"
-          "local-fs.target"
           "firmware.mount"
+          "systemd-udevd.service"
         ];
-        wants = [ "boot.service" ];
+        wants = [ "firmware.mount" ];
         before = [ "shutdown.target" ];
         conflicts = [ "shutdown.target" ];
         restartIfChanged = false;
@@ -696,8 +702,12 @@ in
 
       tqftpserv = {
         description = "Qualcomm QRTR TFTP server";
-        after = [ "nixpilot-rmtfs-stage.service" ];
+        after = [
+          "nixpilot-rmtfs-stage.service"
+          "data.mount"
+        ];
         requires = [ "nixpilot-rmtfs-stage.service" ];
+        wants = [ "data.mount" ];
         before = [ "shutdown.target" ];
         conflicts = [ "shutdown.target" ];
         restartIfChanged = false;
@@ -875,7 +885,12 @@ in
 
       # Run lte.sh unprivileged via DynamicUser + gpio group; hiding /sys/class/gpio forces lte.sh
       # onto its native libgpiod v2 (gpiodetect + gpioset) path so zero /sys/class/gpio pins are exported.
+      # Start immediately after boot.service (in parallel with Wi-Fi modem remoteproc, not after network.target).
       lte = {
+        unitConfig.After = [
+          ""
+          "boot.service"
+        ];
         path = [
           pkgs.libgpiod
           pkgs.usbutils
@@ -908,14 +923,15 @@ in
 
       # Standalone wpa_supplicant on wlan0 with plain Unix control socket (/run/wpa_supplicant/wlan0,
       # GROUP=netdev) — zero D-Bus dependency; openpilot WifiManager speaks directly to it.
+      # Do NOT order Before=network.target so sshd/tailscaled/chronyd/LTE are never blocked behind
+      # modem remoteproc / ath10k_snoc firmware loading.
       wpa_supplicant-wlan0 = lib.mkIf (!config.networking.networkmanager.enable) {
         description = "WPA supplicant for wlan0 (Unix control socket, no D-Bus)";
         after = [
-          "boot.service"
+          "network-pre.target"
           "nixpilot-wlan-modem.service"
         ];
         wants = [ "nixpilot-wlan-modem.service" ];
-        before = [ "network.target" ];
         wantedBy = [ "multi-user.target" ];
         reloadIfChanged = true;
         stopIfChanged = false;

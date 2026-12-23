@@ -245,9 +245,9 @@ in
         pkgs.gnugrep
         pkgs.coreutils
       ];
+      # Type=simple so waiting for the first default route never holds multi-user.target open.
       serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
+        Type = "simple";
         ExecStart = pkgs.writeShellScript "nixpilot-boot-confirm" ''
           for _ in $(seq 1 90); do
             if ip route 2>/dev/null | grep -q '^default '; then
