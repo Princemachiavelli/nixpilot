@@ -70,9 +70,9 @@ let
     }:
     let
       fbRotate = if device == "mici" then "3" else "1";
-      # Explicit console/ttyMSM0 dimensions skip systemd's blocking 1.0s ANSI DSR/CSI-18
-      # serial terminal-size probe on unattached UART (terminal_fix_size in systemd 262).
-      ttySizeArgs = "systemd.tty.rows.console=24 systemd.tty.columns.console=80 systemd.tty.rows.ttyMSM0=24 systemd.tty.columns.ttyMSM0=80";
+      # Explicit console/ttyMSM0 dimensions and TERM=dumb skip systemd 262's blocking ANSI
+      # serial probes on unattached UART (terminal_fix_size 666ms + query_term_for_tty 333ms).
+      ttySizeArgs = "systemd.tty.term.console=dumb systemd.tty.term.ttyMSM0=dumb systemd.tty.rows.console=24 systemd.tty.columns.console=80 systemd.tty.rows.ttyMSM0=24 systemd.tty.columns.ttyMSM0=80";
       mainlineConsole =
         if quietBoot then
           "console=ttyMSM0,115200n8 quiet loglevel=3 panic=0 systemd.show_status=false ${ttySizeArgs}"

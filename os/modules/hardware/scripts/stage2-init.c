@@ -6,6 +6,7 @@
  */
 #define _GNU_SOURCE
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -293,6 +294,145 @@ static int mount_etc_overlay(void) {
   return 0;
 }
 
+static void get_boot_slot_suffix(char *out, size_t out_sz) {
+  snprintf(out, out_sz, "_a");
+  int fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return;
+  char buf[4096];
+  ssize_t n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (n <= 0) return;
+  buf[n] = '\0';
+  const char *p = strstr(buf, "androidboot.slot_suffix=");
+  if (!p) return;
+  p += strlen("androidboot.slot_suffix=");
+  if (p[0] == '_' && (p[1] == 'a' || p[1] == 'b') &&
+      (p[2] == '\0' || p[2] == ' ' || p[2] == '\t' || p[2] == '\n')) {
+    snprintf(out, out_sz, "_%c", p[1]);
+  }
+}
+
+static bool read_uevent_partname(const char *sys_entry, char *out, size_t out_sz) {
+  char path[512];
+  int n = snprintf(path, sizeof(path), "/sys/class/block/%.200s/uevent", sys_entry);
+  if (n < 0 || (size_t)n >= sizeof(path)) return false;
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return false;
+  char buf[1024];
+  ssize_t r = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (r <= 0) return false;
+  buf[r] = '\0';
+  const char *p = buf;
+  while (*p) {
+    const char *eol = strchr(p, '\n');
+    size_t len = eol ? (size_t)(eol - p) : strlen(p);
+    if (len > 9 && memcmp(p, "PARTNAME=", 9) == 0) {
+      size_t vlen = len - 9;
+      if (vlen >= out_sz) vlen = out_sz - 1;
+      memcpy(out, p + 9, vlen);
+      out[vlen] = '\0';
+      return true;
+    }
+    if (!eol) break;
+    p = eol + 1;
+  }
+  return false;
+}
+
+static void mount_early_partitions(void) {
+  /* Mount /tmp and /run/wrappers tmpfs early so systemd inherits all local-fs.target
+   * mounts active immediately without waiting ~880ms for udev coldplug netlink drain. */
+  if (mkdir("/tmp", 01777) == 0 || errno == EEXIST) {
+    (void)chmod("/tmp", 01777);
+    if (mount("tmpfs", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "size=150M,nr_inodes=1M,mode=1777") != 0 &&
+        errno != EBUSY) {
+      klog(6, "early mount /tmp skipped (%s)\n", strerror(errno));
+    }
+  }
+  if (mkdir("/run/wrappers", 0755) == 0 || errno == EEXIST) {
+    (void)chmod("/run/wrappers", 0755);
+    if (mount("tmpfs", "/run/wrappers", "tmpfs", MS_NODEV, "mode=755,size=50%") != 0 &&
+        errno != EBUSY) {
+      klog(6, "early mount /run/wrappers skipped (%s)\n", strerror(errno));
+    }
+  }
+
+  /* Resolve UFS GPT partitions directly from /sys/class/block/<dev>/uevent PARTNAME
+   * so /data, /firmware, /dsp, /persist (and bind mounts) are active before systemd starts
+   * without waiting ~1s for udev coldplug. Any missing partition falls back cleanly to fstab. */
+  char slot[8];
+  get_boot_slot_suffix(slot, sizeof(slot));
+  char want_modem[32], want_dsp[32];
+  snprintf(want_modem, sizeof(want_modem), "modem%s", slot);
+  snprintf(want_dsp, sizeof(want_dsp), "dsp%s", slot);
+
+  char dev_data[64] = "", dev_fw[64] = "", dev_dsp[64] = "", dev_persist[64] = "";
+  DIR *dir = opendir("/sys/class/block");
+  if (!dir) return;
+  struct dirent *de;
+  while ((de = readdir(dir)) != NULL) {
+    const char *name = de->d_name;
+    if (name[0] != 's' || name[1] != 'd' || name[2] < 'a' || name[2] > 'f' || name[3] < '0' || name[3] > '9') {
+      continue;
+    }
+    char partname[64];
+    if (!read_uevent_partname(name, partname, sizeof(partname))) continue;
+    if (strcmp(partname, "userdata") == 0) {
+      snprintf(dev_data, sizeof(dev_data), "/dev/%.48s", name);
+    } else if (strcmp(partname, want_modem) == 0) {
+      snprintf(dev_fw, sizeof(dev_fw), "/dev/%.48s", name);
+    } else if (strcmp(partname, want_dsp) == 0) {
+      snprintf(dev_dsp, sizeof(dev_dsp), "/dev/%.48s", name);
+    } else if (strcmp(partname, "persist") == 0) {
+      snprintf(dev_persist, sizeof(dev_persist), "/dev/%.48s", name);
+    }
+  }
+  closedir(dir);
+
+  bool data_mounted = false;
+  if (dev_data[0]) {
+    (void)mkdir_p("/data", 0755);
+    if (mount(dev_data, "/data", "ext4", MS_NOSUID | MS_NODEV | MS_NOATIME | MS_NODIRATIME, "discard") == 0 ||
+        errno == EBUSY) {
+      data_mounted = true;
+    } else {
+      klog(4, "early mount /data (%s) failed: %s\n", dev_data, strerror(errno));
+    }
+  }
+  if (dev_fw[0]) {
+    (void)mkdir_p("/firmware", 0755);
+    if (mount(dev_fw, "/firmware", "vfat", MS_RDONLY | MS_RELATIME, NULL) != 0 && errno != EBUSY) {
+      klog(4, "early mount /firmware (%s) failed: %s\n", dev_fw, strerror(errno));
+    }
+  }
+  if (dev_dsp[0]) {
+    (void)mkdir_p("/dsp", 0755);
+    if (mount(dev_dsp, "/dsp", "ext4", MS_RDONLY | MS_RELATIME, NULL) != 0 && errno != EBUSY) {
+      klog(4, "early mount /dsp (%s) failed: %s\n", dev_dsp, strerror(errno));
+    }
+  }
+  if (dev_persist[0]) {
+    (void)mkdir_p("/persist", 0755);
+    if (mount(dev_persist, "/persist", "squashfs", MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RELATIME, NULL) != 0 &&
+        errno != EBUSY) {
+      klog(4, "early mount /persist (%s) failed: %s\n", dev_persist, strerror(errno));
+    }
+  }
+
+  if (data_mounted) {
+    struct stat st;
+    if (stat("/data/log/journal", &st) == 0 && S_ISDIR(st.st_mode)) {
+      (void)mkdir_p("/var/log/journal", 0755);
+      (void)mount("/data/log/journal", "/var/log/journal", NULL, MS_BIND, NULL);
+    }
+    if (stat("/data/tribuchet/agents", &st) == 0 && S_ISDIR(st.st_mode)) {
+      (void)mkdir_p("/var/lib/tribuchet", 0755);
+      (void)mount("/data/tribuchet/agents", "/var/lib/tribuchet", NULL, MS_BIND, NULL);
+    }
+  }
+}
+
 static void fallback_exec(const char *fallback_init, char *const argv[], const char *step, int err) {
   klog(3, "%s failed (%s), falling back to %s\n", step, strerror(err), fallback_init);
   if (kmsg_fd >= 0) {
@@ -307,9 +447,9 @@ int main(int argc, char *argv[]) {
   (void)argc;
   umask(0022);
 
-  /* 1. Remount root read-write (direct boot without initrd starts ro). */
-  if (mount("none", "/", NULL, MS_REMOUNT, NULL) != 0) {
-    /* Defer error handling until /proc & /dev are up so we can log and fallback. */
+  /* 1. Remount root read-write with discard (direct boot without initrd starts ro). */
+  if (mount("none", "/", NULL, MS_REMOUNT, "discard") != 0) {
+    (void)mount("none", "/", NULL, MS_REMOUNT, NULL);
   }
 
   /* 2. Mount early special filesystems (/dev, /dev/pts, /dev/shm, /proc, /run, /run/keys, /sys). */
@@ -436,7 +576,11 @@ int main(int argc, char *argv[]) {
     fallback_exec(fallback_init, argv, "symlink /usr/bin/env", errno);
   }
 
-  /* 7. Record booted/current system symlinks in /run and exec systemd. */
+  /* 7. Pre-mount UFS partitions (/data, /firmware, /dsp, /persist, /tmp, binds) directly
+   * so systemd inherits them mounted immediately without waiting for udev coldplug. */
+  mount_early_partitions();
+
+  /* 8. Record booted/current system symlinks in /run and exec systemd. */
   if (symlink_atomic_if_changed("/run/booted-system", system_config) != 0 ||
       symlink_atomic_if_changed("/run/current-system", system_config) != 0) {
     fallback_exec(fallback_init, argv, "symlink /run/{booted,current}-system", errno);

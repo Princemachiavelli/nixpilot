@@ -776,16 +776,13 @@ in
         ];
       };
 
-      # Minimal declarative mainline boot.service (replaces mainline-boot.sh; preserves the boot.service
-      # ordering target shared with AGNOS 4.9 units): starts ADSP & CDSP remoteprocs if still offline
-      # after firmware.mount and asserts SOM_ST_IO (TLMM 49) high via libgpiod so panda/fan sees SOM awake.
+      # Minimal declarative mainline boot.service (preserves the boot.service ordering target
+      # shared with AGNOS 4.9 units): asserts SOM_ST_IO (TLMM 49) high via libgpiod (~5ms) so
+      # panda/fan sees SOM awake; ADSP/CDSP/Venus remoteproc wake runs in parallel below so
+      # comma.service / ui.py never waits ~350ms for DSP/video codec firmware before rendering.
       boot = {
-        description = "SDM845 mainline ADSP/CDSP wake and SOM_ST_IO assertion";
-        after = [
-          "local-fs.target"
-          "firmware.mount"
-          "systemd-modules-load.service"
-        ];
+        description = "SDM845 mainline SOM_ST_IO assertion";
+        after = [ "local-fs.target" ];
         before = [
           "sysinit.target"
           "shutdown.target"
@@ -797,9 +794,31 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = [
+            "-${pkgs.bash}/bin/bash -c 'chip=$(basename /sys/bus/platform/devices/3400000.pinctrl/gpiochip* 2>/dev/null); [ -n \"$chip\" ] && ${pkgs.libgpiod}/bin/gpioset -c \"$chip\" -t0 49=1 || true'"
+          ];
+          TimeoutStopSec = 5;
+        };
+      };
+
+      # Load deferred ADSP/CDSP/Venus modules and wake remoteprocs in parallel with UI startup
+      # (runs in system.slice on cores 0-1 so it never contends with ui.py on big core 5).
+      nixpilot-dsp-wake = {
+        description = "SDM845 mainline ADSP/CDSP remoteproc and Venus video codec wake";
+        after = [
+          "local-fs.target"
+          "firmware.mount"
+          "systemd-modules-load.service"
+        ];
+        before = [ "shutdown.target" ];
+        conflicts = [ "shutdown.target" ];
+        wantedBy = [ "multi-user.target" ];
+        unitConfig.DefaultDependencies = false;
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = [
             "-${pkgs.kmod}/bin/modprobe -a qcom_q6v5_pas venus_core venus_dec venus_enc"
             "-${pkgs.bash}/bin/bash -c 'for rp in /sys/class/remoteproc/remoteproc*; do case \"$(cat $rp/name 2>/dev/null)\" in adsp|cdsp) [ \"$(cat $rp/state 2>/dev/null)\" = offline ] && echo start > $rp/state || true ;; esac; done'"
-            "-${pkgs.bash}/bin/bash -c 'chip=$(basename /sys/bus/platform/devices/3400000.pinctrl/gpiochip* 2>/dev/null); [ -n \"$chip\" ] && ${pkgs.libgpiod}/bin/gpioset -c \"$chip\" -t0 49=1 || true'"
           ];
           TimeoutStopSec = 5;
         };
@@ -809,13 +828,7 @@ in
       # replaces qrtr-ns; each Qualcomm daemon is supervised directly by systemd).
       nixpilot-rmtfs-stage = {
         description = "Stage compact 2 MiB EFS copies in /run/rmtfs for Qualcomm rmtfs";
-        after = [
-          "firmware.mount"
-          "dev-disk-by\\x2dpartlabel-modemst1.device"
-          "dev-disk-by\\x2dpartlabel-modemst2.device"
-          "dev-disk-by\\x2dpartlabel-fsg.device"
-          "dev-disk-by\\x2dpartlabel-fsc.device"
-        ];
+        after = [ "firmware.mount" ];
         wants = [ "firmware.mount" ];
         before = [ "shutdown.target" ];
         conflicts = [ "shutdown.target" ];
