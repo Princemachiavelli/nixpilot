@@ -179,6 +179,11 @@ in
             };
           };
 
+        # Interactive comma four (mici) QEMU + noVNC mockup (waits for browser GUI click to start boot)
+        ui-mockup =
+          deviceVmsFor.example-ascent-2023-mainline-pix-sng.tcg.ui-mockup
+            (nixosFor stacks.example-ascent-2023-mainline-pix-sng);
+
         # Type 3: systemd-nspawn container live simulation on the demo route
         sim = lib.mapAttrs (_: s: {
           cpu = s.test { };
@@ -223,6 +228,10 @@ in
           nixosFor
           ;
       };
+
+      ui-mockup =
+        deviceVmsFor.example-ascent-2023-mainline-pix-sng.kvm.ui-mockup
+          (nixosFor stacks.example-ascent-2023-mainline-pix-sng);
     }
   );
 }

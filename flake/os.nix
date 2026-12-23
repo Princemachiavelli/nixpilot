@@ -33,6 +33,7 @@ in
     qcom-builder = qcomBuilderModule;
     r2-sync = ../os/modules/r2-sync.nix;
     rtc-offset = ../os/modules/rtc-offset.nix;
+    rust-ui = ../os/modules/rust-ui.nix;
     systemd-legacy = ../os/modules/systemd-legacy.nix;
     tailscale = ../os/modules/tailscale.nix;
     usb-gadget = ../os/modules/usb-gadget.nix;

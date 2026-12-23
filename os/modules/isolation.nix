@@ -36,7 +36,8 @@ let
     "boot"
     "adbd"
     "sshd@"
-  ];
+  ]
+  ++ lib.optional (cfg.rustUi.enable or false) "nixpilot-ui";
   # Early-boot one-shot/hotplug units that sit on the critical path before openpilot UI starts.
   # Unthrottling them to Nice=0 / best-effort (and app.slice on mainline cgroup2) lets udev coldplug,
   # tmpfiles, module loading, and userborn use big Kryo Gold cores (4-5) while steady-state

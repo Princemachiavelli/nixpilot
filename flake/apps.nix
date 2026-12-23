@@ -5,6 +5,8 @@
     {
       pkgs,
       pkgsDevice,
+      stacks,
+      deviceVmsFor,
       nixosFor,
       nixosWithModelsFor,
       manifestFor,
@@ -279,6 +281,19 @@
               }
             }/bin/bootstrap-tailscale";
           };
+
+          # Interactive comma four (mici) QEMU + noVNC hardware mockup showing full boot + Rust nixpilot-ui
+          vm-ui =
+            let
+              runner =
+                deviceVmsFor.example-ascent-2023-mainline-pix-sng.tcg.ui-mockup
+                  (nixosFor stacks.example-ascent-2023-mainline-pix-sng);
+            in
+            {
+              type = "app";
+              meta.description = "Interactive comma four (mici) QEMU + noVNC mockup showing full boot sequence and Rust nixpilot-ui";
+              program = "${runner}/bin/nixpilot-vm-ui";
+            };
 
           # Interactive web viewer & deterministic GIF recorder for real closed-loop sim JSONs and QEMU/Renode HIL logs
           sim-viewer =

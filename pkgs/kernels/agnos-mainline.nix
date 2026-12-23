@@ -442,6 +442,59 @@ in
     src = final.agnosMainlineKernelSrc;
   };
 
+  # Interactive QEMU VM kernel variant (NOT used on comma four hardware):
+  # adds virtio-gpu + virtio-input + fbcon on top of agnos-mainline so the full boot
+  # sequence + magic.service + nixpilot-ui can be driven interactively over noVNC.
+  agnosMainlineVmKernel =
+    let
+      base = final.agnosMainlineKernelFor "none";
+      src = final.agnosMainlineKernelSrc;
+      vmEnable = [
+        "DRM_VIRTIO_GPU"
+        "VIRTIO_INPUT"
+        "DRM_FBDEV_EMULATION"
+        "FRAMEBUFFER_CONSOLE"
+        "INPUT_TABLET"
+        "INPUT_MOUSE"
+        "FONT_SUPPORT"
+        "FONTS"
+        "FONT_8x8"
+        "FONT_MINI_4x6"
+      ];
+    in
+    final.linuxManualConfig {
+      inherit (final.linux_7_3) version;
+      modDirVersion = "${final.linux_7_3.modDirVersion}-mici";
+      inherit src;
+      configfile = final.stdenv.mkDerivation {
+        name = "agnos-mainline-vm-kernel-config";
+        strictDeps = true;
+        inherit src;
+        depsBuildBuild = [ final.buildPackages.stdenv.cc ];
+        nativeBuildInputs = with final.buildPackages; [
+          bison
+          flex
+        ];
+        buildPhase = ''
+          cp ${base.configfile} .config
+          chmod u+w .config
+          for o in ${lib.concatStringsSep " " vmEnable}; do
+            bash scripts/config --enable $o
+          done
+          make ARCH=arm64 olddefconfig
+          for o in DRM_VIRTIO_GPU=y VIRTIO_INPUT=y DRM_FBDEV_EMULATION=y FRAMEBUFFER_CONSOLE=y; do
+            grep -qx "CONFIG_$o" .config || { echo "missing VM CONFIG_$o" >&2; exit 1; }
+          done
+        '';
+        installPhase = "cp .config $out";
+      };
+      config = {
+        CONFIG_MODULES = "y";
+        CONFIG_FW_LOADER = "y";
+        CONFIG_RUST = "n";
+      };
+    };
+
   agnosMainlineKernel = final.agnosMainlineKernelFor "none";
 
   agnosMainlineKernelPackagesFor =

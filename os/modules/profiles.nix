@@ -109,6 +109,11 @@ in
             default = null;
             description = "Override nixpilot.jetlink.mode (off, usb, ios, wifi) for this profile.";
           };
+          rustUi = mkOption {
+            type = types.nullOr types.bool;
+            default = null;
+            description = "Override nixpilot.rustUi.enable for this profile.";
+          };
           extraConfig = mkOption {
             type = types.attrs;
             default = { };
@@ -147,7 +152,8 @@ in
             jetlink =
               lib.optionalAttrs (p.jetlink != null) { enable = lib.mkForce p.jetlink; }
               // lib.optionalAttrs (p.jetlinkMode != null) { mode = lib.mkForce p.jetlinkMode; };
-          };
+          }
+          // lib.optionalAttrs (p.rustUi != null) { rustUi.enable = lib.mkForce p.rustUi; };
         }
         p.extraConfig
       ];

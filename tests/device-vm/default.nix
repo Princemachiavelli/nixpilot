@@ -62,6 +62,14 @@ in
 
   tcg = {
     boot = bootTcg;
+    ui-mockup =
+      system:
+      pkgs.callPackage ./ui-mockup {
+        inherit tfa;
+        kernel = npPkgsDevice.agnosMainlineVmKernel;
+        systemImg = os.system-img system;
+        accel = "tcg";
+      };
     stock-install =
       { branch, kernel }:
       pkgs.callPackage ./stock-install.nix {
@@ -81,6 +89,14 @@ in
           accel = "kvm";
         }
       );
+    ui-mockup =
+      system:
+      pkgsKvm.callPackage ./ui-mockup {
+        tfa = null;
+        kernel = npPkgsDevice.agnosMainlineVmKernel;
+        systemImg = os.system-img system;
+        accel = "kvm";
+      };
     stock-install =
       { branch, kernel }:
       pkgsKvm.callPackage ./stock-install.nix (

@@ -1,0 +1,323 @@
+//! Pure-Rust VisionIPC client compatible with `msgq_repo/msgq/visionipc/visionipc_client.cc`
+//! and mainline DMA-BUF (`visionbuf_dmabuf.cc`).
+
+use crate::msgq::SubSocket;
+use std::ffi::CString;
+use std::os::unix::io::RawFd;
+use std::ptr;
+
+pub const VISION_STREAM_NARROW_ROAD: u32 = 0;
+pub const VISION_STREAM_CABIN: u32 = 1;
+pub const VISION_STREAM_WIDE_ROAD: u32 = 2;
+pub const VISION_STREAM_MAP: u32 = 3;
+
+const VISIONIPC_MAX_FDS: usize = 128;
+
+// Linux DMA-BUF sync ioctl: _IOW('b', 0, struct dma_buf_sync)
+const DMA_BUF_IOCTL_SYNC: libc::c_ulong = 0x4008_6200;
+const DMA_BUF_SYNC_READ: u64 = 1 << 0;
+const DMA_BUF_SYNC_START: u64 = 0 << 2;
+
+#[repr(C)]
+struct DmaBufSync {
+  flags: u64,
+}
+
+/// Exact `#[repr(C)]` layout matching `class VisionBuf` on 64-bit Linux (aarch64/x86_64).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct WireVisionBuf {
+  len: usize,
+  mmap_len: usize,
+  addr: usize,
+  frame_id: usize,
+  fd: i32,
+  _pad0: i32,
+  width: usize,
+  height: usize,
+  stride: usize,
+  uv_offset: usize,
+  y: usize,
+  uv: usize,
+  server_id: u64,
+  idx: usize,
+  stream_type: u32,
+  handle: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct VisionIpcBufExtra {
+  pub frame_id: u32,
+  pub timestamp_sof: u64,
+  pub timestamp_eof: u64,
+  pub valid: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VisionIpcPacket {
+  server_id: u64,
+  idx: usize,
+  extra: VisionIpcBufExtra,
+}
+
+pub struct MappedVisionBuf {
+  pub fd: RawFd,
+  pub addr: *mut u8,
+  pub len: usize,
+  pub mmap_len: usize,
+  pub width: usize,
+  pub height: usize,
+  pub stride: usize,
+  pub uv_offset: usize,
+  pub server_id: u64,
+}
+
+unsafe impl Send for MappedVisionBuf {}
+
+impl MappedVisionBuf {
+  pub fn sync_from_device(&self) {
+    let sync = DmaBufSync {
+      flags: DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ,
+    };
+    unsafe {
+      let _ = libc::ioctl(self.fd, DMA_BUF_IOCTL_SYNC as _, &sync);
+    }
+  }
+
+  #[inline]
+  pub fn y_plane(&self) -> &[u8] {
+    unsafe { std::slice::from_raw_parts(self.addr, self.len) }
+  }
+
+  #[inline]
+  pub fn uv_plane(&self) -> &[u8] {
+    if self.uv_offset >= self.len {
+      return &[];
+    }
+    unsafe {
+      std::slice::from_raw_parts(self.addr.add(self.uv_offset), self.len - self.uv_offset)
+    }
+  }
+}
+
+impl Drop for MappedVisionBuf {
+  fn drop(&mut self) {
+    if !self.addr.is_null() && self.mmap_len > 0 {
+      unsafe {
+        libc::munmap(self.addr as *mut libc::c_void, self.mmap_len);
+      }
+    }
+    if self.fd >= 0 {
+      unsafe {
+        libc::close(self.fd);
+      }
+    }
+  }
+}
+
+fn ipc_path(name: &str) -> String {
+  if let Ok(prefix) = std::env::var("OPENPILOT_PREFIX") {
+    if !prefix.is_empty() {
+      return format!("/tmp/visionipc_{}_{}", prefix, name);
+    }
+  }
+  format!("/tmp/visionipc_{}", name)
+}
+
+fn endpoint_name(name: &str, stream_type: u32) -> String {
+  format!("visionipc_{}_{}", name, stream_type)
+}
+
+fn connect_seqpacket(path: &str) -> Option<RawFd> {
+  let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0) };
+  if fd < 0 {
+    return None;
+  }
+  let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+  addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+  let cpath = CString::new(path).ok()?;
+  let bytes = cpath.as_bytes_with_nul();
+  if bytes.len() > addr.sun_path.len() {
+    unsafe { libc::close(fd) };
+    return None;
+  }
+  unsafe {
+    ptr::copy_nonoverlapping(bytes.as_ptr() as *const libc::c_char, addr.sun_path.as_mut_ptr(), bytes.len());
+  }
+  let rc = unsafe {
+    libc::connect(
+      fd,
+      &addr as *const libc::sockaddr_un as *const libc::sockaddr,
+      std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+    )
+  };
+  if rc != 0 {
+    unsafe { libc::close(fd) };
+    return None;
+  }
+  Some(fd)
+}
+
+pub struct VisionIpcClient {
+  name: String,
+  stream_type: u32,
+  sock: Option<SubSocket>,
+  buffers: Vec<MappedVisionBuf>,
+  pub connected: bool,
+  pkt_buf: Vec<u8>,
+  last_idx: Option<usize>,
+  pub last_extra: VisionIpcBufExtra,
+}
+
+impl VisionIpcClient {
+  pub fn new(name: &str, stream_type: u32) -> Self {
+    let sock = SubSocket::new(&endpoint_name(name, stream_type), true).ok();
+    Self {
+      name: name.to_string(),
+      stream_type,
+      sock,
+      buffers: Vec::new(),
+      connected: false,
+      pkt_buf: Vec::with_capacity(64),
+      last_idx: None,
+      last_extra: VisionIpcBufExtra::default(),
+    }
+  }
+
+  pub fn try_connect(&mut self) -> bool {
+    self.connected = false;
+    self.buffers.clear();
+    self.last_idx = None;
+    if self.sock.is_none() {
+      self.sock = SubSocket::new(&endpoint_name(&self.name, self.stream_type), true).ok();
+    }
+    let Some(fd) = connect_seqpacket(&ipc_path(&self.name)) else {
+      return false;
+    };
+
+    // Send requested stream type
+    let mut req = self.stream_type;
+    let mut iov = libc::iovec {
+      iov_base: (&mut req as *mut u32) as *mut libc::c_void,
+      iov_len: std::mem::size_of::<u32>(),
+    };
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    let sent = unsafe { libc::sendmsg(fd, &msg, 0) };
+    if sent != std::mem::size_of::<u32>() as isize {
+      unsafe { libc::close(fd) };
+      return false;
+    }
+
+    // Receive WireVisionBuf array + SCM_RIGHTS fds
+    let mut wire_bufs: Vec<WireVisionBuf> = vec![unsafe { std::mem::zeroed() }; VISIONIPC_MAX_FDS];
+    let mut cmsg_space = vec![0u8; unsafe { libc::CMSG_SPACE((VISIONIPC_MAX_FDS * 4) as u32) as usize }];
+    let mut riov = libc::iovec {
+      iov_base: wire_bufs.as_mut_ptr() as *mut libc::c_void,
+      iov_len: wire_bufs.len() * std::mem::size_of::<WireVisionBuf>(),
+    };
+    let mut rmsg: libc::msghdr = unsafe { std::mem::zeroed() };
+    rmsg.msg_iov = &mut riov;
+    rmsg.msg_iovlen = 1;
+    rmsg.msg_control = cmsg_space.as_mut_ptr() as *mut libc::c_void;
+    rmsg.msg_controllen = cmsg_space.len() as _;
+
+    let recvd = unsafe { libc::recvmsg(fd, &mut rmsg, 0) };
+    unsafe { libc::close(fd) };
+    if recvd <= 0 {
+      return false;
+    }
+
+    let mut fds: Vec<RawFd> = Vec::new();
+    unsafe {
+      let mut cmsg = libc::CMSG_FIRSTHDR(&rmsg);
+      while !cmsg.is_null() {
+        if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
+          let data_len = (*cmsg).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
+          let count = data_len / std::mem::size_of::<RawFd>();
+          let data_ptr = libc::CMSG_DATA(cmsg) as *const RawFd;
+          for i in 0..count {
+            fds.push(ptr::read_unaligned(data_ptr.add(i)));
+          }
+        }
+        cmsg = libc::CMSG_NXTHDR(&rmsg, cmsg);
+      }
+    }
+
+    let expected = fds.len() * std::mem::size_of::<WireVisionBuf>();
+    if fds.is_empty() || recvd as usize != expected {
+      for bfd in fds {
+        unsafe { libc::close(bfd) };
+      }
+      return false;
+    }
+
+    for (i, bfd) in fds.into_iter().enumerate() {
+      let wb = wire_bufs[i];
+      let addr = unsafe {
+        libc::mmap(
+          ptr::null_mut(),
+          wb.mmap_len,
+          libc::PROT_READ | libc::PROT_WRITE,
+          libc::MAP_SHARED,
+          bfd,
+          0,
+        )
+      };
+      if addr == libc::MAP_FAILED {
+        unsafe { libc::close(bfd) };
+        self.buffers.clear();
+        return false;
+      }
+      self.buffers.push(MappedVisionBuf {
+        fd: bfd,
+        addr: addr as *mut u8,
+        len: wb.len,
+        mmap_len: wb.mmap_len,
+        width: wb.width,
+        height: wb.height,
+        stride: wb.stride,
+        uv_offset: wb.uv_offset,
+        server_id: wb.server_id,
+      });
+    }
+
+    self.connected = true;
+    true
+  }
+
+  /// Non-blocking poll for latest frame. Updates `last_idx` if a new frame arrived.
+  pub fn poll(&mut self) -> bool {
+    if !self.connected {
+      if !self.try_connect() {
+        return false;
+      }
+    }
+    let Some(sock) = self.sock.as_mut() else {
+      return false;
+    };
+    if !sock.recv_into(&mut self.pkt_buf) {
+      return false;
+    }
+    if self.pkt_buf.len() != std::mem::size_of::<VisionIpcPacket>() {
+      return false;
+    }
+    let pkt: VisionIpcPacket = unsafe { ptr::read_unaligned(self.pkt_buf.as_ptr() as *const VisionIpcPacket) };
+    if pkt.idx >= self.buffers.len() || self.buffers[pkt.idx].server_id != pkt.server_id {
+      self.connected = false;
+      self.last_idx = None;
+      return false;
+    }
+    self.buffers[pkt.idx].sync_from_device();
+    self.last_idx = Some(pkt.idx);
+    self.last_extra = pkt.extra;
+    true
+  }
+
+  pub fn latest(&self) -> Option<&MappedVisionBuf> {
+    self.last_idx.and_then(|i| self.buffers.get(i))
+  }
+}

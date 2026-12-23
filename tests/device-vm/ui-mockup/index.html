@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>comma four (mici) — NixOS + Rust UI Interactive VM</title>
+<style>
+  :root {
+    --bg: #0a0c10;
+    --panel: #13161d;
+    --panel-border: #232836;
+    --text: #e6ebf5;
+    --muted: #8a94a6;
+    --accent: #38bdf8;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(circle at 50% 0%, #161b26 0%, var(--bg) 65%);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 20px 16px 32px;
+    gap: 16px;
+  }
+  header {
+    width: 100%;
+    max-width: 1180px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .title-block h1 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.14);
+    color: var(--accent);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+  }
+  .subtitle {
+    margin: 3px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  button, a.btn {
+    appearance: none;
+    border: 1px solid var(--panel-border);
+    background: var(--panel);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 8px 14px;
+    border-radius: 9px;
+    cursor: pointer;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 0.15s, border-color 0.15s, transform 0.08s;
+  }
+  button:hover, a.btn:hover { background: #1c212c; border-color: #384154; }
+  button:active { transform: translateY(1px); }
+  button.primary {
+    background: linear-gradient(135deg, #0ea5e9, #2563eb);
+    border-color: rgba(255,255,255,0.18);
+    color: #fff;
+    box-shadow: 0 4px 16px rgba(37, 99, 235, 0.35);
+  }
+  button.primary:hover { filter: brightness(1.1); }
+  button.danger { border-color: rgba(239, 68, 68, 0.4); color: #fca5a5; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  /* Boot stage progress bar */
+  .stages {
+    width: 100%;
+    max-width: 1180px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: rgba(19, 22, 29, 0.85);
+    border: 1px solid var(--panel-border);
+    font-size: 12px;
+  }
+  .stage {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: #181c25;
+    color: var(--muted);
+    border: 1px solid transparent;
+    transition: all 0.2s;
+  }
+  .stage .dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: #475569;
+  }
+  .stage.active {
+    color: #e0f2fe;
+    border-color: rgba(56, 189, 248, 0.5);
+    background: rgba(56, 189, 248, 0.12);
+  }
+  .stage.active .dot { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+  .stage.done {
+    color: #dcfce7;
+    border-color: rgba(34, 197, 94, 0.4);
+    background: rgba(34, 197, 94, 0.1);
+  }
+  .stage.done .dot { background: var(--green); }
+  .elapsed {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  /* comma four (mici) hardware chassis bezel */
+  .device-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    max-width: 100%;
+  }
+  .chassis {
+    position: relative;
+    background: linear-gradient(165deg, #272b33 0%, #161920 35%, #0e1015 100%);
+    border-radius: 44px;
+    padding: 26px 38px 26px 38px;
+    box-shadow:
+      0 30px 80px rgba(0, 0, 0, 0.78),
+      inset 0 1px 1px rgba(255, 255, 255, 0.16),
+      inset 0 -2px 6px rgba(0, 0, 0, 0.8),
+      0 0 0 1px #2f3542;
+    display: flex;
+    align-items: center;
+    gap: 20px;
+  }
+  .chassis-side-left {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    width: 24px;
+  }
+  .camera-lens {
+    width: 18px; height: 18px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #3b4b6b 0%, #0d1322 55%, #05070c 100%);
+    border: 2px solid #2b303c;
+    box-shadow: inset 0 0 4px rgba(56, 189, 248, 0.35);
+  }
+  .status-led {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--amber);
+    box-shadow: 0 0 10px var(--amber);
+    transition: background 0.3s, box-shadow 0.3s;
+  }
+  .status-led.booting { background: var(--accent); box-shadow: 0 0 12px var(--accent); animation: pulse 1.1s infinite; }
+  .status-led.running { background: var(--green); box-shadow: 0 0 12px var(--green); }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+  .screen-bezel {
+    position: relative;
+    background: #000;
+    border-radius: 22px;
+    padding: 6px;
+    border: 2px solid #090b0f;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,0.06);
+  }
+  .screen-viewport {
+    position: relative;
+    width: 1072px;  /* 2x native 536 */
+    height: 480px;  /* 2x native 240 */
+    max-width: calc(100vw - 140px);
+    aspect-ratio: 536 / 240;
+    background: #000;
+    border-radius: 16px;
+    overflow: hidden;
+    cursor: pointer;
+    user-select: none;
+  }
+  .screen-viewport.scale-1x { width: 536px; height: 240px; }
+  .screen-viewport.scale-2x { width: 1072px; height: 480px; }
+  .screen-viewport canvas {
+    border-radius: 16px;
+  }
+  .boot-overlay {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(circle at 50% 45%, rgba(20, 26, 38, 0.96), rgba(6, 8, 12, 0.98));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    z-index: 10;
+    text-align: center;
+    padding: 24px;
+    transition: opacity 0.25s ease;
+  }
+  .boot-overlay.hidden { opacity: 0; pointer-events: none; }
+  .boot-overlay h2 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+  .boot-overlay p { margin: 0; font-size: 13px; color: var(--muted); max-width: 440px; line-height: 1.5; }
+  .boot-overlay button.primary { font-size: 15px; padding: 11px 24px; border-radius: 12px; }
+
+  .chassis-brand {
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.24em;
+    text-transform: uppercase;
+    color: rgba(255,255,255,0.22);
+    user-select: none;
+  }
+  .hint {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  /* Live boot serial console */
+  .console-card {
+    width: 100%;
+    max-width: 1180px;
+    background: #0c0f14;
+    border: 1px solid var(--panel-border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+  .console-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--panel-border);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .console-header strong { color: var(--text); }
+  #serial-log {
+    margin: 0;
+    padding: 10px 14px;
+    height: 230px;
+    overflow-y: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: #cbd5e1;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <div class="title-block">
+      <h1>
+        comma four (mici) VM
+        <span class="badge">NixOS + Rust nixpilot-ui</span>
+      </h1>
+      <p class="subtitle">Full aarch64 QEMU virtio-gpu (536×240) + virtio-tablet touch · noVNC interactive mockup</p>
+    </div>
+    <div class="controls">
+      <button id="btn-boot" class="primary">▶ Boot Device</button>
+      <button id="btn-pause" disabled>⏸ Pause</button>
+      <button id="btn-reset" class="danger" disabled>↻ Reboot</button>
+      <button id="btn-scale">Scale: 2×</button>
+      <a class="btn" href="/novnc/vnc_lite.html?path=websockify&scale=true" target="_blank">Raw noVNC ↗</a>
+    </div>
+  </header>
+
+  <div class="stages">
+    <div class="stage" data-stage="tfa"><span class="dot"></span>TF-A</div>
+    <div class="stage" data-stage="kernel"><span class="dot"></span>Linux 7.3</div>
+    <div class="stage" data-stage="stage2"><span class="dot"></span>stage2-init</div>
+    <div class="stage" data-stage="systemd"><span class="dot"></span>systemd</div>
+    <div class="stage" data-stage="magic"><span class="dot"></span>magic splash</div>
+    <div class="stage" data-stage="ui"><span class="dot"></span>nixpilot-ui</div>
+    <div class="elapsed" id="elapsed-label">state: waiting for start</div>
+  </div>
+
+  <div class="device-wrap">
+    <div class="chassis">
+      <div class="chassis-side-left">
+        <div class="camera-lens" title="Driver monitoring camera"></div>
+        <div class="status-led" id="status-led" title="Device status LED"></div>
+      </div>
+      <div class="screen-bezel">
+        <div class="screen-viewport scale-2x" id="screen-viewport">
+          <div class="boot-overlay" id="boot-overlay">
+            <h2>comma four VM Ready</h2>
+            <p>QEMU is paused at instruction 0 so you can watch the full boot sequence — TF-A, Linux 7.3 framebuffer console, magic splash, and interactive Rust <code>nixpilot-ui</code>.</p>
+            <button id="btn-overlay-boot" class="primary">▶ Start Full Boot</button>
+          </div>
+        </div>
+      </div>
+      <div class="chassis-brand">comma four</div>
+    </div>
+    <div class="hint">Click &amp; drag directly on the screen to tap, swipe horizontally across menus, or swipe down from the top pill to go back.</div>
+  </div>
+
+  <div class="console-card">
+    <div class="console-header">
+      <span><strong>Live Boot Console</strong> (ttyAMA0)</span>
+      <span id="vnc-status">VNC: connecting…</span>
+    </div>
+    <pre id="serial-log"></pre>
+  </div>
+
+<script type="module">
+  import RFB from '/novnc/core/rfb.js';
+
+  const viewport = document.getElementById('screen-viewport');
+  const overlay = document.getElementById('boot-overlay');
+  const btnBoot = document.getElementById('btn-boot');
+  const btnOverlayBoot = document.getElementById('btn-overlay-boot');
+  const btnPause = document.getElementById('btn-pause');
+  const btnReset = document.getElementById('btn-reset');
+  const btnScale = document.getElementById('btn-scale');
+  const statusLed = document.getElementById('status-led');
+  const vncStatus = document.getElementById('vnc-status');
+  const elapsedLabel = document.getElementById('elapsed-label');
+  const serialLog = document.getElementById('serial-log');
+
+  let rfb = null;
+  let vmState = 'paused';
+  let bootStartMs = null;
+  let timerHandle = null;
+  let scaleMode = 2;
+
+  const stageOrder = ['tfa', 'kernel', 'stage2', 'systemd', 'magic', 'ui'];
+  let highestStage = -1;
+
+  function setStage(name) {
+    const idx = stageOrder.indexOf(name);
+    if (idx <= highestStage) return;
+    highestStage = idx;
+    document.querySelectorAll('.stage').forEach((el) => {
+      const sIdx = stageOrder.indexOf(el.dataset.stage);
+      el.classList.remove('active', 'done');
+      if (sIdx < highestStage) el.classList.add('done');
+      else if (sIdx === highestStage) el.classList.add(name === 'ui' ? 'done' : 'active');
+    });
+    if (name === 'ui') {
+      statusLed.className = 'status-led running';
+    }
+  }
+
+  function resetStages() {
+    highestStage = -1;
+    document.querySelectorAll('.stage').forEach((el) => el.classList.remove('active', 'done'));
+  }
+
+  function connectVnc() {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const url = `${proto}://${location.host}/websockify`;
+    vncStatus.textContent = 'VNC: connecting…';
+    rfb = new RFB(viewport, url, { wsProtocols: ['binary'] });
+    rfb.scaleViewport = true;
+    rfb.resizeSession = false;
+    rfb.clipViewport = false;
+    rfb.background = '#000000';
+    rfb.showDotCursor = true;
+    rfb.addEventListener('connect', () => {
+      vncStatus.textContent = 'VNC: connected (536×240)';
+    });
+    rfb.addEventListener('disconnect', () => {
+      vncStatus.textContent = 'VNC: disconnected — retrying…';
+      setTimeout(connectVnc, 1200);
+    });
+  }
+
+  function updateUiState(state) {
+    vmState = state;
+    if (state === 'running') {
+      overlay.classList.add('hidden');
+      btnBoot.disabled = true;
+      btnPause.disabled = false;
+      btnReset.disabled = false;
+      if (highestStage < stageOrder.indexOf('ui')) {
+        statusLed.className = 'status-led booting';
+      }
+      if (!bootStartMs) {
+        bootStartMs = performance.now();
+        if (!timerHandle) {
+          timerHandle = setInterval(() => {
+            if (vmState === 'running' && bootStartMs) {
+              const sec = ((performance.now() - bootStartMs) / 1000).toFixed(1);
+              elapsedLabel.textContent = `running · ${sec}s`;
+            }
+          }, 100);
+        }
+      }
+    } else {
+      btnBoot.disabled = false;
+      btnPause.disabled = true;
+      btnReset.disabled = (bootStartMs === null);
+      statusLed.className = 'status-led';
+      elapsedLabel.textContent = bootStartMs ? 'paused' : 'state: waiting for start';
+    }
+  }
+
+  async function apiPost(path) {
+    const res = await fetch(path, { method: 'POST' });
+    return res.json();
+  }
+
+  async function startBoot() {
+    const r = await apiPost('/api/boot');
+    if (r.ok) {
+      updateUiState('running');
+      if (highestStage < 0) setStage('tfa');
+      if (rfb) rfb.focus();
+    }
+  }
+
+  btnBoot.addEventListener('click', startBoot);
+  btnOverlayBoot.addEventListener('click', startBoot);
+
+  btnPause.addEventListener('click', async () => {
+    const r = await apiPost('/api/pause');
+    if (r.ok) updateUiState('paused');
+  });
+
+  btnReset.addEventListener('click', async () => {
+    serialLog.textContent = '';
+    resetStages();
+    bootStartMs = performance.now();
+    const r = await apiPost('/api/reset');
+    if (r.ok) {
+      updateUiState('running');
+      setStage('tfa');
+    }
+  });
+
+  btnScale.addEventListener('click', () => {
+    scaleMode = scaleMode === 2 ? 1 : 2;
+    viewport.classList.toggle('scale-2x', scaleMode === 2);
+    viewport.classList.toggle('scale-1x', scaleMode === 1);
+    btnScale.textContent = `Scale: ${scaleMode}×`;
+  });
+
+  // Live SSE boot serial console stream
+  const evs = new EventSource('/api/serial');
+  evs.onmessage = (ev) => {
+    const line = JSON.parse(ev.data);
+    serialLog.textContent += line + '\n';
+    if (serialLog.textContent.length > 160000) {
+      serialLog.textContent = serialLog.textContent.slice(-120000);
+    }
+    serialLog.scrollTop = serialLog.scrollHeight;
+
+    if (line.includes('NOTICE:  BL') || line.includes('BL31:')) setStage('tfa');
+    else if (line.includes('Booting Linux on physical CPU') || line.includes('Linux version ')) setStage('kernel');
+    else if (line.includes('Run /sbin/init') || line.includes('stage2-init')) setStage('stage2');
+    else if (line.includes('systemd[1]: systemd ')) setStage('systemd');
+    else if (line.includes('magic.service') || line.includes('Starting Magic')) setStage('magic');
+    else if (line.includes('nixpilot-ui:') || line.includes('DRM handoff to client') || line.includes('Started Native Rust openpilot mici UI')) setStage('ui');
+  };
+
+  fetch('/api/status').then((r) => r.json()).then((s) => {
+    updateUiState(s.state);
+  });
+  connectVnc();
+</script>
+</body>
+</html>

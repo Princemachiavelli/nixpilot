@@ -1,0 +1,215 @@
+//! Atomic `/data/params/d/` persistence, Nixpilot `/BUILD` & specialisation metadata,
+//! and `/dev/shm/modem` state reader.
+
+use serde_json::Value;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub struct Params {
+  dir: PathBuf,
+}
+
+impl Params {
+  pub fn new() -> Self {
+    let dir = std::env::var("PARAMS_ROOT")
+      .map(PathBuf::from)
+      .unwrap_or_else(|_| PathBuf::from("/data/params/d"));
+    Self { dir }
+  }
+
+  pub fn get_bytes(&self, key: &str) -> Option<Vec<u8>> {
+    fs::read(self.dir.join(key)).ok()
+  }
+
+  pub fn get_str(&self, key: &str) -> Option<String> {
+    let bytes = self.get_bytes(key)?;
+    let s = String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_string();
+    Some(s)
+  }
+
+  pub fn get_bool(&self, key: &str) -> bool {
+    self
+      .get_bytes(key)
+      .map(|b| b.first() == Some(&b'1'))
+      .unwrap_or(false)
+  }
+
+  pub fn put_bytes(&self, key: &str, data: &[u8]) {
+    let _ = fs::create_dir_all(&self.dir);
+    let tmp = self.dir.join(format!(".tmp.{}.{}", key, std::process::id()));
+    let dst = self.dir.join(key);
+    if fs::write(&tmp, data).is_ok() {
+      let _ = fs::rename(&tmp, &dst);
+    }
+  }
+
+  pub fn put_str(&self, key: &str, val: &str) {
+    self.put_bytes(key, val.as_bytes());
+  }
+
+  pub fn put_bool(&self, key: &str, val: bool) {
+    self.put_bytes(key, if val { b"1" } else { b"0" });
+  }
+
+  pub fn remove(&self, key: &str) {
+    let _ = fs::remove_file(self.dir.join(key));
+  }
+
+  /// List active Offroad_* alert keys with their JSON payloads.
+  pub fn active_offroad_alerts(&self) -> Vec<(String, String, i32)> {
+    let mut out = Vec::new();
+    let Ok(rd) = fs::read_dir(&self.dir) else {
+      return out;
+    };
+    for ent in rd.flatten() {
+      let name = ent.file_name().to_string_lossy().to_string();
+      if !name.starts_with("Offroad_") {
+        continue;
+      }
+      let Ok(raw) = fs::read_to_string(ent.path()) else {
+        continue;
+      };
+      let trimmed = raw.trim();
+      if trimmed.is_empty() {
+        continue;
+      }
+      let (text, severity) = if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        let t = v
+          .get("text")
+          .and_then(|x| x.as_str())
+          .unwrap_or(trimmed)
+          .to_string();
+        let sev = v.get("severity").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
+        (t, sev)
+      } else {
+        (trimmed.to_string(), 0)
+      };
+      out.push((name, text, severity));
+    }
+    out.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    out
+  }
+}
+
+pub fn read_kv_file(path: &Path) -> HashMap<String, String> {
+  let mut map = HashMap::new();
+  if let Ok(content) = fs::read_to_string(path) {
+    for line in content.lines() {
+      if let Some((k, v)) = line.split_once('=') {
+        map.insert(k.trim().to_string(), v.trim().to_string());
+      }
+    }
+  }
+  map
+}
+
+pub fn read_nixpilot_build() -> HashMap<String, String> {
+  read_kv_file(Path::new("/BUILD"))
+}
+
+pub fn base_system_dir() -> String {
+  fs::read_to_string("/etc/nixpilot-base-system")
+    .map(|s| s.trim().to_string())
+    .unwrap_or_default()
+}
+
+pub fn list_nixpilot_profiles() -> Vec<String> {
+  let mut profiles = vec!["base".to_string()];
+  let base = base_system_dir();
+  if !base.is_empty() {
+    let spec_dir = Path::new(&base).join("specialisation");
+    if let Ok(rd) = fs::read_dir(spec_dir) {
+      let mut names: Vec<String> = rd
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+      names.sort();
+      for n in names {
+        if !profiles.contains(&n) {
+          profiles.push(n);
+        }
+      }
+    }
+  }
+  profiles
+}
+
+pub fn read_profile_meta(name: &str) -> HashMap<String, String> {
+  let base = base_system_dir();
+  if base.is_empty() {
+    return HashMap::new();
+  }
+  let target = if name == "base" {
+    PathBuf::from(&base)
+  } else {
+    Path::new(&base).join("specialisation").join(name)
+  };
+  read_kv_file(&target.join("nixpilot-meta"))
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LastWorking {
+  pub target: String,
+  pub profile: String,
+  pub rev: String,
+  pub kernel: String,
+  pub distance_mi: f64,
+  pub active: bool,
+}
+
+pub fn read_last_working() -> Option<LastWorking> {
+  let gcroot = Path::new("/nix/var/nix/gcroots/nixpilot-last-working");
+  let target = fs::canonicalize(gcroot).ok()?;
+  if !target.join("bin/switch-to-configuration").exists() {
+    return None;
+  }
+  let target_s = target.to_string_lossy().to_string();
+  let meta = read_kv_file(&target.join("nixpilot-meta"));
+  let rec: Value = fs::read_to_string("/data/nixpilot/last-working.json")
+    .ok()
+    .and_then(|s| serde_json::from_str(&s).ok())
+    .filter(|v: &Value| v.get("target").and_then(|t| t.as_str()) == Some(target_s.as_str()))
+    .unwrap_or(Value::Null);
+  let cur = fs::canonicalize("/run/current-system")
+    .map(|p| p.to_string_lossy().to_string())
+    .unwrap_or_default();
+
+  Some(LastWorking {
+    profile: rec
+      .get("profile")
+      .and_then(|v| v.as_str())
+      .or_else(|| meta.get("profile").map(|s| s.as_str()))
+      .unwrap_or("unknown")
+      .to_string(),
+    rev: rec
+      .get("rev")
+      .and_then(|v| v.as_str())
+      .or_else(|| meta.get("rev").map(|s| s.as_str()))
+      .unwrap_or("unknown")
+      .to_string(),
+    kernel: rec
+      .get("kernel")
+      .and_then(|v| v.as_str())
+      .or_else(|| meta.get("kernel").map(|s| s.as_str()))
+      .unwrap_or("")
+      .to_string(),
+    distance_mi: rec.get("distance_mi").and_then(|v| v.as_f64()).unwrap_or(0.0),
+    active: !cur.is_empty() && cur == target_s,
+    target: target_s,
+  })
+}
+
+pub fn read_trial_state() -> String {
+  fs::read_to_string("/run/nixpilot-trial-state")
+    .map(|s| s.trim().to_string())
+    .unwrap_or_default()
+}
+
+pub fn system_time_valid() -> bool {
+  let now = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .map(|d| d.as_secs())
+    .unwrap_or(0);
+  now > 1_700_000_000
+}

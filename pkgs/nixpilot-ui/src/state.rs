@@ -1,0 +1,879 @@
+//! Live openpilot Cereal (`msgq` + Cap'n Proto) UI state, `CarParamsPersistent`,
+//! CIE 1931 backlight control, interactive wake timeout, and `uiDebug`/bookmark publishing.
+
+use crate::car_capnp;
+use crate::custom_capnp;
+use crate::display::Backlight;
+use crate::log_capnp::{self, event};
+use crate::msgq::{PubSocket, SubSocket};
+use crate::params::Params;
+use capnp::message::{Builder, ReaderOptions};
+use capnp::serialize;
+use std::collections::HashMap;
+use std::io::Cursor;
+
+pub const MS_TO_KPH: f32 = 3.6;
+pub const MS_TO_MPH: f32 = 2.236_936_3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiStatus {
+  Disengaged,
+  Engaged,
+  Override,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetType {
+  None,
+  Wifi,
+  Cell2G,
+  Cell3G,
+  Cell4G,
+  Cell5G,
+  Ethernet,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertStatus {
+  Normal,
+  UserPrompt,
+  Critical,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ActiveAlert {
+  pub text1: String,
+  pub text2: String,
+  pub alert_type: String,
+  pub status: u16, // 0=normal, 1=userPrompt, 2=critical
+  pub size: u16,   // 0=none, 1=small, 2=mid, 3=full
+}
+
+impl ActiveAlert {
+  pub fn status_enum(&self) -> AlertStatus {
+    match self.status {
+      1 => AlertStatus::UserPrompt,
+      2 => AlertStatus::Critical,
+      _ => AlertStatus::Normal,
+    }
+  }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ModelSnapshot {
+  pub path_x: Vec<f32>,
+  pub path_y: Vec<f32>,
+  pub path_z: Vec<f32>,
+  pub vel_x: Vec<f32>,
+  pub accel_x: Vec<f32>,
+  pub lane_lines: [Vec<(f32, f32, f32)>; 4],
+  pub lane_line_probs: [f32; 4],
+  pub road_edges: [Vec<(f32, f32, f32)>; 2],
+  pub road_edge_stds: [f32; 2],
+  pub leads_v3: Vec<(f32, f32, f32)>, // (prob, x, y)
+  pub disengage_brake_max: f32,
+  pub disengage_steer_max: f32,
+  pub desire_state: Vec<f32>,
+  pub updated: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LeadSnap {
+  pub present: bool,
+  pub d_rel: f32,
+  pub y_rel: f32,
+  pub v_rel: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MapdSnapshot {
+  pub alive: bool,
+  pub tile_loaded: bool,
+  pub speed_limit: f32,
+  pub next_speed_limit: f32,
+  pub next_speed_limit_dist: f32,
+  pub curve_speed: f32,
+  pub road_name: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct NavSnapshot {
+  pub alive: bool,
+  pub maneuver_type: String,
+  pub maneuver_modifier: String,
+  pub maneuver_distance: f32,
+  pub time_remaining: f32,
+  pub distance_remaining: f32,
+  pub primary_text: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DmSnapshot {
+  pub active_vision: bool,
+  pub is_rhd: bool,
+  pub face_detected: bool,
+  pub awareness_pct: f32,
+  pub pitch: f32,
+  pub yaw: f32,
+  pub face_pos: [f32; 2],
+  pub left_eye_prob: f32,
+  pub right_eye_prob: f32,
+  pub phone_prob: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CarParamsSnap {
+  pub loaded: bool,
+  pub not_car: bool,
+  pub brand: String,
+  pub openpilot_long: bool,
+  pub alpha_long_available: bool,
+  pub pcm_cruise: bool,
+  pub max_lateral_accel: f32,
+  pub alternative_experience: i64,
+  pub safety_param_0: u32,
+}
+
+pub struct UiState {
+  pub params: Params,
+  subs: HashMap<&'static str, SubSocket>,
+  pub_ui_debug: Option<PubSocket>,
+  pub_bookmark: Option<PubSocket>,
+  pub_user_bookmark: Option<PubSocket>,
+  raw_buf: Vec<u8>,
+
+  pub frame: u64,
+  pub now: f64,
+  pub started: bool,
+  pub started_time: f64,
+  pub ignition: bool,
+  pub status: UiStatus,
+  pub engaged: bool,
+  pub engageable: bool,
+  pub panda_known: bool,
+  pub is_body: bool,
+  pub is_metric: bool,
+  pub is_release: bool,
+  pub recording_audio: bool,
+  pub navigation_enabled: bool,
+  pub nav_destination_set: bool,
+  pub show_debug_info: bool,
+  pub personality_param: usize,
+  pub personality: usize,
+  pub early_e2e_nav: bool,
+  pub confirm_nav_turns: bool,
+
+  // Network / hardware icons
+  pub net_type: NetType,
+  pub net_strength: u8, // 0..5
+  pub net_metered: bool,
+  pub chestnut_present: bool,
+  pub chestnut_active: bool,
+  pub chestnut_loading: bool,
+
+  // Car & controls
+  pub v_ego: f32,
+  pub v_ego_cluster: f32,
+  pub v_ego_cluster_seen: bool,
+  pub v_cruise_cluster: f32,
+  pub steering_angle_deg: f32,
+  pub standstill: bool,
+  pub brake_pressed: bool,
+  pub left_blinker: bool,
+  pub right_blinker: bool,
+  pub cruise_enabled: bool,
+  pub cc_enabled: bool,
+  pub lat_active: bool,
+  pub actuator_torque: f32,
+  pub lat_is_angle_or_curv: bool,
+  pub curvature: f32,
+  pub desired_curvature: f32,
+  pub roll: f32,
+  pub e2e_long_source: bool,
+
+  // Calibration
+  pub rpy_calib: [f32; 3],
+  pub wide_from_device_euler: [f32; 3],
+  pub calib_height: f32,
+  pub calibrated: bool,
+  pub wide_exposure_pct: f32,
+
+  // Sub-snapshots
+  pub alert: Option<ActiveAlert>,
+  pub model: ModelSnapshot,
+  pub lead_one: LeadSnap,
+  pub lead_two: LeadSnap,
+  pub dm: DmSnapshot,
+  pub mapd: MapdSnapshot,
+  pub nav: NavSnapshot,
+  pub cp: CarParamsSnap,
+
+  // DSP Vision HUD
+  pub vasm_left: bool,
+  pub vasm_right: bool,
+  pub cam_speed_limit_mps: f32,
+  pub stop_sign_detected: bool,
+
+  // Topic freshness
+  last_rx: HashMap<&'static str, f64>,
+  last_params_refresh: f64,
+
+  // Display wake & CIE 1931 brightness
+  pub awake: bool,
+  pub last_interaction: f64,
+  pub interactive_timeout_override: Option<f64>,
+  pub brightness_filtered: f32,
+  pub screen_dim_alpha: f32,
+  pub backlight: Backlight,
+}
+
+const TOPICS: &[&str] = &[
+  "deviceState",
+  "pandaStates",
+  "selfdriveState",
+  "carState",
+  "carParams",
+  "carControl",
+  "carOutput",
+  "controlsState",
+  "vehicleParameters",
+  "modelV2",
+  "extrinsicsCalibration",
+  "radarState",
+  "longitudinalPlan",
+  "driverMonitoringState",
+  "driverStateV2",
+  "wideRoadCameraState",
+  "narrowRoadCameraState",
+  "navInstruction",
+  "mapdOut",
+  "nixpilotVasmState",
+  "nixpilotVisionSigns",
+];
+
+impl UiState {
+  pub fn new(now: f64) -> Self {
+    let params = Params::new();
+    let mut subs = HashMap::new();
+    for &t in TOPICS {
+      if let Ok(s) = SubSocket::new(t, true) {
+        subs.insert(t, s);
+      }
+    }
+    let mut st = Self {
+      params,
+      subs,
+      pub_ui_debug: PubSocket::new("uiDebug").ok(),
+      pub_bookmark: PubSocket::new("bookmarkButton").ok(),
+      pub_user_bookmark: PubSocket::new("userBookmark").ok(),
+      raw_buf: Vec::with_capacity(65536),
+      frame: 0,
+      now,
+      started: false,
+      started_time: 0.0,
+      ignition: false,
+      status: UiStatus::Disengaged,
+      engaged: false,
+      engageable: false,
+      panda_known: false,
+      is_body: false,
+      is_metric: false,
+      is_release: false,
+      recording_audio: false,
+      navigation_enabled: false,
+      nav_destination_set: false,
+      show_debug_info: false,
+      personality_param: 1,
+      personality: 1,
+      early_e2e_nav: false,
+      confirm_nav_turns: false,
+      net_type: NetType::None,
+      net_strength: 0,
+      net_metered: false,
+      chestnut_present: false,
+      chestnut_active: false,
+      chestnut_loading: false,
+      v_ego: 0.0,
+      v_ego_cluster: 0.0,
+      v_ego_cluster_seen: false,
+      v_cruise_cluster: 255.0,
+      steering_angle_deg: 0.0,
+      standstill: true,
+      brake_pressed: false,
+      left_blinker: false,
+      right_blinker: false,
+      cruise_enabled: false,
+      cc_enabled: false,
+      lat_active: false,
+      actuator_torque: 0.0,
+      lat_is_angle_or_curv: false,
+      curvature: 0.0,
+      desired_curvature: 0.0,
+      roll: 0.0,
+      e2e_long_source: false,
+      rpy_calib: [0.0; 3],
+      wide_from_device_euler: [0.0; 3],
+      calib_height: 1.22,
+      calibrated: false,
+      wide_exposure_pct: 50.0,
+      alert: None,
+      model: ModelSnapshot::default(),
+      lead_one: LeadSnap::default(),
+      lead_two: LeadSnap::default(),
+      dm: DmSnapshot::default(),
+      mapd: MapdSnapshot::default(),
+      nav: NavSnapshot::default(),
+      cp: CarParamsSnap {
+        max_lateral_accel: 3.0,
+        ..Default::default()
+      },
+      vasm_left: false,
+      vasm_right: false,
+      cam_speed_limit_mps: 0.0,
+      stop_sign_detected: false,
+      last_rx: HashMap::new(),
+      last_params_refresh: -10.0,
+      awake: true,
+      last_interaction: now,
+      interactive_timeout_override: None,
+      brightness_filtered: 65.0,
+      screen_dim_alpha: 0.0,
+      backlight: Backlight::new(),
+    };
+    st.refresh_params();
+    st.load_persistent_car_params();
+    st
+  }
+
+  pub fn has_longitudinal_control(&self) -> bool {
+    self.cp.openpilot_long
+  }
+
+  pub fn received_since_started(&self, topic: &str) -> bool {
+    self
+      .last_rx
+      .get(topic)
+      .map(|&t| t >= self.started_time && self.now - t < 5.0)
+      .unwrap_or(false)
+  }
+
+  pub fn refresh_params(&mut self) {
+    self.is_metric = self.params.get_bool("IsMetric");
+    self.is_release = self.params.get_bool("IsReleaseBranch");
+    self.recording_audio = self.params.get_bool("RecordAudio");
+    self.navigation_enabled = self.params.get_bool("NavigationEnabled");
+    self.nav_destination_set = self
+      .params
+      .get_str("NavDestination")
+      .map(|s| !s.trim().is_empty())
+      .unwrap_or(false);
+    self.show_debug_info = self.params.get_bool("ShowDebugInfo");
+    self.early_e2e_nav = self.params.get_bool("EarlyE2ENavEnabled");
+    self.confirm_nav_turns = self.params.get_bool("EarlyE2EConfirmTurns");
+    self.chestnut_active = self.params.get_bool("ChestnutActive");
+    self.chestnut_loading = self.params.get_bool("ChestnutLoading");
+    self.personality_param = self
+      .params
+      .get_str("LongitudinalPersonality")
+      .and_then(|s| s.trim().parse::<usize>().ok())
+      .unwrap_or(1)
+      .min(2);
+    self.last_params_refresh = self.now;
+  }
+
+  fn load_persistent_car_params(&mut self) {
+    if let Some(bytes) = self.params.get_bytes("CarParamsPersistent") {
+      let mut cursor = Cursor::new(bytes.as_slice());
+      if let Ok(reader) = serialize::read_message(&mut cursor, ReaderOptions::new()) {
+        if let Ok(cp) = reader.get_root::<car_capnp::car_params::Reader<'_>>() {
+          self.apply_car_params(cp);
+        }
+      }
+    }
+  }
+
+  fn apply_car_params(&mut self, cp: car_capnp::car_params::Reader<'_>) {
+    self.cp.loaded = true;
+    self.cp.not_car = cp.get_not_car();
+    self.is_body = cp.get_not_car();
+    self.cp.brand = cp.get_brand().ok().and_then(|t| t.to_str().ok()).unwrap_or("").to_string();
+    self.cp.openpilot_long = cp.get_openpilot_longitudinal_control();
+    self.cp.alpha_long_available = cp.get_alpha_longitudinal_available();
+    self.cp.pcm_cruise = cp.get_pcm_cruise();
+    self.cp.alternative_experience = cp.get_alternative_experience() as i64;
+    let max_lat = cp.get_max_lateral_accel();
+    self.cp.max_lateral_accel = if max_lat > 0.1 { max_lat } else { 3.0 };
+    if let Ok(scs) = cp.get_safety_configs() {
+      if scs.len() > 0 {
+        self.cp.safety_param_0 = scs.get(0).get_safety_param() as u32;
+      }
+    }
+  }
+
+  pub fn reset_interaction(&mut self, now: f64) {
+    self.last_interaction = now;
+    if !self.awake {
+      self.awake = true;
+      self.backlight.set_power(true);
+    }
+  }
+
+  pub fn update(&mut self, now: f64, dt: f32) {
+    self.frame += 1;
+    self.now = now;
+    self.model.updated = false;
+
+    if now - self.last_params_refresh >= 1.0 {
+      self.refresh_params();
+      // Detect `/dev/shm/msgq_*` unlink+recreate if `comma.service` restarted underneath us.
+      for (&topic, sub) in self.subs.iter_mut() {
+        let stale = now - self.last_rx.get(topic).copied().unwrap_or(-10.0) > 0.9;
+        if stale {
+          sub.check_reopen();
+        }
+      }
+      if let Some(p) = self.pub_ui_debug.as_mut() {
+        p.check_reopen();
+      }
+      if let Some(p) = self.pub_bookmark.as_mut() {
+        p.check_reopen();
+      }
+      if let Some(p) = self.pub_user_bookmark.as_mut() {
+        p.check_reopen();
+      }
+    }
+
+    // Drain every subscribed msgq topic non-blockingly
+    let topic_list: Vec<&'static str> = TOPICS.to_vec();
+    for topic in topic_list {
+      let got = if let Some(sub) = self.subs.get_mut(topic) {
+        sub.recv_into(&mut self.raw_buf)
+      } else {
+        false
+      };
+      if !got {
+        continue;
+      }
+      self.last_rx.insert(topic, now);
+      let bytes = std::mem::take(&mut self.raw_buf);
+      self.decode_event(topic, &bytes);
+      self.raw_buf = bytes;
+    }
+
+    // Expire stale mapd / vasm / vision signs
+    if now - self.last_rx.get("mapdOut").copied().unwrap_or(0.0) > 2.5 {
+      self.mapd.alive = false;
+      self.mapd.tile_loaded = false;
+    }
+    if now - self.last_rx.get("nixpilotVasmState").copied().unwrap_or(0.0) > 1.5 {
+      self.vasm_left = false;
+      self.vasm_right = false;
+    }
+    if now - self.last_rx.get("nixpilotVisionSigns").copied().unwrap_or(0.0) > 2.0 {
+      self.cam_speed_limit_mps = 0.0;
+      self.stop_sign_detected = false;
+    }
+    if now - self.last_rx.get("navInstruction").copied().unwrap_or(0.0) > 3.0 {
+      self.nav.alive = false;
+    }
+
+    self.update_brightness_and_wake(dt);
+  }
+
+  fn decode_event(&mut self, _topic: &str, bytes: &[u8]) {
+    let mut cursor = Cursor::new(bytes);
+    let mut opts = ReaderOptions::new();
+    opts.traversal_limit_in_words(Some(32 * 1024 * 1024));
+    let Ok(msg) = serialize::read_message(&mut cursor, opts) else {
+      return;
+    };
+    let Ok(ev) = msg.get_root::<event::Reader<'_>>() else {
+      return;
+    };
+    let Ok(which) = ev.which() else {
+      return;
+    };
+    match which {
+      event::DeviceState(Ok(ds)) => {
+        let was_started = self.started;
+        self.started = ds.get_started();
+        if self.started && !was_started {
+          self.started_time = self.now;
+          self.v_ego_cluster_seen = false;
+          self.load_persistent_car_params();
+        }
+        self.net_metered = ds.get_network_metered();
+        self.chestnut_present = ds.get_chestnut_present();
+        self.net_type = match ds.get_network_type() {
+          Ok(log_capnp::device_state::NetworkType::Wifi) => NetType::Wifi,
+          Ok(log_capnp::device_state::NetworkType::Cell2G) => NetType::Cell2G,
+          Ok(log_capnp::device_state::NetworkType::Cell3G) => NetType::Cell3G,
+          Ok(log_capnp::device_state::NetworkType::Cell4G) => NetType::Cell4G,
+          Ok(log_capnp::device_state::NetworkType::Cell5G) => NetType::Cell5G,
+          Ok(log_capnp::device_state::NetworkType::Ethernet) => NetType::Ethernet,
+          _ => NetType::None,
+        };
+        let raw_str = ds.get_network_strength().map(|s| s as u16).unwrap_or(0);
+        self.net_strength = if raw_str > 0 {
+          ((raw_str + 1) as u8).min(5)
+        } else {
+          0
+        };
+      }
+      event::PandaStates(Ok(ps)) => {
+        let mut ign = false;
+        let mut known = false;
+        for p in ps.iter() {
+          if let Ok(pt) = p.get_panda_type() {
+            if pt != log_capnp::panda_state::PandaType::Unknown {
+              known = true;
+            }
+          }
+          if p.get_ignition_line() || p.get_ignition_can() {
+            ign = true;
+          }
+        }
+        if ign != self.ignition {
+          self.reset_interaction(self.now);
+        }
+        self.ignition = ign;
+        self.panda_known = known;
+      }
+      event::SelfdriveState(Ok(ss)) => {
+        self.engaged = ss.get_enabled();
+        self.engageable = ss.get_engageable();
+        self.personality = ss.get_personality().map(|p| p as usize).unwrap_or(1).min(2);
+        let st = ss.get_state().ok();
+        self.status = if !self.engaged {
+          UiStatus::Disengaged
+        } else if matches!(
+          st,
+          Some(log_capnp::selfdrive_state::OpenpilotState::Overriding)
+        ) {
+          UiStatus::Override
+        } else {
+          UiStatus::Engaged
+        };
+        let size = ss.get_alert_size().map(|s| s as u16).unwrap_or(0);
+        if size > 0 {
+          let t1 = ss.get_alert_text1().ok().and_then(|t| t.to_str().ok()).unwrap_or("").to_string();
+          let t2 = ss.get_alert_text2().ok().and_then(|t| t.to_str().ok()).unwrap_or("").to_string();
+          let at = ss.get_alert_type().ok().and_then(|t| t.to_str().ok()).unwrap_or("").to_string();
+          let status = ss.get_alert_status().map(|s| s as u16).unwrap_or(0);
+          self.alert = Some(ActiveAlert {
+            text1: t1,
+            text2: t2,
+            alert_type: at,
+            status,
+            size,
+          });
+        } else {
+          self.alert = None;
+        }
+      }
+      event::CarState(Ok(cs)) => {
+        self.v_ego = cs.get_v_ego();
+        self.v_ego_cluster = cs.get_v_ego_cluster();
+        if self.v_ego_cluster != 0.0 {
+          self.v_ego_cluster_seen = true;
+        }
+        self.v_cruise_cluster = cs.get_v_cruise_cluster();
+        self.steering_angle_deg = cs.get_steering_angle_deg();
+        self.standstill = cs.get_standstill();
+        self.brake_pressed = cs.get_brake_pressed();
+        self.left_blinker = cs.get_left_blinker();
+        self.right_blinker = cs.get_right_blinker();
+        if let Ok(cr) = cs.get_cruise_state() {
+          self.cruise_enabled = cr.get_enabled();
+        }
+      }
+      event::CarParams(Ok(cp)) => {
+        self.apply_car_params(cp);
+      }
+      event::CarControl(Ok(cc)) => {
+        self.cc_enabled = cc.get_enabled();
+        self.lat_active = cc.get_lat_active();
+      }
+      event::CarOutput(Ok(co)) => {
+        if let Ok(ao) = co.get_actuators_output() {
+          self.actuator_torque = ao.get_torque();
+        }
+      }
+      event::ControlsState(Ok(cs)) => {
+        self.curvature = cs.get_curvature();
+        self.desired_curvature = cs.get_desired_curvature();
+        self.lat_is_angle_or_curv = matches!(
+          cs.get_lateral_control_state().which(),
+          Ok(log_capnp::controls_state::lateral_control_state::AngleState(_))
+            | Ok(log_capnp::controls_state::lateral_control_state::CurvatureState(_))
+        );
+      }
+      event::VehicleParameters(Ok(vp)) => {
+        self.roll = vp.get_roll();
+      }
+      event::ExtrinsicsCalibration(Ok(cal)) => {
+        if let Ok(rpy) = cal.get_rpy_calib() {
+          for i in 0..3.min(rpy.len() as usize) {
+            self.rpy_calib[i] = rpy.get(i as u32);
+          }
+        }
+        if let Ok(we) = cal.get_wide_from_device_euler() {
+          for i in 0..3.min(we.len() as usize) {
+            self.wide_from_device_euler[i] = we.get(i as u32);
+          }
+        }
+        if let Ok(h) = cal.get_height() {
+          if h.len() > 0 {
+            self.calib_height = h.get(0);
+          }
+        }
+        self.calibrated = matches!(
+          cal.get_cal_status(),
+          Ok(log_capnp::extrinsics_calibration::Status::Calibrated)
+        );
+      }
+      event::RadarState(Ok(rs)) => {
+        if let Ok(l1) = rs.get_lead_one() {
+          self.lead_one = LeadSnap {
+            present: l1.get_present(),
+            d_rel: l1.get_d_rel(),
+            y_rel: l1.get_y_rel(),
+            v_rel: l1.get_v_rel(),
+          };
+        }
+        if let Ok(l2) = rs.get_lead_two() {
+          self.lead_two = LeadSnap {
+            present: l2.get_present(),
+            d_rel: l2.get_d_rel(),
+            y_rel: l2.get_y_rel(),
+            v_rel: l2.get_v_rel(),
+          };
+        }
+      }
+      event::LongitudinalPlan(Ok(lp)) => {
+        self.e2e_long_source = matches!(
+          lp.get_longitudinal_plan_source(),
+          Ok(log_capnp::longitudinal_plan::LongitudinalPlanSource::E2e)
+        );
+      }
+      event::ModelV2(Ok(m)) => {
+        self.model.updated = true;
+        if let Ok(pos) = m.get_position() {
+          if let (Ok(xs), Ok(ys), Ok(zs)) = (pos.get_x(), pos.get_y(), pos.get_z()) {
+            self.model.path_x = (0..xs.len()).map(|i| xs.get(i)).collect();
+            self.model.path_y = (0..ys.len()).map(|i| ys.get(i)).collect();
+            self.model.path_z = (0..zs.len()).map(|i| zs.get(i)).collect();
+          }
+        }
+        if let Ok(vel) = m.get_velocity() {
+          if let Ok(xs) = vel.get_x() {
+            self.model.vel_x = (0..xs.len()).map(|i| xs.get(i)).collect();
+          }
+        }
+        if let Ok(acc) = m.get_acceleration() {
+          if let Ok(xs) = acc.get_x() {
+            self.model.accel_x = (0..xs.len()).map(|i| xs.get(i)).collect();
+          }
+        }
+        if let Ok(lls) = m.get_lane_lines() {
+          for i in 0..4.min(lls.len() as usize) {
+            let ll = lls.get(i as u32);
+            if let (Ok(xs), Ok(ys), Ok(zs)) = (ll.get_x(), ll.get_y(), ll.get_z()) {
+              let n = xs.len().min(ys.len()).min(zs.len());
+              self.model.lane_lines[i] = (0..n).map(|j| (xs.get(j), ys.get(j), zs.get(j))).collect();
+            }
+          }
+        }
+        if let Ok(probs) = m.get_lane_line_probs() {
+          for i in 0..4.min(probs.len() as usize) {
+            self.model.lane_line_probs[i] = probs.get(i as u32);
+          }
+        }
+        if let Ok(res) = m.get_road_edges() {
+          for i in 0..2.min(res.len() as usize) {
+            let re = res.get(i as u32);
+            if let (Ok(xs), Ok(ys), Ok(zs)) = (re.get_x(), re.get_y(), re.get_z()) {
+              let n = xs.len().min(ys.len()).min(zs.len());
+              self.model.road_edges[i] = (0..n).map(|j| (xs.get(j), ys.get(j), zs.get(j))).collect();
+            }
+          }
+        }
+        if let Ok(stds) = m.get_road_edge_stds() {
+          for i in 0..2.min(stds.len() as usize) {
+            self.model.road_edge_stds[i] = stds.get(i as u32);
+          }
+        }
+        self.model.leads_v3.clear();
+        if let Ok(leads) = m.get_leads_v3() {
+          for l in leads.iter().take(2) {
+            let x = l.get_x().ok().and_then(|v| if v.len() > 0 { Some(v.get(0)) } else { None }).unwrap_or(0.0);
+            let y = l.get_y().ok().and_then(|v| if v.len() > 0 { Some(v.get(0)) } else { None }).unwrap_or(0.0);
+            self.model.leads_v3.push((l.get_prob(), x, y));
+          }
+        }
+        if let Ok(meta) = m.get_meta() {
+          if let Ok(dp) = meta.get_disengage_predictions() {
+            self.model.disengage_brake_max = dp
+              .get_brake_disengage_probs()
+              .ok()
+              .map(|l| (0..l.len()).map(|i| l.get(i)).fold(0.0f32, f32::max))
+              .unwrap_or(1.0);
+            self.model.disengage_steer_max = dp
+              .get_steer_override_probs()
+              .ok()
+              .map(|l| (0..l.len()).map(|i| l.get(i)).fold(0.0f32, f32::max))
+              .unwrap_or(1.0);
+          }
+          if let Ok(ds) = meta.get_desire_state() {
+            self.model.desire_state = (0..ds.len()).map(|i| ds.get(i)).collect();
+          }
+        }
+      }
+      event::DriverMonitoringState(Ok(dm)) => {
+        self.dm.active_vision = matches!(
+          dm.get_active_policy(),
+          Ok(log_capnp::driver_monitoring_state::MonitoringPolicy::Vision)
+        );
+        self.dm.is_rhd = dm.get_is_r_h_d();
+        if let Ok(vp) = dm.get_vision_policy_state() {
+          self.dm.face_detected = vp.get_face_detected();
+          self.dm.awareness_pct = vp.get_awareness_percent() as f32;
+          if let Ok(pose) = vp.get_pose() {
+            self.dm.pitch = pose.get_pitch();
+            self.dm.yaw = pose.get_yaw();
+          }
+        }
+      }
+      event::DriverStateV2(Ok(ds2)) => {
+        let dd = if self.dm.is_rhd {
+          ds2.get_right_driver_data()
+        } else {
+          ds2.get_left_driver_data()
+        };
+        if let Ok(d) = dd {
+          if let Ok(fp) = d.get_face_position() {
+            if fp.len() >= 2 {
+              self.dm.face_pos = [fp.get(0), fp.get(1)];
+            }
+          }
+          self.dm.left_eye_prob = d.get_left_eye_prob();
+          self.dm.right_eye_prob = d.get_right_eye_prob();
+          self.dm.phone_prob = d.get_phone_prob();
+        }
+      }
+      event::WideRoadCameraState(Ok(wc)) => {
+        self.wide_exposure_pct = wc.get_exposure_val_percent();
+      }
+      event::NavInstruction(Ok(ni)) => {
+        self.nav.alive = true;
+        self.nav.maneuver_type = ni.get_maneuver_type().ok().and_then(|t| t.to_str().ok()).unwrap_or("").to_string();
+        self.nav.maneuver_modifier = ni.get_maneuver_modifier().ok().and_then(|t| t.to_str().ok()).unwrap_or("").to_string();
+        self.nav.maneuver_distance = ni.get_maneuver_distance();
+        self.nav.time_remaining = ni.get_time_remaining();
+        self.nav.distance_remaining = ni.get_distance_remaining();
+        self.nav.primary_text = ni.get_maneuver_primary_text().ok().and_then(|t| t.to_str().ok()).unwrap_or("").to_string();
+      }
+      event::MapdOut(Ok(mp)) => {
+        self.mapd.alive = true;
+        self.mapd.tile_loaded = mp.get_tile_loaded();
+        self.mapd.speed_limit = mp.get_speed_limit();
+        self.mapd.next_speed_limit = mp.get_next_speed_limit();
+        self.mapd.next_speed_limit_dist = mp.get_next_speed_limit_distance();
+        self.mapd.curve_speed = mp.get_map_curve_speed();
+        let rn = mp.get_road_name().ok().and_then(|t| t.to_str().ok()).unwrap_or("");
+        let wn = mp.get_way_name().ok().and_then(|t| t.to_str().ok()).unwrap_or("");
+        self.mapd.road_name = if !rn.is_empty() { rn.to_string() } else { wn.to_string() };
+      }
+      event::NixpilotVasmState(Ok(vs)) => {
+        let act = vs.get_active();
+        self.vasm_left = act && vs.get_left_warning();
+        self.vasm_right = act && vs.get_right_warning();
+      }
+      event::NixpilotVisionSigns(Ok(vs)) => {
+        let act = vs.get_active();
+        self.cam_speed_limit_mps = if act && vs.get_speed_limit_valid() {
+          vs.get_speed_limit_mps()
+        } else {
+          0.0
+        };
+        self.stop_sign_detected = act && vs.get_stop_sign_detected();
+      }
+      _ => {}
+    }
+  }
+
+  fn update_brightness_and_wake(&mut self, dt: f32) {
+    let timeout = self
+      .interactive_timeout_override
+      .unwrap_or(if self.ignition { 5.0 } else { 30.0 });
+    let should_wake = self.ignition || (self.now - self.last_interaction) < timeout;
+    if should_wake != self.awake {
+      self.awake = should_wake;
+      self.backlight.set_power(self.awake);
+      if !self.awake {
+        self.backlight.set_brightness_percent(0.0);
+        return;
+      }
+    }
+    if !self.awake {
+      return;
+    }
+
+    // Match mici brightness curve: 65% offroad, CIE 1931 curve from wideRoadCameraState onroad
+    let target = if !self.started {
+      65.0
+    } else {
+      let light = (100.0 - self.wide_exposure_pct).max(0.0);
+      let l = (light * 0.8 + 18.0).clamp(18.0, 100.0);
+      l
+    };
+    let alpha = (dt / (10.0 + dt)).clamp(0.0, 1.0);
+    self.brightness_filtered += alpha * (target - self.brightness_filtered);
+
+    // Clamp hardware backlight at 30% and dim screen below 30% (matches ui_state.py)
+    let hw = self.brightness_filtered.max(30.0);
+    self.screen_dim_alpha = if self.brightness_filtered < 30.0 {
+      (1.0 - self.brightness_filtered / 30.0).clamp(0.0, 0.4)
+    } else {
+      0.0
+    };
+    self.backlight.set_power(true);
+    self.backlight.set_brightness_percent(hw);
+  }
+
+  pub fn publish_ui_debug(&mut self, cpu_ms: f64, frame_ms: f64) {
+    let Some(sock) = self.pub_ui_debug.as_mut() else {
+      return;
+    };
+    let mut msg = Builder::new_default();
+    {
+      let mut ev = msg.init_root::<event::Builder<'_>>();
+      ev.set_log_mono_time((self.now * 1e9) as u64);
+      ev.set_valid(true);
+      let mut dbg = ev.init_ui_debug();
+      dbg.set_cpu_time_millis(cpu_ms as f32);
+      dbg.set_frame_time_millis(frame_ms as f32);
+    }
+    let mut out = Vec::with_capacity(128);
+    if serialize::write_message(&mut out, &msg).is_ok() {
+      let _ = sock.send(&out);
+    }
+  }
+
+  pub fn publish_bookmark(&mut self) {
+    for opt in [&mut self.pub_bookmark, &mut self.pub_user_bookmark] {
+      if let Some(sock) = opt.as_mut() {
+        let mut msg = Builder::new_default();
+        {
+          let mut ev = msg.init_root::<event::Builder<'_>>();
+          ev.set_log_mono_time((self.now * 1e9) as u64);
+          ev.set_valid(true);
+        }
+        let mut out = Vec::with_capacity(64);
+        if serialize::write_message(&mut out, &msg).is_ok() {
+          let _ = sock.send(&out);
+        }
+      }
+    }
+  }
+}

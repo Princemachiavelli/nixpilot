@@ -39,7 +39,18 @@ let
   # Pre-start setup for Native NixOS comma.service (ExecStartPre): cleans stale msgq buffers and
   # scons locks, verifies /data, seeds declarative /data/params/d/*, and updates /data/pythonpath.
   nixpilotPrepare = pkgs.writeShellScript "nixpilot-prepare" ''
-    rm -f /dev/shm/msgq_* || true
+    ${
+      if (cfg.rustUi.enable or false) then
+        ''
+          if ! ${pkgs.procps}/bin/pgrep -x nixpilot-ui >/dev/null 2>&1; then
+            rm -f /dev/shm/msgq_* || true
+          fi
+        ''
+      else
+        ''
+          rm -f /dev/shm/msgq_* || true
+        ''
+    }
 
     ${lib.optionalString (!cfg.isMainline) ''
       echo "nixpilot: waiting for magic (/tmp/drmfd.sock)"
@@ -163,6 +174,9 @@ let
     export PATH="${cfg.python}/bin:/run/wrappers/bin:/run/current-system/sw/bin''${PATH:+:$PATH}"
     export PYTHONDONTWRITEBYTECODE=1
     export PYTHONPATH="${openpilotPythonPath}"
+    ${lib.optionalString (cfg.rustUi.enable or false) ''
+      export NIXPILOT_EXTERNAL_UI=1
+    ''}
     ${lib.concatStrings (
       lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}\n") (tinygradEnv // cfg.extraEnv)
     )}

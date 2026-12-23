@@ -15,6 +15,7 @@
     ./profiles.nix
     ./qcom-builder.nix
     ./r2-sync.nix
+    ./rust-ui.nix
     ./systemd-legacy.nix
     ./usb-gadget.nix
     ./vasm.nix

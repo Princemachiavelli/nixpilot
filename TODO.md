@@ -26,6 +26,12 @@ Generic nixpilot build, deployment, OS, and fork items. Vehicle-specific checkli
 - [ ] **Remove `sudo` privilege escalation from services and scripts.** Audit and eliminate `sudo` calls inside systemd services and helper scripts (e.g., `/usr/comma/modem.py` running `sudo pppd`/`ip`/`resolvectl`/`systemctl`, `nixpilot-boot-watchdog`, `comma-system.nix` hooks, UI profile switcher) in favor of proper systemd service privileges, capabilities (`CAP_NET_ADMIN`), polkit/D-Bus policies, or dedicated privileged helper units.
 - [ ] **Separate SSH admin user from `comma` service user.** Currently both SSH login sessions and `comma.service` run as UID 1000 (`comma`), sharing IPC namespace / `/dev/shm/msgq_*` (mitigated for now via `RemoveIPC = false`). Consider running openpilot under a dedicated system user (`DynamicUser` or system UID < 1000) isolated from interactive SSH sessions.
 
+## Pre-Linux Boot & Bootloader
+
+- [ ] **Port Qualcomm `boot_stats` driver (no `/dev/mem`).** Port Qualcomm's IMEM `boot_stats` reader (reading `boot_stats` offsets in SDM845 IMEM + `MPM_SLEEP_TIMETICK_COUNT` 32.768 kHz counter) as a small mainline kernel driver / sysfs or debugfs interface so pre-Linux stage durations (PBL, XBL/SBL, ABL, kernel entry) can be measured cleanly without `CONFIG_DEVMEM` / `devmem`.
+- [ ] **Replace ABL with newer EDK2 or alternative bootloader.** Evaluate replacing stock Qualcomm ABL (`abl_a`/`abl_b`) on comma four (`mici`) with a modern/stripped EDK2 build or a minimal alternative bootloader (e.g., U-Boot / `uniLoader` / custom fast-path chainloader) to remove unnecessary UEFI/fastboot delays and shrink pre-Linux boot latency.
+- [ ] **Investigate replacing XBL/FBL (RE required).** Flagged as a longer-term possibility: even earlier bootloader stages (FBL/XBL) could potentially be replaced if we reverse-engineer how comma four's SDM845 initializes DDR/UFS/clocks/PMIC and verify whether secure-boot fuses / chain-of-trust checks allow unsigned or self-signed early-stage images.
+
 ## Test without the device
 
 - [ ] **Models on an x86 NVIDIA GPU.**
