@@ -422,7 +422,25 @@ impl App {
       if !self.long_press_fired && st.now - self.press_start >= 0.45 {
         self.long_press_fired = true;
         self.pressed_id = None;
-        if let Some(desc) = self.find_description(&pid, st) {
+        if let Some(ssid) = pid.strip_prefix("wifi_conn:") {
+          let nid = self
+            .net
+            .wifi
+            .lock()
+            .ok()
+            .and_then(|w| w.networks.iter().find(|n| n.ssid == ssid).and_then(|n| n.network_id));
+          if let Some(nid) = nid {
+            self.stack.push(Screen::Confirm {
+              chrome: NavChrome::new(st.now),
+              slider: ConfirmSlider::new(
+                format!("slide to forget\n{}", ssid),
+                "icons_mici/settings/network/forget.png".into(),
+                true,
+              ),
+              action: ConfirmAction::ForgetWifi(nid),
+            });
+          }
+        } else if let Some(desc) = self.find_description(&pid, st) {
           if !desc.is_empty() {
             self.stack.push(Screen::Dialog {
               chrome: NavChrome::new(st.now),
@@ -526,6 +544,7 @@ impl App {
               scroller: HScroller::new(None, true),
             });
           } else {
+            self.net.refresh_async(false);
             self.stack.push(Screen::Settings {
               chrome: NavChrome::new(ev.t),
               scroller: HScroller::new(None, true),
@@ -848,7 +867,11 @@ impl App {
         let mut items = Vec::new();
         for n in &w.networks {
           let sub = if n.connected {
-            format!("connected · {}", w.ipv4_address)
+            if !w.ipv4_address.is_empty() {
+              format!("connected · {} · {}%", w.ipv4_address, n.strength)
+            } else {
+              format!("connected · {}%", n.strength)
+            }
           } else if n.saved {
             format!("saved · {}%", n.strength)
           } else {
@@ -865,16 +888,6 @@ impl App {
             CarouselItem::rect_btn(format!("wifi_conn:{}", n.ssid), &n.ssid, sub)
               .with_icon(icon, 54, 40),
           );
-          if let Some(nid) = n.network_id {
-            items.push(CarouselItem::circle_btn(
-              format!("wifi_forget:{}", nid),
-              "icons_mici/settings/network/forget.png",
-              56,
-              56,
-              true,
-              None,
-            ));
-          }
         }
         items.push(CarouselItem::rect_btn(
           "wifi_rescan",
@@ -1211,7 +1224,19 @@ impl App {
           .ok()
           .and_then(|w| w.networks.iter().find(|n| n.ssid == ssid).cloned());
         if let Some(n) = found {
-          if n.saved || !n.secured {
+          if n.connected {
+            if let Some(nid) = n.network_id {
+              self.stack.push(Screen::Confirm {
+                chrome: NavChrome::new(now),
+                slider: ConfirmSlider::new(
+                  format!("slide to forget\n{}", n.ssid),
+                  "icons_mici/settings/network/forget.png".into(),
+                  true,
+                ),
+                action: ConfirmAction::ForgetWifi(nid),
+              });
+            }
+          } else if n.saved || !n.secured {
             self.net.connect_async(n.ssid, None, n.network_id);
           } else {
             self.stack.push(Screen::Input {

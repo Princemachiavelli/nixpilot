@@ -214,33 +214,51 @@ impl NetworkController {
       if let Ok(mut s) = shared.lock() {
         s.scanning = true;
       }
-      if trigger_scan {
-        let _ = wpa_cmd("SCAN");
-      }
+
+      // Query STATUS and LIST_NETWORKS *before* triggering SCAN so `wpa_state=SCANNING`
+      // never masks an already-associated network!
       let status = wpa_cmd("STATUS").unwrap_or_default();
       let mut active_ssid = String::new();
       let mut wpa_state = String::new();
+      let mut has_bssid = false;
       for line in status.lines() {
         if let Some(v) = line.strip_prefix("ssid=") {
           active_ssid = v.to_string();
         } else if let Some(v) = line.strip_prefix("wpa_state=") {
           wpa_state = v.to_string();
+        } else if let Some(v) = line.strip_prefix("bssid=") {
+          has_bssid = !v.trim().is_empty();
         }
-      }
-      if wpa_state != "COMPLETED" {
-        active_ssid.clear();
       }
 
       let mut saved: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
+      let mut current_from_list = String::new();
       if let Some(list) = wpa_cmd("LIST_NETWORKS") {
         for line in list.lines().skip(1) {
           let cols: Vec<&str> = line.split('\t').collect();
           if cols.len() >= 2 {
             if let Ok(id) = cols[0].parse::<i32>() {
-              saved.insert(cols[1].to_string(), id);
+              let name = cols[1].to_string();
+              if cols.get(3).map(|f| f.contains("[CURRENT]")).unwrap_or(false) {
+                current_from_list = name.clone();
+              }
+              saved.insert(name, id);
             }
           }
         }
+      }
+
+      let ipv4 = iface_ipv4("wlan0");
+      let has_ip = ipv4 != "offline";
+      let associated = wpa_state == "COMPLETED"
+        || (has_bssid && !active_ssid.is_empty())
+        || (has_ip && !active_ssid.is_empty());
+      if !associated {
+        active_ssid = if has_ip && !current_from_list.is_empty() {
+          current_from_list
+        } else {
+          String::new()
+        };
       }
 
       let mut seen: std::collections::HashMap<String, WifiNetwork> = std::collections::HashMap::new();
@@ -273,6 +291,23 @@ impl NetworkController {
           }
         }
       }
+
+      // Ensure the currently-connected SSID always appears even if absent from cached scan results
+      if !active_ssid.is_empty() && !seen.contains_key(&active_ssid) {
+        let net_id = saved.get(&active_ssid).copied();
+        seen.insert(
+          active_ssid.clone(),
+          WifiNetwork {
+            ssid: active_ssid.clone(),
+            strength: 80,
+            secured: true,
+            connected: true,
+            saved: net_id.is_some(),
+            network_id: net_id,
+          },
+        );
+      }
+
       let mut nets: Vec<WifiNetwork> = seen.into_values().collect();
       nets.sort_by(|a, b| {
         b.connected
@@ -280,11 +315,6 @@ impl NetworkController {
           .then_with(|| b.saved.cmp(&a.saved))
           .then_with(|| b.strength.cmp(&a.strength))
       });
-
-      let ipv4 = iface_ipv4("wlan0");
-      let tethering_active = tetherd_call(json!({"op": "status"}))
-        .and_then(|v| v.get("active").and_then(|b| b.as_bool()))
-        .unwrap_or(false);
 
       let mut metered = "default".to_string();
       if !active_ssid.is_empty() {
@@ -297,13 +327,24 @@ impl NetworkController {
         }
       }
 
+      // Publish fast wpa_supplicant results immediately (before socket-activated tetherd call)
       if let Ok(mut s) = shared.lock() {
         s.networks = nets;
         s.active_ssid = active_ssid;
-        s.ipv4_address = if ipv4 == "offline" { String::new() } else { ipv4 };
-        s.tethering_active = tethering_active;
+        s.ipv4_address = if has_ip { ipv4 } else { String::new() };
         s.metered = metered;
         s.scanning = false;
+      }
+
+      if trigger_scan {
+        let _ = wpa_cmd("SCAN");
+      }
+
+      let tethering_active = tetherd_call(json!({"op": "status"}))
+        .and_then(|v| v.get("active").and_then(|b| b.as_bool()))
+        .unwrap_or(false);
+      if let Ok(mut s) = shared.lock() {
+        s.tethering_active = tethering_active;
       }
     });
   }
