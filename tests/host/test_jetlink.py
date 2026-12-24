@@ -235,6 +235,106 @@ def test_jetlink_port_mainline_role_hold_and_release(
     assert p.held is False
 
 
+def test_jetlink_host_peripheral_yield_vs_drp_phone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from jetlink.comma import gadget, port
+
+    usb_devices = tmp_path / "usb_devices"
+    usb_devices.mkdir()
+
+    # Fake sysfs tree separating internal LTE controller (a800000.usb) vs external sideport (a600000.usb)
+    def add_usb_dev(
+        controller: str, name: str, vid: str, pid: str, dev_class: str = "00"
+    ):
+        real = tmp_path / "sys_devices" / controller / "xhci" / name
+        real.mkdir(parents=True, exist_ok=True)
+        (real / "idVendor").write_text(vid + "\n")
+        (real / "idProduct").write_text(pid + "\n")
+        (real / "bDeviceClass").write_text(dev_class + "\n")
+        link = usb_devices / name
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(real)
+        return link
+
+    # Internal Quectel LTE modem on a800000.usb must NEVER count as an external host peripheral
+    add_usb_dev("a800000.usb", "1-1", "2c7c", "6007", "ef")
+    # External Linux root hub must be ignored
+    add_usb_dev("a600000.usb", "usb3", "1d6b", "0002", "09")
+
+    usb_role = tmp_path / "role"
+    usb_role.write_text("host\n")
+    typec_pr = tmp_path / "typec_power_role"
+    typec_pr.write_text("dual\n")
+
+    monkeypatch.setattr(port, "USB_DEVICES", usb_devices)
+    monkeypatch.setattr(port, "POWER_ROLE", tmp_path / "missing_pr")
+    monkeypatch.setattr(port, "DATA_ROLE", tmp_path / "missing_dr")
+    monkeypatch.setattr(port, "MAINLINE_USB_ROLE", usb_role)
+    monkeypatch.setattr(port, "MAINLINE_TYPEC_ROLE", typec_pr)
+    monkeypatch.setattr(gadget, "host_attached", lambda: False)
+    monkeypatch.setattr(port, "chestnut_attached", lambda _ids: False)
+
+    assert port.external_host_peripherals() == []
+    assert port.host_peripheral_attached(frozenset()) is False
+    assert port.external_host_mode() is True
+
+    # 1. External Realtek USB hub + BrosTrend Wi-Fi adapter (CDROM or Wi-Fi PID) -> stays in host mode
+    hub = add_usb_dev("a600000.usb", "3-1", "0bda", "5411", "09")
+    wifi = add_usb_dev("a600000.usb", "3-1.1", "0bda", "1a2b", "00")
+    assert sorted(port.external_host_peripherals()) == [
+        (0x0BDA, 0x1A2B),
+        (0x0BDA, 0x5411),
+    ]
+    assert port.host_peripheral_attached(frozenset()) is True
+
+    calls: list[str] = []
+    monkeypatch.setattr(port, "run_script", lambda cmd: calls.append(cmd) or True)
+
+    p = port.Port(chestnut_ids=frozenset())
+    p.update(now=10.0)
+    p.update(now=14.0)  # past SWAP_AFTER (3.0s)
+    assert calls == [
+        "off"
+    ]  # MUST NOT call 'hold' (sink) while USB Wi-Fi/hub is attached
+    assert p.settled is True
+    assert p.held is False
+
+    # 2. Unplug hub + Wi-Fi, then attach Apple iPhone (05ac:12a8) -> DRP peer, MUST hold sink
+    hub.unlink()
+    wifi.unlink()
+    usb_role.write_text("none\n")
+    p.update(now=16.0)
+    p.update(now=18.0)  # > UNPLUGGED (1.5s)
+
+    add_usb_dev("a600000.usb", "3-1", "05ac", "12a8", "00")
+    assert port.external_host_peripherals() == []
+    assert port.host_peripheral_attached(frozenset()) is False
+    usb_role.write_text("host\n")
+    p.update(now=20.0)
+    p.update(now=23.5)  # past SWAP_AFTER (3.0s)
+    assert calls == ["off", "hold"]
+    assert p.held is True
+
+    # 3. jetlink-root.sh gadget must refuse to tear down an active host bus
+    script = Path(BASEDIR) / "jetlink_repo" / "jetlink" / "comma" / "jetlink-root.sh"
+    res = subprocess.run(
+        ["bash", str(script), "gadget", "--ios"],
+        env={
+            **os.environ,
+            "JETLINK_USB_ROLE": str(usb_role),
+            "JETLINK_STATUS_FILE": str(tmp_path / "gadget-status"),
+            "JETLINK_CONFIGFS": str(tmp_path / "configfs"),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode != 0
+    assert usb_role.read_text().strip() == "host"
+
+
 def test_jetlink_warp_msm_no_runtime_compile(monkeypatch: pytest.MonkeyPatch):
     import sys
     import types

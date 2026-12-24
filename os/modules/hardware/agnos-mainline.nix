@@ -473,6 +473,10 @@ in
       SUBSYSTEM=="backlight", KERNEL=="panel0-backlight", ACTION=="add|change", RUN+="${pkgs.coreutils}/bin/chmod 0666 /sys$devpath/brightness /sys$devpath/bl_power", RUN+="${pkgs.coreutils}/bin/chgrp -f video /sys$devpath/max_brightness_percent", RUN+="${pkgs.coreutils}/bin/chmod -f 0664 /sys$devpath/max_brightness_percent"
       SUBSYSTEM=="leds", ACTION=="add", RUN+="${pkgs.coreutils}/bin/chgrp -f video /sys$devpath/brightness", RUN+="${pkgs.coreutils}/bin/chmod -f 0664 /sys$devpath/brightness"
       SUBSYSTEM=="sound", KERNEL=="controlC0", ACTION=="add", RUN+="${pkgs.runtimeShell} -c 'PATH=${alsaUtils}/bin:${pkgs.coreutils}/bin ${fwPkgs.commaUserspace}/comma/sound/init_audio.sh'"
+      # Modeswitch Realtek USB Wi-Fi adapters that boot in Driver CDROM Mode (e.g. BrosTrend AXE5400 0bda:1a2b -> 0bda:c832).
+      # Targeted by VID:PID so internal cellular modems (Quectel 2c7c:*) are never touched.
+      ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="1a2b", RUN+="${pkgs.usb-modeswitch}/bin/usb_modeswitch -K -v 0bda -p 1a2b"
+      ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="b711", RUN+="${pkgs.usb-modeswitch}/bin/usb_modeswitch -K -v 0bda -p b711"
     ''
     + lib.optionalString (!config.networking.networkmanager.enable) ''
       SUBSYSTEM=="net", ACTION=="add", ENV{DEVTYPE}=="wlan", SUBSYSTEMS=="usb", TAG+="systemd", ENV{SYSTEMD_WANTS}+="wpa_supplicant-usb@$name.service"
@@ -729,6 +733,7 @@ in
       pkgs.rmtfs
       pkgs.qbootctl
       pkgs.libgpiod
+      pkgs.usb-modeswitch
       (pkgs.v4l-utils.override {
         withGUI = false;
         withBPF = false;

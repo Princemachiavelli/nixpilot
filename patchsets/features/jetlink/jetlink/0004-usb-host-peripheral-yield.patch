@@ -1,0 +1,163 @@
+From 45a4c0c58432f4ef4dbbcaecac97b6d9752609b8 Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Thu, 24 Dec 2026 13:14:13 -0800
+Subject: [PATCH] comma: yield USB-C gadget when external USB host peripherals
+ are attached
+
+---
+ jetlink/comma/jetlink-root.sh |  9 +++++
+ jetlink/comma/owner.py        | 21 ++++++++----
+ jetlink/comma/port.py         | 63 ++++++++++++++++++++++++++++++++++-
+ 3 files changed, 85 insertions(+), 8 deletions(-)
+
+diff --git a/jetlink/comma/jetlink-root.sh b/jetlink/comma/jetlink-root.sh
+index f6a3ccc..6dbd04d 100755
+--- a/jetlink/comma/jetlink-root.sh
++++ b/jetlink/comma/jetlink-root.sh
+@@ -385,6 +385,15 @@ cmd_gadget() {
+   udcs=("/sys/class/udc"/*)
+   shopt -u nullglob
+   if [[ ${#udcs[@]} -eq 0 ]]; then
++    # Never tear down an active USB Host bus (e.g. USB Wi-Fi adapter or hub on a600000.usb);
++    # only force device role from an idle ('none') port. DRP phone swaps go through `port hold`.
++    local _rf _cur_role=""
++    if _rf=$(mainline_role_switch 2>/dev/null); then
++      _cur_role=$(tr -d '\r\n' < "$_rf" 2>/dev/null || true)
++    fi
++    if [[ "$_cur_role" == "host" ]]; then
++      fail "USB-C port is in host mode; refusing to tear down host bus"
++    fi
+     ensure_mainline_device_role || true
+     shopt -s nullglob
+     udcs=("/sys/class/udc"/*)
+diff --git a/jetlink/comma/owner.py b/jetlink/comma/owner.py
+index 95f23a1..b409c28 100644
+--- a/jetlink/comma/owner.py
++++ b/jetlink/comma/owner.py
+@@ -777,14 +777,9 @@ class Owner:
+ 
+   def link_wanted(self) -> bool:
+     """Is the link still wanted at a stop: set to a mode that holds the
+-    port (not off, not Wi-Fi), and no chestnut on it? Settings.mode() reads an unreadable param as 'off', as manager
+-    does, so that is not wanted. The except only guards a bug: anything
+-    raised in the stop's finally would skip the teardown after it. manager's
+-    own chestnut test is chestnut_present(), cached 2 s, and this walks the
+-    USB ids itself, so a chestnut mid-re-enumeration can read as absent here
+-    and keep the tuning for that drive; accepted."""
++    port (not off, not Wi-Fi), and no chestnut or external host peripheral on it?"""
+     try:
+-      return self.settings.holds_port() and not port.chestnut_attached(self.port.chestnut_ids)
++      return self.settings.holds_port() and not port.host_peripheral_attached(self.port.chestnut_ids)
+     except Exception:
+       gadget.log.exception("jetlink: could not tell whether the link is still wanted; keeping its tuning")
+       return True
+@@ -874,6 +869,18 @@ class Owner:
+     # charging keeps charging until the next plug
+     self.port.update(configured=self.configured, charge=ios and self.settings.charge_phone())
+ 
++    # If the external USB-C port is in host mode (actively hosting a USB peripheral like a hub,
++    # Wi-Fi/Ethernet adapter, or giving a newly plugged peer SWAP_AFTER seconds to enumerate),
++    # yield the gadget instead of tearing down xhci-hcd. If port.update() identifies a DRP phone
++    # (e.g. Apple 05ac:*) and holds sink, the role transitions to 'device' and Jetlink binds.
++    if port.external_host_mode() or port.host_peripheral_attached(self.port.chestnut_ids):
++      if self.transport is not None:
++        gadget.log.warning("jetlink: external USB-C port is in host mode; releasing gadget")
++        self.close_link()
++      self.stop_worker()
++      self.attached = False
++      return
++
+     if self.switch_mode(offroad, ios):
+       return
+     self.attached = gadget.host_attached()
+diff --git a/jetlink/comma/port.py b/jetlink/comma/port.py
+index 1f44512..d041c96 100644
+--- a/jetlink/comma/port.py
++++ b/jetlink/comma/port.py
+@@ -97,6 +97,18 @@ MAINLINE_TYPEC_ROLE = Path('/sys/class/power_supply/pmi8998-charger/device/typec
+ # dwc3's glue for usb0: 'peripheral' while the device side is on
+ UDC_MODE = Path('/sys/devices/platform/soc/a600000.ssusb/mode')
+ USB_DEVICES = Path('/sys/bus/usb/devices')
++# External sideport USB-C controller on SDM845 (a800000.usb is the internal LTE modem)
++EXTERNAL_USB_CONTROLLER = 'a600000.usb'
++# DRP phone/tablet USB vendors that may enumerate as peripherals when the comma wins Host,
++# where Jetlink should still force Sink/UFP so the phone flips to USB Host (e.g. iPhone CDC-NCM).
++DRP_PEER_VENDORS = frozenset({
++  0x05ac,  # Apple (iPhone / iPad)
++  0x18d1,  # Google (Pixel / Android)
++  0x04e8,  # Samsung (Galaxy / Android)
++  0x22b8,  # Motorola
++  0x2717,  # Xiaomi
++  0x2a70,  # OnePlus
++})
+ THERMAL = Path('/sys/devices/virtual/thermal')
+ # the zones hardwared takes the comma's temperature from (its ThermalConfig's
+ # cpu, gpu, memory and pmic), the same names on the four and the 3X
+@@ -143,6 +155,52 @@ def data_role() -> str | None:
+   return {'host': 'dfp', 'device': 'ufp', 'none': 'none'}.get(gadget.read(MAINLINE_USB_ROLE))
+ 
+ 
++def external_host_mode() -> bool:
++  """True when the mainline external USB-C role switch is currently in host mode."""
++  return gadget.read(MAINLINE_USB_ROLE) == 'host'
++
++
++def external_host_peripherals() -> list[tuple[int, int]]:
++  """Non-root-hub USB host peripherals enumerated on the external sideport (a600000.usb),
++  excluding DRP phone peers that Jetlink should swap to USB Host (e.g. Apple 05ac:*).
++  Matches USB hubs, Wi-Fi/Ethernet adapters (including CDROM modeswitch IDs like 0bda:1a2b),
++  storage devices, etc. Internal a800000.usb devices (Quectel LTE modem) are ignored."""
++  try:
++    names = os.listdir(USB_DEVICES)
++  except OSError:
++    return []
++  found: list[tuple[int, int]] = []
++  for name in names:
++    if ':' in name or name.startswith('usb'):
++      continue  # skip interfaces and root hubs
++    dev = USB_DEVICES / name
++    try:
++      real = os.path.realpath(dev)
++      if EXTERNAL_USB_CONTROLLER not in real:
++        continue
++      vid = int((dev / 'idVendor').read_text().strip(), 16)
++      pid = int((dev / 'idProduct').read_text().strip(), 16)
++    except (OSError, ValueError):
++      continue
++    if vid == 0x1d6b:  # Linux Foundation root hub
++      continue
++    try:
++      dev_class = (dev / 'bDeviceClass').read_text().strip().lower()
++    except OSError:
++      dev_class = ''
++    # Any USB hub (class 09) attached to our host port cannot reverse direction;
++    # any non-DRP-phone VID (Wi-Fi, Ethernet, storage, etc.) is a dedicated host peripheral.
++    if dev_class == '09' or vid not in DRP_PEER_VENDORS:
++      found.append((vid, pid))
++  return found
++
++
++def host_peripheral_attached(chestnut_ids: frozenset[tuple[int, int]] = frozenset()) -> bool:
++  """True if a Chestnut or any external USB host peripheral (hub, Wi-Fi/Ethernet dongle, etc.)
++  is attached to the side USB-C port."""
++  return chestnut_attached(chestnut_ids) or bool(external_host_peripherals())
++
++
+ def thermal_zones() -> list[Path]:
+   """The temp files of HOT_ZONES; none off a comma."""
+   try:
+@@ -296,7 +354,10 @@ class Port:
+         self.host_since = self.roles_since
+       hosted = now - self.host_since
+       if not self.settled and hosted >= SWAP_AFTER and now >= self.next_ask:
+-        if self.asks == 0 and chestnut_attached(self.chestnut_ids):
++        if self.asks == 0 and host_peripheral_attached(self.chestnut_ids):
++          if not chestnut_attached(self.chestnut_ids):
++            devs = ', '.join(f'{v:04x}:{p:04x}' for v, p in external_host_peripherals())
++            gadget.log.warning("jetlink: external USB host peripheral attached (%s); keeping host mode", devs)
+           self.settled = True
+         elif role == 'source':
+           self._hold(hosted)
+-- 
+2.56.1
+
