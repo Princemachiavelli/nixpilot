@@ -59,8 +59,16 @@
           # Vanilla nixpkgs with zero global overlays; all nixpilot packages live in `npPkgs` / `npPkgsDevice`.
           pkgs = import inputs.nixpkgs {
             inherit system;
-            # only the Qualcomm blobs of AGNOS (os/agnos/vendor.nix)
-            config.allowUnfreePredicate = p: lib.getName p == "agnos-vendor";
+            # Only Qualcomm proprietary blobs (AGNOS vendor & opt-in requireFile SNPE 2.13.4)
+            config.allowUnfreePredicate =
+              p:
+              lib.elem (lib.getName p) [
+                "agnos-vendor"
+                "snpe"
+                "qcom-snpe-mainline"
+                "qcom-snpe-agnos"
+                "qcom-snpe-host"
+              ];
           };
 
           # comma device: aarch64-linux, always cross-compiled from x86_64-linux

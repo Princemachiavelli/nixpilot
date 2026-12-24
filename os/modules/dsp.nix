@@ -99,8 +99,11 @@ in
   options.nixpilot.dsp = {
     enable = lib.mkOption {
       type = lib.types.bool;
-      default = (config.nixpilot.vasm.enable or false) || (config.nixpilot.visionSigns.enable or false);
-      defaultText = lib.literalExpression "(config.nixpilot.vasm.enable or false) || (config.nixpilot.visionSigns.enable or false)";
+      default =
+        (config.nixpilot.vasm.enable or false)
+        || (config.nixpilot.visionSigns.enable or false)
+        || cfg.snpe2.enable;
+      defaultText = lib.literalExpression "(config.nixpilot.vasm.enable or false) || (config.nixpilot.visionSigns.enable or false) || config.nixpilot.dsp.snpe2.enable";
       description = "Enable Qualcomm SDM845 Hexagon v65 Compute DSP (CDSP) runtime and FastRPC wiring.";
     };
 
@@ -138,6 +141,36 @@ in
       defaultText = lib.literalExpression "pkgs.python312Packages.opencv4";
       description = "OpenCV4 Python package used by V-ASM and Vision Sign services.";
     };
+
+    snpe2 = {
+      enable = lib.mkEnableOption "Qualcomm SNPE 2.13.4 Hexagon v65 runtime & dm-dsp tooling (requireFile)";
+
+      package = lib.mkOption {
+        type = lib.types.package;
+        default =
+          if resolvedMode == "mainline" then
+            config.nixpilot.pkgs.qcom-snpe-mainline
+          else
+            config.nixpilot.pkgs.qcom-snpe-agnos;
+        defaultText = lib.literalExpression ''
+          if resolvedMode == "mainline" then config.nixpilot.pkgs.qcom-snpe-mainline else config.nixpilot.pkgs.qcom-snpe-agnos
+        '';
+        description = "Qualcomm SNPE 2.13.4.230831 ARM64 + Hexagon v65 runtime package (requireFile).";
+      };
+
+      dmDspPackage = lib.mkOption {
+        type = lib.types.package;
+        default =
+          if resolvedMode == "mainline" then
+            config.nixpilot.pkgs.nixpilot-dm-dsp-mainline
+          else
+            config.nixpilot.pkgs.nixpilot-dm-dsp-agnos;
+        defaultText = lib.literalExpression ''
+          if resolvedMode == "mainline" then config.nixpilot.pkgs.nixpilot-dm-dsp-mainline else config.nixpilot.pkgs.nixpilot-dm-dsp-agnos
+        '';
+        description = "Driver-monitoring CPU warp library (libdm_prep.so) and SNPE 2.x benchmark tooling.";
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable (
@@ -151,7 +184,12 @@ in
       }
       (lib.mkIf (resolvedMode == "mainline") {
         boot.kernelModules = [ "fastrpc" ];
-        environment.systemPackages = [ config.nixpilot.pkgs.qcom-fastrpc ];
+        environment.systemPackages =
+          [ config.nixpilot.pkgs.qcom-fastrpc ]
+          ++ lib.optionals cfg.snpe2.enable [
+            cfg.snpe2.package
+            cfg.snpe2.dmDspPackage
+          ];
 
         # Mainline FastRPC character devices accessible to the `gpu` group (comma is in `gpu`);
         # TAG+="systemd" exposes dev-fastrpc\x2dcdsp.device so cdsprpcd launches purely event-driven.
@@ -183,12 +221,25 @@ in
             "dsp.mount"
           ];
           wantedBy = [ "dev-fastrpc\\x2dcdsp.device" ];
-          environment = {
-            # cdsprpcd loads libcdsp_default_listener.so.1 dynamically via dlopen()
-            LD_LIBRARY_PATH = "${config.nixpilot.pkgs.qcom-fastrpc}/lib";
-            ADSP_LIBRARY_PATH = "/run/nixpilot/dsp;${cfg.package}/starpilot/assets/vision_models;${cfg.package}/starpilot/assets/vision_models/vasm;/dsp/cdsp;/usr/lib/dsp";
-            DSP_LIBRARY_PATH = "/run/nixpilot/dsp;${cfg.package}/starpilot/assets/vision_models;${cfg.package}/starpilot/assets/vision_models/vasm;/dsp/cdsp;/usr/lib/dsp";
-          };
+          environment =
+            let
+              dspLibPath = lib.concatStringsSep ";" (
+                [ "/run/nixpilot/dsp" ]
+                ++ lib.optional cfg.snpe2.enable "${cfg.snpe2.package}/lib/hexagon-v65/unsigned"
+                ++ [
+                  "${cfg.package}/starpilot/assets/vision_models"
+                  "${cfg.package}/starpilot/assets/vision_models/vasm"
+                  "/dsp/cdsp"
+                  "/usr/lib/dsp"
+                ]
+              );
+            in
+            {
+              # cdsprpcd loads libcdsp_default_listener.so.1 dynamically via dlopen()
+              LD_LIBRARY_PATH = "${config.nixpilot.pkgs.qcom-fastrpc}/lib";
+              ADSP_LIBRARY_PATH = dspLibPath;
+              DSP_LIBRARY_PATH = dspLibPath;
+            };
           serviceConfig = {
             DynamicUser = true;
             SupplementaryGroups = [

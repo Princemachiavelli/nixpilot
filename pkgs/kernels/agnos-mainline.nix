@@ -157,6 +157,23 @@ let
     "QCOM_BOOT_STATS"
     "KEXEC"
     "KEXEC_FILE"
+    "WLAN_VENDOR_REALTEK"
+    "WLAN_VENDOR_MEDIATEK"
+  ];
+
+  # Loadable USB Wi-Fi 6 / 6E / 7 modules (=m so 0 bytes added to uncompressed boot Image):
+  # - Realtek rtw89 USB: RTL8832CU/8852CU (BrosTrend AXE5400 Wi-Fi 6E), 8852BU, 8852AU, 8851BU, 8922AU
+  # - MediaTek mt76 USB: MT7921U (Wi-Fi 6/6E), MT7925U (Wi-Fi 7)
+  extraKernelModuleConfig = [
+    "RTW89"
+    "RTW89_8852CU"
+    "RTW89_8852BU"
+    "RTW89_8852AU"
+    "RTW89_8851BU"
+    "RTW89_8922AU"
+    "MT76"
+    "MT7921U"
+    "MT7925U"
   ];
 
   # Prune unused arm64 defconfig subsystems (PCIe, UEFI, SATA, RAID, MTD/MMC, CROSS_EC, SCMI,
@@ -272,14 +289,12 @@ let
     "WLAN_VENDOR_INTEL"
     "WLAN_VENDOR_INTERSIL"
     "WLAN_VENDOR_MARVELL"
-    "WLAN_VENDOR_MEDIATEK"
     "WLAN_VENDOR_MICROCHIP"
     "WLAN_VENDOR_MORSEMICRO"
     "WLAN_VENDOR_NXP"
     "WLAN_VENDOR_PURELIFI"
     "WLAN_VENDOR_QUANTENNA"
     "WLAN_VENDOR_RALINK"
-    "WLAN_VENDOR_REALTEK"
     "WLAN_VENDOR_RSI"
     "WLAN_VENDOR_SILABS"
     "WLAN_VENDOR_ST"
@@ -393,6 +408,9 @@ in
           for o in ${lib.concatStringsSep " " extraKernelConfig}; do
             bash scripts/config --enable $o
           done
+          for o in ${lib.concatStringsSep " " extraKernelModuleConfig}; do
+            bash scripts/config --module $o
+          done
           for o in ${lib.concatStringsSep " " disableKernelConfig}; do
             bash scripts/config --disable $o
           done
@@ -430,6 +448,7 @@ in
               NFT_FIB=y NFT_FIB_IPV4=y NFT_FIB_IPV6=y \
               QCOM_Q6V5_MSS=m QCOM_Q6V5_PAS=m QCOM_FASTRPC=m SND_SOC_SDM845=m \
               ATH10K_SNOC=m ATH_USER_REGD=y BT_HCIUART_QCA=y \
+              RTW89_8852CU=m RTW89_USB=m MT7921U=m MT7925U=m \
               VIDEO_QCOM_VENUS=m DMABUF_HEAPS_SYSTEM=y DMABUF_HEAPS_CMA=y \
               EXT4_FS=y EXT4_USE_FOR_EXT2=y VFAT_FS=y SQUASHFS=y \
               TYPEC=y USB_ROLE_SWITCH=y USB_DWC3_DUAL_ROLE=y USB_DWC3_QCOM=y USB_STORAGE=y \

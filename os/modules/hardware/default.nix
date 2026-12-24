@@ -20,11 +20,13 @@ let
   baseFirmwarePkgs = lib.makeScope npPkgs.newScope (fwSelf: {
     inherit (cfg) vendor commaUserspace bootImg;
 
-    # Mainline SDM845 firmware subset (~4.8 MiB) from linux-firmware: WCN3990 Wi-Fi, Adreno 630 GPU, QCA BT,
+    # Mainline SDM845 firmware subset from linux-firmware: WCN3990 Wi-Fi, Adreno 630 GPU, QCA BT,
+    # external USB Wi-Fi 6/6E/7 (Realtek rtw89 8852cu/8852bu/8852au/8851bu/8922au + MediaTek mt7921u/mt7925u),
     # plus the device-signed Adreno 630 zap shader (a630_zap.*, 29 KiB) from agnos-builder-mainline (no stock
     # AGNOS rootfs tarball required) so drm/msm initializes the 3D GPU.
     mainlineFirmware = pkgs.runCommand "agnos-mainline-sdm845-firmware" { } ''
-      mkdir -p $out/lib/firmware/ath10k/WCN3990/hw1.0 $out/lib/firmware/qcom $out/lib/firmware/qca
+      mkdir -p $out/lib/firmware/ath10k/WCN3990/hw1.0 $out/lib/firmware/qcom $out/lib/firmware/qca \
+        $out/lib/firmware/rtw89 $out/lib/firmware/mediatek/mt7925
       cp -aL ${pkgs.linux-firmware}/lib/firmware/ath10k/WCN3990/hw1.0/{board-2.bin,firmware-5.bin,wlanmdsp.mbn} \
         $out/lib/firmware/ath10k/WCN3990/hw1.0/
       # Set ATH10K_FW_FEATURE_MFP_SUPPORT (bit 12, offset 0x21: 0x00 -> 0x10) per commaai/vamOS#133 so
@@ -47,6 +49,18 @@ let
       cp -aL ${pkgs.linux-firmware}/lib/firmware/qcom/a630_* $out/lib/firmware/qcom/
       cp -aL ${pkgs.linux-firmware}/lib/firmware/qca/crbtfw21.tlv* ${pkgs.linux-firmware}/lib/firmware/qca/crnv21.bin* \
         $out/lib/firmware/qca/
+      # External USB Wi-Fi 6/6E/7 firmware (BrosTrend AXE5400 RTL8832CU -> rtw8852c_fw*, plus rtw89/mt7921u/mt7925u)
+      cp -aL ${pkgs.linux-firmware}/lib/firmware/rtw89/rtw8852c_fw*.bin \
+        ${pkgs.linux-firmware}/lib/firmware/rtw89/rtw8852b_fw*.bin \
+        ${pkgs.linux-firmware}/lib/firmware/rtw89/rtw8852a_fw*.bin \
+        ${pkgs.linux-firmware}/lib/firmware/rtw89/rtw8851b_fw*.bin \
+        ${pkgs.linux-firmware}/lib/firmware/rtw89/rtw8922a_fw*.bin \
+        $out/lib/firmware/rtw89/
+      cp -aL ${pkgs.linux-firmware}/lib/firmware/mediatek/WIFI_RAM_CODE_MT7961_1*.bin \
+        ${pkgs.linux-firmware}/lib/firmware/mediatek/WIFI_MT7961_patch_mcu_1*.bin \
+        $out/lib/firmware/mediatek/
+      cp -aL ${pkgs.linux-firmware}/lib/firmware/mediatek/mt7925/WIFI_*.bin \
+        $out/lib/firmware/mediatek/mt7925/
       cp -aL ${
         if cfg.agnosBuilderMainline != null then
           "${cfg.agnosBuilderMainline}/userspace/root/usr/lib/firmware/a630_zap.*"
@@ -230,7 +244,15 @@ in
       nixpilot.cgroupCpus = true;
     })
     {
-      nixpkgs.config.allowUnfreePredicate = p: lib.getName p == "agnos-vendor";
+      nixpkgs.config.allowUnfreePredicate =
+        p:
+        lib.elem (lib.getName p) [
+          "agnos-vendor"
+          "snpe"
+          "qcom-snpe-mainline"
+          "qcom-snpe-agnos"
+          "qcom-snpe-host"
+        ];
 
       # --- boot: ABL -> boot.img (kernel + dtb, no initrd) -> kernel mounts system_<slot> -> /sbin/init
       boot.initrd.enable = false;

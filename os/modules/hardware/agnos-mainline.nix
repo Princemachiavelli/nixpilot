@@ -473,6 +473,9 @@ in
       SUBSYSTEM=="backlight", KERNEL=="panel0-backlight", ACTION=="add|change", RUN+="${pkgs.coreutils}/bin/chmod 0666 /sys$devpath/brightness /sys$devpath/bl_power", RUN+="${pkgs.coreutils}/bin/chgrp -f video /sys$devpath/max_brightness_percent", RUN+="${pkgs.coreutils}/bin/chmod -f 0664 /sys$devpath/max_brightness_percent"
       SUBSYSTEM=="leds", ACTION=="add", RUN+="${pkgs.coreutils}/bin/chgrp -f video /sys$devpath/brightness", RUN+="${pkgs.coreutils}/bin/chmod -f 0664 /sys$devpath/brightness"
       SUBSYSTEM=="sound", KERNEL=="controlC0", ACTION=="add", RUN+="${pkgs.runtimeShell} -c 'PATH=${alsaUtils}/bin:${pkgs.coreutils}/bin ${fwPkgs.commaUserspace}/comma/sound/init_audio.sh'"
+    ''
+    + lib.optionalString (!config.networking.networkmanager.enable) ''
+      SUBSYSTEM=="net", ACTION=="add", DEVTYPE=="wlan", SUBSYSTEMS=="usb", TAG+="systemd", ENV{SYSTEMD_WANTS}+="wpa_supplicant-usb@$name.service"
     '';
 
     services.udev.packages = [
@@ -627,6 +630,26 @@ in
     services.avahi.openFirewall = lib.mkDefault true;
     systemd.network.wait-online.enable = lib.mkDefault false;
     systemd.network.networks = {
+      # External USB Wi-Fi adapters (e.g. BrosTrend AXE5400 / rtw89_8852cu, mt7921u, mt7925u)
+      # get lower route metric than onboard wlan0 so traffic automatically prefers USB Wi-Fi 6E/7
+      # when plugged in and seamlessly falls back to wlan0 when unplugged.
+      "15-usb-wlan" = {
+        matchConfig = {
+          Type = "wlan";
+          Driver = "!ath10k_snoc";
+          WLANInterfaceType = "station";
+        };
+        networkConfig = {
+          DHCP = "yes";
+          IgnoreCarrierLoss = "3s";
+        };
+        dhcpV4Config = {
+          RouteMetric = 50;
+          UseHostname = false;
+        };
+        ipv6AcceptRAConfig.RouteMetric = 50;
+        linkConfig.RequiredForOnline = "no";
+      };
       "20-wlan0" = {
         matchConfig = {
           Type = "wlan";
@@ -1220,6 +1243,7 @@ in
           ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
           RuntimeDirectory = "wpa_supplicant";
           RuntimeDirectoryMode = "0750";
+          RuntimeDirectoryPreserve = "yes";
           Group = "netdev";
           Restart = "on-failure";
           RestartSec = 2;
@@ -1232,6 +1256,48 @@ in
             "/tmp"
           ];
           # Host /tmp must remain visible so wpa_supplicant can reply to WifiManager's /tmp/wpa_ctrl_* datagram sockets.
+          privateTmp = false;
+          protectKernelTunables = false;
+          memoryDenyWriteExecute = true;
+          caps = [
+            "CAP_NET_ADMIN"
+            "CAP_NET_RAW"
+            "CAP_DAC_OVERRIDE"
+            "CAP_CHOWN"
+            "CAP_FOWNER"
+          ];
+        };
+      };
+
+      # Event-driven wpa_supplicant for external USB Wi-Fi adapters (triggered by udev on
+      # SUBSYSTEM=="net", DEVTYPE=="wlan", SUBSYSTEMS=="usb"). Reuses saved SSIDs/PSKs from
+      # wpa_supplicant-wlan0.conf read-only so wlan0 stays the single writer for UI config saves.
+      "wpa_supplicant-usb@" = lib.mkIf (!config.networking.networkmanager.enable) {
+        description = "WPA supplicant for external USB Wi-Fi %i";
+        bindsTo = [ "sys-subsystem-net-devices-%i.device" ];
+        after = [
+          "sys-subsystem-net-devices-%i.device"
+          "local-fs.target"
+          "network-pre.target"
+        ];
+        unitConfig.ConditionPathExists = "/data/etc/wpa_supplicant/wpa_supplicant-wlan0.conf";
+        reloadIfChanged = true;
+        stopIfChanged = false;
+        serviceConfig = {
+          ExecStart = "${pkgs.wpa_supplicant}/bin/wpa_supplicant -i %i -c /data/etc/wpa_supplicant/wpa_supplicant-wlan0.conf -s";
+          ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
+          RuntimeDirectory = "wpa_supplicant";
+          RuntimeDirectoryMode = "0750";
+          RuntimeDirectoryPreserve = "yes";
+          Group = "netdev";
+          Restart = "on-failure";
+          RestartSec = 2;
+        }
+        // mkMainlineSandbox {
+          rwPaths = [
+            "/run/wpa_supplicant"
+            "/tmp"
+          ];
           privateTmp = false;
           protectKernelTunables = false;
           memoryDenyWriteExecute = true;
