@@ -23,10 +23,18 @@ while [ $# -gt 0 ]; do
   case "$1" in
   --web) web=1 ;;
   --listen)
+    if [ $# -lt 2 ]; then
+      echo "error: --listen requires an argument" >&2
+      exit 2
+    fi
     listen="$2"
     shift
     ;;
   --port)
+    if [ $# -lt 2 ]; then
+      echo "error: --port requires an argument" >&2
+      exit 2
+    fi
     port="$2"
     shift
     ;;
@@ -86,8 +94,20 @@ if [ $web = 1 ]; then
   while [ -e /tmp/.X11-unix/X$d ]; do d=$((d + 1)); done
   export DISPLAY=:$d
   Xvfb "$DISPLAY" -screen 0 1080x240x24 -nolisten tcp &
-  pids+=($!)
-  while [ ! -e /tmp/.X11-unix/X$d ]; do sleep 0.1; done
+  xvfb_pid=$!
+  pids+=("$xvfb_pid")
+  for _ in $(seq 1 100); do
+    [ -e "/tmp/.X11-unix/X$d" ] && break
+    if ! kill -0 "$xvfb_pid" 2>/dev/null; then
+      echo "error: Xvfb exited unexpectedly" >&2
+      exit 1
+    fi
+    sleep 0.1
+  done
+  if [ ! -e "/tmp/.X11-unix/X$d" ]; then
+    echo "error: timed out waiting for Xvfb on $DISPLAY" >&2
+    exit 1
+  fi
   x11vnc -display "$DISPLAY" -localhost -forever -shared -nopw -quiet -rfbport $((5900 + d)) &
   pids+=($!)
   novnc --vnc localhost:$((5900 + d)) --listen "$listen:$port" >/dev/null &
@@ -117,8 +137,20 @@ fi
 
 if [ $web = 1 ]; then
   # no window manager: the UI at the left, the cameras at the right
-  xdotool search --sync --name '^UI$' windowmove 0 0 >/dev/null
-  if [ $cameras = 1 ]; then xdotool search --sync --name '^watch3$' windowmove 560 0 >/dev/null; fi
+  wait_and_move_window() {
+    local pattern=$1 x=$2 y=$3 win=""
+    for _ in $(seq 1 150); do
+      win=$(xdotool search --name "$pattern" 2>/dev/null | head -n 1 || true)
+      if [ -n "$win" ]; then
+        xdotool windowmove "$win" "$x" "$y" >/dev/null || true
+        return 0
+      fi
+      sleep 0.2
+    done
+    echo "warning: timed out waiting for X11 window matching $pattern" >&2
+  }
+  wait_and_move_window '^UI$' 0 0
+  if [ $cameras = 1 ]; then wait_and_move_window '^watch3$' 560 0; fi
   echo "openpilot UI: http://$listen:$port/vnc.html?autoconnect=1&resize=scale"
   sleep 3
 fi

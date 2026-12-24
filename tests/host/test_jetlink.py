@@ -238,6 +238,7 @@ def test_jetlink_port_mainline_role_hold_and_release(
 def test_jetlink_warp_msm_no_runtime_compile(monkeypatch: pytest.MonkeyPatch):
     import sys
     import types
+
     import numpy as np
     from jetlink.openpilot import warp
 
@@ -245,7 +246,9 @@ def test_jetlink_warp_msm_no_runtime_compile(monkeypatch: pytest.MonkeyPatch):
 
     class MSMIface:
         def alloc(self, size: int):
-            raise AssertionError("make_coherent must not call MSMIface.alloc with KGSL flags")
+            raise AssertionError(
+                "make_coherent must not call MSMIface.alloc with KGSL flags"
+            )
 
     class FakeDev:
         iface = MSMIface()
@@ -270,7 +273,9 @@ def test_jetlink_warp_msm_no_runtime_compile(monkeypatch: pytest.MonkeyPatch):
     fake_tinygrad_mod = types.ModuleType("tinygrad")
 
     def forbid_jit(*_a, **_kw):
-        raise AssertionError("reset_queues must not compile a TinyJit when zero-copy memoryview is available")
+        raise AssertionError(
+            "reset_queues must not compile a TinyJit when zero-copy memoryview is available"
+        )
 
     fake_tinygrad_mod.TinyJit = forbid_jit
     fake_tinygrad_mod.Tensor = object
@@ -304,7 +309,9 @@ def test_jetlink_warp_msm_no_runtime_compile(monkeypatch: pytest.MonkeyPatch):
             assert allow_zero_copy is True
             return memoryview(raw)
 
-    fake_q = types.SimpleNamespace(uop=types.SimpleNamespace(base=types.SimpleNamespace(buffer=FakeBuffer())))
+    fake_q = types.SimpleNamespace(
+        uop=types.SimpleNamespace(base=types.SimpleNamespace(buffer=FakeBuffer()))
+    )
     arr = np.ones((4,), dtype=np.float32)
     desire = np.ones((8,), dtype=np.float32)
 

@@ -103,12 +103,8 @@ let
       }
     ) components;
 
-  # All *.patch files in dir, in file-name order (0001-, 0002-, ...)
-  patchesIn =
-    dir:
-    map (n: dir + "/${n}") (
-      lib.sort lib.lessThan (lib.filter (lib.hasSuffix ".patch") (lib.attrNames (builtins.readDir dir)))
-    );
+  # All *.patch files in dir, in file-name order (0001-, 0002-, ...), shared with vehicle modules.
+  inherit (vehicles.ascent-2023) patchesIn;
 
   # A commit of github:<owner>/<repo> that applies to the pinned source without changes
   githubCommit =

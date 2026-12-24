@@ -39,6 +39,7 @@ concurrency:
 jobs:
   daily-bump-and-build:
     name: bump & build ascent-2023 (mainline-pix + specialisations)
+    if: github.repository == 'Princemachiavelli/nixpilot'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
@@ -90,10 +91,12 @@ jobs:
       - name: Bump flake inputs (nixpkgs, openpilot/submodules, agnos-builder-mainline)
         id: bump
         if: github.event_name == 'schedule' || inputs.bump_inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # 1. Track latest commaai/agnos-builder#779 (suburbazine Linux 7.3 mainline) commit
-          AGNOS_HEAD=$(curl -sf "https://api.github.com/repos/commaai/agnos-builder/pulls/779" | jq -r '.head.sha // empty')
+          AGNOS_HEAD=$(curl -sf -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/commaai/agnos-builder/pulls/779" | jq -r '.head.sha // empty')
           if [ -n "$AGNOS_HEAD" ] && [ "${#AGNOS_HEAD}" -eq 40 ]; then
             sed -i -E "s|github:suburbazine/agnos-builder/[0-9a-f]{40}|github:suburbazine/agnos-builder/$AGNOS_HEAD|" flake.nix
           fi
@@ -129,6 +132,11 @@ jobs:
             .#checks.x86_64-linux.gpu-isp-math-test-mainline-pix
             .#checks.x86_64-linux.boot-rollback-test
             .#checks.x86_64-linux.nav-bridge-test
+            .#checks.x86_64-linux.dashcam-viewer-test
+            .#checks.x86_64-linux.panda-enum-control-test
+            .#checks.x86_64-linux.cruise-switch-test
+            .#checks.x86_64-linux.sim-viewer-test
+            .#checks.x86_64-linux.drive-index-test
             .#checks.x86_64-linux.blendful-test
             .#checks.x86_64-linux.early-e2e-test
             .#checks.x86_64-linux.lateral-maneuvers-test
@@ -138,7 +146,19 @@ jobs:
             .#checks.x86_64-linux.ascent-route-replay-test
             .#checks.x86_64-linux.aa-sender-test
             .#checks.x86_64-linux.mapd-profiles-test
+            .#checks.x86_64-linux.dsp-vision-test
+            .#checks.x86_64-linux.dsp-vision-nixos-check
+            .#checks.x86_64-linux.nixpilot-ui-test
+            .#checks.x86_64-linux.jetlink-test
+            .#checks.x86_64-linux.jetlink-nixos-check
             .#checks.x86_64-linux.openpilot-core-tests
+            .#checks.x86_64-linux.deploy-method0-upstream
+            .#checks.x86_64-linux.deploy-method0-starpilot
+            .#checks.x86_64-linux.deploy-method0-example-ascent-2023-sng
+            .#checks.x86_64-linux.deploy-method1-upstream
+            .#checks.x86_64-linux.deploy-method1-starpilot
+            .#checks.x86_64-linux.deploy-method1-example-ascent-2023-sng
+            .#checks.x86_64-linux.nix-branch-test-upstream
             .#os-toplevel-with-models-example-ascent-2023
           )
           OUTS=$(nix build --eval-store auto --store ssh-ng://nixbuild@oci-hub --no-link --print-out-paths -L "${TARGETS[@]}")

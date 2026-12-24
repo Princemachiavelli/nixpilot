@@ -1,0 +1,20 @@
+--- a/speed_limits/vision/dsp_signs.py
++++ b/speed_limits/vision/dsp_signs.py
+@@ -36,14 +36,9 @@
+ def supported(is_metric: bool) -> bool:
+   if is_metric or os.environ.get('STARPILOT_SIGNS_DSP') == '0':
+     return False
+-  try:
+-    return (
+-      Path('/AGNOS').is_file()
+-      and Path('/VERSION').read_text().strip() == '20.8.3'
+-      and Path('/sys/firmware/devicetree/base/model').read_text().strip('\x00') in ('comma tici', 'comma tizi', 'comma mici')
+-    )
+-  except OSError:
+-    return False
++  if os.environ.get('STARPILOT_SIGNS_DSP') == '1':
++    return True
++  return Path('/dev/adsprpc-smd').exists() or Path('/dev/fastrpc-cdsp').exists()
+ 
+ 
+ def checked_file(path: Path, digest: str) -> Path:

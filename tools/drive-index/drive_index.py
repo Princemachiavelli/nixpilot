@@ -141,7 +141,7 @@ for _, _, seg_dir in segs:
         print(json.dumps({{"error": str(e), "segment_id": seg_dir.name}}), file=sys.stderr, flush=True)
         continue
     if rec is not None:
-        rec["source"] = f"{host}:{{seg_dir}}"
+        rec["source"] = f"{host!r}:{{seg_dir}}"
         print(json.dumps(rec), flush=True)
 """
     ssh_cmd = ["ssh", "-o", "ConnectTimeout=10"]
@@ -488,13 +488,13 @@ def make_explorer_handler(
     media_dir: Path | None,
     index_html: bytes,
 ):
+    import threading
+
+    state_lock = threading.RLock()
     state: dict[str, Any] = {}
 
     def _load_state() -> None:
-        con, label, _ = (
-            *open_catalog_duckdb(index_path=index_path, r2_store=r2_store),
-            r2_store,
-        )
+        con, label = open_catalog_duckdb(index_path=index_path, r2_store=r2_store)
         all_rows = query_segments(con, limit=100000)
         tag_counts: Counter[str] = Counter()
         by_id: dict[str, dict[str, Any]] = {}
@@ -502,21 +502,30 @@ def make_explorer_handler(
             by_id[r["segment_id"]] = r
             for t in r.get("tags") or []:
                 tag_counts[t] += 1
-        if "con" in state and state["con"] is not None:
-            state["con"].close()
-        state["con"] = con
-        state["label"] = label
-        state["by_id"] = by_id
-        state["meta"] = {
-            "source_label": label,
-            "total_segments": len(all_rows),
-            "tag_counts": dict(tag_counts),
-            "can_stream_video": bool(media_dir is not None or r2_store is not None),
-        }
+        with state_lock:
+            old_con = state.get("con")
+            state["con"] = con
+            state["label"] = label
+            state["by_id"] = by_id
+            state["meta"] = {
+                "source_label": label,
+                "total_segments": len(all_rows),
+                "tag_counts": dict(tag_counts),
+                "can_stream_video": bool(media_dir is not None or r2_store is not None),
+            }
+            if old_con is not None:
+                old_con.close()
 
     _load_state()
 
     class ExplorerHandler(BaseHTTPRequestHandler):
+        @staticmethod
+        def close_state() -> None:
+            with state_lock:
+                con = state.pop("con", None)
+                if con is not None:
+                    con.close()
+
         def _send_json(self, obj: Any, status: HTTPStatus = HTTPStatus.OK) -> None:
             raw = json.dumps(obj, default=str).encode("utf-8")
             self.send_response(status)
@@ -529,7 +538,9 @@ def make_explorer_handler(
         def do_POST(self) -> None:
             if self.path.split("?", 1)[0] == "/api/reload":
                 _load_state()
-                self._send_json({"ok": True, "meta": state["meta"]})
+                with state_lock:
+                    meta = state["meta"]
+                self._send_json({"ok": True, "meta": meta})
             else:
                 self.send_error(HTTPStatus.NOT_FOUND)
 
@@ -545,28 +556,32 @@ def make_explorer_handler(
                 return
 
             if path == "/api/meta":
-                self._send_json(state["meta"])
+                with state_lock:
+                    meta = state["meta"]
+                self._send_json(meta)
                 return
 
             if path == "/api/query":
                 qs = urllib.parse.parse_qs(parsed.query)
                 t0 = time.perf_counter()
                 try:
-                    rows = query_segments(
-                        state["con"],
-                        tags=qs.get("tag"),
-                        street=(qs.get("street") or [None])[0],
-                        route=(qs.get("route") or [None])[0],
-                        commit=(qs.get("commit") or [None])[0],
-                        min_steer=float(qs["min_steer"][0])
-                        if "min_steer" in qs
-                        else None,
-                        min_speed=float(qs["min_speed"][0])
-                        if "min_speed" in qs
-                        else None,
-                        where_sql=(qs.get("where") or [None])[0],
-                        limit=int(qs.get("limit", ["1000"])[0]),
-                    )
+                    with state_lock:
+                        con = state["con"]
+                        rows = query_segments(
+                            con,
+                            tags=qs.get("tag"),
+                            street=(qs.get("street") or [None])[0],
+                            route=(qs.get("route") or [None])[0],
+                            commit=(qs.get("commit") or [None])[0],
+                            min_steer=float(qs["min_steer"][0])
+                            if "min_steer" in qs
+                            else None,
+                            min_speed=float(qs["min_speed"][0])
+                            if "min_speed" in qs
+                            else None,
+                            where_sql=(qs.get("where") or [None])[0],
+                            limit=int(qs.get("limit", ["1000"])[0]),
+                        )
                 except Exception as exc:  # noqa: BLE001
                     self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
                     return
@@ -576,14 +591,16 @@ def make_explorer_handler(
 
             if path.startswith("/api/video/"):
                 seg_id = urllib.parse.unquote(path[len("/api/video/") :])
-                rec = state["by_id"].get(seg_id)
+                with state_lock:
+                    rec = state["by_id"].get(seg_id)
                 if not rec:
                     self.send_error(HTTPStatus.NOT_FOUND, "Unknown segment")
                     return
                 ts_bytes: bytes | None = None
                 if media_dir is not None:
-                    local_ts = media_dir / seg_id / "qcamera.ts"
-                    if local_ts.exists():
+                    media_root = media_dir.resolve()
+                    local_ts = (media_root / seg_id / "qcamera.ts").resolve()
+                    if local_ts.is_relative_to(media_root) and local_ts.exists():
                         ts_bytes = local_ts.read_bytes()
                 if ts_bytes is None and r2_store is not None and rec.get("r2_prefix"):
                     try:
@@ -646,6 +663,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         print("\nStopped Drive Explorer.", flush=True)
     finally:
         server.server_close()
+        handler.close_state()
     return 0
 
 
@@ -697,7 +715,7 @@ def build_parser() -> argparse.ArgumentParser:
         "scan-ssh", help="Classify segments directly on a comma device over SSH."
     )
     sp_ssh.add_argument(
-        "--host", required=True, help="SSH destination (e.g. comma@100.102.238.81)."
+        "--host", required=True, help="SSH destination (e.g. comma@<device-ip>)."
     )
     sp_ssh.add_argument("--ssh-key", help="Optional SSH private key path.")
     sp_ssh.add_argument(
@@ -723,7 +741,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp_sync.add_argument("--dir", help="Local realdata directory to sync.")
     sp_sync.add_argument(
-        "--host", help="Remote comma SSH host (e.g. comma@100.102.238.81)."
+        "--host", help="Remote comma SSH host (e.g. comma@<device-ip>)."
     )
     sp_sync.add_argument("--ssh-key", help="SSH private key path for --host.")
     sp_sync.add_argument(

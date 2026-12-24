@@ -26,6 +26,7 @@ Scenarios:
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import os
@@ -41,34 +42,45 @@ from xml.sax.saxutils import escape
 
 import numpy as np
 
-# modeld.py imports tinygrad at module import time; stub it for CPU-only host tests.
-if "tinygrad" not in sys.modules:
-    for _mod_name, _attrs in [
-        ("tinygrad", {}),
-        (
-            "tinygrad.device",
-            {"Buffer": object, "Device": SimpleNamespace(DEFAULT="CPU")},
-        ),
-        (
-            "tinygrad.dtype",
-            {
-                "DType": object,
-                "dtypes": SimpleNamespace(uint8="uint8", float32="float32"),
-            },
-        ),
-        ("tinygrad.engine", {}),
-        ("tinygrad.engine.jit", {"CapturedJit": object}),
-        ("tinygrad.codegen", {}),
-        ("tinygrad.codegen.compile", {"lower_and_compile": lambda *a, **kw: None}),
-        ("tinygrad.tensor", {"Tensor": object}),
-        ("tinygrad.helpers", {"round_up": lambda x, n: ((x + n - 1) // n) * n}),
-        ("tinygrad.uop", {}),
-        ("tinygrad.uop.ops", {"UOp": object}),
-    ]:
-        _m = types.ModuleType(_mod_name)
-        for _k, _v in _attrs.items():
-            setattr(_m, _k, _v)
-        sys.modules[_mod_name] = _m
+# modeld.py / controlsd.py import tinygrad at module import time; delegate to
+# tests/host/_stubs.py when run in-tree, with a compact fallback for isolated Nix runs.
+if "tinygrad" not in sys.modules and importlib.util.find_spec("tinygrad") is None:
+    _stubs_path = Path(__file__).resolve().parents[1] / "host" / "_stubs.py"
+    if _stubs_path.is_file():
+        _spec = importlib.util.spec_from_file_location(
+            "_nixpilot_test_stubs", _stubs_path
+        )
+        assert _spec is not None and _spec.loader is not None
+        _stubs_mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_stubs_mod)
+        _stubs_mod.install_tinygrad_stubs()
+    else:
+        for _name, _attrs in (
+            ("tinygrad", {}),
+            (
+                "tinygrad.device",
+                {"Buffer": object, "Device": SimpleNamespace(DEFAULT="CPU")},
+            ),
+            (
+                "tinygrad.dtype",
+                {
+                    "DType": object,
+                    "dtypes": SimpleNamespace(uint8="uint8", float32="float32"),
+                },
+            ),
+            ("tinygrad.engine", {}),
+            ("tinygrad.engine.jit", {"CapturedJit": object}),
+            ("tinygrad.codegen", {}),
+            ("tinygrad.codegen.compile", {"lower_and_compile": lambda *a, **kw: None}),
+            ("tinygrad.tensor", {"Tensor": object}),
+            ("tinygrad.helpers", {"round_up": lambda x, n: ((x + n - 1) // n) * n}),
+            ("tinygrad.uop", {}),
+            ("tinygrad.uop.ops", {"UOp": object}),
+        ):
+            _m = types.ModuleType(_name)
+            for _k, _v in _attrs.items():
+                setattr(_m, _k, _v)
+            sys.modules[_name] = _m
 
 from opendbc.can.parser import CANParser
 from opendbc.car import Bus, structs
@@ -80,6 +92,7 @@ from opendbc.car.vehicle_model import VehicleModel
 from openpilot.cereal import log
 from openpilot.common.constants import CV
 from openpilot.common.realtime import DT_CTRL
+from openpilot.selfdrive.controls import controlsd
 from openpilot.selfdrive.controls.lib.desire_helper import (
     DesireHelper,
     right_turn_approach_distance,
@@ -776,17 +789,29 @@ def _maybe_write_comparison_plot(
     svg_path.write_text(render_turn_comparison_svg(panels))
 
     png_path = out_dir / "turn_paths_and_steer_angles.png"
-    rsvg = os.environ.get("NIXPILOT_RSVG_CONVERT") or shutil.which("rsvg-convert")
+    rsvg_env = os.environ.get("NIXPILOT_RSVG_CONVERT")
+    rsvg = (
+        rsvg_env
+        if (rsvg_env and (Path(rsvg_env).is_file() or shutil.which(rsvg_env)))
+        else shutil.which("rsvg-convert")
+    )
     if rsvg:
-        subprocess.run(
-            [rsvg, "-z", "1.5", "-o", str(png_path), str(svg_path)], check=False
-        )
-        return
+        try:
+            proc = subprocess.run(
+                [rsvg, "-z", "1.5", "-o", str(png_path), str(svg_path)], check=False
+            )
+            if proc.returncode == 0:
+                return
+        except OSError:
+            pass
     magick = shutil.which("magick")
     if magick:
-        subprocess.run(
-            [magick, "-density", "144", str(svg_path), str(png_path)], check=False
-        )
+        try:
+            subprocess.run(
+                [magick, "-density", "144", str(svg_path), str(png_path)], check=False
+            )
+        except OSError:
+            pass
 
 
 def _make_turn_blend_model_output(
@@ -836,11 +861,15 @@ class AscentClosedLoopHarness:
         self.last_output_ang = 0.0
         self.last_plan_weight = 0.0
 
-        # Simplified MADS state matching controlsd.py thresholds
+        # Production-aligned MADS state (uses exact controlsd.py thresholds & transitions)
         self.mads_paused = False
         self.mads_override_frames = 0
         self.mads_assist_frames = 0
+        self.mads_stall_frames = 0
+        self.mads_override_latched = False
         self.mads_resume_frames = 0
+        self.last_turn_prob = 0.0
+        self.last_model_curv = 0.0
 
         # 1 Hz navd tick cache
         self._last_nav_tick_frame = -1000
@@ -940,51 +969,126 @@ class AscentClosedLoopHarness:
             self._last_nav_tick_frame = frame
             self._published_nav = self._make_nav(*nav_spec)
 
-        # MADS pause / resume logic (mirrors controlsd.py)
-        angle_err = self.wheel_deg - self.last_output_ang
-        if not self.mads_paused:
-            if standstill:
-                self.mads_paused = True
-                res.mads_pause_count += 1
-            else:
-                opposing = (
-                    steering_pressed
-                    and abs(steering_torque) > 150.0
-                    and (steering_torque * angle_err > 0.0)
-                    and abs(angle_err)
-                    > (16.0 if (left_blinker != right_blinker) else 10.0)
-                )
-                assist_ovr = (
-                    steering_pressed
-                    and abs(steering_torque) > 150.0
-                    and abs(angle_err) > 15.0
-                )
-                self.mads_override_frames = (
-                    self.mads_override_frames + 1 if opposing else 0
-                )
-                self.mads_assist_frames = (
-                    self.mads_assist_frames + 1 if assist_ovr else 0
-                )
-                if (
-                    self.mads_override_frames >= 15
-                    or self.mads_assist_frames >= 20
-                    or abs(self.wheel_deg) > 360.0
-                ):
-                    self.mads_paused = True
-                    self.mads_override_frames = 0
-                    self.mads_assist_frames = 0
-                    self.mads_resume_frames = 0
-                    res.mads_pause_count += 1
-        else:
-            safe = (
-                not standstill
-                and not steering_pressed
-                and abs(self.wheel_deg) < 60.0
-                and abs(self.wheel_rate_deg) < 40.0
+        # Production-aligned MADS pause / resume logic (exact controlsd.py thresholds & gates)
+        blinker_on = left_blinker != right_blinker
+        e2e_turn_active = self.dh.early_e2e_nav and (
+            self.last_turn_prob >= controlsd.MADS_E2E_STALE_TURN_PROB
+            or (
+                blinker_on
+                and v_ego < controlsd.MADS_LOW_SPEED_BLINKER_MPH * CV.MPH_TO_MS
             )
-            self.mads_resume_frames = self.mads_resume_frames + 1 if safe else 0
-            if self.mads_resume_frames >= 10:
-                self.mads_paused = False
+        )
+        # Production convention: angle_err = actuatorsOutput.steeringAngleDeg - steeringAngleDeg
+        angle_err = self.last_output_ang - self.wheel_deg
+        opposing_override = False
+        assist_override = False
+        eps_stall = False
+        if not self.mads_paused and not standstill:
+            err_thresh = (
+                controlsd.MADS_OVERRIDE_BLINKER_ANGLE_DEG
+                if blinker_on
+                else controlsd.MADS_OVERRIDE_ANGLE_DEG
+            )
+            # Opposing driver torque override triggers even when steeringPressed is False
+            if (
+                (steering_torque * angle_err < 0.0)
+                and abs(steering_torque) > controlsd.MADS_OVERRIDE_TORQUE
+                and abs(angle_err) > err_thresh
+            ):
+                self.mads_override_frames += 1
+            else:
+                self.mads_override_frames = 0
+            opposing_override = (
+                self.mads_override_frames >= controlsd.MADS_OVERRIDE_FRAMES
+            )
+
+            if (
+                steering_pressed
+                and abs(steering_torque) > controlsd.MADS_OVERRIDE_TORQUE
+                and abs(angle_err) > controlsd.MADS_ASSIST_OVERRIDE_ANGLE_DEG
+            ):
+                self.mads_assist_frames += 1
+            else:
+                self.mads_assist_frames = 0
+            assist_override = (
+                self.mads_assist_frames >= controlsd.MADS_ASSIST_OVERRIDE_FRAMES
+            )
+
+            if (not e2e_turn_active) and abs(
+                angle_err
+            ) > controlsd.MADS_EPS_STALL_ANGLE_DEG:
+                self.mads_stall_frames += 1
+            else:
+                self.mads_stall_frames = 0
+            eps_stall = self.mads_stall_frames >= controlsd.MADS_EPS_STALL_FRAMES
+        else:
+            self.mads_override_frames = 0
+            self.mads_assist_frames = 0
+            self.mads_stall_frames = 0
+
+        max_angle_pause = (
+            controlsd.MADS_E2E_MAX_ANGLE_PAUSE_DEG
+            if e2e_turn_active
+            else controlsd.MADS_MAX_ANGLE_PAUSE_DEG
+        )
+        excess_angle = abs(self.wheel_deg) > max_angle_pause
+        low_speed_pause = standstill or v_ego < controlsd.MADS_E2E_STOP_SPEED_MS
+        enter_pause = (
+            opposing_override
+            or assist_override
+            or eps_stall
+            or excess_angle
+            or low_speed_pause
+        )
+        if enter_pause:
+            if not self.mads_paused:
+                res.mads_pause_count += 1
+            self.mads_paused = True
+            self.mads_resume_frames = 0
+            self.mads_override_frames = 0
+            self.mads_assist_frames = 0
+            self.mads_stall_frames = 0
+            if opposing_override or assist_override or eps_stall or excess_angle:
+                self.mads_override_latched = True
+        elif self.mads_paused:
+            if self.dh.early_e2e_nav and not self.mads_override_latched:
+                safe_to_resume = (
+                    not steering_pressed
+                    and not standstill
+                    and v_ego >= controlsd.MADS_E2E_RESUME_SPEED_MS
+                )
+                resume_frames_req = controlsd.MADS_E2E_FAST_RESUME_FRAMES
+            else:
+                stale_turn_desire = False
+                if (
+                    self.dh.early_e2e_nav
+                    and self.mads_override_latched
+                    and self.last_turn_prob >= controlsd.MADS_E2E_STALE_TURN_PROB
+                ):
+                    model_angle = math.degrees(
+                        self.VM.get_steer_from_curvature(
+                            -self.last_model_curv, v_ego, 0.0
+                        )
+                    )
+                    stale_turn_desire = (
+                        abs(model_angle - self.wheel_deg)
+                        > controlsd.MADS_E2E_RESUME_MAX_ERR_DEG
+                    )
+                safe_to_resume = (
+                    not steering_pressed
+                    and not stale_turn_desire
+                    and abs(self.wheel_deg) < controlsd.MADS_RESUME_MAX_ANGLE_DEG
+                    and abs(self.wheel_rate_deg) < controlsd.MADS_RESUME_MAX_RATE_DEG
+                    and v_ego >= 2.0
+                )
+                resume_frames_req = controlsd.MADS_RESUME_FRAMES
+            if safe_to_resume:
+                self.mads_resume_frames += 1
+                if self.mads_resume_frames >= resume_frames_req:
+                    self.mads_paused = False
+                    self.mads_override_latched = False
+                    self.mads_resume_frames = 0
+            else:
                 self.mads_resume_frames = 0
 
         lat_active = not self.mads_paused
@@ -1040,6 +1144,9 @@ class AscentClosedLoopHarness:
                 )
 
             turn_prob = ds[int(log.Desire.turnLeft)] + ds[int(log.Desire.turnRight)]
+            self.last_turn_prob = max(
+                ds[int(log.Desire.turnLeft)], ds[int(log.Desire.turnRight)]
+            )
             keep_prob = ds[int(log.Desire.keepLeft)] + ds[int(log.Desire.keepRight)]
             self.dh.update(
                 cs_dh, lat_active, 0.0, turn_prob, keep_prob, self._published_nav, ds
@@ -1072,6 +1179,7 @@ class AscentClosedLoopHarness:
             eff_target_curv = (
                 1.0 - self.last_plan_weight
             ) * action_curvature + self.last_plan_weight * plan_curvature
+        self.last_model_curv = eff_target_curv
 
         # 100 Hz clip_curvature + LatControlAngle + Subaru CarController
         cur_curv = -self.VM.calc_curvature(
@@ -1863,3 +1971,55 @@ def test_scenario_10_harbor_south_coast_wide_approach_and_early_trigger():
     )
     assert res.max_abs_lkas_active <= MAX_ACTIVE_ANGLE_DEG + 0.05
     assert res.yaw_deg <= -75.0, f"incomplete right turn: yaw={res.yaw_deg:.1f} deg"
+
+
+def test_scenario_11_mads_production_guards_parity():
+    """Verify closed-loop harness MADS matches controlsd.py on all 4 previously drifted guards."""
+    # 1. Opposing override triggers even when steeringPressed=False, latches, and requires 50-frame resume & v >= 2.0 m/s
+    h_ovr = AscentClosedLoopHarness()
+    h_ovr.wheel_deg = 0.0
+    h_ovr.last_output_ang = 15.0  # angle_err = +15 deg > 10 deg
+    for f in range(controlsd.MADS_OVERRIDE_FRAMES):
+        h_ovr.wheel_deg = 0.0
+        h_ovr.last_output_ang = 15.0
+        h_ovr.step(f, 25.0, 0.0, steering_pressed=False, steering_torque=-200.0)
+    assert h_ovr.mads_paused and h_ovr.mads_override_latched
+
+    # Low speed (< 2.0 m/s = 4.47 mph) blocks latched override resume even after 60 frames
+    for f in range(60):
+        h_ovr.step(100 + f, 3.0, 0.0)
+    assert h_ovr.mads_paused
+
+    # Stale turn desire diverging > 15 deg from wheel blocks latched override resume at 15 mph
+    for f in range(60):
+        h_ovr.last_turn_prob = 0.6
+        h_ovr.last_model_curv = -0.025
+        h_ovr.step(200 + f, 15.0, -0.025, stale_turn_left_prob=0.6)
+    assert h_ovr.mads_paused
+
+    # Clean unwind at 15 mph resumes strictly on frame 50 (not frame 10!)
+    h_ovr.last_turn_prob = 0.0
+    h_ovr.last_model_curv = 0.0
+    for f in range(controlsd.MADS_RESUME_FRAMES - 1):
+        h_ovr.step(300 + f, 15.0, 0.0)
+        assert h_ovr.mads_paused, f"latched override resumed too early at frame {f}"
+    h_ovr.step(300 + controlsd.MADS_RESUME_FRAMES - 1, 15.0, 0.0)
+    assert not h_ovr.mads_paused and not h_ovr.mads_override_latched
+
+    # 2. Non-turn max angle ceiling is 180 deg (pauses & latches at 190 deg without blinker/turn)
+    h_ceil = AscentClosedLoopHarness()
+    h_ceil.wheel_deg = 190.0
+    h_ceil.step(0, 10.0, 0.0)
+    assert h_ceil.mads_paused and h_ceil.mads_override_latched
+
+    # 3. Non-turn EPS tracking stall (> 25 deg for 40 frames) pauses & latches
+    h_stall = AscentClosedLoopHarness()
+    for f in range(controlsd.MADS_EPS_STALL_FRAMES - 1):
+        h_stall.wheel_deg = 0.0
+        h_stall.last_output_ang = 35.0
+        h_stall.step(f, 15.0, 0.0)
+        assert not h_stall.mads_paused, f"EPS stall paused too early at frame {f}"
+    h_stall.wheel_deg = 0.0
+    h_stall.last_output_ang = 35.0
+    h_stall.step(controlsd.MADS_EPS_STALL_FRAMES, 15.0, 0.0)
+    assert h_stall.mads_paused and h_stall.mads_override_latched

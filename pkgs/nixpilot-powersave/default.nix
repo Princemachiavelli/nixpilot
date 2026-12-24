@@ -12,7 +12,7 @@ writeShellApplication {
     gawk
   ];
   text = ''
-    export PATH="/run/wrappers/bin:/run/current-system/sw/bin:$PATH"
+    export PATH="/run/wrappers/bin:$PATH:/run/current-system/sw/bin"
     ${builtins.readFile ./nixpilot-powersave.sh}
   '';
 }

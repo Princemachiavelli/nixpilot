@@ -1,0 +1,51 @@
+--- a/params/params.go
++++ b/params/params.go
+@@ -18,6 +18,9 @@
+ )
+ 
+ func GetBaseOpPath() string {
++	if p := os.Getenv("MAPD_BASE_PATH"); p != "" {
++		return p
++	}
+ 	exists, err := Exists("/data/media/0")
+ 	if err != nil {
+ 		slog.Warn("could not check if /data/media/0 exists", "error", err)
+@@ -48,6 +51,9 @@
+ }
+ 
+ func GetBasePath() string {
++	if p := os.Getenv("MAPD_BASE_PATH"); p != "" {
++		return p
++	}
+ 	exists, err := Exists("/data/media/0")
+ 	if err != nil {
+ 		slog.Warn("could not check if /data/media/0 exists", "error", err)
+--- a/settings/settings.go
++++ b/settings/settings.go
+@@ -107,6 +107,15 @@
+ 		return
+ 	}
+ 
++	if p := os.Getenv("MAPD_DEFAULTS_PATH"); p != "" {
++		if b, err := os.ReadFile(p); err == nil {
++			if err := json.Unmarshal(b, s); err != nil {
++				slog.Warn("failed to load MAPD_DEFAULTS_PATH", "path", p, "error", err)
++			}
++		} else {
++			slog.Warn("failed to read MAPD_DEFAULTS_PATH", "path", p, "error", err)
++		}
++	}
+ 	// overwrite default values with custom defaults
+ 	if _, err := os.Stat("/data/openpilot/mapd_defaults.json"); err == nil {
+ 		defaults, err := os.ReadFile("/data/openpilot/mapd_defaults.json")
+--- a/third_party/gomsgq/msgq.go
++++ b/third_party/gomsgq/msgq.go
+@@ -15,7 +15,7 @@
+ const ALT_PATH_PREFIX = "/tmp/"
+ const MSGQ_PREFIXED_TEST_NAME = "msgq_logMessage"
+ const MSGQ_PREFIX = "msgq_"
+-const NUM_READERS = 64
++const NUM_READERS = 25
+ 
+ var HEADER_SIZE = (3*8 + 3*NUM_READERS*8) + align(3*8+3*NUM_READERS*8)
+ 

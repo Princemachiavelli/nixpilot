@@ -73,6 +73,15 @@ def format_size_bytes(num_bytes: int | None) -> str:
     return f"{num_bytes} B"
 
 
+def sanitize_clip_name(raw_name: str) -> str:
+    """Return a safe single-component filename, or '' if invalid/traversal."""
+    cleaned = raw_name.replace("\\", "/").strip().strip("\x00")
+    base = Path(cleaned).name
+    if not base or base in (".", "..") or "/" in base or "\x00" in base:
+        return ""
+    return base
+
+
 def parse_novatek_xml_file_list(xml_text: str, camera_host: str) -> list[DashcamClip]:
     """Parse VIOFO/Novatek cmd=3015 XML file listing into sorted DashcamClip entries (newest first)."""
     clips: list[DashcamClip] = []
@@ -82,7 +91,7 @@ def parse_novatek_xml_file_list(xml_text: str, camera_host: str) -> list[Dashcam
         return clips
 
     for file_el in root.findall(".//File"):
-        name = (file_el.findtext("NAME") or "").strip()
+        name = sanitize_clip_name(file_el.findtext("NAME") or "")
         fpath = (file_el.findtext("FPATH") or "").strip()
         if not name or not name.upper().endswith((".MP4", ".MOV", ".TS")):
             continue
@@ -123,7 +132,9 @@ def parse_novatek_html_dir(
         re.IGNORECASE,
     )
     for href, name, size_lbl, ts in pattern.findall(html_text):
-        clean_name = html_lib.unescape(name).strip()
+        clean_name = sanitize_clip_name(html_lib.unescape(name))
+        if not clean_name:
+            continue
         clean_href = href if href.startswith("/") else f"/DCIM/Movie/{href}"
         clips.append(
             DashcamClip(
@@ -145,14 +156,19 @@ def build_rtsp_pipeline_desc(
     use_nvdec: bool,
     latency_ms: int = 80,
 ) -> str:
-    """Build GStreamer RTSP-over-TCP H.264 pipeline targeting gtksink."""
+    """Build GStreamer RTSP-over-TCP H.264 pipeline targeting gtksink.
+
+    Callers should set the ``location`` property on element ``src`` via GObject
+    ``set_property`` rather than relying on shell-like string interpolation.
+    """
+    _ = rtsp_url  # set via src.set_property("location", rtsp_url) in _start_pipeline
     dec = (
         "nvv4l2decoder enable-max-performance=1 ! nvvidconv ! video/x-raw,format=BGRx"
         if use_nvdec
         else "avdec_h264 ! videoconvert"
     )
     return (
-        f'rtspsrc name=src location="{rtsp_url}" protocols=tcp latency={latency_ms} '
+        f"rtspsrc name=src protocols=tcp latency={int(latency_ms)} "
         f"drop-on-latency=true retry=3 timeout=5000000 "
         f"! rtph264depay ! h264parse ! {dec} "
         f"! gtksink name=sink sync=false force-aspect-ratio=true"
@@ -161,13 +177,14 @@ def build_rtsp_pipeline_desc(
 
 def build_http_playback_pipeline_desc(clip_url: str, use_nvdec: bool) -> str:
     """Build GStreamer HTTP MP4 clip playback pipeline targeting gtksink."""
+    _ = clip_url  # set via src.set_property("location", clip_url) in _start_pipeline
     dec = (
         "nvv4l2decoder ! nvvidconv ! video/x-raw,format=BGRx"
         if use_nvdec
         else "avdec_h264 ! videoconvert"
     )
     return (
-        f'souphttpsrc location="{clip_url}" ! qtdemux name=demux '
+        f"souphttpsrc name=src ! qtdemux name=demux "
         f"demux.video_0 ! queue ! h264parse ! {dec} "
         f"! gtksink name=sink sync=true force-aspect-ratio=true"
     )
@@ -456,11 +473,18 @@ def run_gtk_viewer(args: argparse.Namespace) -> int:
                     log.debug("widget teardown error: %s", e)
                 self.video_widget = None
 
-        def _start_pipeline(self, desc: str, status_text: str) -> None:
+        def _start_pipeline(
+            self, desc: str, status_text: str, location: str | None = None
+        ) -> None:
             self._stop_pipeline()
             log.info("[%s] Starting GStreamer pipeline: %s", args.role, desc)
             try:
                 pipe = Gst.parse_launch(desc)
+                if location is not None:
+                    src = pipe.get_by_name("src")
+                    if src is None:
+                        raise RuntimeError("GStreamer pipeline missing 'src' element")
+                    src.set_property("location", location)
                 sink = pipe.get_by_name("sink")
                 widget = sink.get_property("widget")
                 self.video_box.pack_start(widget, True, True, 0)
@@ -492,8 +516,8 @@ def run_gtk_viewer(args: argparse.Namespace) -> int:
 
         def _on_gst_eos(self, _bus, _msg) -> None:
             log.info("[%s] Stream EOS", args.role)
+            self._stop_pipeline()
             if self.active_mode == "clip":
-                self._stop_pipeline()
                 self.stack.set_visible_child_name("recordings")
                 self.status_lbl.set_text("Clip finished")
             elif self.streaming_enabled:
@@ -528,7 +552,7 @@ def run_gtk_viewer(args: argparse.Namespace) -> int:
                 args.rtsp_url, use_nvdec=self.use_nvdec, latency_ms=args.latency_ms
             )
             tag = f"Live {args.label}" + (f" (ch {par})" if par is not None else "")
-            self._start_pipeline(desc, tag)
+            self._start_pipeline(desc, tag, location=args.rtsp_url)
             return False
 
         def activate_live(self, force: bool = False) -> bool:
@@ -614,16 +638,24 @@ def run_gtk_viewer(args: argparse.Namespace) -> int:
             self.streaming_enabled = False
             self.current_clip_url = clip.url
             desc = build_http_playback_pipeline_desc(clip.url, use_nvdec=self.use_nvdec)
-            self._start_pipeline(desc, f"Playing {clip.name}")
+            self._start_pipeline(desc, f"Playing {clip.name}", location=clip.url)
 
         def _download_clip_async(self, clip: DashcamClip) -> None:
-            out_dir = Path(args.recordings_dir)
-            self.rec_status.set_text(f"Downloading {clip.name} -> {out_dir}...")
+            out_dir = Path(args.recordings_dir).resolve()
+            safe_name = sanitize_clip_name(clip.name)
+            if not safe_name:
+                self.rec_status.set_text(
+                    f"Rejected unsafe clip filename: {clip.name!r}"
+                )
+                return
+            self.rec_status.set_text(f"Downloading {safe_name} -> {out_dir}...")
 
             def _worker() -> None:
                 try:
                     out_dir.mkdir(parents=True, exist_ok=True)
-                    dest = out_dir / clip.name
+                    dest = (out_dir / safe_name).resolve()
+                    if not dest.is_relative_to(out_dir):
+                        raise ValueError(f"Unsafe clip destination: {safe_name!r}")
                     req = urllib.request.Request(
                         clip.url, headers={"Connection": "close"}
                     )
@@ -638,11 +670,11 @@ def run_gtk_viewer(args: argparse.Namespace) -> int:
                             f.write(chunk)
                     GLib.idle_add(
                         self.rec_status.set_text,
-                        f"Saved {clip.name} ({format_size_bytes(dest.stat().st_size)})",
+                        f"Saved {safe_name} ({format_size_bytes(dest.stat().st_size)})",
                     )
-                except (OSError, urllib.error.URLError) as e:
+                except (OSError, ValueError, urllib.error.URLError) as e:
                     GLib.idle_add(
-                        self.rec_status.set_text, f"Download failed ({clip.name}): {e}"
+                        self.rec_status.set_text, f"Download failed ({safe_name}): {e}"
                     )
 
             threading.Thread(target=_worker, daemon=True).start()
@@ -650,25 +682,30 @@ def run_gtk_viewer(args: argparse.Namespace) -> int:
         def _poll_camera_health(self) -> bool:
             if self.stop_event.is_set():
                 return False
+            if getattr(self, "_health_polling", False):
+                return True
+            self._health_polling = True
 
             def _worker() -> None:
-                info = fetch_dashcam_info(args.camera_host)
-                if info["online"] == "1":
-                    if self.streaming_enabled and self.active_mode == "live":
-                        if self.pipeline is None:
-                            GLib.idle_add(self.activate_live, False)
-                    else:
-                        GLib.idle_add(
-                            self.status_lbl.set_text,
-                            f"Online • SD free {info['free_label']}",
-                        )
-                elif self.pipeline is None:
-                    GLib.idle_add(
-                        self.status_lbl.set_text, f"Offline ({args.camera_host})"
-                    )
+                try:
+                    info = fetch_dashcam_info(args.camera_host)
+                    GLib.idle_add(self._apply_camera_health, info)
+                finally:
+                    self._health_polling = False
 
             threading.Thread(target=_worker, daemon=True).start()
             return True
+
+        def _apply_camera_health(self, info: dict[str, str]) -> bool:
+            if info["online"] == "1":
+                if self.streaming_enabled and self.active_mode == "live":
+                    if self.pipeline is None:
+                        self.activate_live(False)
+                else:
+                    self.status_lbl.set_text(f"Online • SD free {info['free_label']}")
+            elif self.pipeline is None:
+                self.status_lbl.set_text(f"Offline ({args.camera_host})")
+            return False
 
         def _control_server_loop(self) -> None:
             sock_path = Path(args.control_sock)
@@ -689,6 +726,7 @@ def run_gtk_viewer(args: argparse.Namespace) -> int:
                     continue
                 except OSError:
                     break
+                conn.settimeout(2.0)
                 try:
                     raw = conn.recv(4096).decode("utf-8", "replace").strip()
                     cmd = json.loads(raw) if raw else {}

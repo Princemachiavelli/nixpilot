@@ -19,42 +19,55 @@ Covers:
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 import types
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-# modeld.py imports tinygrad at module import time; stub it for CPU-only host tests.
-if "tinygrad" not in sys.modules:
-    for mod_name, attrs in [
-        ("tinygrad", {}),
-        (
-            "tinygrad.device",
-            {"Buffer": object, "Device": SimpleNamespace(DEFAULT="CPU")},
-        ),
-        (
-            "tinygrad.dtype",
-            {
-                "DType": object,
-                "dtypes": SimpleNamespace(uint8="uint8", float32="float32"),
-            },
-        ),
-        ("tinygrad.engine", {}),
-        ("tinygrad.engine.jit", {"CapturedJit": object}),
-        ("tinygrad.codegen", {}),
-        ("tinygrad.codegen.compile", {"lower_and_compile": lambda *a, **kw: None}),
-        ("tinygrad.tensor", {"Tensor": object}),
-        ("tinygrad.helpers", {"round_up": lambda x, n: ((x + n - 1) // n) * n}),
-        ("tinygrad.uop", {}),
-        ("tinygrad.uop.ops", {"UOp": object}),
-    ]:
-        m = types.ModuleType(mod_name)
-        for k, v in attrs.items():
-            setattr(m, k, v)
-        sys.modules[mod_name] = m
+# modeld.py imports tinygrad at module import time; delegate to tests/host/_stubs.py
+# when run in-tree (with a compact fallback for isolated single-file Nix sandbox runs).
+if "tinygrad" not in sys.modules and importlib.util.find_spec("tinygrad") is None:
+    _stubs_path = Path(__file__).resolve().parent / "_stubs.py"
+    if _stubs_path.is_file():
+        _spec = importlib.util.spec_from_file_location(
+            "_nixpilot_test_stubs", _stubs_path
+        )
+        assert _spec is not None and _spec.loader is not None
+        _stubs_mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_stubs_mod)
+        _stubs_mod.install_tinygrad_stubs()
+    else:
+        for _name, _attrs in (
+            ("tinygrad", {}),
+            (
+                "tinygrad.device",
+                {"Buffer": object, "Device": SimpleNamespace(DEFAULT="CPU")},
+            ),
+            (
+                "tinygrad.dtype",
+                {
+                    "DType": object,
+                    "dtypes": SimpleNamespace(uint8="uint8", float32="float32"),
+                },
+            ),
+            ("tinygrad.engine", {}),
+            ("tinygrad.engine.jit", {"CapturedJit": object}),
+            ("tinygrad.codegen", {}),
+            ("tinygrad.codegen.compile", {"lower_and_compile": lambda *a, **kw: None}),
+            ("tinygrad.tensor", {"Tensor": object}),
+            ("tinygrad.helpers", {"round_up": lambda x, n: ((x + n - 1) // n) * n}),
+            ("tinygrad.uop", {}),
+            ("tinygrad.uop.ops", {"UOp": object}),
+        ):
+            _m = types.ModuleType(_name)
+            for _k, _v in _attrs.items():
+                setattr(_m, _k, _v)
+            sys.modules[_name] = _m
 
 from openpilot.cereal import log
 from openpilot.common.constants import CV
@@ -142,8 +155,9 @@ def _compute_modeld_gates(
     lat_active: bool,
     desire: int,
     lc_state: int,
+    approach_curvature_bias: float = 0.0,
 ) -> tuple[float, bool]:
-    """Exact gating logic from modeld.py (Early E2E 0007/0010 + Blendful 0001)."""
+    """Exact gating logic from modeld.py (Early E2E 0007/0010/0011 + Blendful 0001)."""
     raw_desire_state = model_output["desire_state"][0].reshape(-1)
     turn_prob_raw = float(
         raw_desire_state[log.Desire.turnLeft] + raw_desire_state[log.Desire.turnRight]
@@ -161,6 +175,7 @@ def _compute_modeld_gates(
         and desire == log.Desire.none
         and lc_state == log.LaneChangeState.off
         and turn_or_lc_prob < 0.25
+        and abs(approach_curvature_bias) < 1e-6
     )
     return turn_plan_weight, blendful_active
 
@@ -479,6 +494,83 @@ class TestModeldTurnAndBlendfulInteraction:
             lc_state=log.LaneChangeState.laneChangeStarting,
         )
         assert w_lc == 0.0 and bf_lc is False
+
+    def test_approach_curvature_bias_disables_blendful(self):
+        """Non-zero right-turn approach_curvature_bias must gate blendful_active=False so Blendful never fights wide approach."""
+        v_app = 8.0
+        out_app = _make_model_output(
+            v_ego=v_app,
+            action_curv=0.0,
+            plan_curv=0.0,
+            lane_offset=0.25,
+            right_road_edge_y=2.3,
+        )
+        # First warm up Blendful with zero approach bias so it has non-zero centering curvature
+        bf = Blendful(BlendfulConfig())
+        prev = log.ModelDataV2.Action.new_message(desiredCurvature=0.0)
+        for _ in range(int(2.0 / DT_MDL)):
+            w0, bf0 = _compute_modeld_gates(
+                out_app,
+                early_e2e_nav=True,
+                v_ego=v_app,
+                lat_active=True,
+                desire=log.Desire.none,
+                lc_state=log.LaneChangeState.off,
+                approach_curvature_bias=0.0,
+            )
+            assert w0 == 0.0 and bf0 is True
+            prev = get_action_from_model(
+                out_app,
+                prev,
+                0.3,
+                0.3,
+                v_app,
+                partial(bf.update, out_app, v_app, bf0, enabled=True),
+                turn_plan_weight=w0,
+                approach_curvature_bias=0.0,
+            )
+        assert abs(bf.curvature) > 1e-4
+
+        # Now enter confirmed right-turn approach (30m out): real bias is non-zero negative (left shift)
+        bias = compute_right_turn_approach_curvature(
+            out_app, nav_dist=30.0, v_ego=v_app
+        )
+        assert -RIGHT_APPROACH_MAX_CURV <= bias < -1e-4
+
+        last_bf_delta = None
+        for _ in range(int(5.0 / DT_MDL)):
+            w_app, bf_app = _compute_modeld_gates(
+                out_app,
+                early_e2e_nav=True,
+                v_ego=v_app,
+                lat_active=True,
+                desire=log.Desire.none,
+                lc_state=log.LaneChangeState.off,
+                approach_curvature_bias=bias,
+            )
+            assert w_app == 0.0
+            assert bf_app is False, (
+                "approach_curvature_bias != 0 must disable blendful_active"
+            )
+
+            def _wrapped_bf(k: float, active: bool = bf_app) -> float:
+                nonlocal last_bf_delta
+                last_bf_delta = bf.update(out_app, v_app, active, k, enabled=True)
+                return last_bf_delta
+
+            prev = get_action_from_model(
+                out_app,
+                prev,
+                0.3,
+                0.3,
+                v_app,
+                _wrapped_bf,
+                turn_plan_weight=w_app,
+                approach_curvature_bias=bias,
+            )
+
+        assert last_bf_delta == pytest.approx(0.0, abs=1e-6)
+        assert prev.desiredCurvature == pytest.approx(bias, rel=0.05)
 
 
 class TestRightTurnWideApproachAndLookahead:

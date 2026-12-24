@@ -1002,6 +1002,18 @@ def build_ffs_strings() -> bytes:
     return struct.pack("<IIII", FUNCTIONFS_STRINGS_MAGIC, total_len, 1, 1) + lang_block
 
 
+def _spawn_reaped(cmd: list[str], **kwargs) -> subprocess.Popen:
+    """Spawn a fire-and-forget subprocess and reap it asynchronously so it never becomes a zombie."""
+    proc = subprocess.Popen(cmd, **kwargs)
+
+    def _reaper() -> None:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            proc.wait()
+
+    threading.Thread(target=_reaper, daemon=True).start()
+    return proc
+
+
 def ensure_tls_cert(state_dir: Path) -> tuple[Path, Path]:
     env_cert = os.environ.get("AA_TLS_CERT")
     env_key = os.environ.get("AA_TLS_KEY")
@@ -1031,6 +1043,9 @@ def ensure_tls_cert(state_dir: Path) -> tuple[Path, Path]:
             ],
             check=True,
         )
+    if key.exists():
+        with contextlib.suppress(OSError):
+            os.chmod(key, 0o600)
     return cert, key
 
 
@@ -1075,6 +1090,9 @@ def iter_annexb_nals(stream):
                 yield b"\x00\x00\x00\x01" + body
 
 
+MAX_RX_REASSEMBLY_BYTES = 4 * 1024 * 1024
+
+
 # --- AAP 1.7 Session + Dual-Mode Multiplexer ---
 class AASession:
     def __init__(
@@ -1095,8 +1113,11 @@ class AASession:
         self.write_lock = threading.Lock()
         self.ssl_lock = threading.Lock()
         self.mode_lock = threading.Lock()
+        self._unacked_lock = threading.Lock()
         self.stop_event = threading.Event()
-        self.tx_queue: queue.Queue[bytes] = queue.Queue(maxsize=256)
+        self.tx_queue: queue.Queue[tuple[int, int, bytes, bool, bool, int]] = (
+            queue.Queue(maxsize=256)
+        )
         self.session_gen = 0
         self.video_proc: subprocess.Popen | None = None
         self.video_src_proc: subprocess.Popen | None = None
@@ -1161,25 +1182,95 @@ class AASession:
             return "carplay"
         return None
 
+    def _unacked_guard(self):
+        lock = getattr(self, "_unacked_lock", None)
+        return lock if lock is not None else contextlib.nullcontext()
+
+    def _encode_frames(
+        self,
+        ch: int,
+        msg_type: int,
+        body: bytes,
+        encrypt: bool,
+        control: bool,
+        gen: int,
+    ) -> list[bytes]:
+        """Chunk and TLS-encrypt one AAP message under ssl_lock so TLS record order stays strict."""
+        full_plain = struct.pack(">H", msg_type) + body
+        total_plain_len = len(full_plain)
+        base_flags = (FLAG_ENCRYPTED if encrypt else 0) | (
+            FLAG_CONTROL if control else 0
+        )
+        frames: list[bytes] = []
+        with self.ssl_lock:
+            if gen != self.session_gen:
+                return frames
+            if total_plain_len < MAX_FRAME_PAYLOAD:
+                if encrypt:
+                    self.ssl_obj.write(full_plain)
+                    wire_payload = self.out_bio.read()
+                else:
+                    wire_payload = full_plain
+                header = struct.pack(
+                    ">BBH", ch, base_flags | FLAG_BULK, len(wire_payload)
+                )
+                frames.append(header + wire_payload)
+                return frames
+
+            offset = 0
+            while offset < total_plain_len:
+                end = min(offset + MAX_FRAME_PAYLOAD, total_plain_len)
+                chunk = full_plain[offset:end]
+                if encrypt:
+                    self.ssl_obj.write(chunk)
+                    wire_payload = self.out_bio.read()
+                else:
+                    wire_payload = chunk
+                if offset == 0:
+                    header = struct.pack(
+                        ">BBHI",
+                        ch,
+                        base_flags | FLAG_FIRST,
+                        len(wire_payload),
+                        total_plain_len,
+                    )
+                elif end >= total_plain_len:
+                    header = struct.pack(
+                        ">BBH", ch, base_flags | FLAG_LAST, len(wire_payload)
+                    )
+                else:
+                    header = struct.pack(">BBH", ch, base_flags, len(wire_payload))
+                frames.append(header + wire_payload)
+                offset = end
+        return frames
+
     def _tx_loop(self) -> None:
         while not self.stop_event.is_set():
             try:
-                pkt = self.tx_queue.get(timeout=0.5)
+                item = self.tx_queue.get(timeout=0.5)
             except queue.Empty:
                 continue
+            ch, msg_type, body, encrypt, control, gen = item
             try:
-                os.write(self.ep_in_fd, pkt)
-            except OSError as e:
-                if e.errno in (
-                    errno.ESHUTDOWN,
-                    errno.EINTR,
-                    errno.EAGAIN,
-                    errno.EPIPE,
-                    errno.ENODEV,
-                ):
-                    log.debug("ep_in write transient error: %s", e)
-                else:
-                    log.warning("ep_in write error: %s", e)
+                frames = self._encode_frames(ch, msg_type, body, encrypt, control, gen)
+            except ssl.SSLError as e:
+                log.warning("TLS encrypt error on ch %d: %s", ch, e)
+                continue
+            for pkt in frames:
+                try:
+                    os.write(self.ep_in_fd, pkt)
+                except OSError as e:
+                    if e.errno in (
+                        errno.ESHUTDOWN,
+                        errno.EINTR,
+                        errno.EAGAIN,
+                        errno.EPIPE,
+                        errno.ENODEV,
+                    ):
+                        log.debug("ep_in write transient error: %s", e)
+                    else:
+                        log.warning("ep_in write error: %s", e)
+                    break
 
     def _drain_tx_queue(self) -> None:
         while True:
@@ -1297,52 +1388,18 @@ class AASession:
         control: bool = False,
         gen: int | None = None,
     ) -> None:
-        """Send an AAP message with proper 16 KiB multi-frame chunking & per-frame TLS."""
-        full_plain = struct.pack(">H", msg_type) + body
-        total_plain_len = len(full_plain)
-        base_flags = (FLAG_ENCRYPTED if encrypt else 0) | (
-            FLAG_CONTROL if control else 0
-        )
-
-        with self.write_lock:
-            if gen is not None and gen != self.session_gen:
-                return
-            if total_plain_len < MAX_FRAME_PAYLOAD:
-                wire_payload = (
-                    self._encrypt_chunk(full_plain) if encrypt else full_plain
-                )
-                header = struct.pack(
-                    ">BBH", ch, base_flags | FLAG_BULK, len(wire_payload)
-                )
-                self.tx_queue.put(header + wire_payload)
-                return
-
-            offset = 0
-            while offset < total_plain_len:
-                end = min(offset + MAX_FRAME_PAYLOAD, total_plain_len)
-                chunk = full_plain[offset:end]
-                wire_payload = self._encrypt_chunk(chunk) if encrypt else chunk
-                if offset == 0:
-                    ftype = FLAG_FIRST
-                    header = struct.pack(
-                        ">BBHI",
-                        ch,
-                        base_flags | ftype,
-                        len(wire_payload),
-                        total_plain_len,
-                    )
-                elif end >= total_plain_len:
-                    ftype = FLAG_LAST
-                    header = struct.pack(
-                        ">BBH", ch, base_flags | ftype, len(wire_payload)
-                    )
-                else:
-                    ftype = 0
-                    header = struct.pack(
-                        ">BBH", ch, base_flags | ftype, len(wire_payload)
-                    )
-                self.tx_queue.put(header + wire_payload)
-                offset = end
+        """Enqueue an AAP message for ordered 16 KiB chunking & per-frame TLS in _tx_loop."""
+        if self.stop_event.is_set():
+            return
+        msg_gen = self.session_gen if gen is None else gen
+        if msg_gen != self.session_gen:
+            return
+        try:
+            self.tx_queue.put(
+                (ch, msg_type, body, encrypt, control, msg_gen), timeout=1.0
+            )
+        except queue.Full:
+            log.warning("tx_queue full; dropping ch=%d msg_type=0x%04x", ch, msg_type)
 
     def feed_usb_frame(self, buf: bytes) -> None:
         """Process one raw USB frame (handling multi-frame reassembly & per-frame decryption)."""
@@ -1360,9 +1417,27 @@ class AASession:
             return
 
         if ftype == FLAG_FIRST:
+            if len(plain) > MAX_RX_REASSEMBLY_BYTES:
+                log.warning(
+                    "Dropping oversized initial AAP fragment on ch %d (%d bytes)",
+                    ch,
+                    len(plain),
+                )
+                self.rx_reassembly.pop(ch, None)
+                self.rx_flags.pop(ch, None)
+                return
             self.rx_reassembly[ch] = bytearray(plain)
             self.rx_flags[ch] = flags
         elif ch in self.rx_reassembly:
+            if len(self.rx_reassembly[ch]) + len(plain) > MAX_RX_REASSEMBLY_BYTES:
+                log.warning(
+                    "Dropping oversized reassembled AAP message on ch %d (>%d bytes)",
+                    ch,
+                    MAX_RX_REASSEMBLY_BYTES,
+                )
+                self.rx_reassembly.pop(ch, None)
+                self.rx_flags.pop(ch, None)
+                return
             self.rx_reassembly[ch].extend(plain)
             if ftype == FLAG_LAST:
                 full = bytes(self.rx_reassembly.pop(ch))
@@ -1901,7 +1976,8 @@ class AASession:
             for fnum, wtype, val in pb_iter_fields(body):
                 if fnum == 2 and wtype == 0 and val > 0:
                     ack_count = val
-            self.unacked = max(0, self.unacked - ack_count)
+            with self._unacked_guard():
+                self.unacked = max(0, self.unacked - ack_count)
             self.ack_event.set()
         else:
             log.warning(
@@ -1924,7 +2000,7 @@ class AASession:
             env = dict(os.environ)
             env["SWAYSOCK"] = os.path.join(self.wayland_runtime_dir, socks[0])
             env["XDG_RUNTIME_DIR"] = self.wayland_runtime_dir
-            subprocess.Popen(
+            _spawn_reaped(
                 ["swaymsg", *args],
                 env=env,
                 stdout=subprocess.DEVNULL,
@@ -2070,11 +2146,14 @@ class AASession:
             or not self._car_video_focused
         ):
             return
-        if self.unacked >= self.max_unacked:
+        with self._unacked_guard():
+            over_limit = self.unacked >= self.max_unacked
+        if over_limit:
             self.ack_event.clear()
             self.ack_event.wait(timeout=0.03)
         try:
-            self.unacked += 1
+            with self._unacked_guard():
+                self.unacked += 1
             self.send_message(
                 self.video_ch,
                 MSG_AV_MEDIA_WITH_TS,
@@ -2216,7 +2295,7 @@ class AASession:
                 )
             except OSError:
                 pass
-            subprocess.Popen(
+            _spawn_reaped(
                 ["pkill", "-SIGRTMIN", "wvkbd-mobintl"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -2425,19 +2504,22 @@ class AASession:
             for fnum, wtype, val in pb_iter_fields(body):
                 if fnum == 2 and wtype == 0 and val > 0:
                     ack_count = val
-            if stream == "speech":
-                self.speech_audio_unacked = max(
-                    0, self.speech_audio_unacked - ack_count
-                )
-                self.speech_ack_event.set()
-            elif stream == "system":
-                self.system_audio_unacked = max(
-                    0, self.system_audio_unacked - ack_count
-                )
-                self.system_ack_event.set()
-            else:
-                self.media_audio_unacked = max(0, self.media_audio_unacked - ack_count)
-                self.audio_ack_event.set()
+            with self._unacked_guard():
+                if stream == "speech":
+                    self.speech_audio_unacked = max(
+                        0, self.speech_audio_unacked - ack_count
+                    )
+                    self.speech_ack_event.set()
+                elif stream == "system":
+                    self.system_audio_unacked = max(
+                        0, self.system_audio_unacked - ack_count
+                    )
+                    self.system_ack_event.set()
+                else:
+                    self.media_audio_unacked = max(
+                        0, self.media_audio_unacked - ack_count
+                    )
+                    self.audio_ack_event.set()
 
     def _handle_mic(self, msg_type: int, body: bytes) -> None:
         assert self.mic_ch is not None
@@ -2866,7 +2948,9 @@ class AASession:
                 )
                 sent_config = True
 
-            if self.unacked >= self.max_unacked:
+            with self._unacked_guard():
+                over_limit = self.unacked >= self.max_unacked
+            if over_limit:
                 self.ack_event.clear()
                 self.ack_event.wait(timeout=0.05)
 
@@ -2880,7 +2964,8 @@ class AASession:
 
             ts_us = int(time.monotonic() * 1_000_000)
             try:
-                self.unacked = min(self.max_unacked, self.unacked + 1)
+                with self._unacked_guard():
+                    self.unacked = min(self.max_unacked, self.unacked + 1)
                 self.send_message(
                     self.video_ch,
                     MSG_AV_MEDIA_WITH_TS,
@@ -2905,6 +2990,8 @@ class AASession:
                 except (OSError, subprocess.SubprocessError):
                     with contextlib.suppress(OSError):
                         p.kill()
+                    with contextlib.suppress(OSError, subprocess.SubprocessError):
+                        p.wait(timeout=2)
                 if p.stdout is not None:
                     with contextlib.suppress(OSError):
                         p.stdout.close()
@@ -3026,13 +3113,16 @@ class AASession:
             if not streaming:
                 continue
 
-            if self.media_audio_unacked >= self.media_audio_max_unacked:
+            with self._unacked_guard():
+                over_limit = self.media_audio_unacked >= self.media_audio_max_unacked
+            if over_limit:
                 self.audio_ack_event.clear()
                 self.audio_ack_event.wait(timeout=0.05)
 
             ts_us = int(time.monotonic() * 1_000_000)
             try:
-                self.media_audio_unacked += 1
+                with self._unacked_guard():
+                    self.media_audio_unacked += 1
                 self.send_message(
                     self.media_audio_ch,
                     MSG_AV_MEDIA_WITH_TS,
@@ -3054,6 +3144,8 @@ class AASession:
             except (OSError, subprocess.SubprocessError):
                 with contextlib.suppress(OSError):
                     proc.kill()
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    proc.wait(timeout=2)
             if proc.stdout is not None:
                 with contextlib.suppress(OSError):
                     proc.stdout.close()
@@ -3305,7 +3397,7 @@ def run_control_server(
             pass
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(sock_path)
-    os.chmod(sock_path, 0o666)
+    os.chmod(sock_path, 0o660)
     srv.listen(4)
     srv.settimeout(1.0)
     log.info("Control socket listening at %s", sock_path)
@@ -3317,6 +3409,7 @@ def run_control_server(
         except OSError:
             break
         with conn:
+            conn.settimeout(5.0)
             try:
                 raw = conn.recv(8192).decode("utf-8", "replace").strip()
                 req = json.loads(raw) if raw else {"cmd": "status"}
@@ -3348,15 +3441,23 @@ def run_control_server(
                         session.carplay_bridge.disconnect_phone()
                     resp = {"ok": True}
                 elif cmd == "audio_tone":
+                    dur = max(0.05, min(10.0, float(req.get("duration", 1.0))))
                     resp = session.play_test_tone(
                         channel=str(req.get("channel", "media")),
                         freq=float(req.get("freq", 440.0)),
-                        duration=float(req.get("duration", 1.0)),
+                        duration=dur,
                     )
                 elif cmd == "mic_record":
+                    mic_dir = Path("/tmp/nixpilot-aa-mic")
+                    mic_dir.mkdir(parents=True, exist_ok=True)
+                    raw_name = Path(str(req.get("out", "car-mic.wav"))).name
+                    if not raw_name or raw_name in (".", ".."):
+                        raw_name = "car-mic.wav"
+                    safe_out = str(mic_dir / raw_name)
+                    dur = max(0.1, min(30.0, float(req.get("duration", 3.0))))
                     resp = session.record_mic_wav(
-                        duration=float(req.get("duration", 3.0)),
-                        out_path=str(req.get("out", "/tmp/car-mic.wav")),
+                        duration=dur,
+                        out_path=safe_out,
                     )
                 elif cmd == "cluster_nav":
                     resp = session.send_cluster_nav(
@@ -3575,6 +3676,31 @@ def main() -> int:
     threading.Thread(target=run_control_server, args=(session,), daemon=True).start()
 
     def _handle_sig(_signum, _frame):
+        # Signal handlers must be async-signal-safe: only set stop_event; cleanup runs below.
+        session.stop_event.set()
+
+    signal.signal(signal.SIGTERM, _handle_sig)
+    signal.signal(signal.SIGINT, _handle_sig)
+
+    try:
+        while not session.stop_event.is_set():
+            rlist, _, _ = select.select([ep2], [], [], 1.0)
+            if not rlist:
+                continue
+            try:
+                buf = os.read(ep2, 65536)
+            except OSError as e:
+                if e.errno in (errno.ESHUTDOWN, errno.EAGAIN, errno.EINTR):
+                    time.sleep(0.2)
+                    continue
+                raise
+            if not buf:
+                continue
+            try:
+                session.feed_usb_frame(buf)
+            except Exception:
+                log.exception("Error handling AAP USB frame (len=%d)", len(buf))
+    finally:
         session.stop_event.set()
         if phone_bridge is not None:
             phone_bridge.stop()
@@ -3583,28 +3709,6 @@ def main() -> int:
         session.stop_video()
         session.stop_media_audio()
         touch.close()
-        sys.exit(0)
-
-    signal.signal(signal.SIGTERM, _handle_sig)
-    signal.signal(signal.SIGINT, _handle_sig)
-
-    while not session.stop_event.is_set():
-        rlist, _, _ = select.select([ep2], [], [], 1.0)
-        if not rlist:
-            continue
-        try:
-            buf = os.read(ep2, 65536)
-        except OSError as e:
-            if e.errno in (errno.ESHUTDOWN, errno.EAGAIN, errno.EINTR):
-                time.sleep(0.2)
-                continue
-            raise
-        if not buf:
-            continue
-        try:
-            session.feed_usb_frame(buf)
-        except Exception:
-            log.exception("Error handling AAP USB frame (len=%d)", len(buf))
 
     return 0
 

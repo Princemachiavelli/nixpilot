@@ -282,10 +282,12 @@ class SocketCarPlayTransport(_CarPlayTransport):
             if rem <= 0:
                 if not buf:
                     return None
-                rem = 1.0
+                raise TimeoutError(
+                    f"CarPlay socket partial-read stall ({len(buf)}/{n} bytes)"
+                )
             rlist, _, _ = select.select([self.sock], [], [], min(rem, 0.5))
             if not rlist:
-                if not buf:
+                if not buf and time.monotonic() >= deadline:
                     return None
                 continue
             chunk = self.sock.recv(n - len(buf))
@@ -341,7 +343,9 @@ class UsbCarPlayTransport(_CarPlayTransport):
             if rem <= 0:
                 if not self._buf:
                     return None
-                rem = 1.0
+                raise TimeoutError(
+                    f"CarPlay USB partial-read stall ({len(self._buf)}/{n} bytes)"
+                )
             chunk = self._read_chunk(int(min(rem, 0.5) * 1000))
             if chunk:
                 self._buf.extend(chunk)
@@ -818,10 +822,16 @@ class CarPlayBridge:
                     continue
                 iface, ep_in, ep_out = eps
                 devnode = f"/dev/bus/usb/{busnum:03d}/{devnum:03d}"
+                fd: int | None = None
                 try:
                     fd = os.open(devnode, os.O_RDWR)
                     fcntl.ioctl(fd, USBDEVFS_CLAIMINTERFACE, ctypes.c_uint32(iface))
                 except OSError as e:
+                    if fd is not None:
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
                     log.debug("Could not claim CarPlay dongle %s: %s", devnode, e)
                     continue
                 log.info(

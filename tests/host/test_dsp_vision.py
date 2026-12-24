@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 
 def _load_module(name: str, path: Path):
@@ -30,7 +31,8 @@ VASM_PATH = Path(
 )
 SIGNS_PATH = Path(
     os.environ.get(
-        "VISION_SIGNS_DAEMON_PATH", REPO_ROOT / "pkgs/nixpilot-vision-signs/vision_signs_daemon.py"
+        "VISION_SIGNS_DAEMON_PATH",
+        REPO_ROOT / "pkgs/nixpilot-vision-signs/vision_signs_daemon.py",
     )
 )
 VASM_MOD = _load_module("nixpilot_vasm_daemon", VASM_PATH)
@@ -352,13 +354,13 @@ class TestVisionSignsDaemon(unittest.TestCase):
             self.assertEqual(res3["speedLimitMph"], 0)
 
 
-class TestOpenpilotPatchIntegration(unittest.TestCase):
-    def test_cereal_schema_and_hud_state(self):
+class TestOpenpilotPatchIntegration:
+    def test_cereal_schema_and_hud_state(self, monkeypatch: pytest.MonkeyPatch):
         from openpilot.cereal import messaging
         from openpilot.cereal.services import SERVICE_LIST
 
-        self.assertIn("nixpilotVasmState", SERVICE_LIST)
-        self.assertIn("nixpilotVisionSigns", SERVICE_LIST)
+        assert "nixpilotVasmState" in SERVICE_LIST
+        assert "nixpilotVisionSigns" in SERVICE_LIST
 
         m1 = messaging.new_message("nixpilotVasmState", valid=True)
         m1.nixpilotVasmState.active = True
@@ -367,9 +369,9 @@ class TestOpenpilotPatchIntegration(unittest.TestCase):
         m1.nixpilotVasmState.leftConfidence = 0.94
         m1.nixpilotVasmState.status = "valid"
         rt1 = messaging.log_from_bytes(m1.to_bytes())
-        self.assertTrue(rt1.nixpilotVasmState.active)
-        self.assertTrue(rt1.nixpilotVasmState.leftWarning)
-        self.assertAlmostEqual(rt1.nixpilotVasmState.leftConfidence, 0.94, places=3)
+        assert rt1.nixpilotVasmState.active
+        assert rt1.nixpilotVasmState.leftWarning
+        assert rt1.nixpilotVasmState.leftConfidence == pytest.approx(0.94, abs=1e-3)
 
         m2 = messaging.new_message("nixpilotVisionSigns", valid=True)
         m2.nixpilotVisionSigns.active = True
@@ -379,16 +381,27 @@ class TestOpenpilotPatchIntegration(unittest.TestCase):
         m2.nixpilotVisionSigns.speedLimitMps = 35 * 0.44704
         m2.nixpilotVisionSigns.stopSignDetected = True
         rt2 = messaging.log_from_bytes(m2.to_bytes())
-        self.assertEqual(rt2.nixpilotVisionSigns.speedLimitMph, 35)
-        self.assertTrue(rt2.nixpilotVisionSigns.stopSignDetected)
-        self.assertTrue(rt2.nixpilotVisionSigns.usedDsp)
+        assert rt2.nixpilotVisionSigns.speedLimitMph == 35
+        assert rt2.nixpilotVisionSigns.stopSignDetected
+        assert rt2.nixpilotVisionSigns.usedDsp
 
-        # Verify DspVisionHud state logic (stub pyray & text_measure on headless test runners)
-        sys.modules["pyray"] = SimpleNamespace(
-            Rectangle=object, Font=object, Color=object, Vector2=object
+        # Verify DspVisionHud state logic with isolated monkeypatched stubs on headless runners
+        monkeypatch.setitem(
+            sys.modules,
+            "pyray",
+            SimpleNamespace(
+                Rectangle=object, Font=object, Color=object, Vector2=object
+            ),
         )
-        sys.modules["openpilot.system.ui.lib.text_measure"] = SimpleNamespace(
-            measure_text_cached=lambda *_a, **_kw: SimpleNamespace(x=20.0, y=20.0)
+        monkeypatch.setitem(
+            sys.modules,
+            "openpilot.system.ui.lib.text_measure",
+            SimpleNamespace(
+                measure_text_cached=lambda *_a, **_kw: SimpleNamespace(x=20.0, y=20.0)
+            ),
+        )
+        monkeypatch.delitem(
+            sys.modules, "openpilot.selfdrive.ui.onroad.dsp_vision_hud", raising=False
         )
         from openpilot.selfdrive.ui.onroad.dsp_vision_hud import DspVisionHud
 
@@ -410,11 +423,11 @@ class TestOpenpilotPatchIntegration(unittest.TestCase):
             received_since_started=lambda k: True,
         )
         hud.update(fake_ui)
-        self.assertTrue(hud.vasm_left)
-        self.assertFalse(hud.vasm_right)
-        self.assertAlmostEqual(hud.speed_limit, 35.0, places=1)
-        self.assertTrue(hud.stop_detected)
-        self.assertTrue(hud.used_dsp)
+        assert hud.vasm_left
+        assert not hud.vasm_right
+        assert hud.speed_limit == pytest.approx(35.0, abs=0.1)
+        assert hud.stop_detected
+        assert hud.used_dsp
 
 
 if __name__ == "__main__":

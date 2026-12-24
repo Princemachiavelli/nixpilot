@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The UFS disks of the device as sparse files, for the stock AGNOS VM (stock-vm.nix).
+"""The UFS disks of the device as sparse files, for the A/B update VM (ab-update.nix).
 
 Usage: device_disks.py <out dir> <gpt_main_0.img> ... <gpt_main_5.img> -- <partition name>=<image> ...
 

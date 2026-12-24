@@ -14,19 +14,7 @@ let
     ${builtins.readFile ./scripts/gnss-timesync.py}
   '';
   isMainline = config.nixpilot.isMainline;
-  mainlineSandbox = lib.optionalAttrs isMainline {
-    ProtectSystem = "strict";
-    ReadWritePaths = [
-      "-/data"
-      "-/run/chrony"
-    ];
-    ProtectHome = true;
-    PrivateTmp = true;
-    ProtectKernelModules = true;
-    ProtectControlGroups = true;
-    RestrictNamespaces = true;
-    LockPersonality = true;
-  };
+  inherit (import ./lib/sandbox.nix { inherit lib; }) mkMainlineSandbox;
 in
 {
   config = lib.mkIf config.services.chrony.enable {
@@ -65,11 +53,22 @@ in
         ExecStart = "${rtcOffsetScript} restore";
         ExecStop = "${rtcOffsetScript} save";
       }
-      // (builtins.removeAttrs mainlineSandbox [ "PrivateTmp" ])
-      // lib.optionalAttrs isMainline {
+      // mkMainlineSandbox {
+        enable = isMainline;
         # Omit PrivateTmp so systemd does not inject After=systemd-tmpfiles-setup.service ->
         # systemd-journal-flush.service (~390ms) into comma.service's critical chain.
-        CapabilityBoundingSet = [ "CAP_SYS_TIME" ];
+        privateTmp = null;
+        protectClock = false;
+        rwPaths = [
+          "-/data"
+          "-/run/chrony"
+        ];
+        # Needs CAP_SYS_TIME for `date -u -s` on restore and CAP_DAC_OVERRIDE for ExecStop save
+        # writing /data/nixpilot/rtc-offset.tmp inside comma-owned /data/nixpilot.
+        caps = [
+          "CAP_SYS_TIME"
+          "CAP_DAC_OVERRIDE"
+        ];
       };
     };
 
@@ -89,7 +88,7 @@ in
       };
       environment = {
         PYTHONDONTWRITEBYTECODE = "1";
-        PYTHONPATH = "${config.nixpilot.openpilot}:${config.nixpilot.openpilot}/msgq_repo:${config.nixpilot.openpilot}/opendbc_repo";
+        PYTHONPATH = config.nixpilot.openpilotPythonPath;
       };
       serviceConfig = {
         Type = "oneshot";
@@ -98,18 +97,16 @@ in
         IOSchedulingPriority = 4;
         ExecStart = "${gnssTimesyncScript}";
         SupplementaryGroups = [ "chrony" ];
-        CapabilityBoundingSet = [ "CAP_SYS_TIME" ];
-        ProtectSystem = "strict";
-        ReadWritePaths = [
+      }
+      // mkMainlineSandbox {
+        enable = isMainline;
+        protectClock = false;
+        protectKernelTunables = false;
+        rwPaths = [
           "/run/nixpilot-rtc"
           "-/run/chrony"
         ];
-        ProtectHome = true;
-        PrivateTmp = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictNamespaces = true;
-        LockPersonality = true;
+        caps = [ "CAP_SYS_TIME" ];
       };
     };
 
@@ -126,10 +123,14 @@ in
         Type = "oneshot";
         ExecStart = "${rtcOffsetScript} save";
       }
-      // mainlineSandbox
-      // lib.optionalAttrs isMainline {
+      // mkMainlineSandbox {
+        enable = isMainline;
+        rwPaths = [
+          "-/data"
+          "-/run/chrony"
+        ];
         # Needs CAP_DAC_OVERRIDE to write /data/nixpilot/rtc-offset.tmp inside comma-owned /data/nixpilot
-        CapabilityBoundingSet = [ "CAP_DAC_OVERRIDE" ];
+        caps = [ "CAP_DAC_OVERRIDE" ];
       };
     };
 

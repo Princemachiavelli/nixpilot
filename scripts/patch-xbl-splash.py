@@ -13,11 +13,13 @@ Changes inside EnvDxe.efi (FV+0x131c9c, PE CheckSum=0, FFS fixed checksum=0xAA):
 Updates outer FFS size/1-byte header checksum in PT[11] and the single
 32-byte SHA-256 hash for PT[11] in PT[1] (MBNv5 unsigned hash table).
 """
+
 import argparse
 import gzip
 import hashlib
 import os
 import re
+import stat
 import struct
 import sys
 import zlib
@@ -26,18 +28,18 @@ from pathlib import Path
 EXPECTED_GATE_OFFSET = 0x5684
 EXPECTED_GATE_PREFIX = bytes.fromhex("e92340b928791f121f810071")
 EXPECTED_GATE_BRANCH = bytes.fromhex("21030054")  # b.ne 0x56f4
-PATCH_NOP = bytes.fromhex("1f2003d5")             # nop
+PATCH_NOP = bytes.fromhex("1f2003d5")  # nop
 
-EXPECTED_FALLBACK_OFFSET = 0x56c8
+EXPECTED_FALLBACK_OFFSET = 0x56C8
 EXPECTED_FALLBACK_BYTES = bytes.fromhex("001000b5")  # cbnz x0, 0x58c8
-PATCH_FALLBACK_BYTES = bytes.fromhex("600100b5")     # cbnz x0, 0x56f4
+PATCH_FALLBACK_BYTES = bytes.fromhex("600100b5")  # cbnz x0, 0x56f4
 
 # EnvDxe ReadBlocks LBA extraction (offset 0x59c8):
 #   stock:   lsr x2, x1, #32  (22 fc 60 d3) -> reads LBA 4 (0x4000) from SplashImageStorageInfo
 #   slot _b: mov x2, #0x84    (82 10 80 d2) -> reads LBA 132 (0x84000, +512 KiB) for slot _b splash
-EXPECTED_LBA_OFFSET = 0x59c8
+EXPECTED_LBA_OFFSET = 0x59C8
 EXPECTED_LBA_BYTES = bytes.fromhex("22fc60d3")
-PATCH_SLOT_B_LBA_BYTES = bytes.fromhex("821080d2")   # mov x2, #0x84 (LBA 132 = 0x84000)
+PATCH_SLOT_B_LBA_BYTES = bytes.fromhex("821080d2")  # mov x2, #0x84 (LBA 132 = 0x84000)
 
 # DisplayDxe DWO OLED <DSIInitSequence> initial brightness (stock 0xD0 = 208/255 = 81.6%)
 BL_SEQ_RE = re.compile(
@@ -55,6 +57,10 @@ def verify_xbl(data: bytes, label: str = "xbl") -> dict:
     if data[:4] != b"\x7fELF" or data[4] != 2:
         raise ValueError(f"{label}: not an ELF64 image")
     e_phoff, _, _, _, e_phentsize, e_phnum = struct.unpack_from("<QQIHHH", data, 32)
+    if e_phnum < 12 or e_phentsize < 56:
+        raise ValueError(
+            f"{label}: unexpected ELF program header table (phnum={e_phnum}, entsize={e_phentsize})"
+        )
     phdrs = [
         struct.unpack_from("<IIQQQQQQ", data, e_phoff + i * e_phentsize)
         for i in range(e_phnum)
@@ -62,7 +68,7 @@ def verify_xbl(data: bytes, label: str = "xbl") -> dict:
 
     mbn_off = phdrs[1][2]
     mbn_hdr = struct.unpack_from("<10I", data, mbn_off)
-    ver, _, _, _, code_sz, _, _, sig_sz, _, cert_sz = mbn_hdr
+    ver, _, _, _, _code_sz, _, _, sig_sz, _, cert_sz = mbn_hdr
     if ver != 5 or sig_sz != 0 or cert_sz != 0:
         raise ValueError(
             f"{label}: expected unsigned MBNv5 (ver={ver}, sig={sig_sz}, cert={cert_sz})"
@@ -88,7 +94,7 @@ def verify_xbl(data: bytes, label: str = "xbl") -> dict:
     ffs_off = gz_rel - 48
     sec_off = gz_rel - 24
     ffs_hdr = pt11[ffs_off : ffs_off + 24]
-    hdr_ck, data_ck, ftype, attrs = struct.unpack_from("<BBBB", ffs_hdr, 16)
+    hdr_ck, data_ck, _ftype, attrs = struct.unpack_from("<BBBB", ffs_hdr, 16)
     ffs_sz = int.from_bytes(ffs_hdr[20:23], "little")
     if data_ck != 0xAA or attrs != 0x00:
         raise ValueError(
@@ -103,7 +109,9 @@ def verify_xbl(data: bytes, label: str = "xbl") -> dict:
     sec_type = pt11[sec_off + 3]
     data_off = struct.unpack_from("<H", pt11, sec_off + 20)[0]
     if sec_type != 0x02 or data_off != 0x18:
-        raise ValueError(f"{label}: unexpected GUID section type={sec_type} data_off={data_off}")
+        raise ValueError(
+            f"{label}: unexpected GUID section type={sec_type} data_off={data_off}"
+        )
 
     d = zlib.decompressobj(16 + zlib.MAX_WBITS)
     fv = d.decompress(pt11[gz_rel:])
@@ -176,10 +184,14 @@ def main() -> int:
 
     gate_pos = env_off + EXPECTED_GATE_OFFSET
     if bytes(fv[gate_pos : gate_pos + 12]) != EXPECTED_GATE_PREFIX:
-        raise RuntimeError("EnvDxe platform gate prefix did not match expected sequence")
+        raise RuntimeError(
+            "EnvDxe platform gate prefix did not match expected sequence"
+        )
     cur_gate_br = bytes(fv[gate_pos + 12 : gate_pos + 16])
     if cur_gate_br not in (EXPECTED_GATE_BRANCH, PATCH_NOP):
-        raise RuntimeError(f"Unexpected EnvDxe platform gate branch: {cur_gate_br.hex()}")
+        raise RuntimeError(
+            f"Unexpected EnvDxe platform gate branch: {cur_gate_br.hex()}"
+        )
 
     fb_pos = env_off + EXPECTED_FALLBACK_OFFSET
     cur_fb = bytes(fv[fb_pos : fb_pos + 4])
@@ -190,11 +202,15 @@ def main() -> int:
     cur_lba = bytes(fv[lba_pos : lba_pos + 4])
     want_lba = PATCH_SLOT_B_LBA_BYTES if args.slot == "b" else EXPECTED_LBA_BYTES
     if cur_lba not in (EXPECTED_LBA_BYTES, PATCH_SLOT_B_LBA_BYTES):
-        raise RuntimeError(f"Unexpected EnvDxe ReadBlocks LBA instruction: {cur_lba.hex()}")
+        raise RuntimeError(
+            f"Unexpected EnvDxe ReadBlocks LBA instruction: {cur_lba.hex()}"
+        )
 
     bl_matches = list(BL_SEQ_RE.finditer(fv))
     if len(bl_matches) != 1:
-        raise RuntimeError(f"Expected unique DisplayDxe DWO brightness sequence in FV, found {len(bl_matches)}")
+        raise RuntimeError(
+            f"Expected unique DisplayDxe DWO brightness sequence in FV, found {len(bl_matches)}"
+        )
     bl_pos = bl_matches[0].start(1)
     cur_bl_seq = bytes(fv[bl_pos : bl_pos + 11])
     new_bl_seq = f"39 51 {args.brightness:02X} {args.brightness:02X}".encode("ascii")
@@ -206,7 +222,9 @@ def main() -> int:
         and cur_bl_seq == new_bl_seq
     )
     if already_patched and args.in_place_if_needed:
-        print(f"{args.input} (slot _{args.slot}, {new_bl_seq.decode()}): already up to date, skipping write")
+        print(
+            f"{args.input} (slot _{args.slot}, {new_bl_seq.decode()}): already up to date, skipping write"
+        )
         return 0
 
     # Apply EnvDxe + DisplayDxe patches
@@ -222,7 +240,9 @@ def main() -> int:
     new_gz = bytes(new_gz)
     max_gz = info["pt11_sz"] - info["gz_rel"]
     if len(new_gz) > max_gz:
-        raise RuntimeError(f"Recompressed FV ({len(new_gz)}) exceeds PT[11] space ({max_gz})")
+        raise RuntimeError(
+            f"Recompressed FV ({len(new_gz)}) exceeds PT[11] space ({max_gz})"
+        )
 
     # Rebuild PT[11]
     pt11 = bytearray(orig[info["pt11_off"] : info["pt11_off"] + info["pt11_sz"]])
@@ -230,10 +250,14 @@ def main() -> int:
     new_sec_sz = len(new_gz) + 0x18
 
     pt11[info["ffs_off"] + 20 : info["ffs_off"] + 23] = new_ffs_sz.to_bytes(3, "little")
-    pt11[info["ffs_off"] + 16] = ffs_header_checksum(bytes(pt11[info["ffs_off"] : info["ffs_off"] + 24]))
+    pt11[info["ffs_off"] + 16] = ffs_header_checksum(
+        bytes(pt11[info["ffs_off"] : info["ffs_off"] + 24])
+    )
     pt11[info["sec_off"] : info["sec_off"] + 3] = new_sec_sz.to_bytes(3, "little")
     pt11[info["gz_rel"] : info["gz_rel"] + len(new_gz)] = new_gz
-    pt11[info["gz_rel"] + len(new_gz) :] = b"\xff" * (len(pt11) - info["gz_rel"] - len(new_gz))
+    pt11[info["gz_rel"] + len(new_gz) :] = b"\xff" * (
+        len(pt11) - info["gz_rel"] - len(new_gz)
+    )
 
     # Rebuild full image and update PT[11] SHA-256 in PT[1]
     out = bytearray(orig)
@@ -244,24 +268,67 @@ def main() -> int:
     # Full round-trip self-verification
     out_bytes = bytes(out)
     vinfo = verify_xbl(out_bytes, "output")
-    diffs = [
-        i for i, (a, b) in enumerate(zip(info["fv"], vinfo["fv"])) if a != b
-    ]
+    diffs = [i for i, (a, b) in enumerate(zip(info["fv"], vinfo["fv"])) if a != b]
     max_diffs = (12 if args.slot == "b" else 8) + 4
     if len(vinfo["fv"]) != len(info["fv"]) or len(diffs) > max_diffs:
         raise RuntimeError(f"Unexpected FV diff count: {len(diffs)}")
 
-    fd = os.open(args.output, os.O_WRONLY | os.O_CREAT, 0o644)
+    flags = os.O_WRONLY | os.O_CREAT
     try:
-        os.write(fd, out_bytes)
+        st_out = os.stat(args.output)
+        if stat.S_ISREG(st_out.st_mode):
+            flags |= os.O_TRUNC
+    except FileNotFoundError:
+        flags |= os.O_TRUNC
+
+    want_hash = hashlib.sha256(out_bytes).digest()
+    fd = os.open(args.output, flags, 0o644)
+    try:
+        view = memoryview(out_bytes)
+        written = 0
+        while written < len(out_bytes):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError(
+                    f"Short write to {args.output} at offset {written}/{len(out_bytes)}"
+                )
+            written += n
         os.fsync(fd)
     finally:
         os.close(fd)
+
+    # Read-back verification of the written image / block partition
+    rfd = os.open(args.output, os.O_RDONLY)
+    try:
+        rb = hashlib.sha256()
+        remaining = len(out_bytes)
+        while remaining > 0:
+            chunk = os.read(rfd, min(1048576, remaining))
+            if not chunk:
+                raise RuntimeError(
+                    f"Unexpected EOF during read-back verification of {args.output}"
+                )
+            rb.update(chunk)
+            remaining -= len(chunk)
+    finally:
+        os.close(rfd)
+    if rb.digest() != want_hash:
+        raise RuntimeError(
+            f"Read-back SHA-256 mismatch on {args.output}: {rb.hexdigest()} != {want_hash.hex()}"
+        )
+
     print(f"Patched {args.input} -> {args.output} ({len(out_bytes)} bytes)")
-    print(f"  EnvDxe @ FV+0x{env_off:06x}, DisplayDxe BL @ FV+0x{bl_pos:06x} ({new_bl_seq.decode()}): {len(diffs)} bytes modified")
-    print(f"  gzip FV: 0x{info['gz_len']:x} -> 0x{len(new_gz):x} (free tail: {(max_gz - len(new_gz)) // 1024} KiB)")
+    print(
+        f"  EnvDxe @ FV+0x{env_off:06x}, DisplayDxe BL @ FV+0x{bl_pos:06x} ({new_bl_seq.decode()}): {len(diffs)} bytes modified"
+    )
+    print(
+        f"  gzip FV: 0x{info['gz_len']:x} -> 0x{len(new_gz):x} (free tail: {(max_gz - len(new_gz)) // 1024} KiB)"
+    )
     print(f"  PT[11] SHA-256: {pt11_hash.hex()}")
-    print("  Self-verification: 16/16 MBNv5 hashes OK, outer FFS checksum OK, FV round-trip OK!")
+    print(
+        f"  Self-verification: {len(info['phdrs'])}/{len(info['phdrs'])} MBNv5 hashes OK, "
+        f"outer FFS checksum OK, FV round-trip OK, read-back SHA-256 OK!"
+    )
     return 0
 
 

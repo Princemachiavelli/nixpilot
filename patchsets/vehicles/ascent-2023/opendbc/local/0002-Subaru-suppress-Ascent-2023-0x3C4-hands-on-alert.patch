@@ -1,15 +1,10 @@
-From 7ae841c2a7bb2e6c16ba027304df0b06fe5bf48e Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: nixpilot <nixpilot@localhost>
-Date: Thu, 17 Dec 2026 15:59:27 -0800
-Subject: [PATCH] Subaru: suppress Ascent 2023 0x3C4 hands-on alert while
- steering
+Date: Wed, 23 Dec 2026 20:04:39 -0800
+Subject: [PATCH 2/4] Subaru: suppress Ascent 2023 0x3C4 hands-on alert
 
-3-camera EyeSight on Ascent 2023 sends stock hands-on warnings and HUD
-LEDs on CAN ID 0x3C4 (ES_LKAS_Alert) on bus 2 in addition to 0x322.
-Detect 0x3C4 on bus 2, intercept and checksum-check it in panda safety
-under SubaruSafetyFlags.ASCENT_LKAS_ALERT, and clear hands-on popup/HUD/
-chime fields while openpilot is actively steering (leaving non-hands-on
-safety alerts untouched).
+Preserved from original 0006 across DBC, panda safety, carstate/carcontroller,
+interface, subarucan, and safety/car unit tests.
 ---
  opendbc/car/subaru/carcontroller.py           |  4 ++
  opendbc/car/subaru/carstate.py                |  6 +-
@@ -218,7 +213,7 @@ index 72278e1..81a98d1 100644
 +    out = self._decode(create_es_lkas_alert(packer, real_alert, True, VisualAlert.none))
 +    assert out["LKAS_Alert"] == 13 and out["LKAS_HUD_Lights"] == 16
 diff --git a/opendbc/car/subaru/values.py b/opendbc/car/subaru/values.py
-index 1ba2e98..c1a7936 100644
+index 5b34ce9..2a484ed 100644
 --- a/opendbc/car/subaru/values.py
 +++ b/opendbc/car/subaru/values.py
 @@ -64,6 +64,7 @@ class SubaruSafetyFlags(IntFlag):
@@ -376,6 +371,3 @@ index 573e098..29a462b 100755
 +
  if __name__ == "__main__":
    unittest.main()
--- 
-2.56.0
-

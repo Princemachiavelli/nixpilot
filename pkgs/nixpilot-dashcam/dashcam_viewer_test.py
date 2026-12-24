@@ -1,4 +1,4 @@
-"""Unit tests for os/modules/dashcam_viewer.py (Novatek XML/HTML parsing, camera filter, GStreamer pipelines)."""
+"""Unit tests for pkgs/nixpilot-dashcam/dashcam_viewer.py (Novatek XML/HTML parsing, camera filter, GStreamer pipelines, sanitization)."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from dashcam_viewer import (
     format_size_bytes,
     parse_novatek_html_dir,
     parse_novatek_xml_file_list,
+    sanitize_clip_name,
 )
 
 
@@ -87,3 +88,16 @@ def test_pipeline_builders_and_size_format():
     assert "souphttpsrc" in clip_pipe and "qtdemux" in clip_pipe
     assert format_size_bytes(1109786624) == "1.03 GB"
     assert format_size_bytes(274 * 1024 * 1024) == "274.0 MB"
+
+
+def test_clip_name_sanitization_and_no_pipeline_url_interpolation():
+    assert sanitize_clip_name("../../etc/passwd") == "passwd"
+    assert sanitize_clip_name("..") == ""
+    assert (
+        sanitize_clip_name("2026_1220_175919_006418F.MP4")
+        == "2026_1220_175919_006418F.MP4"
+    )
+    # Untrusted URLs must never be interpolated into Gst.parse_launch pipeline strings
+    evil = 'http://192.168.1.254/a" ! filesink location=/tmp/pwn ! "'
+    assert "filesink" not in build_http_playback_pipeline_desc(evil, use_nvdec=False)
+    assert "filesink" not in build_rtsp_pipeline_desc(evil, use_nvdec=False)

@@ -4,20 +4,23 @@ Replays:
 1. Official public 2023 Subaru Ascent CI segment (99437cef6d5ff2ee/2023-03-13--21-21-38/7,
    ~3,000 frames @ 50 Hz) pinned via Nix fetchurl (`ASCENT_CI_RLOG` env var):
    - Feeds every real CAN message into `CarInterface` / `CarState` / `CarController`
-     and verifies zero exceptions, exact steering angle envelope, and stock EyeSight
+     (with a deterministic non-zero steering request delta on engaged frames) and
+     verifies zero exceptions, exact steering angle envelope, and stock EyeSight
      `0x124` raw-byte invariants (bits 13..39 == 0, active `SET_3 == 3`, static `0x122`).
    - Runs every emitted `0x124` (`ES_LKAS_ANGLE`) frame through real compiled Panda
      `libsafety` (`SafetyModel.subaru`, Gen2 + LKAS_ANGLE + ASCENT_LKAS_ALERT) and
-     asserts 0 safety TX violations and deterministic angle command statistics.
-2. Multi-scenario open-loop DesireHelper + LatControlAngle + CarController replay
-   (arterial left, highway ramp, manual blinker <15/15-20/>=20 mph, and LTE dropout),
-   verifying deterministic desire transitions and zero Panda safety violations.
+     asserts 0 safety TX violations and concrete deterministic angle command bounds.
+2. Open-loop DesireHelper + LatControlAngle + CarController unit replay:
+   - Arterial left nav approach (1 Hz navd ticks), manual non-nav blinker speed bands
+     (<15 / 15-20 / >=20 mph), Subaru safety-limited `LatControlAngle` saturation,
+     and `CarController` steering angle rate-limiting & +/-198 deg clamping validated
+     against compiled Panda C `libsafety`.
 """
 
 from __future__ import annotations
 
-import hashlib
 import os
+from collections import defaultdict
 from pathlib import Path
 
 import pytest
@@ -88,11 +91,14 @@ class TestAscentRealRouteReplay:
         # Match safety timer (us) to replayed log timestamps
         t0_ns = None
         tx_124_count = 0
+        tx_124_active_count = 0
         tx_124_violations = 0
         first_violation = None
         max_cmd_deg = 0.0
+        tx_ang_min, tx_ang_max = 1e9, -1e9
+        prev_active_ang: float | None = None
+        max_active_step_deg = 0.0
         st_min, st_max = 1e9, -1e9
-        cmd_digest = hashlib.sha256()
 
         can_events = 0
         for evt in log.Event.read_multiple_bytes(raw):
@@ -146,10 +152,14 @@ class TestAscentRealRouteReplay:
             st_min = min(st_min, cs_out.steeringAngleDeg)
             st_max = max(st_max, cs_out.steeringAngleDeg)
 
-            # Hold steady latActive once RX checks are warm (avoid single-frame steeringPressed chatter)
+            # Hold steady latActive once RX checks are warm and request a bounded controller
+            # steering delta so CarController exercises real angle-command rate limiting.
             engaged = can_events > 200
             CC = structs.CarControl.new_message(enabled=engaged, latActive=engaged)
-            CC.actuators.steeringAngleDeg = float(cs_out.steeringAngleDeg)
+            target_delta = 1.5 if engaged else 0.0
+            CC.actuators.steeringAngleDeg = (
+                float(cs_out.steeringAngleDeg) + target_delta
+            )
             if engaged:
                 safety.set_controls_allowed(True)
             _, can_sends = CI.CC.update(CC.as_reader(), CI.CS, t_ns)
@@ -158,8 +168,18 @@ class TestAscentRealRouteReplay:
                     tx_124_count += 1
                     ang, req = _extract_124_angle(dat)
                     if req:
+                        tx_124_active_count += 1
                         max_cmd_deg = max(max_cmd_deg, abs(ang))
+                        tx_ang_min = min(tx_ang_min, ang)
+                        tx_ang_max = max(tx_ang_max, ang)
+                        if prev_active_ang is not None:
+                            max_active_step_deg = max(
+                                max_active_step_deg, abs(ang - prev_active_ang)
+                            )
+                        prev_active_ang = ang
                         assert abs(ang) <= MAX_ACTIVE_ANGLE_DEG + 0.05
+                    else:
+                        prev_active_ang = None
                     allowed = safety.safety_tx_hook(_make_can_pkt(addr, dat, bus))
                     if engaged and not allowed:
                         tx_124_violations += 1
@@ -171,9 +191,8 @@ class TestAscentRealRouteReplay:
                                 round(cs_out.steeringAngleDeg, 2),
                                 round(cs_out.vEgo, 2),
                             )
-                    cmd_digest.update(f"{ang:.2f}:{req};".encode())
 
-        # Verify full 60s real route was replayed and invariants held
+        # Verify full 60s real route was replayed and concrete deterministic bounds held
         assert stock_124_total >= 2900, (
             f"expected ~3000 stock 0x124 frames, got {stock_124_total}"
         )
@@ -183,17 +202,23 @@ class TestAscentRealRouteReplay:
         assert stock_122_non_static == 0
         assert -18.0 <= st_min <= -17.0 and 6.0 <= st_max <= 7.0, (st_min, st_max)
         assert tx_124_count >= 2500
+        assert tx_124_active_count >= 2400, (
+            f"expected >= 2400 active TX 0x124 frames, got {tx_124_active_count}"
+        )
         assert tx_124_violations == 0, (
             f"Panda C safety rejected {tx_124_violations} replayed 0x124 TX frames; first={first_violation}"
         )
-        assert max_cmd_deg <= MAX_ACTIVE_ANGLE_DEG + 0.05
-        # Digest sanity (non-empty deterministic stream)
-        assert len(cmd_digest.hexdigest()) == 64
+        assert 10.0 <= max_cmd_deg <= MAX_ACTIVE_ANGLE_DEG + 0.05, max_cmd_deg
+        assert -18.5 <= tx_ang_min <= -14.0 and 6.0 <= tx_ang_max <= 10.0, (
+            tx_ang_min,
+            tx_ang_max,
+        )
+        assert 0.0 < max_active_step_deg <= 5.0, max_active_step_deg
 
 
 class TestMultiScenarioOpenLoopReplay:
-    def test_deterministic_multi_scenario_desire_and_latcontrol_replay(self):
-        """Deterministic open-loop replay across arterial left, manual blinker bands, and LTE nav hold."""
+    def test_deterministic_desire_latcontrol_and_carcontroller_replay(self):
+        """Open-loop replay of arterial left nav approach, manual blinker bands, LatControlAngle saturation, and CarController rate limits."""
         CP = CarInterface.get_non_essential_params(CAR.SUBARU_ASCENT_2023)
         CI = CarInterface(CP)
         lac = LatControlAngle(CP, CI, DT_CTRL)
@@ -247,3 +272,39 @@ class TestMultiScenarioOpenLoopReplay:
         cs_turn = structs.CarState.new_message(vEgo=8.0, steeringAngleDeg=75.0)
         _, _, lac_log = lac.update(True, cs_turn, vm, lp, False, -0.029, False, 0.2)
         assert lac_log.saturated is False
+
+        # 4. CarController enforces steering angle rate limits and +/-MAX_ACTIVE_ANGLE_DEG clamp
+        CP_cc = CarInterface.get_non_essential_params(CAR.SUBARU_ASCENT_2023)
+        CP_cc.flags = int(CP_cc.flags) | int(SubaruFlags.ASCENT_LKAS_ALERT)
+        CI_cc = CarInterface(CP_cc)
+        CI_cc.CS.es_dashstatus_msg = defaultdict(int)
+        CI_cc.CS.es_lkas_state_msg = defaultdict(int)
+        CI_cc.CS.es_infotainment_msg = defaultdict(int)
+        CI_cc.CS.es_distance_msg = defaultdict(int)
+        CI_cc.CS.es_lkas_alert_msg = None
+
+        angles: list[float] = []
+        cur_angle = 0.0
+        for step in range(300):  # 3.0s @ 100 Hz (150 0x124 frames @ 50 Hz)
+            cs_step = structs.CarState.new_message(vEgo=6.0, steeringAngleDeg=cur_angle)
+            CI_cc.CS.out = cs_step
+            cc_msg = structs.CarControl.new_message(enabled=True, latActive=True)
+            cc_msg.actuators.steeringAngleDeg = 250.0  # exceeds +/-198 deg EPS cap
+            _, sends = CI_cc.CC.update(cc_msg.as_reader(), CI_cc.CS, step * 10_000_000)
+            for addr, dat, _bus in sends:
+                if addr == 0x124:
+                    ang, req = _extract_124_angle(dat)
+                    assert req == 1
+                    assert ang <= MAX_ACTIVE_ANGLE_DEG + 0.05
+                    angles.append(ang)
+                    cur_angle = ang
+
+        assert len(angles) >= 140
+        # First active command must be rate-limited far below the 250 deg step request
+        assert 0.0 < angles[0] < 10.0, f"unrate-limited initial jump: {angles[0]}"
+        # Ramps monotonically up to the +/-198 deg hardware cap without ever exceeding it
+        diffs = [angles[i + 1] - angles[i] for i in range(len(angles) - 1)]
+        assert all(-1e-6 <= d <= 5.0 for d in diffs), (
+            f"unexpected step deltas: min={min(diffs)}, max={max(diffs)}"
+        )
+        assert MAX_ACTIVE_ANGLE_DEG - 1.0 <= max(angles) <= MAX_ACTIVE_ANGLE_DEG + 0.05

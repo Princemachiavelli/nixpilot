@@ -18,6 +18,7 @@ let
   cfg = config.nixpilot.mapd;
   npPkgs = config.nixpilot.pkgs;
   s = cfg.settings;
+  inherit (import ./lib/sandbox.nix { inherit lib; }) mkMainlineSandbox;
 
   resolvedOsmData =
     if cfg.osmData != null then
@@ -121,7 +122,7 @@ in
   config = lib.mkIf cfg.enable {
     environment.systemPackages = [ cfg.package ];
 
-    # Linux 4.9 compatible unit (no systemd 5.x sandboxing directives like ProtectProc/PrivateTmp)
+    # Mainline systemd sandboxing is applied conditionally via mkMainlineSandbox (omitted on AGNOS 4.9).
     systemd.services.mapd =
       let
         defaultSettings = pkgs.writeText "mapd-default-settings.json" (
@@ -165,29 +166,14 @@ in
           Restart = "always";
           RestartSec = "2s";
         }
-        // lib.optionalAttrs (config.nixpilot.isMainline or false) {
-          NoNewPrivileges = true;
-          CapabilityBoundingSet = "";
-          ProtectSystem = "strict";
-          ReadWritePaths = [
+        // mkMainlineSandbox {
+          enable = config.nixpilot.isMainline or false;
+          rwPaths = [
             "/data"
             "/dev/shm"
           ];
-          ProtectHome = true;
-          PrivateTmp = true;
-          PrivateDevices = true;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectKernelLogs = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          SystemCallArchitectures = "native";
-          RestrictAddressFamilies = [
+          privateDevices = true;
+          addressFamilies = [
             "AF_UNIX"
             "AF_INET"
             "AF_INET6"

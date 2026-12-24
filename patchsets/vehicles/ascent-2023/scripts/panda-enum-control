@@ -1193,7 +1193,10 @@ def _print_diff_findings(title: str, findings: list[dict[str, Any]]) -> str:
 
 
 def cmd_diff_live(args: argparse.Namespace) -> int:
-  import cereal.messaging as messaging  # noqa: PLC0415
+  try:
+    import openpilot.cereal.messaging as messaging  # noqa: PLC0415
+  except ImportError:
+    import cereal.messaging as messaging  # noqa: PLC0415
 
   dbc_names = load_dbc_names(Path(args.dbc) if args.dbc else None)
   allowed = {int(b) for b in args.buses.split(",")} if args.buses else {0, 1, 2}

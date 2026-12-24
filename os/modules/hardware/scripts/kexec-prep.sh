@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # SDM845 pre-kexec DSP/MPSS/Wi-Fi teardown.
 # Runs from nixpilot-kexec-prep.service ExecStop while rmtfs/tqftpserv/pd-mapper
 # are still alive (After=rmtfs.service tqftpserv.service pd-mapper.service).
@@ -27,10 +28,10 @@ for _ in $(seq 1 60); do
   for u in "${clients[@]}"; do
     st=$(systemctl is-active "$u" 2>/dev/null || true)
     case "$st" in
-      active|deactivating|reloading|activating)
-        busy=1
-        break
-        ;;
+    active | deactivating | reloading | activating)
+      busy=1
+      break
+      ;;
     esac
   done
   [ "$busy" -eq 0 ] && break
@@ -55,7 +56,7 @@ for r in /sys/class/remoteproc/remoteproc*; do
   if [ "$state" = "running" ]; then
     name=$(cat "$r/name" 2>/dev/null || basename "$r")
     echo "nixpilot-kexec-prep: stopping $(basename "$r") ($name)"
-    echo stop > "$r/state" || true
+    echo stop >"$r/state" || true
   fi
 done
 
@@ -67,6 +68,6 @@ for pair in \
   dev="${pair#*:}"
   if [ -e "/sys/bus/platform/drivers/$drv/$dev" ]; then
     echo "nixpilot-kexec-prep: unbinding $drv/$dev"
-    echo "$dev" > "/sys/bus/platform/drivers/$drv/unbind" || true
+    echo "$dev" >"/sys/bus/platform/drivers/$drv/unbind" || true
   fi
 done

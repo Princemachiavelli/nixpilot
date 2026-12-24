@@ -5,7 +5,7 @@
 # Stops comma.service while running and always restarts it on exit.
 #
 # Usage:
-#   ./scripts/test-eps-stationary [comma@<host>] [sweep|torque]
+#   examples/ascent-2023/scripts/test-eps-stationary [comma@<host>] [sweep|torque]
 #
 # Optional env vars:
 #   SIGN=-1|1                 Direction (-1=right [default], +1=left)
@@ -22,6 +22,14 @@ SSH_KEY="${NIXPILOT_SSH_KEY:-$HOME/.ssh/personal}"
 TARGET="${1:-}"
 MODE="${2:-sweep}"
 
+case "$MODE" in
+  sweep|torque) ;;
+  *)
+    echo "error: invalid mode '$MODE' (expected: sweep|torque)" >&2
+    exit 2
+    ;;
+esac
+
 if [ -z "$TARGET" ]; then
   for h in 192.168.4.26 100.102.238.81; do
     if ssh -i "$SSH_KEY" -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=3 "comma@$h" 'echo ok' >/dev/null 2>&1; then
@@ -37,26 +45,41 @@ fi
 
 echo "Target: $TARGET | Mode: $MODE"
 
+REMOTE_ENV=$(printf 'MODE=%q SIGN=%q STEPS=%q RATE=%q HOLD=%q ABORT_TORQUE=%q CONTINUE_ON_WARN=%q' \
+  "$MODE" \
+  "${SIGN:--1}" \
+  "${STEPS:-150,180,200,210,220,230,250,280,320}" \
+  "${RATE:-50}" \
+  "${HOLD:-2.0}" \
+  "${ABORT_TORQUE:-140}" \
+  "${CONTINUE_ON_WARN:-0}")
+
 ssh -T -i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=8 -o ServerAliveInterval=5 "$TARGET" \
-  "MODE='$MODE' SIGN='${SIGN:--1}' STEPS='${STEPS:-150,180,200,210,220,230,250,280,320}' RATE='${RATE:-50}' HOLD='${HOLD:-2.0}' ABORT_TORQUE='${ABORT_TORQUE:-140}' CONTINUE_ON_WARN='${CONTINUE_ON_WARN:-0}' bash -s" <<'REMOTE'
+  "$REMOTE_ENV bash -s" <<'REMOTE'
 set -euo pipefail
 
-# Discover exact Nix python3 + PYTHONPATH from comma.service / nixpilot-launch
-LAUNCH=$(systemctl cat comma 2>/dev/null | sed -n 's|.*tmux new-session -s comma -d ||p' | tail -n 1 || true)
+# Prefer nixpilot-python from /run/current-system; fall back to comma.service launcher or store glob.
 OP_PYTHON=""
-OP_PYTHONPATH=""
-if [ -n "$LAUNCH" ] && [ -r "$LAUNCH" ]; then
-  OP_PYTHONPATH=$(sed -n 's|^export PYTHONPATH="\([^"]*\)"|\1|p' "$LAUNCH" | head -n 1 || true)
-  OP_PYTHON=$(sed -n 's|^exec "\([^"]*\)" \./manager\.py|\1|p' "$LAUNCH" | head -n 1 || true)
+if command -v nixpilot-python >/dev/null 2>&1; then
+  OP_PYTHON=$(command -v nixpilot-python)
+elif [ -x /run/current-system/sw/bin/nixpilot-python ]; then
+  OP_PYTHON=/run/current-system/sw/bin/nixpilot-python
+else
+  LAUNCH=$(systemctl cat comma 2>/dev/null | sed -n 's|.*tmux new-session -s comma -d ||p' | tail -n 1 || true)
+  OP_PYTHONPATH=""
+  if [ -n "$LAUNCH" ] && [ -r "$LAUNCH" ]; then
+    OP_PYTHONPATH=$(sed -n 's|^export PYTHONPATH="\([^"]*\)"|\1|p' "$LAUNCH" | head -n 1 || true)
+    OP_PYTHON=$(sed -n 's|^exec "\([^"]*\)" \./manager\.py|\1|p' "$LAUNCH" | head -n 1 || true)
+  fi
+  if [ -z "$OP_PYTHONPATH" ]; then
+    op_dir=$(ls -1d /nix/store/*-openpilot-device-with-models-* 2>/dev/null | tail -n 1 || true)
+    OP_PYTHONPATH="$op_dir:$op_dir/msgq_repo:$op_dir/opendbc_repo:$op_dir/rednose_repo:$op_dir/teleoprtc_repo:$op_dir/tinygrad_repo"
+  fi
+  if [ -z "$OP_PYTHON" ]; then
+    OP_PYTHON=$(ls -1 /nix/store/*-python3-*-env/bin/python3 2>/dev/null | tail -n 1 || command -v python3)
+  fi
+  export PYTHONPATH="$OP_PYTHONPATH"
 fi
-if [ -z "$OP_PYTHONPATH" ]; then
-  op_dir=$(ls -1d /nix/store/*-openpilot-device-with-models-* 2>/dev/null | tail -n 1 || true)
-  OP_PYTHONPATH="$op_dir:$op_dir/msgq_repo:$op_dir/opendbc_repo:$op_dir/rednose_repo:$op_dir/teleoprtc_repo:$op_dir/tinygrad_repo"
-fi
-if [ -z "$OP_PYTHON" ]; then
-  OP_PYTHON=$(ls -1 /nix/store/*-python3-*-env/bin/python3 2>/dev/null | tail -n 1 || command -v python3)
-fi
-export PYTHONPATH="$OP_PYTHONPATH"
 
 cleanup() {
   echo ""
@@ -326,7 +349,7 @@ try:
       elif loop_t - ignore_start >= 1.2:
         abort_reason = (
           f"EPS appears to ignore ES_LKAS_ANGLE at 0.0 mph (cmd={cmd:+.1f}, actual={state['st']:+.1f}, "
-          f"trq_out={state['trq_out']:+.0f}). Try Drive+brake or proceed to ./scripts/test-eps-speed-sweep!"
+          f"trq_out={state['trq_out']:+.0f}). Try Drive+brake or proceed to examples/ascent-2023/scripts/test-eps-speed-sweep!"
         )
         break
     else:

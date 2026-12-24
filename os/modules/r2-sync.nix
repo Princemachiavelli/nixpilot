@@ -18,10 +18,12 @@
 }:
 let
   cfg = config.nixpilot.r2Sync;
+  inherit (import ./lib/sandbox.nix { inherit lib; }) mkMainlineSandbox;
   syncScript = pkgs.writeShellApplication {
     name = "nixpilot-r2-sync";
     runtimeInputs = with pkgs; [
       coreutils
+      gawk
       iproute2
       rclone
     ];
@@ -48,10 +50,25 @@ let
       fi
 
       ${lib.optionalString (!cfg.allowCellular) ''
-        # Only upload on Wi-Fi / wired Ethernet (skip cellular wwan*/rmnet*/cdc-wdm* default routes)
+        # Only upload on Wi-Fi / wired Ethernet (skip cellular wwan*/rmnet*/cdc-wdm*/ppp* and
+        # Quectel ECM cdc_ether/qmi_wwan usb* interfaces)
         DEFAULT_DEV=$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')
+        DRIVER=$(basename "$(readlink -f "/sys/class/net/$DEFAULT_DEV/device/driver" 2>/dev/null || true)" 2>/dev/null || true)
+        case "$DRIVER" in
+          cdc_ether|qmi_wwan|cdc_mbim|cdc_ncm|rndis_host|option|qcserial)
+            echo "nixpilot-r2-sync: default route '$DEFAULT_DEV' uses cellular driver '$DRIVER'; skipping"
+            exit 0
+            ;;
+        esac
         case "$DEFAULT_DEV" in
-          wl*|eth*|en*|usb*) ;;
+          wl*|eth*|en*) ;;
+          usb*)
+            # Allow USB Ethernet only when not backed by a cellular modem driver (checked above)
+            if [ -z "$DRIVER" ]; then
+              echo "nixpilot-r2-sync: default route '$DEFAULT_DEV' has unknown driver; skipping"
+              exit 0
+            fi
+            ;;
           *)
             echo "nixpilot-r2-sync: default route '$DEFAULT_DEV' is not Wi-Fi/Ethernet; skipping"
             exit 0
@@ -63,7 +80,10 @@ let
       if [ -z "$DONGLE_ID" ] && [ -r /data/params/d/DongleId ]; then
         DONGLE_ID=$(tr -dc 'A-Za-z0-9_-' < /data/params/d/DongleId)
       fi
-      DONGLE_ID="''${DONGLE_ID:-$(hostname)}"
+      if [ -z "$DONGLE_ID" ] && [ -r /proc/sys/kernel/hostname ]; then
+        DONGLE_ID=$(tr -dc 'A-Za-z0-9_-' < /proc/sys/kernel/hostname)
+      fi
+      DONGLE_ID="''${DONGLE_ID:-unknown}"
 
       REALDATA=${lib.escapeShellArg cfg.realdataDir}
       [ -d "$REALDATA" ] || exit 0
@@ -146,17 +166,11 @@ in
         IOSchedulingClass = "idle";
         ExecStart = "${syncScript}/bin/nixpilot-r2-sync";
       }
-      // lib.optionalAttrs (config.nixpilot.isMainline or false) {
-        NoNewPrivileges = true;
-        ProtectSystem = "strict";
-        ReadWritePaths = [ "/data" ];
-        PrivateTmp = true;
-        PrivateDevices = true;
-        ProtectKernelTunables = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictNamespaces = true;
-        LockPersonality = true;
+      // mkMainlineSandbox {
+        enable = config.nixpilot.isMainline or false;
+        rwPaths = [ "/data" ];
+        protectHome = false;
+        privateDevices = true;
       };
     };
 

@@ -1,0 +1,97 @@
+--- a/magic.py
++++ b/magic.py
+@@ -38,7 +38,86 @@
+     pass
+ 
+-def show_background(tex, pos):
++def _nixpilot_shutdown_mode():
++  import subprocess
++  for cmd in ("/run/current-system/sw/bin/systemctl", "systemctl"):
++    try:
++      out = subprocess.check_output(
++        [cmd, "list-jobs", "--no-legend"],
++        stderr=subprocess.DEVNULL,
++        text=True,
++        timeout=0.3,
++      )
++      if "kexec.target" in out:
++        return "Kexec..."
++      if "reboot.target" in out:
++        return "Restarting..."
++      if "poweroff.target" in out or "halt.target" in out:
++        return "Shutting down..."
++      return None
++    except Exception:
++      continue
++  return None
++
++def _nixpilot_slot_info():
++  slot = "?"
++  try:
++    for tok in open("/proc/cmdline").read().split():
++      if tok.startswith("androidboot.slot_suffix="):
++        slot = tok.split("=", 1)[1]
++        break
++  except Exception:
++    pass
++  status = ""
++  try:
++    import fcntl
++    with open("/dev/sde", "rb", buffering=0) as f:
++      sec = struct.unpack("I", fcntl.ioctl(f, 0x1268, bytes(4)))[0]
++      hdr = os.pread(f.fileno(), sec, sec)
++      if hdr[:8] == b"EFI PART":
++        start, count, esize = struct.unpack_from("<QII", hdr, 72)
++        entries = os.pread(f.fileno(), count * esize, start * sec)
++        want = f"boot{slot}"
++        for off in range(0, len(entries), esize):
++          e = entries[off:off + esize]
++          if e[:16] == bytes(16):
++            continue
++          name = e[56:128].decode("utf-16le", errors="ignore").split("\0", 1)[0]
++          if name == want:
++            flags = struct.unpack_from("<Q", e, 48)[0]
++            if flags & (1 << 54):
++              status = "(ok)"
++            else:
++              tries = (flags >> 51) & 0x7
++              status = f"(tries:{tries})"
++            break
++  except Exception:
++    pass
++  return slot, status
++
++def show_background(tex, pos, shutdown_check=False):
+   rl.begin_drawing()
++  rl.clear_background(rl.BLACK)
+   rl.draw_texture(tex, int(pos.x), int(pos.y), rl.WHITE)
++  try:
++    w, h = rl.get_screen_width(), rl.get_screen_height()
++    slot, status = _nixpilot_slot_info()
++    color = rl.RED if slot == "_b" else rl.SKYBLUE
++    fs = 20
++    pad = 14
++    # Right side (pure black margin beside logo): slot name on line 1, status on line 2
++    slot_txt = f"slot {slot}"
++    stw = rl.measure_text(slot_txt, fs)
++    y1 = (h // 2) - fs - 2
++    rl.draw_text(slot_txt, w - stw - pad, y1, fs, color)
++    if status:
++      ttw = rl.measure_text(status, fs)
++      rl.draw_text(status, w - ttw - pad, (h // 2) + 4, fs, color)
++    # Left side (pure black margin beside logo): shutdown / restart / kexec state
++    if shutdown_check:
++      mode = _nixpilot_shutdown_mode()
++      if mode:
++        rl.draw_text(mode, pad, (h - fs) // 2, fs, rl.RAYWHITE)
++  except Exception:
++    pass
+   rl.end_drawing()
+   power_screen()
+@@ -147,5 +226,5 @@
+     if not clients and need_background:
+       need_background = False
+-      show_background(tex, pos)
++      show_background(tex, pos, shutdown_check=True)
+ 
+     try:

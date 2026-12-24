@@ -1,0 +1,77 @@
+--- a/build_cffi.py
++++ b/build_cffi.py
+@@ -35,7 +35,7 @@
+   print("Pre-processing " + filename)
+   with open(filename, "r") as f:
+     filetext = "".join([line for line in f if '#include' not in line])
+-  command = ['gcc', '-CC', '-P', '-undef', '-nostdinc', '-DRL_MATRIX_TYPE',
++  command = [os.environ.get('CC', 'gcc'), '-CC', '-P', '-undef', '-nostdinc', '-DRL_MATRIX_TYPE',
+              '-DRL_QUATERNION_TYPE', '-DRL_VECTOR4_TYPE', '-DRL_VECTOR3_TYPE', '-DRL_VECTOR2_TYPE',
+              '-DRLAPI=', '-DPHYSACDEF=', '-DRMAPI=',
+              '-dDI', '-E', '-']
+--- a/build.sh
++++ b/build.sh
+@@ -7,7 +7,6 @@
+ INSTALL_DIR="$DIR/raylib/install"
+ 
+ NJOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
+-CC="ccache ${CC:-cc}" CXX="ccache ${CXX:-c++}"
+ 
+ is_linux_aarch64() {
+   [[ "$(uname)" == "Linux" && ( "$(uname -m)" == "aarch64" || "$(uname -m)" == "arm64" ) ]]
+@@ -32,17 +31,6 @@
+ # Clone and build raylib C library
+ RAYLIB_COMMIT="eed079308644246c9655b74422c1a4cec26d65c1"
+ 
+-if [ ! -d "raylib-src/.git" ]; then
+-  rm -rf raylib-src
+-  git clone --depth 1 -b master --no-tags https://github.com/commaai/raylib.git raylib-src
+-fi
+-
+-cd raylib-src
+-git remote set-url origin https://github.com/commaai/raylib.git
+-if ! git cat-file -e "$RAYLIB_COMMIT" 2>/dev/null; then
+-  git fetch --depth 1 origin "$RAYLIB_COMMIT"
+-fi
+-git reset --hard "$RAYLIB_COMMIT"
+ 
+ cd "$DIR"
+ 
+@@ -58,7 +46,7 @@
+ 
+   cd "$DIR/raylib-src/src"
+   make clean
+-  make -j"$NJOBS" PLATFORM="$platform" GRAPHICS=GRAPHICS_API_OPENGL_SOFTWARE CC="${CC:-gcc}"
++  make -j"$NJOBS" PLATFORM="$platform" GRAPHICS=GRAPHICS_API_OPENGL_SOFTWARE CC="$CC" AR="$AR"
+   cp libraylib.a "$INSTALL_DIR/lib/$output"
+   cd "$DIR"
+ }
+@@ -82,7 +70,7 @@
+   BACKENDS="desktop"
+ fi
+ 
+-for backend in $BACKENDS; do
++for backend in $NIX_RAYLIB_BACKENDS; do
+   echo "Building $backend backend..."
+   build_raylib "$(backend_platform "$backend")" "libraylib_${backend}.a"
+ done
+--- a/setup.py
++++ b/setup.py
+@@ -43,7 +43,7 @@
+     nb = Path(distribution("nanobind").locate_file("nanobind"))
+     header = nb / "ext" / "robin_map" / "include" / "tsl" / "robin_map.h"
+     (notices / "LICENSE.robin-map").write_text(header.read_text().split("*/", 1)[0] + "*/\n")
+-    env = dict(os.environ, PYTHONPATH=str(Path(self.build_lib).resolve()),
++    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(Path(self.build_lib).resolve()), os.environ.get("PYTHONPATH", "")]),
+                RAYLIB_BACKEND="headless" if platform.system() == "Linux" and "headless" in backends else backends[0],
+                RAYLIB_TEST_RENDER="1" if platform.system() == "Linux" else "0")
+     subprocess.check_call([sys.executable, "-m", "unittest", "discover", "-s", str(source / "python" / "tests"), "-v"], env=env)
+@@ -56,7 +56,7 @@
+     for old_cffi in glob.glob(os.path.join(PKG_DIR, "raylib", "_raylib_cffi*")):
+       os.remove(old_cffi)
+     # explicit RAYLIB_BACKEND builds only that backend (matches build.sh)
+-    backends = (detect_backend(),) if os.environ.get("RAYLIB_BACKEND") else host_backends()
++    backends = tuple(os.environ["NIX_RAYLIB_BACKENDS"].split())
+     for backend in backends:
+       self._build_cffi(backend)
+ 

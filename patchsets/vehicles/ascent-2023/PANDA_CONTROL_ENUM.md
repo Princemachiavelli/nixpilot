@@ -24,9 +24,9 @@ No custom panda firmware flash is required for enumeration: stock panda firmware
 Check whether operating physical HVAC, window, or rear lift-gate controls changes any CAN bits on the openpilot harness buses (`0`, `1`, `2`):
 
 ```bash
-scripts/device-panda-enum comma@<ip> diff-live --label hvac --window 10
-scripts/device-panda-enum comma@<ip> diff-live --label window --window 10
-scripts/device-panda-enum comma@<ip> diff-live --label liftgate --window 10
+examples/ascent-2023/scripts/device-panda-enum comma@<ip> diff-live --label hvac --window 10
+examples/ascent-2023/scripts/device-panda-enum comma@<ip> diff-live --label window --window 10
+examples/ascent-2023/scripts/device-panda-enum comma@<ip> diff-live --label liftgate --window 10
 ```
 
 If nothing changes on `0,1,2`, those controls live strictly behind the gateway on the body/infotainment CAN/LIN buses.
@@ -37,11 +37,11 @@ If nothing changes on `0,1,2`, those controls live strictly behind the gateway o
 
 ```bash
 # 2a. Passive CAN ID inventory on main, alt, obd, and camera buses:
-scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results \
+examples/ascent-2023/scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results \
   scan-buses --duration 3
 
 # 2b. Non-actuating UDS ECU + control-service discovery across obd, main, and alt:
-scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results \
+examples/ascent-2023/scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results \
   scan-ecus --buses obd,main,alt
 ```
 
@@ -58,19 +58,19 @@ For each non-safety ECU discovered in Step 2 that supports `0x2F`, `0x30`, or `0
 
 ```bash
 # UDS 0x2F IOControl discovery via 0x00 returnControlToECU (non-actuating):
-scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results \
+examples/ascent-2023/scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results \
   scan-io --bus obd --addr 0x752 --mode io
 
 # Fast 256-ID KWP2000 0x30 IOControl discovery (~5 seconds):
-scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results \
+examples/ascent-2023/scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results \
   scan-io --bus obd --addr 0x752 --mode kwp-io
 
 # Read-only RoutineControl discovery (0x31 0x03 requestRoutineResults):
-scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results \
+examples/ascent-2023/scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results \
   scan-io --bus obd --addr 0x752 --mode routines
 
 # Optional: interactive CAN diff on the OBD bus while pressing physical buttons:
-scripts/device-panda-enum comma@<ip> --stop-openpilot \
+examples/ascent-2023/scripts/device-panda-enum comma@<ip> --stop-openpilot \
   diff-can --bus obd --label hvac --window 10
 ```
 
@@ -81,7 +81,7 @@ Known safety-critical ECUs (`0x780` SRS/Airbag, `0x7B0` ABS, `0x746` EPS, `0x787
 Once Step 3 returns concrete `SUPPORTED` (or `SUPPORTED_NEEDS_EXTRA_BYTES`) DIDs on a body/HVAC/lift-gate ECU, test a single DID while parked:
 
 ```bash
-scripts/device-panda-enum comma@<ip> --stop-openpilot \
+examples/ascent-2023/scripts/device-panda-enum comma@<ip> --stop-openpilot \
   actuate --bus obd --addr 0x752 --did 0xXXXX --state 01 --hold 2.0 --i-am-parked
 ```
 

@@ -92,9 +92,12 @@ static bool sense_enabled = false;
 static uint16_t vref_mv = DEFAULT_VREF_MV;
 static uint16_t idle_low_mv = DEFAULT_IDLE_LOW_MV;
 static uint32_t human_holdoff_until_ms = 0;
+static bool holdoff_active = false;
 
 static char rx_buf[80];
 static uint8_t rx_len = 0;
+static bool rx_overflow = false;
+static const uint8_t MAX_RX_BYTES_PER_LOOP = 64U;
 
 static void release_all(uint32_t now_ms) {
   for (uint8_t i = 0; i < CH_COUNT; i++) {
@@ -134,9 +137,17 @@ static bool is_human_pressed_now(uint32_t now_ms, uint16_t *out_adc, uint16_t *o
   // Only treat low CR+ as a human press when we are NOT ourselves pulling CR+ down
   if (active_ch == CH_NONE && mv < idle_low_mv) {
     human_holdoff_until_ms = now_ms + HUMAN_HOLDOFF_MS;
+    holdoff_active = true;
     return true;
   }
-  return (int32_t)(human_holdoff_until_ms - now_ms) > 0;
+  if (!holdoff_active) {
+    return false;
+  }
+  if ((int32_t)(human_holdoff_until_ms - now_ms) > 0) {
+    return true;
+  }
+  holdoff_active = false;
+  return false;
 }
 
 static ChannelId parse_channel(const char *tok) {
@@ -208,35 +219,34 @@ static void handle_command(char *line, uint32_t now_ms) {
 
   if (strcmp(cmd, "SENSE") == 0) {
     char *en_tok = strtok(NULL, " \t");
-    if (!en_tok) {
+    if (!en_tok || (strcmp(en_tok, "0") != 0 && strcmp(en_tok, "1") != 0)) {
       Serial.println(F("ERR BAD_ARGS"));
       return;
     }
-    int en = atoi(en_tok);
-    if (en != 0 && en != 1) {
-      Serial.println(F("ERR BAD_ARGS"));
-      return;
-    }
+    bool new_sense = (en_tok[0] == '1');
     char *vref_tok = strtok(NULL, " \t");
-    char *thr_tok = strtok(NULL, " \t");
+    char *the_tok = strtok(NULL, " \t");
     if (vref_tok) {
-      long vr = atol(vref_tok);
-      if (vr < 1800L || vr > 5500L) {
+      char *endp = NULL;
+      long vr = strtol(vref_tok, &endp, 10);
+      if (endp == vref_tok || *endp != '\0' || vr < 1800L || vr > 5500L) {
         Serial.println(F("ERR BAD_VREF"));
         return;
       }
       vref_mv = (uint16_t)vr;
     }
-    if (thr_tok) {
-      long th = atol(thr_tok);
-      if (th < 500L || th > 3000L) {
+    if (the_tok) {
+      char *endp = NULL;
+      long th = strtol(the_tok, &endp, 10);
+      if (endp == the_tok || *endp != '\0' || th < 500L || th > 3000L) {
         Serial.println(F("ERR BAD_THRESH"));
         return;
       }
       idle_low_mv = (uint16_t)th;
     }
-    sense_enabled = (en == 1);
+    sense_enabled = new_sense;
     human_holdoff_until_ms = 0;
+    holdoff_active = false;
     Serial.print(F("OK SENSE "));
     Serial.print(sense_enabled ? 1 : 0);
     Serial.print(' ');
@@ -261,8 +271,9 @@ static void handle_command(char *line, uint32_t now_ms) {
     uint16_t dur_ms = DEFAULT_PULSE_MS;
     char *ms_tok = strtok(NULL, " \t");
     if (ms_tok) {
-      long v = atol(ms_tok);
-      if (v < (long)MIN_PULSE_MS || v > (long)MAX_PULSE_MS) {
+      char *endp = NULL;
+      long v = strtol(ms_tok, &endp, 10);
+      if (endp == ms_tok || *endp != '\0' || v < (long)MIN_PULSE_MS || v > (long)MAX_PULSE_MS) {
         Serial.println(F("ERR BAD_MS"));
         return;
       }
@@ -329,20 +340,32 @@ void loop() {
     (void)is_human_pressed_now(now_ms, NULL, NULL);
   }
 
-  // Non-blocking line reader
-  while (Serial.available() > 0) {
+  // Non-blocking line reader (bounded per loop so UART floods cannot starve pulse release or WDT)
+  uint8_t rx_budget = MAX_RX_BYTES_PER_LOOP;
+  while (Serial.available() > 0 && rx_budget-- > 0) {
+    now_ms = millis();
+    if (active_ch != CH_NONE && (now_ms - pulse_start_ms) >= (uint32_t)pulse_dur_ms) {
+      release_all(now_ms);
+    }
+
     char c = (char)Serial.read();
     if (c == '\n' || c == '\r') {
-      if (rx_len > 0) {
+      if (rx_overflow) {
+        rx_overflow = false;
+        rx_len = 0;
+      } else if (rx_len > 0) {
         rx_buf[rx_len] = '\0';
         handle_command(rx_buf, now_ms);
         rx_len = 0;
       }
+    } else if (rx_overflow) {
+      // Discard remaining bytes of an oversized line until EOL
     } else if (rx_len < (sizeof(rx_buf) - 1)) {
       rx_buf[rx_len++] = c;
     } else {
-      // Overflow: discard line safely
+      // Overflow: drop buffer and discard remainder of line until EOL
       rx_len = 0;
+      rx_overflow = true;
       Serial.println(F("ERR LINE_TOO_LONG"));
     }
   }

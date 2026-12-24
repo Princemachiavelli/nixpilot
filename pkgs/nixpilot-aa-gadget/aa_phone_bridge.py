@@ -45,6 +45,9 @@ AOA_GET_PROTOCOL = 51
 AOA_SEND_STRING = 52
 AOA_START = 53
 
+MAX_RX_REASSEMBLY_BYTES = 4 * 1024 * 1024
+MAX_INPUT_LINE_BUF = 65536
+
 
 class _UsbCtrlTransfer(ctypes.Structure):
     _fields_ = [
@@ -263,10 +266,12 @@ class TcpAAPTransport(_StreamTransport):
             if rem <= 0:
                 if not buf:
                     return None
-                rem = 1.0
+                raise TimeoutError(
+                    f"phone TCP partial-frame stall ({len(buf)}/{n} bytes)"
+                )
             rlist, _, _ = select.select([self.sock], [], [], min(rem, 0.5))
             if not rlist:
-                if not buf:
+                if not buf and time.monotonic() >= deadline:
                     return None
                 continue
             chunk = self.sock.recv(n - len(buf))
@@ -561,9 +566,27 @@ class AAPhoneSession:
             self._handle_message(ch, flags, plain)
             return
         if ftype == aap.FLAG_FIRST:
+            if len(plain) > MAX_RX_REASSEMBLY_BYTES:
+                log.warning(
+                    "Dropping oversized initial phone AAP fragment on ch %d (%d bytes)",
+                    ch,
+                    len(plain),
+                )
+                self.rx_reassembly.pop(ch, None)
+                self.rx_flags.pop(ch, None)
+                return
             self.rx_reassembly[ch] = bytearray(plain)
             self.rx_flags[ch] = flags
         elif ch in self.rx_reassembly:
+            if len(self.rx_reassembly[ch]) + len(plain) > MAX_RX_REASSEMBLY_BYTES:
+                log.warning(
+                    "Dropping oversized reassembled phone AAP message on ch %d (>%d bytes)",
+                    ch,
+                    MAX_RX_REASSEMBLY_BYTES,
+                )
+                self.rx_reassembly.pop(ch, None)
+                self.rx_flags.pop(ch, None)
+                return
             self.rx_reassembly[ch].extend(plain)
             if ftype == aap.FLAG_LAST:
                 full = bytes(self.rx_reassembly.pop(ch))
@@ -1290,7 +1313,7 @@ class AAPhoneBridge:
                 pass
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(self.video_sock_path)
-        os.chmod(self.video_sock_path, 0o666)
+        os.chmod(self.video_sock_path, 0o660)
         srv.listen(4)
         srv.settimeout(1.0)
         while not self.stop_event.is_set():
@@ -1341,7 +1364,7 @@ class AAPhoneBridge:
                 pass
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(self.input_sock_path)
-        os.chmod(self.input_sock_path, 0o666)
+        os.chmod(self.input_sock_path, 0o660)
         srv.listen(4)
         srv.settimeout(1.0)
         while not self.stop_event.is_set():
@@ -1364,6 +1387,12 @@ class AAPhoneBridge:
                 if not chunk:
                     break
                 buf += chunk
+                if len(buf) > MAX_INPUT_LINE_BUF:
+                    log.warning(
+                        "Phone input client exceeded %d-byte line buffer; disconnecting",
+                        MAX_INPUT_LINE_BUF,
+                    )
+                    break
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1)
                     if not line:
@@ -1426,17 +1455,33 @@ class AAPhoneBridge:
 
     def _run_tcp_listener(self) -> None:
         port = self.ap_cfg.tcp_port
+        bind_ip = self.ap_cfg.ip_address or "127.0.0.1"
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            srv.bind(("0.0.0.0", port))
+            try:
+                srv.bind((bind_ip, port))
+            except OSError:
+                if bind_ip != "127.0.0.1":
+                    log.warning(
+                        "Could not bind Wireless AA TCP on %s:%d; falling back to 127.0.0.1:%d",
+                        bind_ip,
+                        port,
+                        port,
+                    )
+                    bind_ip = "127.0.0.1"
+                    srv.bind((bind_ip, port))
+                else:
+                    raise
             srv.listen(4)
             srv.settimeout(1.0)
             self._tcp_sock = srv
             self.tcp_listening = True
-            log.info("Wireless Android Auto TCP listener active on 0.0.0.0:%d", port)
+            log.info(
+                "Wireless Android Auto TCP listener active on %s:%d", bind_ip, port
+            )
         except OSError as e:
-            log.warning("Could not bind Wireless AA TCP port %d: %s", port, e)
+            log.warning("Could not bind Wireless AA TCP %s:%d: %s", bind_ip, port, e)
             srv.close()
             return
 
@@ -1504,6 +1549,8 @@ class AAPhoneBridge:
                 invocation.return_value(None)
 
         while not self.stop_event.is_set():
+            bus = None
+            reg_id: int | None = None
             try:
                 bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
                 reg_id = bus.register_object(
@@ -1544,12 +1591,17 @@ class AAPhoneBridge:
                     while ctx.pending():
                         ctx.iteration(False)
                     time.sleep(0.2)
-                bus.unregister_object(reg_id)
                 return
             except (GLib.Error, OSError, RuntimeError) as e:
                 self.bt_registered = False
                 log.debug("BlueZ WPP profile registration retrying in 5s: %s", e)
                 self.stop_event.wait(5.0)
+            finally:
+                if bus is not None and reg_id is not None:
+                    try:
+                        bus.unregister_object(reg_id)
+                    except (GLib.Error, RuntimeError):
+                        pass
 
     def _handle_bt_rfcomm_fd(self, raw_fd: int) -> None:
         sock = socket.fromfd(raw_fd, socket.AF_BLUETOOTH, socket.SOCK_STREAM)
@@ -1600,10 +1652,16 @@ class AAPhoneBridge:
                     if eps is None:
                         continue
                     iface, ep_in, ep_out = eps
+                    fd: int | None = None
                     try:
                         fd = os.open(devnode, os.O_RDWR)
                         fcntl.ioctl(fd, USBDEVFS_CLAIMINTERFACE, ctypes.c_uint32(iface))
                     except OSError as e:
+                        if fd is not None:
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
                         log.debug("Could not claim AOA phone %s: %s", devnode, e)
                         continue
                     log.info("Attached USB-A AOA phone at %s", devnode)

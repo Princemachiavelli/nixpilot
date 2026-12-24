@@ -1,4 +1,4 @@
-"""Compares the measurements of base.sh in AGNOS and in the NixOS image (baseline.nix).
+"""Compares the measurements of base.sh in AGNOS and in the NixOS image (baseline/default.nix).
 
 usage: compare.py AGNOS_CONSOLE NIXOS_CONSOLE OUT_DIR
 Writes OUT_DIR/report.md and OUT_DIR/results.json. Exit 1 when the NixOS image is worse than AGNOS by more than the

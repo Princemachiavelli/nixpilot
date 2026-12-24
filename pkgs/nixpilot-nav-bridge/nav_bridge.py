@@ -15,6 +15,8 @@ import json
 import math
 import os
 import re
+import signal
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -243,9 +245,7 @@ class ParamStore:
 
             self._params = Params()
         except (ImportError, OSError, RuntimeError):
-            self._params_dir = (
-                Path(os.environ.get("PARAMS_ROOT", "/data/params")) / "d"
-            )
+            self._params_dir = Path(os.environ.get("PARAMS_ROOT", "/data/params")) / "d"
 
     def get_json(self, key: str) -> Any:
         self._ensure_init()
@@ -275,9 +275,20 @@ class ParamStore:
             return
         assert self._params_dir is not None
         self._params_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self._params_dir / f".{key}.tmp.{os.getpid()}"
-        tmp.write_text(json.dumps(value), encoding="utf-8")
-        os.replace(tmp, self._params_dir / key)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{key}.", suffix=".tmp", dir=str(self._params_dir)
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(value, fh)
+            os.chmod(tmp_name, 0o644)
+            os.replace(tmp_name, self._params_dir / key)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def remove(self, key: str) -> None:
         self._ensure_init()
@@ -752,7 +763,9 @@ $('btnSubmit').onclick = async () => {
 
 
 def make_handler(
-    store: ParamStore, telemetry: TelemetryReader
+    store: ParamStore,
+    telemetry: TelemetryReader,
+    stop_event: threading.Event | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     class NavBridgeHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -821,13 +834,17 @@ def make_handler(
             self.send_header("Connection", "keep-alive")
             self.end_headers()
             try:
-                while True:
+                while stop_event is None or not stop_event.is_set():
                     frame = json.dumps(
                         self._status_payload(include_hud=True), separators=(",", ":")
                     )
                     self.wfile.write(f"data: {frame}\n\n".encode())
                     self.wfile.flush()
-                    time.sleep(0.1)
+                    if stop_event is not None:
+                        if stop_event.wait(0.1):
+                            break
+                    else:
+                        time.sleep(0.1)
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
 
@@ -881,7 +898,21 @@ def make_handler(
                 )
                 return
 
-            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw_length = self.headers.get("Content-Length", "0") or "0"
+            try:
+                length = int(raw_length)
+            except ValueError:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "invalid Content-Length"},
+                )
+                return
+            if length < 0:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "invalid Content-Length"},
+                )
+                return
             if length > 16384:
                 self._send_json(
                     HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
@@ -935,6 +966,8 @@ def _sd_notify(msg: bytes) -> None:
 
 class _NavBridgeHTTPServer(ThreadingHTTPServer):
     """ThreadingHTTPServer with systemd socket-activation (LISTEN_FDS) and idle tracking."""
+
+    daemon_threads = True
 
     def __init__(
         self,
@@ -998,20 +1031,28 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    stop_event = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda _s, _f: stop_event.set())
+
     store = ParamStore()
     telemetry = TelemetryReader(enabled=True)
     listen_fd = _systemd_listen_fd()
     server = _NavBridgeHTTPServer(
         (args.bind, args.port),
-        make_handler(store, telemetry),
+        make_handler(store, telemetry, stop_event=stop_event),
         listen_fd=listen_fd,
     )
-    server.timeout = 10.0
+    server.timeout = 1.0
     _sd_notify(b"READY=1")
+    last_wd = time.monotonic()
     try:
-        while True:
+        while not stop_event.is_set():
             server.handle_request()
-            _sd_notify(b"WATCHDOG=1")
+            now = time.monotonic()
+            if now - last_wd >= 10.0:
+                _sd_notify(b"WATCHDOG=1")
+                last_wd = now
             if (
                 listen_fd is not None
                 and args.idle_timeout > 0.0
@@ -1019,8 +1060,9 @@ def main() -> None:
             ):
                 break
     except KeyboardInterrupt:
-        pass
+        stop_event.set()
     finally:
+        stop_event.set()
         server.server_close()
 
 

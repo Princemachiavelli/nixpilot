@@ -53,7 +53,7 @@ Sync directly from a comma device over SSH (or pass `--dir <local-realdata>` for
 ```bash
 # Classify on-device over SSH, upload qlog.zst + rlog.zst + qcamera.ts, and update index/segments.parquet
 nix run .#drive-index -- sync-r2 \
-  --host comma@100.102.238.81 --ssh-key ~/.ssh/personal
+  --host comma@<device-ip> --ssh-key ~/.ssh/id_ed25519
 
 # Optional flags:
 #   --route 00000056     sync only a specific route prefix
@@ -65,7 +65,7 @@ To index locally without R2:
 
 ```bash
 nix run .#drive-index -- scan-ssh \
-  --host comma@100.102.238.81 --ssh-key ~/.ssh/personal \
+  --host comma@<device-ip> --ssh-key ~/.ssh/id_ed25519 \
   --out ~/segments.parquet
 ```
 

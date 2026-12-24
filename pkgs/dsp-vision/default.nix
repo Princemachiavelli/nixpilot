@@ -116,8 +116,8 @@ stdenv.mkDerivation {
       # Replace downstream AGNOS 4.9 FastRPC blobs with open-source quic/fastrpc built for
       # mainline Linux /dev/fastrpc-cdsp (+ /dev/dma_heap/system). Copy real files (no symlinks).
       for dir in "$assets" "$assets/vasm"; do
-        cp -L --remove-destination ${qcom-fastrpc}/lib/libcdsprpc.so.1.0.0 "$dir/libcdsprpc.so"
-        cp -L --remove-destination ${qcom-fastrpc}/lib/libcdsp_default_listener.so.1.0.0 "$dir/libcdsp_default_listener.so"
+        cp -L --remove-destination ${qcom-fastrpc}/lib/libcdsprpc.so.1 "$dir/libcdsprpc.so"
+        cp -L --remove-destination ${qcom-fastrpc}/lib/libcdsp_default_listener.so.1 "$dir/libcdsp_default_listener.so"
         chmod 755 "$dir/libcdsprpc.so" "$dir/libcdsp_default_listener.so"
       done
     ''}
@@ -145,6 +145,7 @@ stdenv.mkDerivation {
     # 4. Adapt StarPilot's hardcoded AGNOS 20.8.3 version check to support NixOS AGNOS 4.9
     #    (/dev/adsprpc-smd) and mainline Linux (/dev/fastrpc-cdsp), and regenerate SHA-256
     #    manifests for the NixOS-patched runners/libraries so integrity checks stay enforced.
+    patch --fuzz=0 -d "$pyroot" -p1 < ${./patches/dsp-signs-compat.patch}
     python3 ${./fixup_manifests.py} "$out" ${lib.escapeShellArg fastrpcMode}
 
     # 5. Pre-compile deterministic hash-checked Python 3.12 bytecode for fast cold imports.

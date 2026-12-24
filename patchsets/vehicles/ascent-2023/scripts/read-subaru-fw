@@ -16,9 +16,9 @@ Works on macOS (CoreBluetooth) and Linux (BlueZ). Set the ignition to ON
 (engine off is OK) before you run it.
 
 Usage:
-  scripts/read-subaru-fw                  # scan for an adapter with service FFF0
-  scripts/read-subaru-fw --id <BLE id>    # macOS: UUID from `blew`, Linux: MAC address
-  scripts/read-subaru-fw --log elm.log    # also write the raw ELM327 transcript
+  patchsets/vehicles/ascent-2023/scripts/read-subaru-fw                  # scan for an adapter with service FFF0
+  patchsets/vehicles/ascent-2023/scripts/read-subaru-fw --id <BLE id>    # macOS: UUID from `blew`, Linux: MAC address
+  patchsets/vehicles/ascent-2023/scripts/read-subaru-fw --log elm.log    # also write the raw ELM327 transcript
 """
 import argparse
 import asyncio

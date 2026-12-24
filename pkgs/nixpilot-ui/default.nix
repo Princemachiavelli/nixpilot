@@ -25,6 +25,11 @@ rustPlatform.buildRustPackage {
   env = {
     NIXPILOT_OPENPILOT_SRC = "${openpilotSrc}";
   };
+  preCheck = ''
+    export NIXPILOT_UI_ASSETS="${
+      if openpilotAssets != null then openpilotAssets else "${openpilotSrc}/openpilot/selfdrive/assets"
+    }"
+  '';
   postInstall = lib.optionalString (openpilotAssets != null) ''
     mkdir -p $out/share/nixpilot-ui
     ln -s ${openpilotAssets} $out/share/nixpilot-ui/assets

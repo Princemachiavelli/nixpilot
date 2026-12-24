@@ -1,5 +1,5 @@
 # The NixOS image against AGNOS: both boot on the AGNOS 4.9 kernel in the same KVM machine (kvm.nix: 8 CPUs as the
-# SDM845, 4 GiB), with the same disks (the system image and the data partitions of boot.sh on SCSI, as stock-vm.nix)
+# SDM845, 4 GiB), with the same disks (the system image and the data partitions of boot.sh on SCSI, via lib.nix)
 # and the command line of their own boot.img (isolcpus=6,7; NixOS: irqaffinity=0-1, AGNOS sets the IRQs in its init).
 # The same script (baseline/base.sh, on a virtio disk) measures in each: the end of the boot, memory and processes
 # after it, the CPU placement of the processes, the CPU use when idle, and the wake-up latency of SCHED_FIFO threads on
@@ -24,6 +24,7 @@
   version,
 }:
 let
+  vmLib = import ../lib.nix { inherit lib; };
   kvm = import ../kvm.nix { inherit lib; } {
     smp = 8;
     memory = 4096;
@@ -56,13 +57,20 @@ let
   run = name: k: system: append: ''
     echo "== ${name}"
     cp --sparse=always data.img data-${name}.img
-    timeout 1500 qemu-system-aarch64 ${kvm.args} -nographic -no-reboot \
-      -kernel ${k}/Image -append ${lib.escapeShellArg append} \
-      -device virtio-scsi-device,id=scsi \
-      -drive file=${system},if=none,id=system,format=raw,snapshot=on -device scsi-hd,drive=system,bus=scsi.0,scsi-id=0,lun=0 \
-      -drive file=data-${name}.img,if=none,id=data,format=raw -device scsi-hd,drive=data,bus=scsi.0,scsi-id=1,lun=0 \
-      -drive file=tools.img,if=none,id=tools,format=raw,readonly=on -device virtio-blk-device,drive=tools,serial=nixpilot-base \
-      -device virtio-rng-device -serial mon:stdio < /dev/null > console-${name}.log 2>&1 || true
+    ${vmLib.runQemuFailFast {
+      qemuCmd = ''
+        qemu-system-aarch64 ${kvm.args} -nographic -no-reboot \
+          -kernel ${k}/Image -append ${lib.escapeShellArg append} \
+          -device virtio-scsi-device,id=scsi \
+          -drive file=${system},if=none,id=system,format=raw,snapshot=on -device scsi-hd,drive=system,bus=scsi.0,scsi-id=0,lun=0 \
+          -drive file=data-${name}.img,if=none,id=data,format=raw -device scsi-hd,drive=data,bus=scsi.0,scsi-id=1,lun=0 \
+          -drive file=tools.img,if=none,id=tools,format=raw,readonly=on -device virtio-blk-device,drive=tools,serial=nixpilot-base \
+          -device virtio-rng-device -serial mon:stdio
+      '';
+      logFile = "console-${name}.log";
+      timeoutSec = 1500;
+      streamOutput = false;
+    }}
     grep -a "nixpilot-base" console-${name}.log || true
     grep -aq "nixpilot-base: done" console-${name}.log || { echo "== ${name}: no end, the console tail:"; tr -d '\r' < console-${name}.log | grep -av RMNET | tail -n 60; }
   '';
@@ -90,23 +98,11 @@ runCommand "agnos-baseline-kvm-${version}"
     cp ${rtlat}/bin/rtlat tools/rtlat
     mkfs.ext4 -q -d tools tools.img 32M
 
-    # the partitions of boot.sh (stock-vm.nix): /data with room for the write of the load
-    mkfs.ext4 -q -E root_owner=1000:1000 userdata.img 1024M
-    for p in cache persist dsp_a modem_a; do mkfs.ext4 -q $p.img 64M; done
-    truncate -s $(( 1024 + 4 * 64 + 4 ))M data.img
-    sfdisk -q data.img <<EOT
-    label: gpt
-    start=1MiB, size=1024MiB, name=userdata
-    size=64MiB, name=cache
-    size=64MiB, name=persist
-    size=64MiB, name=dsp_a
-    size=64MiB, name=modem_a
-    EOT
-    start=1
-    for p in userdata:1024 cache:64 persist:64 dsp_a:64 modem_a:64; do
-      dd if=''${p%%:*}.img of=data.img bs=1M seek=$start conv=notrunc,sparse status=none
-      start=$(( start + ''${p##*:} ))
-    done
+    # the partitions of boot.sh (lib.nix / stock-install.nix): /data with room for the write of the load
+    ${vmLib.mkDataDiskScript {
+      userdataSizeExpr = "1024";
+      sparse = true;
+    }}
 
     ${run "agnos" agnosKernel "agnos-system.img" (cmdline [ "ro" ])}
     ${run "nixos" kernel systemImg (cmdline [

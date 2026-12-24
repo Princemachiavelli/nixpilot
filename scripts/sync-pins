@@ -25,29 +25,38 @@ declare -A paths=(
   [tinygrad]=tinygrad_repo
 )
 
-set_rev() {
-  local name=$1 new_rev=$2
-  nix shell nixpkgs#python312 -c python3 - "$flake" "$name" "$new_rev" <<'EOF'
+declare -A updates=([openpilot]="$rev")
+for name in "${!paths[@]}"; do
+  sub_rev=$(git ls-tree "$rev" "${paths[$name]}" | awk '$2 == "commit" { print $3 }')
+  if [ -z "$sub_rev" ]; then
+    echo "error: submodule '${paths[$name]}' (input '$name') not found in openpilot $rev" >&2
+    exit 1
+  fi
+  updates[$name]="$sub_rev"
+done
+
+pin_args=()
+for name in openpilot opendbc panda msgq rednose teleoprtc tinygrad; do
+  pin_args+=("$name=${updates[$name]}")
+done
+
+nix shell nixpkgs#python312 -c python3 - "$flake" "${pin_args[@]}" <<'EOF'
 import re, sys
 
-flake_path, name, new_rev = sys.argv[1:]
+flake_path = sys.argv[1]
 text = open(flake_path).read()
-pattern = re.compile(
-    rf"(^\s*{re.escape(name)}\s*=\s*\{{[^{{}}]*?url\s*=\s*\"git\+https://[^?\" ]+\?rev=)[0-9a-f]{{40}}",
-    re.MULTILINE | re.DOTALL,
-)
-updated, count = pattern.subn(rf"\g<1>{new_rev}", text, count=1)
-if count != 1:
-    sys.exit(f"error: cannot set input {name} in {flake_path}")
-open(flake_path, "w").write(updated)
+for pair in sys.argv[2:]:
+    name, new_rev = pair.split("=", 1)
+    pattern = re.compile(
+        rf"(^\s*{re.escape(name)}\s*=\s*\{{[^{{}}]*?url\s*=\s*\"git\+https://[^?\" ]+\?rev=)[0-9a-f]{{40}}",
+        re.MULTILINE | re.DOTALL,
+    )
+    text, count = pattern.subn(rf"\g<1>{new_rev}", text, count=1)
+    if count != 1:
+        sys.exit(f"error: cannot set input {name} in {flake_path}")
+    print(f"{name} {new_rev}")
+open(flake_path, "w").write(text)
 EOF
-  echo "$name $new_rev"
-}
-
-set_rev openpilot "$rev"
-for name in "${!paths[@]}"; do
-  set_rev "$name" "$(git ls-tree "$rev" "${paths[$name]}" | awk '{print $3}')"
-done
 
 cd "$root"
 nix flake lock

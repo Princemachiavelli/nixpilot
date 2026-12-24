@@ -105,6 +105,7 @@ class AAPhoneViewerWindow(Gtk.Window):
         self.stop_event = threading.Event()
         self.input_sock: socket.socket | None = None
         self.input_lock = threading.Lock()
+        self._stream_lock = threading.Lock()
         self._dragging = False
         self.pipeline: Gst.Element | None = None
         self.appsrc: Gst.Element | None = None
@@ -184,7 +185,7 @@ class AAPhoneViewerWindow(Gtk.Window):
 
         self.connect("destroy", self._on_destroy)
         threading.Thread(target=self._video_reader_loop, daemon=True).start()
-        GLib.timeout_add(1500, self._poll_status)
+        threading.Thread(target=self._status_poll_loop, daemon=True).start()
 
     def _init_gstreamer(self) -> None:
         use_nvdec = (
@@ -204,8 +205,10 @@ class AAPhoneViewerWindow(Gtk.Window):
         log.info("Initializing GStreamer viewer pipeline: %s", pipe_desc)
         try:
             self.pipeline = Gst.parse_launch(pipe_desc)
-            self.appsrc = self.pipeline.get_by_name("src")
-            sink = self.pipeline.get_by_name("sink")
+            self.appsrc = self.pipeline.get_by_name("src") if self.pipeline else None
+            sink = self.pipeline.get_by_name("sink") if self.pipeline else None
+            if sink is None:
+                raise RuntimeError("GStreamer pipeline missing gtksink element")
             widget = sink.get_property("widget")
             self.video_event_box.add(widget)
             self.pipeline.set_state(Gst.State.PLAYING)
@@ -273,19 +276,32 @@ class AAPhoneViewerWindow(Gtk.Window):
         return False
 
     def _on_passthrough_clicked(self, _btn) -> None:
-        res = _control_rpc({"cmd": "set_mode", "mode": "passthrough"})
-        if not res.get("ok"):
-            self.status_label.set_text(
-                f"Cannot enter Passthrough yet: {res.get('error', 'no phone connected')}"
-            )
+        def _worker() -> None:
+            res = _control_rpc({"cmd": "set_mode", "mode": "passthrough"})
+            if not res.get("ok"):
+                msg = (
+                    f"Cannot enter Passthrough yet: "
+                    f"{res.get('error', 'no phone connected')}"
+                )
+                GLib.idle_add(self.status_label.set_text, msg)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _on_disconnect_clicked(self, _btn) -> None:
-        _control_rpc({"cmd": "phone_disconnect"})
+        threading.Thread(
+            target=_control_rpc, args=({"cmd": "phone_disconnect"},), daemon=True
+        ).start()
 
-    def _poll_status(self) -> bool:
+    def _status_poll_loop(self) -> None:
+        while not self.stop_event.is_set():
+            res = _control_rpc({"cmd": "phone_status"})
+            if not self.stop_event.is_set():
+                GLib.idle_add(self._apply_status, res)
+            self.stop_event.wait(1.5)
+
+    def _apply_status(self, res: dict) -> bool:
         if self.stop_event.is_set():
             return False
-        res = _control_rpc({"cmd": "phone_status"})
         phone = res.get("phone") if isinstance(res, dict) else None
         carplay = res.get("carplay") if isinstance(res, dict) else None
         if isinstance(phone, dict) or isinstance(carplay, dict):
@@ -301,9 +317,12 @@ class AAPhoneViewerWindow(Gtk.Window):
                 self.status_label.set_text(
                     f"Android Auto: {dev} via {tr} (AAP {ver}, mode={mode}, frames={frames})"
                 )
-                if frames > 0 and not self._stream_active:
-                    self._stream_active = True
-                    self.stack.set_visible_child_name("video")
+                if frames > 0:
+                    with self._stream_lock:
+                        activate = not self._stream_active
+                        self._stream_active = True
+                    if activate:
+                        self.stack.set_visible_child_name("video")
             elif cp_conn and isinstance(carplay, dict):
                 ptype = carplay.get("phone_type") or "CarPlay"
                 fw = carplay.get("sw_version") or "CPC200"
@@ -311,11 +330,15 @@ class AAPhoneViewerWindow(Gtk.Window):
                 self.status_label.set_text(
                     f"Apple {ptype}: {fw} ({carplay.get('video_width')}x{carplay.get('video_height')}, mode={mode}, frames={frames})"
                 )
-                if frames > 0 and not self._stream_active:
-                    self._stream_active = True
-                    self.stack.set_visible_child_name("video")
+                if frames > 0:
+                    with self._stream_lock:
+                        activate = not self._stream_active
+                        self._stream_active = True
+                    if activate:
+                        self.stack.set_visible_child_name("video")
             else:
-                self._stream_active = False
+                with self._stream_lock:
+                    self._stream_active = False
                 self.stack.set_visible_child_name("waiting")
                 self.status_label.set_text(
                     "Waiting: pair Android (Wireless/USB-A) or plug CarlinKit CPC200-CCPA for Apple CarPlay."
@@ -326,7 +349,7 @@ class AAPhoneViewerWindow(Gtk.Window):
                 f"TCP={w.get('ip', '10.43.0.1')}:{w.get('port', 5288)} | "
                 f"{cp_dongle}"
             )
-        return True
+        return False
 
     def _video_reader_loop(self) -> None:
         while not self.stop_event.is_set():
@@ -349,8 +372,10 @@ class AAPhoneViewerWindow(Gtk.Window):
                         buf = Gst.Buffer.new_allocate(None, len(chunk), None)
                         buf.fill(0, chunk)
                         self.appsrc.emit("push-buffer", buf)
-                    if not self._stream_active:
+                    with self._stream_lock:
+                        activate = not self._stream_active
                         self._stream_active = True
+                    if activate:
                         GLib.idle_add(self.stack.set_visible_child_name, "video")
             except OSError:
                 time.sleep(1.0)

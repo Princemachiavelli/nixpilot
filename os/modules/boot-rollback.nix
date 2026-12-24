@@ -8,6 +8,7 @@
 }:
 let
   cfg = config.nixpilot;
+  inherit (import ./lib/sandbox.nix { inherit lib; }) mkMainlineSandbox;
 
   bootctlPkg = pkgs.writeShellScriptBin "nixpilot-bootctl" ''
     export NIXPILOT_SYSTEMCTL="${config.systemd.package}/bin/systemctl"
@@ -161,7 +162,11 @@ let
     fi
 
     if [ "$boot_flag" -eq 1 ]; then
-      ln -sfn "$target/init" /sbin/init
+      tmp_init="/sbin/.init.tmp.$$"
+      rm -f "$tmp_init"
+      ln -s "$target/init" "$tmp_init"
+      mv -Tf "$tmp_init" /sbin/init
+      sync
       echo "set default boot profile -> $cmd ($target)"
     fi
 
@@ -236,19 +241,14 @@ in
         Type = "simple";
         ExecStart = "${bootctlPkg}/bin/nixpilot-bootctl watchdog --timeout 90";
       }
-      // lib.optionalAttrs cfg.isMainline {
-        ProtectHome = true;
-        ProtectClock = true;
-        ProtectHostname = true;
-        ProtectKernelLogs = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictNamespaces = true;
-        RestrictRealtime = true;
-        RestrictSUIDSGID = true;
-        LockPersonality = true;
-        SystemCallArchitectures = "native";
-        RestrictAddressFamilies = [
+      // mkMainlineSandbox {
+        enable = cfg.isMainline;
+        noNewPrivileges = false;
+        protectSystem = false;
+        privateTmp = null;
+        protectKernelTunables = false;
+        caps = null;
+        addressFamilies = [
           "AF_UNIX"
           "AF_NETLINK"
         ];
@@ -273,6 +273,7 @@ in
         pkgs.coreutils
         pkgs.chrony
         pkgs.util-linux
+        config.nix.package
         config.systemd.package
       ];
       # Type=simple + netlink `ip -o monitor route` (zero polling, never blocks multi-user.target).
@@ -281,12 +282,24 @@ in
         ExecStart = pkgs.writeShellScript "nixpilot-boot-confirm" ''
           confirm_slot() {
             systemctl is-active --quiet comma.service || exit 1
+            had_trial=0
+            [ -f /etc/nixpilot-boot-trial ] && had_trial=1
             if [ -x /run/current-system/sw/bin/nixpilot-bootctl ]; then
-              /run/current-system/sw/bin/nixpilot-bootctl confirm || true
+              /run/current-system/sw/bin/nixpilot-bootctl confirm
             elif [ -x /run/current-system/sw/bin/qbootctl ]; then
-              /run/current-system/sw/bin/qbootctl -m || true
+              /run/current-system/sw/bin/qbootctl -m
             elif [ -x /run/current-system/sw/bin/abctl ]; then
-              /run/current-system/sw/bin/abctl --set_success || true
+              /run/current-system/sw/bin/abctl --set_success
+            fi
+            # Only after a cross-kernel base-system trial confirms, promote /nix/var/nix/profiles/system
+            # (leaving it untouched during unconfirmed trials or cross-kernel specialisations).
+            if [ "$had_trial" -eq 1 ] && [ -f /etc/nixpilot-base-system ]; then
+              cur=$(readlink -f /run/current-system 2>/dev/null || true)
+              base=$(cat /etc/nixpilot-base-system 2>/dev/null || true)
+              if [ -n "$cur" ] && [ "$cur" = "$base" ]; then
+                NIX_REMOTE=daemon nix-env -p /nix/var/nix/profiles/system --set "$cur" || true
+              fi
+              rm -f /nix/var/nix/gcroots/nixpilot-boot-trial
             fi
             ${cfg.python}/bin/python3 ${./scripts/boot-metrics.py} || true
             exit 0
@@ -333,29 +346,17 @@ in
               RestartSec = "5s";
             }
         )
-        // lib.optionalAttrs cfg.isMainline {
-          ProtectSystem = "strict";
-          ReadWritePaths = [
-            "/data/nixpilot"
+        // mkMainlineSandbox {
+          enable = cfg.isMainline;
+          rwPaths = [
+            "-/data/nixpilot"
             "/nix/var/nix/gcroots"
+            "/dev/shm"
           ];
-          ProtectHome = true;
-          PrivateTmp = true;
-          PrivateDevices = true;
-          PrivateNetwork = true;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectKernelLogs = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          SystemCallArchitectures = "native";
-          CapabilityBoundingSet = [ "CAP_DAC_OVERRIDE" ];
-          RestrictAddressFamilies = [ "AF_UNIX" ];
+          privateDevices = true;
+          privateNetwork = true;
+          caps = [ "CAP_DAC_OVERRIDE" ];
+          addressFamilies = [ "AF_UNIX" ];
         };
     };
 
@@ -378,25 +379,58 @@ in
       };
     };
 
+    systemd.tmpfiles.rules = [
+      "d /data/nixpilot 0755 root root -"
+    ];
+
     systemd.services."nixpilot-profiled@" = {
       description = "Privileged NixOS profile switcher handler";
       serviceConfig = {
         ExecStart = pkgs.writeScript "nixpilot-profiled" ''
           #!${pkgs.python3}/bin/python3
-          import json, re, subprocess, sys
+          import json, pathlib, re, subprocess, sys
+
+          def reply(obj):
+            try:
+              sys.stdout.write(json.dumps(obj) + "\n")
+              sys.stdout.flush()
+            except BrokenPipeError:
+              pass
+
           raw = sys.stdin.readline(4096)
           if not raw:
             sys.exit(0)
-          req = json.loads(raw)
+          try:
+            req = json.loads(raw)
+          except (ValueError, TypeError) as e:
+            reply({"ok": False, "error": f"invalid json: {e}"})
+            sys.exit(0)
+          if not isinstance(req, dict):
+            reply({"ok": False, "error": "invalid request"})
+            sys.exit(0)
           profile = str(req.get("profile", ""))
-          if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", profile):
-            sys.stdout.write(json.dumps({"ok": False, "error": "invalid profile"}) + "\n")
+          reserved = {"rollback", "confirm", "mark-working", "status", "list"}
+          if (
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", profile)
+            or ".." in profile
+            or profile in reserved
+          ):
+            reply({"ok": False, "error": "invalid profile"})
+            sys.exit(0)
+          allowed = {"base", "last-working"}
+          base_file = pathlib.Path("/etc/nixpilot-base-system")
+          if base_file.is_file():
+            spec_dir = pathlib.Path(base_file.read_text().strip()) / "specialisation"
+            if spec_dir.is_dir():
+              allowed.update(p.name for p in spec_dir.iterdir() if p.is_dir())
+          if profile not in allowed:
+            reply({"ok": False, "error": f"unknown profile: {profile}"})
             sys.exit(0)
           cmd = ["${profileScript}/bin/nixpilot-profile", profile]
           if req.get("boot", True):
             cmd.append("--boot")
           r = subprocess.run(cmd, check=False)
-          sys.stdout.write(json.dumps({"ok": r.returncode == 0}) + "\n")
+          reply({"ok": r.returncode == 0})
         '';
         StandardInput = "socket";
         StandardOutput = "socket";

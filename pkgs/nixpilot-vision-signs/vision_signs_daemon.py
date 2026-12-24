@@ -32,6 +32,8 @@ LOG = logging.getLogger("nixpilot.vision_signs")
 MPH_TO_MS = 0.44704
 SOURCE_TTL_NS = 1_500_000_000
 TICK_SECONDS = 0.05
+MODEL_RETRY_SECONDS = 5.0
+MAX_CONSECUTIVE_INFER_ERRORS = 5
 STATUS_HEARTBEAT_SECONDS = 1.0
 
 
@@ -145,6 +147,8 @@ class VisionSignsService:
 
         self.core = None
         self.client = None
+        self._last_core_attempt: float | None = None
+        self._consecutive_infer_errors = 0
         self._last_infer = 0.0
         self._last_candidate = 0.0
         self._last_status_write = 0.0
@@ -167,6 +171,7 @@ class VisionSignsService:
 
     def _reset_runtime(self) -> None:
         self._clear_holds()
+        self._consecutive_infer_errors = 0
         self.client = None
         if self.core is not None:
             close = getattr(self.core, "close", None)
@@ -255,6 +260,12 @@ class VisionSignsService:
             return self._emit(status=reason, now=now)
 
         if self.core is None:
+            if (
+                self._last_core_attempt is not None
+                and (now - self._last_core_attempt) < MODEL_RETRY_SECONDS
+            ):
+                return self._emit(status="waiting_dsp", now=now)
+            self._last_core_attempt = now
             try:
                 self.core = self._core_factory()
             except Exception as err:  # noqa: BLE001 - isolate DSP/OpenCV init faults in daemon loop
@@ -304,13 +315,31 @@ class VisionSignsService:
         try:
             detection = self.core.infer(frame_bgr)
         except Exception as err:  # noqa: BLE001 - isolate SNPE/OpenCV inference faults in daemon loop
-            LOG.warning("Vision sign inference error: %s", err)
+            err_now = self._mono()
+            self._consecutive_infer_errors += 1
+            LOG.warning(
+                "Vision sign inference error (%d/%d): %s",
+                self._consecutive_infer_errors,
+                MAX_CONSECUTIVE_INFER_ERRORS,
+                err,
+            )
+            if self._consecutive_infer_errors >= MAX_CONSECUTIVE_INFER_ERRORS:
+                close = getattr(self.core, "close", None)
+                if close is not None:
+                    try:
+                        close()
+                    except Exception as close_err:  # noqa: BLE001
+                        LOG.debug("Vision sign core close error: %s", close_err)
+                self.core = None
+                self._consecutive_infer_errors = 0
+                self._last_core_attempt = err_now
             return self._emit(
                 status="inference_error",
-                now=self._mono(),
+                now=err_now,
                 frame_id=frame_id,
                 error=str(err),
             )
+        self._consecutive_infer_errors = 0
         t1 = self._mono()
         inference_ms = max(0.0, (t1 - t0) * 1000.0)
         used_dsp = bool(getattr(self.core, "last_inference_used_dsp", False))

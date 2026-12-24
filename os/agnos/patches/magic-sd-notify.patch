@@ -1,0 +1,38 @@
+--- a/magic.py
++++ b/magic.py
+@@ -2,6 +2,8 @@
+ import glob, os, socket, struct, threading, time
+ from array import array
+ 
++from nixpilot_sdnotify import sd_notify
++
+ SOCK_PATH = "/tmp/drmfd.sock"
+ DRM_DEVICE = "/dev/dri/card0"
+ BACKGROUND = "/usr/comma/bg.png"
+@@ -127,6 +129,7 @@
+   try:
+     drm_master_dup = os.dup(drm_master)
+     client.sendmsg([b"x"], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [drm_master_dup]).tobytes())])
++    print("DRM handoff to client", flush=True)
+     client.recv(1)
+   except Exception:
+     pass
+@@ -188,6 +191,8 @@
+   server.bind(SOCK_PATH)
+   server.settimeout(0.1)
+   server.listen(1)
++  sd_notify(b'READY=1')
++  _last_wd = time.monotonic()
+ 
+   # importing pyray takes ~0.3 s, so clients can connect before it
+   global rl
+@@ -219,6 +224,9 @@
+   need_background = False
+ 
+   while True:
++    if time.monotonic() - _last_wd >= 10.0:
++      sd_notify(b'WATCHDOG=1')
++      _last_wd = time.monotonic()
+     dead = [t for t in list(clients) if not t.is_alive()]
+     for t in dead:
+       t.join()

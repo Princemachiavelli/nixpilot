@@ -25,12 +25,12 @@ EOF
 write_if_exists() {
   local val="$1" path="$2"
   if [ -w "$path" ]; then
-    printf '%s' "$val" > "$path" 2>/dev/null || true
+    printf '%s' "$val" >"$path" 2>/dev/null || true
   fi
 }
 
 apply_perf() {
-  local i pol avail gov
+  local i pol avail gov max_freq
   for i in 4 5 6 7; do
     write_if_exists "1" "/sys/devices/system/cpu/cpu${i}/online"
   done
@@ -40,15 +40,16 @@ apply_perf() {
     avail=$(cat "$pdir/scaling_available_governors" 2>/dev/null || true)
     gov="schedutil"
     case " $avail " in
-      *" schedutil "*) gov="schedutil" ;;
-      *" performance "*) gov="performance" ;;
-      *) gov=$(printf '%s' "$avail" | awk '{print $1}') ;;
+    *" schedutil "*) gov="schedutil" ;;
+    *" performance "*) gov="performance" ;;
+    *) gov=$(printf '%s' "$avail" | awk '{print $1}') ;;
     esac
     [ -n "$gov" ] && write_if_exists "$gov" "$pdir/scaling_governor"
     if [ "$gov" = "schedutil" ]; then
       write_if_exists "500" "$pdir/schedutil/rate_limit_us"
     fi
-    write_if_exists "1689600" "$pdir/scaling_max_freq"
+    max_freq=$(cat "$pdir/cpuinfo_max_freq" 2>/dev/null || true)
+    [ -n "$max_freq" ] && write_if_exists "$max_freq" "$pdir/scaling_max_freq"
   done
   if [ -w /sys/class/devfreq/5000000.gpu/governor ]; then
     write_if_exists "simple_ondemand" /sys/class/devfreq/5000000.gpu/governor
@@ -64,10 +65,10 @@ apply_powersave() {
   if [ -d "$pdir" ]; then
     avail=$(cat "$pdir/scaling_available_governors" 2>/dev/null || true)
     case " $avail " in
-      *" ondemand "*) gov="ondemand" ;;
-      *" powersave "*) gov="powersave" ;;
-      *" schedutil "*) gov="schedutil" ;;
-      *) gov=$(printf '%s' "$avail" | awk '{print $1}') ;;
+    *" ondemand "*) gov="ondemand" ;;
+    *" powersave "*) gov="powersave" ;;
+    *" schedutil "*) gov="schedutil" ;;
+    *) gov=$(printf '%s' "$avail" | awk '{print $1}') ;;
     esac
     [ -n "$gov" ] && write_if_exists "$gov" "$pdir/scaling_governor"
   fi
@@ -112,68 +113,74 @@ cmd="${1:-status}"
 shift || true
 
 case "$cmd" in
-  -h|--help|help)
-    usage
-    ;;
-  status)
-    show_status
-    ;;
-  disable|off)
-    require_root "$cmd" "$@"
-    persist=0
-    for arg in "$@"; do
-      case "$arg" in
-        --persist|-p) persist=1 ;;
-        *) echo "error: unknown option '$arg'" >&2; usage >&2; exit 2 ;;
-      esac
-    done
-    touch "$RUN_FLAG"
-    if [ "$persist" -eq 1 ]; then
-      mkdir -p /data/nixpilot
-      touch "$PERSIST_FLAG"
-    fi
+-h | --help | help)
+  usage
+  ;;
+status)
+  show_status
+  ;;
+disable | off)
+  require_root "$cmd" "$@"
+  persist=0
+  for arg in "$@"; do
+    case "$arg" in
+    --persist | -p) persist=1 ;;
+    *)
+      echo "error: unknown option '$arg'" >&2
+      usage >&2; exit 2
+      ;;
+    esac
+  done
+  touch "$RUN_FLAG"
+  if [ "$persist" -eq 1 ]; then
+    mkdir -p /data/nixpilot
+    touch "$PERSIST_FLAG"
+  fi
+  apply_perf
+  show_status
+  ;;
+enable | on)
+  require_root "$cmd" "$@"
+  force=0
+  for arg in "$@"; do
+    case "$arg" in
+    --force | -f) force=1 ;;
+    *)
+      echo "error: unknown option '$arg'" >&2
+      usage >&2; exit 2
+      ;;
+    esac
+  done
+  rm -f "$RUN_FLAG" "$PERSIST_FLAG"
+  if [ "$force" -eq 0 ] && [ -r /data/params/d/IsOnroad ] && [ "$(cat /data/params/d/IsOnroad 2>/dev/null || true)" = "1" ]; then
+    echo "nixpilot-powersave: lock removed, but vehicle is onroad — not offlining CPU cores (pass --force to override)" >&2
+  else
+    apply_powersave
+  fi
+  show_status
+  ;;
+auto)
+  require_root "$cmd" "$@"
+  rm -f "$RUN_FLAG" "$PERSIST_FLAG"
+  onroad=$(cat /data/params/d/IsOnroad 2>/dev/null || echo "0")
+  bright=$(cat /sys/class/backlight/*/brightness 2>/dev/null | head -n 1 || echo "1")
+  if [ "$onroad" != "1" ] && [ "${bright:-1}" = "0" ]; then
+    apply_powersave
+  else
     apply_perf
-    show_status
-    ;;
-  enable|on)
-    require_root "$cmd" "$@"
-    force=0
-    for arg in "$@"; do
-      case "$arg" in
-        --force|-f) force=1 ;;
-        *) echo "error: unknown option '$arg'" >&2; usage >&2; exit 2 ;;
-      esac
-    done
-    rm -f "$RUN_FLAG" "$PERSIST_FLAG"
-    if [ "$force" -eq 0 ] && [ -r /data/params/d/IsOnroad ] && [ "$(cat /data/params/d/IsOnroad 2>/dev/null || true)" = "1" ]; then
-      echo "nixpilot-powersave: lock removed, but vehicle is onroad — not offlining CPU cores (pass --force to override)" >&2
-    else
-      apply_powersave
-    fi
-    show_status
-    ;;
-  auto)
-    require_root "$cmd" "$@"
-    rm -f "$RUN_FLAG" "$PERSIST_FLAG"
-    onroad=$(cat /data/params/d/IsOnroad 2>/dev/null || echo "0")
-    bright=$(cat /sys/class/backlight/*/brightness 2>/dev/null | head -n 1 || echo "1")
-    if [ "$onroad" != "1" ] && [ "${bright:-1}" = "0" ]; then
-      apply_powersave
-    else
-      apply_perf
-    fi
-    show_status
-    ;;
-  _enforce)
-    # Internal udev/systemd hook: coalesce core offline burst from hardwared, then restore perf state
-    [ -e "$RUN_FLAG" ] || [ -e "$PERSIST_FLAG" ] || exit 0
-    sleep 0.25
-    [ -e "$RUN_FLAG" ] || [ -e "$PERSIST_FLAG" ] || exit 0
-    apply_perf
-    ;;
-  *)
-    echo "error: unknown command '$cmd'" >&2
-    usage >&2
-    exit 2
-    ;;
+  fi
+  show_status
+  ;;
+_enforce)
+  # Internal udev/systemd hook: coalesce core offline burst from hardwared, then restore perf state
+  [ -e "$RUN_FLAG" ] || [ -e "$PERSIST_FLAG" ] || exit 0
+  sleep 0.25
+  [ -e "$RUN_FLAG" ] || [ -e "$PERSIST_FLAG" ] || exit 0
+  apply_perf
+  ;;
+*)
+  echo "error: unknown command '$cmd'" >&2
+  usage >&2
+  exit 2
+  ;;
 esac

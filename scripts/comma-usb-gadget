@@ -8,6 +8,13 @@
 set -euo pipefail
 
 ACTION=${1:-up}
+case "$ACTION" in
+  up|down|status) ;;
+  *)
+    echo "error: invalid action '$ACTION' (expected: up|down|status)" >&2
+    exit 2
+    ;;
+esac
 CLI_HOST=${2:-}
 SSH_KEY=${NIXPILOT_SSH_KEY:-}
 

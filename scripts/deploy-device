@@ -107,7 +107,32 @@ wait_ssh() {
 
 # Safety check: never switch while vehicle is moving (skip for --copy-only pre-staging)
 check_parked() {
-  "${SSH_CMD[@]}" 'nixpilot-python -c "from openpilot.cereal import messaging; sm=messaging.SubMaster([\"carState\"]); sm.update(500); v=sm[\"carState\"].vEgo if sm.updated[\"carState\"] else 0.0; print(f\"vEgo={v:.2f}\"); assert v < 0.1, \"CAR MOVING\""'
+  "${SSH_CMD[@]}" 'nixpilot-python -' <<'PY'
+import subprocess, sys
+from openpilot.cereal import messaging
+
+sm = messaging.SubMaster(["carState", "deviceState"])
+for _ in range(15):
+  sm.update(100)
+  if sm.updated["carState"]:
+    break
+
+if sm.updated["carState"]:
+  v = sm["carState"].vEgo
+  print(f"vEgo={v:.2f}")
+  if v >= 0.1:
+    sys.exit(f"CAR MOVING (vEgo={v:.2f} m/s)")
+else:
+  onroad_state = bool(sm.updated["deviceState"] and sm["deviceState"].started)
+  card_running = subprocess.run(
+    ["pgrep", "-f", r"selfdrive\.(car\.card|controls\.controlsd)"],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+  ).returncode == 0
+  if onroad_state or card_running:
+    sys.exit("ERROR: onroad/card active but carState did not update; refusing switch")
+  print("offroad (no carState, parked)")
+PY
 }
 if [ "$COPY_ONLY" -eq 0 ]; then
   check_parked
@@ -162,7 +187,11 @@ fi
 if [ "$SUBSTITUTED" -eq 0 ]; then
   if [ "$COPY_MODE" = "ssh-ng" ]; then
     echo "Copying closure via nix copy --to ssh-ng://$HOST?compress=true..."
-    NIX_SSHOPTS="${SSH_KEY:+-i $SSH_KEY }-o ControlPath=none" \
+    nix_sshopts="-o ControlPath=none"
+    if [ -n "$SSH_KEY" ]; then
+      nix_sshopts="-i $(printf '%q' "$SSH_KEY") $nix_sshopts"
+    fi
+    NIX_SSHOPTS="$nix_sshopts" \
       nix copy --no-check-sigs --to "ssh-ng://$HOST?compress=true" "$TOPLEVEL"
   else
     echo "Streaming delta via zstd nix-store --export | nix-store --import..."
@@ -207,7 +236,7 @@ fi
 
 # Same kernel: update /sbin/init and run switch-to-configuration inside a transient systemd unit
 # so a transient Wi-Fi/SSH blip mid-switch can never abort the switch with SIGHUP/SIGPIPE.
-if ! "${SSH_CMD[@]}" "sudo ln -sfn '$TARGET_SPEC/init' /sbin/init && sudo systemctl reset-failed nixpilot-deploy-switch.service 2>/dev/null || true; sudo systemd-run --collect --unit=nixpilot-deploy-switch --wait '$TARGET_SPEC/bin/switch-to-configuration' switch"; then
+if ! "${SSH_CMD[@]}" "sudo ln -sfn '$TARGET_SPEC/init' /sbin/init && (sudo systemctl reset-failed nixpilot-deploy-switch.service 2>/dev/null || true) && sudo systemd-run --collect --unit=nixpilot-deploy-switch --wait '$TARGET_SPEC/bin/switch-to-configuration' switch"; then
   echo "SSH disconnected during switch; waiting for device and nixpilot-deploy-switch.service to finish..."
   wait_ssh
   for _ in $(seq 1 30); do

@@ -300,10 +300,6 @@ impl TouchInput {
     }
   }
 
-  pub fn any_down(&self) -> bool {
-    self.slots.iter().any(|s| s.was_down)
-  }
-
   pub fn active_positions(&self) -> Vec<(f32, f32)> {
     self
       .slots

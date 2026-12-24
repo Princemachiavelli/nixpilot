@@ -2,9 +2,7 @@
 //! Byte-for-byte compatible with `msgq_repo/msgq/msgq.cc` (`NUM_READERS = 25`).
 
 use std::ffi::CString;
-use std::fs::OpenOptions;
 use std::io;
-use std::os::unix::io::AsRawFd;
 use std::ptr;
 use std::sync::atomic::{fence, AtomicI64, AtomicU64, Ordering};
 
@@ -113,7 +111,7 @@ impl MappedQueue {
     install_sigusr2();
     let path = shm_path(endpoint);
     let cpath = CString::new(path.as_str()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDWR | libc::O_CREAT, 0o664) };
+    let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC, 0o664) };
     if fd < 0 {
       return Err(io::Error::last_os_error());
     }
@@ -286,11 +284,12 @@ impl SubSocket {
       if read_ptr == write_ptr {
         return false;
       }
-      if (read_ptr as usize) + 8 > self.q.size {
+      let rp = read_ptr as usize;
+      if rp % 8 != 0 || rp + 8 > self.q.size {
         self.reset_reader();
         continue;
       }
-      let p = unsafe { self.q.data_ptr.add(read_ptr as usize) };
+      let p = unsafe { self.q.data_ptr.add(rp) };
       let size = unsafe { (*(p as *const AtomicI64)).load(Ordering::SeqCst) };
       if hdr.read_valids[id].load(Ordering::SeqCst) == 0 {
         self.reset_reader();
@@ -380,6 +379,11 @@ impl PubSocket {
     }
     let num_readers = (hdr.num_readers.load(Ordering::SeqCst) as usize).min(NUM_READERS);
     let (mut write_cycles, mut write_ptr) = unpack64(hdr.write_pointer.load(Ordering::SeqCst));
+    if (write_ptr as usize) % 8 != 0 || (write_ptr as usize) + 8 > self.q.size {
+      write_ptr = 0;
+      write_cycles = write_cycles.wrapping_add(1);
+      hdr.write_pointer.store(pack64(write_cycles, write_ptr), Ordering::SeqCst);
+    }
     let mut p = unsafe { self.q.data_ptr.add(write_ptr as usize) };
 
     let remaining = self.q.size as isize - write_ptr as isize - total_msg_size as isize - 8;

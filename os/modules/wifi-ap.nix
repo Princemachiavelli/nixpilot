@@ -20,6 +20,7 @@
 }:
 let
   cfg = config.nixpilot.wifiAp;
+  inherit (import ./lib/sandbox.nix { inherit lib; }) mkMainlineSandbox;
   hostapdStart = pkgs.writeShellScript "nixpilot-wifi-ap-start" ''
         set -euo pipefail
         IFACE=${lib.escapeShellArg cfg.interface}
@@ -295,6 +296,10 @@ in
 
     networking.firewall.trustedInterfaces = [ cfg.interface ];
 
+    systemd.tmpfiles.rules = [
+      "d ${builtins.dirOf cfg.pskFile} 0755 root root -"
+    ];
+
     systemd.services.nixpilot-wifi-ap = {
       description = "nixpilot local Wi-Fi AP (hostapd on ${cfg.interface})";
       wantedBy = [ "multi-user.target" ];
@@ -305,16 +310,14 @@ in
         Restart = "on-failure";
         RestartSec = 5;
       }
-      // lib.optionalAttrs (config.nixpilot.isMainline or false) {
-        ProtectSystem = "strict";
-        ReadWritePaths = [ "-/run/nixpilot-wifi-ap" ];
-        ProtectHome = true;
-        PrivateTmp = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictNamespaces = true;
-        LockPersonality = true;
-        CapabilityBoundingSet = [
+      // mkMainlineSandbox {
+        enable = config.nixpilot.isMainline or false;
+        rwPaths = lib.unique [
+          "-/run/nixpilot-wifi-ap"
+          "-/data"
+          "-${builtins.dirOf cfg.pskFile}"
+        ];
+        caps = [
           "CAP_NET_ADMIN"
           "CAP_NET_RAW"
         ];

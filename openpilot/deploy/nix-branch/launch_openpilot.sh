@@ -2,6 +2,7 @@
 # nixpilot: openpilot built by Nix, on stock AGNOS. The branch is the prebuilt tree (like comma's release
 # branches); its programs use the Nix glibc, Python and libraries from /nix (.nixpilot/setup.sh). Then the normal
 # start: launch_chffrplus.sh (OS update check, overlay update, manager.py), with the Nix Python first in PATH.
+set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # the first start copies the closure: wait for the network
@@ -28,7 +29,7 @@ if [ "$has_qcom_gpu" = 1 ] && [ ! -e /etc/NIXOS ] && [ -x /usr/local/venv/bin/py
   /usr/local/venv/bin/python3 "$DIR/.nixpilot/compile_qcom_models.py" "$DIR" || exit 1
 fi
 
-export PATH="$root/bin:$PATH"
+export PATH="$root/bin:${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
 # the libraries that tinygrad loads with ctypes: the Nix ones, not the Ubuntu ones
 set -a
 # shellcheck source=/dev/null

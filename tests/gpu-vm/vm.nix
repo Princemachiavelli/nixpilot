@@ -29,7 +29,7 @@ let
           allowUnfree = true;
           cudaSupport = true;
         };
-        system.stateVersion = "25.11";
+        system.stateVersion = "26.11";
         virtualisation = {
           graphics = false;
           diskImage = null;

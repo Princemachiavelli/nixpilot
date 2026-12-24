@@ -15,6 +15,10 @@ fi
 
 target=$1
 duration=${2:-5}
+if ! [[ "$duration" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: duration must be a positive integer (got: '$duration')" >&2
+  exit 2
+fi
 
 # shellcheck disable=SC2086
 ssh ${SSH_OPTS:-} -o ConnectTimeout=10 "$target" "DURATION=$duration bash -s" <<'REMOTE'
@@ -210,6 +214,7 @@ else
 fi
 
 echo "=== RECENT DMESG ERRORS (last 300s) ==="
-dmesg | awk -v t="$(cut -d. -f1 /proc/uptime)" 'match($0, /\[ *([0-9]+)\./, m) && m[1] > t - 300' \
+(dmesg 2>/dev/null || sudo -n dmesg 2>/dev/null || true) \
+  | awk -v t="$(cut -d. -f1 /proc/uptime)" 'match($0, /\[ *([0-9]+)\./, m) && m[1] > t - 300' \
   | grep -iE "error|fault|hang|fail|warn" | tail -n 15 || echo "(none)"
 REMOTE

@@ -17,8 +17,8 @@
           {
             nixpilot = {
               device = "mici"; # "mici" (comma four) or "tizi" (comma 3X)
-              # kernel = "agnos-mainline"; # optional Linux 7.3 mainline (mici only)
-              # camera = "camss-pix";
+              # For Linux 7.3 mainline + CAMSS VFE170 PIX on comma four (mici), set
+              # `patchset = "mainline-pix"` above instead of overriding kernel/camera here.
 
               # Add your SSH public key(s) for device access
               sshKeys = [

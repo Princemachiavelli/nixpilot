@@ -378,7 +378,13 @@ class DuckDBCatalog:
         self._tempdir = tempdir
 
     def _preamble(self) -> str:
-        return f"CREATE VIEW segments AS SELECT * FROM read_parquet({_sql_str(str(self.parquet_path))});\n"
+        # Materialize the Parquet file into an in-memory table and disable external access
+        # before executing user-supplied WHERE/SQL expressions so DuckDB cannot invoke
+        # read_text(), read_blob(), glob(), getenv(), or network/filesystem functions.
+        return (
+            f"CREATE TABLE segments AS SELECT * FROM read_parquet({_sql_str(str(self.parquet_path))});\n"
+            f"SET enable_external_access = false;\n"
+        )
 
     def query(
         self,

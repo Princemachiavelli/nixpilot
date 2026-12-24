@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fast (~2s) IG-ON / engine-on readiness check for Native NixOS comma devices.
 #
-# Usage: [SSH_OPTS="-i ~/.ssh/personal -o ControlPath=none"] scripts/check-ig-on [comma@host]
+# Usage: [SSH_OPTS="-i ~/.ssh/personal -o ControlPath=none"] examples/ascent-2023/scripts/check-ig-on [comma@host]
 #   If no host is given, tries comma@192.168.4.26 then Tailscale comma@100.102.238.81.
 set -euo pipefail
 

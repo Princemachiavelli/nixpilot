@@ -18,21 +18,23 @@ let
   };
 
   npPkgs = cfg.pkgs;
+  inherit (import ./lib/sandbox.nix { inherit lib; }) mkMainlineSandbox;
   qcomDcacheFlush = lib.optionalAttrs pkgs.stdenv.hostPlatform.isAarch64 {
     pkg = npPkgs.qcom-dcache-flush;
   };
 
+  netplanWifiLib = pkgs.writeTextDir "netplan_wifi.py" (builtins.readFile ./scripts/netplan_wifi.py);
   migrateNetplanWifi = pkgs.writeScript "migrate-netplan-wifi" ''
     #!${cfg.python}/bin/python3
+    import sys
+    sys.path.insert(0, "${netplanWifiLib}")
     ${builtins.readFile ./scripts/migrate-netplan-wifi.py}
   '';
-
-  openpilotPythonPath = "${lib.optionalString pkgs.stdenv.hostPlatform.isAarch64 "${qcomDcacheFlush.pkg}:"}${cfg.openpilot}:${cfg.openpilot}/jetlink_repo:${cfg.openpilot}/msgq_repo:${cfg.openpilot}/opendbc_repo:${cfg.openpilot}/rednose_repo:${cfg.openpilot}/teleoprtc_repo:${cfg.openpilot}/tinygrad_repo";
 
   nixpilotPython = pkgs.writeShellScriptBin "nixpilot-python" ''
     export PATH="${cfg.python}/bin:$PATH"
     export PYTHONDONTWRITEBYTECODE=1
-    export PYTHONPATH="${openpilotPythonPath}''${PYTHONPATH:+:$PYTHONPATH}"
+    export PYTHONPATH="${cfg.openpilotPythonPath}''${PYTHONPATH:+:$PYTHONPATH}"
     exec "${cfg.python}/bin/python3" "$@"
   '';
 
@@ -173,7 +175,7 @@ let
 
     export PATH="${cfg.python}/bin:/run/wrappers/bin:/run/current-system/sw/bin''${PATH:+:$PATH}"
     export PYTHONDONTWRITEBYTECODE=1
-    export PYTHONPATH="${openpilotPythonPath}"
+    export PYTHONPATH="${cfg.openpilotPythonPath}"
     ${lib.optionalString (cfg.rustUi.enable or false) ''
       export NIXPILOT_EXTERNAL_UI=1
     ''}
@@ -228,6 +230,12 @@ in
       type = lib.types.package;
       description = "openpilot built for this system";
     };
+    openpilotPythonPath = lib.mkOption {
+      type = lib.types.str;
+      readOnly = true;
+      default = "${lib.optionalString pkgs.stdenv.hostPlatform.isAarch64 "${qcomDcacheFlush.pkg}:"}${cfg.openpilot}:${cfg.openpilot}/jetlink_repo:${cfg.openpilot}/msgq_repo:${cfg.openpilot}/opendbc_repo:${cfg.openpilot}/rednose_repo:${cfg.openpilot}/teleoprtc_repo:${cfg.openpilot}/tinygrad_repo";
+      description = "Canonical colon-separated PYTHONPATH for openpilot and its vendored sub-repos.";
+    };
     isMainline = lib.mkOption {
       type = lib.types.bool;
       readOnly = true;
@@ -242,7 +250,7 @@ in
     commaNotify = lib.mkOption {
       type = lib.types.bool;
       default = (cfg.kernel or "agnos") == "agnos-mainline";
-      description = "Supervise openpilot manager.py directly under systemd (Type=notify, WatchdogSec=30s, Restart=on-failure, journald logs) instead of detached tmux (requires 0006-manager-sd-notify.patch).";
+      description = "Supervise openpilot manager.py directly under systemd (Type=notify, WatchdogSec=30s, Restart=on-failure, journald logs) instead of detached tmux (requires 0005-manager-sd-notify.patch).";
     };
     disableUpdates = lib.mkOption {
       type = lib.types.bool;
@@ -444,6 +452,8 @@ in
               "-${pkgs.coreutils}/bin/rm -f /data/etc/NetworkManager/system-connections/*.nmmeta"
               "-${migrateNetplanWifi}"
             ];
+          }
+          // lib.optionalAttrs (!cfg.isMainline) {
             # Linux 4.9 compatibility (matching stock AGNOS NetworkManager.service)
             PrivateTmp = lib.mkForce false;
             ProtectClock = lib.mkForce false;
@@ -544,17 +554,11 @@ in
           // lib.optionalAttrs cfg.isMainline {
             DynamicUser = true;
             SupplementaryGroups = [ "systemd-journal" ];
-            NoNewPrivileges = true;
-            ProtectSystem = "strict";
-            ProtectHome = true;
-            PrivateTmp = true;
-            PrivateDevices = true;
-            ProtectKernelTunables = true;
-            ProtectKernelModules = true;
-            ProtectControlGroups = true;
-            RestrictNamespaces = true;
-            LockPersonality = true;
-            RestrictAddressFamilies = [
+          }
+          // mkMainlineSandbox {
+            enable = cfg.isMainline;
+            privateDevices = true;
+            addressFamilies = [
               "AF_INET"
               "AF_INET6"
               "AF_UNIX"
@@ -831,13 +835,10 @@ in
         jq
       ])
       ++ [
-        (pkgs.runCommand "xterm-rex-terminfo"
-          { nativeBuildInputs = [ pkgs.buildPackages.ncurses ]; }
-          ''
-            mkdir -p "$out/share/terminfo"
-            tic -x -o "$out/share/terminfo" ${./terminfo/xterm-rex.terminfo}
-          ''
-        )
+        (pkgs.runCommand "xterm-rex-terminfo" { nativeBuildInputs = [ pkgs.buildPackages.ncurses ]; } ''
+          mkdir -p "$out/share/terminfo"
+          tic -x -o "$out/share/terminfo" ${./terminfo/xterm-rex.terminfo}
+        '')
         cfg.python
         nixpilotPython
       ];

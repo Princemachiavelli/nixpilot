@@ -637,7 +637,7 @@ function renderTurn() {
     ['STEER FAULT', s.eps_fault ? 'FAULT' : '0 (CLEAN)', s.eps_fault ? '#ef4444' : '#34d399'],
   ];
   document.getElementById('tiles').innerHTML = tiles.map(([k, v, c]) =>
-    `<div class="tile"><div class="tile-k">${k}</div><div class="tile-v" style="color:${c}">${v}</div></div>`
+    `<div class="tile"><div class="tile-k">${escapeHtml(k)}</div><div class="tile-v" style="color:${escapeHtml(c)}">${escapeHtml(v)}</div></div>`
   ).join('');
 }
 
@@ -850,8 +850,8 @@ function renderHil() {
     const stage = Math.max(0, ...ev.slice(0, cnt).map(e => e.stage));
     drawVmPipe(APP.vm, stage, finished);
     const term = document.getElementById('vm-term');
-    term.innerHTML = `<div class="log-muted">$ log: ${APP.vm.source_path}</div>` +
-      ev.slice(0, cnt).map(e => `<div class="log-${e.kind}">${escapeHtml(e.text)}</div>`).join('');
+    term.innerHTML = `<div class="log-muted">$ log: ${escapeHtml(APP.vm.source_path)}</div>` +
+      ev.slice(0, cnt).map(e => `<div class="log-${escapeHtml(e.kind)}">${escapeHtml(e.text)}</div>`).join('');
     term.scrollTop = term.scrollHeight;
   }
 
@@ -862,8 +862,8 @@ function renderHil() {
     const stage = Math.max(0, ...ev.slice(0, cnt).map(e => e.stage));
     drawPandaPipe(APP.panda, stage, finished);
     const term = document.getElementById('panda-term');
-    term.innerHTML = `<div class="log-muted">$ log: ${APP.panda.source_path}</div>` +
-      ev.slice(0, cnt).map(e => `<div class="log-${e.kind}">${escapeHtml(e.text)}</div>`).join('');
+    term.innerHTML = `<div class="log-muted">$ log: ${escapeHtml(APP.panda.source_path)}</div>` +
+      ev.slice(0, cnt).map(e => `<div class="log-${escapeHtml(e.kind)}">${escapeHtml(e.text)}</div>`).join('');
     term.scrollTop = term.scrollHeight;
   }
 }
@@ -965,7 +965,7 @@ function roundRect(ctx, x, y, w, h, r) {
 }
 
 function escapeHtml(s) {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 window.addEventListener('keydown', (e) => {

@@ -439,9 +439,14 @@ async function reloadCatalog() {
 function renderChips() {
   const wrap = document.getElementById('tag-chips');
   const entries = Object.entries(ALL_TAGS).sort((a, b) => b[1] - a[1]);
-  wrap.innerHTML = entries.map(([t, c]) =>
-    `<span class="chip ${ACTIVE_TAGS.has(t) ? 'active' : ''}" onclick="toggleTag('${t}')">${t} (${c})</span>`
-  ).join('');
+  wrap.textContent = '';
+  for (const [t, c] of entries) {
+    const span = document.createElement('span');
+    span.className = 'chip' + (ACTIVE_TAGS.has(t) ? ' active' : '');
+    span.textContent = `${t} (${c})`;
+    span.addEventListener('click', () => toggleTag(t));
+    wrap.appendChild(span);
+  }
 }
 
 function toggleTag(t) {
@@ -507,20 +512,23 @@ function sortBy(key) {
 
 function renderTable() {
   const tb = document.getElementById('seg-tbody');
-  tb.innerHTML = ROWS.map(r => {
-    const sel = r.segment_id === SELECTED_ID ? 'selected' : '';
-    const tags = (r.tags || []).slice(0, 4).map(t => `<span class="tag-mini ${tagClass(t)}">${t}</span>`).join('');
+  tb.textContent = '';
+  for (const r of ROWS) {
+    const tr = document.createElement('tr');
+    if (r.segment_id === SELECTED_ID) tr.className = 'selected';
+    tr.addEventListener('click', () => selectSegment(r.segment_id));
+    const tags = (r.tags || []).slice(0, 4).map(t => `<span class="tag-mini ${escapeHtml(tagClass(t))}">${escapeHtml(t)}</span>`).join('');
     const streets = (r.streets || []).join(', ').slice(0, 38);
-    return `<tr class="${sel}" onclick="selectSegment('${escapeHtml(r.segment_id)}')">
-      <td class="mono">${escapeHtml(r.segment_id)}</td>
-      <td class="mono">${Number(r.max_v_mph || 0).toFixed(1)}</td>
-      <td class="mono">[${Number(r.min_steer_deg || 0).toFixed(0)}, ${Number(r.max_steer_deg || 0).toFixed(0)}°]</td>
-      <td class="mono">${Number(r.lat_active_pct || 0).toFixed(0)}%</td>
-      <td class="mono" style="color:var(--sub)">${escapeHtml((r.git_commit || '?').slice(0, 8))}</td>
-      <td>${tags}</td>
-      <td style="color:var(--sub)">${escapeHtml(streets)}</td>
-    </tr>`;
-  }).join('');
+    tr.innerHTML =
+      `<td class="mono">${escapeHtml(r.segment_id)}</td>` +
+      `<td class="mono">${Number(r.max_v_mph || 0).toFixed(1)}</td>` +
+      `<td class="mono">[${Number(r.min_steer_deg || 0).toFixed(0)}, ${Number(r.max_steer_deg || 0).toFixed(0)}°]</td>` +
+      `<td class="mono">${Number(r.lat_active_pct || 0).toFixed(0)}%</td>` +
+      `<td class="mono" style="color:var(--sub)">${escapeHtml((r.git_commit || '?').slice(0, 8))}</td>` +
+      `<td>${tags}</td>` +
+      `<td style="color:var(--sub)">${escapeHtml(streets)}</td>`;
+    tb.appendChild(tr);
+  }
 }
 
 function drawMap() {
@@ -630,17 +638,19 @@ function selectSegment(segId) {
     `<div class="tile"><div class="tile-k">${k}</div><div class="tile-v" style="color:${c}">${v}</div></div>`
   ).join('');
 
-  const maneuvers = JSON.parse(r.maneuvers_json || '[]');
+  let maneuvers = [];
+  try { maneuvers = JSON.parse(r.maneuvers_json || '[]'); } catch { maneuvers = []; }
   const mEl = document.getElementById('ins-maneuvers');
   if (maneuvers.length === 0) {
     mEl.innerHTML = '<div style="color:var(--muted);font-size:12px">No navInstruction maneuvers in this segment.</div>';
   } else {
     mEl.innerHTML = maneuvers.map(m =>
-      `<div class="maneuver-row mono"><span>t=${m.t_s}s · <strong>${escapeHtml(m.type)}/${escapeHtml(m.modifier || '-')}</strong></span><span style="color:var(--cyan)">${escapeHtml(m.street || '')} (min ${m.min_dist_m}m)</span></div>`
+      `<div class="maneuver-row mono"><span>t=${escapeHtml(m.t_s)}s · <strong>${escapeHtml(m.type)}/${escapeHtml(m.modifier || '-')}</strong></span><span style="color:var(--cyan)">${escapeHtml(m.street || '')} (min ${escapeHtml(m.min_dist_m)}m)</span></div>`
     ).join('');
   }
 
-  const params = JSON.parse(r.params_json || '{}');
+  let params = {};
+  try { params = JSON.parse(r.params_json || '{}'); } catch { params = {}; }
   const swPairs = [
     ['git_commit', r.git_commit || '?'],
     ['git_branch', r.git_branch || '?'],
@@ -662,7 +672,7 @@ function selectSegment(segId) {
 }
 
 function escapeHtml(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 init();

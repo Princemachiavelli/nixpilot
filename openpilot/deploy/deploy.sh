@@ -37,47 +37,64 @@ cache="${XDG_CACHE_HOME:-$HOME/.cache}/nixpilot"
 local_target_dir=""
 declare -A local_upstreams=()
 
+need_arg() {
+  if [ "$2" -lt 2 ]; then
+    echo "error: $1 requires an argument" >&2
+    exit 2
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
   --dry-run) dry_run=1 ;;
   --fork)
+    need_arg "$1" $#
     fork_override=$2
     shift
     ;;
   --tree)
+    need_arg "$1" $#
     tree=$2
     shift
     ;;
   --branch)
+    need_arg "$1" $#
     tree_branch=$2
     shift
     ;;
   --closure)
+    need_arg "$1" $#
     closure=$2
     shift
     ;;
   --cache)
+    need_arg "$1" $#
     closure_cache=$2
     shift
     ;;
   --release)
+    need_arg "$1" $#
     release=$2
     shift
     ;;
   --tag)
+    need_arg "$1" $#
     tag=$2
     shift
     ;;
   --cache-dir)
+    need_arg "$1" $#
     cache=$2
     shift
     ;;
   --local-upstream)
+    need_arg "$1" $#
     kv=$2
     local_upstreams["${kv%%=*}"]="${kv#*=}"
     shift
     ;;
   --local-target-dir)
+    need_arg "$1" $#
     local_target_dir=$2
     shift
     ;;
@@ -96,7 +113,7 @@ vendored=$(m '.vendored // false')
 export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-$(git config --global user.name 2>/dev/null || echo nixpilot)}"
 export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-$(git config --global user.email 2>/dev/null || echo nixpilot@localhost)}"
 export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME"
-export GIT_COMMITTER_EMAIL="$GIT_COMMITTER_EMAIL"
+export GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 
 resolve_upstream() {
   local name=$1 default_url=$2
@@ -123,18 +140,18 @@ push_url_for() {
 }
 
 fetch_head_for() {
-  local fork=$1 branch=$2
+  local git_dir=$1 fork=$2 branch=$3
   if [ -n "$local_target_dir" ]; then
     local repo="${fork##*/}"
     local dest="$local_target_dir/$repo.git"
     if [ -d "$dest" ] && git --git-dir="$dest" show-ref --verify --quiet "refs/heads/$branch"; then
-      git fetch -q --depth=2 "file://$dest" "refs/heads/$branch"
-      git rev-parse FETCH_HEAD
+      git --git-dir="$git_dir" fetch -q --depth=2 "file://$dest" "refs/heads/$branch"
+      git --git-dir="$git_dir" rev-parse FETCH_HEAD
     fi
   else
-    if git fetch -q --depth=2 "https://$fork.git" "refs/heads/$branch" 2>/dev/null ||
-      git fetch -q --depth=2 "git@${fork%%/*}:${fork#*/}.git" "refs/heads/$branch" 2>/dev/null; then
-      git rev-parse FETCH_HEAD
+    if git --git-dir="$git_dir" fetch -q --depth=2 "https://$fork.git" "refs/heads/$branch" 2>/dev/null ||
+      git --git-dir="$git_dir" fetch -q --depth=2 "git@${fork%%/*}:${fork#*/}.git" "refs/heads/$branch" 2>/dev/null; then
+      git --git-dir="$git_dir" rev-parse FETCH_HEAD
     fi
   fi
 }
@@ -146,27 +163,28 @@ commit_tree() {
   shift 6
   local fetch_upstream
   fetch_upstream=$(resolve_upstream "$name" "$upstream")
-  export GIT_DIR="$cache/$name.git"
-  [ -d "$GIT_DIR" ] || git init -q --bare "$GIT_DIR"
+  local git_dir="$cache/$name.git"
+  [ -d "$git_dir" ] || git init -q --bare "$git_dir"
 
-  git fetch -q --depth=1 "$fetch_upstream" "$base"
+  git --git-dir="$git_dir" fetch -q --depth=1 "$fetch_upstream" "$base"
   local head=""
-  head=$(fetch_head_for "$fork" "$branch" || true)
+  head=$(fetch_head_for "$git_dir" "$fork" "$branch" || true)
 
-  local index
-  index=$(mktemp -u)
-  GIT_INDEX_FILE=$index git read-tree --empty
+  local index_dir index
+  index_dir=$(mktemp -d)
+  index="$index_dir/index"
+  GIT_INDEX_FILE="$index" git --git-dir="$git_dir" read-tree --empty
   # -f: add files that .gitignore lists, the tree is exactly the tracked files
-  GIT_INDEX_FILE=$index GIT_WORK_TREE=$tree git add -A -f .
+  GIT_INDEX_FILE="$index" GIT_WORK_TREE="$tree" git --git-dir="$git_dir" add -A -f .
   while [ $# -gt 0 ]; do
-    GIT_INDEX_FILE=$index git update-index --add --cacheinfo "160000,$2,$1"
+    GIT_INDEX_FILE="$index" git --git-dir="$git_dir" update-index --add --cacheinfo "160000,$2,$1"
     shift 2
   done
   local t
-  t=$(GIT_INDEX_FILE=$index git write-tree)
-  rm -f "$index"
+  t=$(GIT_INDEX_FILE="$index" git --git-dir="$git_dir" write-tree)
+  rm -rf "$index_dir"
 
-  if [ -n "$head" ] && [ "$(git rev-parse "$head^{tree}")" = "$t" ]; then
+  if [ -n "$head" ] && [ "$(git --git-dir="$git_dir" rev-parse "$head^{tree}")" = "$t" ]; then
     echo "$head"
     return
   fi
@@ -175,25 +193,25 @@ commit_tree() {
   if [ -n "$head" ]; then
     parents+=(-p "$head")
     # also the base commit, if the branch head was not built on it
-    if ! git rev-list --parents -n1 "$head" | tr ' ' '\n' | tail -n +2 | grep -qx "$base" &&
-      [ "$(git log -1 --format='%(trailers:key=Nixpilot-Base,valueonly)' "$head" | tr -d '[:space:]')" != "$base" ]; then
+    if ! git --git-dir="$git_dir" rev-list --parents -n1 "$head" | tr ' ' '\n' | tail -n +2 | grep -qx "$base" &&
+      [ "$(git --git-dir="$git_dir" log -1 --format='%(trailers:key=Nixpilot-Base,valueonly)' "$head" | tr -d '[:space:]')" != "$base" ]; then
       parents+=(-p "$base")
     fi
   else
     parents+=(-p "$base")
   fi
-  git commit-tree "$t" "${parents[@]}" -m "nixpilot: patchset $patchset" -m "Nixpilot-Base: $base"
+  git --git-dir="$git_dir" commit-tree "$t" "${parents[@]}" -m "nixpilot: patchset $patchset" -m "Nixpilot-Base: $base"
 }
 
 push() {
   local name=$1 commit=$2 fork=$3 branch=$4
-  export GIT_DIR="$cache/$name.git"
+  local git_dir="$cache/$name.git"
   if [ "$dry_run" = 1 ]; then
     echo "  dry run: not pushed"
   else
     local remote
     remote=$(push_url_for "$fork")
-    git push -q "$remote" "$commit:refs/heads/$branch"
+    git --git-dir="$git_dir" push -q "$remote" "$commit:refs/heads/$branch"
     echo "  pushed $fork $branch"
   fi
 }
@@ -277,7 +295,7 @@ if [ "$vendored" != "true" ]; then
     op_tree_src="$work_tree"
   fi
 
-  while read -r name submodule path repo_name rev modified sub_tree upstream sub_fork; do
+  while IFS=$'\t' read -r name submodule path repo_name rev modified sub_tree upstream sub_fork; do
     pinned=$(git --git-dir="$op_git" ls-tree "$op_rev" "$path" | awk '$2 == "commit" { print $3 }')
     if [ "$pinned" != "$rev" ]; then
       echo "error: input $name is $rev, openpilot $op_rev pins ${pinned:-<missing>}. Run scripts/sync-pins." >&2
@@ -289,8 +307,7 @@ if [ "$vendored" != "true" ]; then
       fi
       echo "$name: changed"
       commit=$(commit_tree "$name" "$sub_tree" "$rev" "$upstream" "$sub_fork" "nixpilot/$patchset")
-      export GIT_DIR="$cache/$name.git"
-      echo "  $commit ($(git diff --shortstat "$rev" "$commit"))"
+      echo "  $commit ($(git --git-dir="$cache/$name.git" diff --shortstat "$rev" "$commit"))"
       push "$name" "$commit" "$sub_fork" "nixpilot/$patchset"
       gitlinks+=("$path" "$commit")
       if [ -n "$work_tree" ] && [ -f "$work_tree/.gitmodules" ] && [ "$submodule" != "null" ]; then
@@ -307,14 +324,13 @@ if [ "$vendored" != "true" ]; then
         git config -f "$work_tree/.gitmodules" "submodule.$submodule.url" "${local_upstreams[$name]}"
       fi
     fi
-  done < <(m '.submodules[] | "\(.name) \(.submodule // "null") \(.path) \(.repoName // .name) \(.rev) \(.modified) \(.tree) \(.upstream) \(.fork)"')
+  done < <(m '.submodules[] | [(.name), (.submodule // "null"), (.path), (.repoName // .name), (.rev), (.modified | tostring), (.tree // "null"), (.upstream), (.fork // "null")] | @tsv')
 fi
 
 echo "openpilot:"
 commit=$(commit_tree openpilot "$op_tree_src" "$op_rev" "$(m .openpilot.upstream)" "$op_fork" "$branch" "${gitlinks[@]}")
-export GIT_DIR="$cache/openpilot.git"
 echo "  $commit, changes against upstream $op_rev:"
-git diff --stat "$op_rev" "$commit" | sed 's/^/    /'
+git --git-dir="$cache/openpilot.git" diff --stat "$op_rev" "$commit" | sed 's/^/    /'
 push openpilot "$commit" "$op_fork" "$branch"
 
 echo

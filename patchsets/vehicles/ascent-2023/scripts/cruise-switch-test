@@ -187,9 +187,13 @@ class PosixSerialTransport:
   def __init__(self, port: str, baud: int = 115200, boot_wait_s: float = 2.5):
     self.port = port
     self.fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    self._configure(baud)
     self._rx_buf = bytearray()
-    self._wait_for_ready(boot_wait_s)
+    try:
+      self._configure(baud)
+      self._wait_for_ready(boot_wait_s)
+    except BaseException:
+      self.close()
+      raise
 
   def _configure(self, baud: int) -> None:
     attrs = termios.tcgetattr(self.fd)
@@ -308,12 +312,18 @@ class MockFirmwareTransport:
       if len(parts) < 2 or parts[1] not in ("0", "1"):
         return "ERR BAD_ARGS"
       if len(parts) >= 3:
-        vr = int(parts[2])
+        try:
+          vr = int(parts[2])
+        except ValueError:
+          return "ERR BAD_VREF"
         if not (1800 <= vr <= 5500):
           return "ERR BAD_VREF"
         self.vref_mv = vr
       if len(parts) >= 4:
-        th = int(parts[3])
+        try:
+          th = int(parts[3])
+        except ValueError:
+          return "ERR BAD_THRESH"
         if not (500 <= th <= 3000):
           return "ERR BAD_THRESH"
         self.idle_low_mv = th
@@ -325,7 +335,10 @@ class MockFirmwareTransport:
         return "ERR BAD_BTN"
       dur_ms = DEFAULT_TAP_MS
       if len(parts) >= 3:
-        dur_ms = int(parts[2])
+        try:
+          dur_ms = int(parts[2])
+        except ValueError:
+          return "ERR BAD_MS"
         if not (MIN_PULSE_MS <= dur_ms <= MAX_PULSE_MS):
           return "ERR BAD_MS"
       if self.active != "NONE":

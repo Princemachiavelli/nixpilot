@@ -150,6 +150,8 @@ def find_boot_devices(slot: str) -> tuple[Path, Path]:
     if by_label.exists():
         part_real = by_label.resolve()
         disk_name = part_real.name.rstrip("0123456789")
+        if disk_name.endswith("p") and len(disk_name) > 1 and disk_name[-2].isdigit():
+            disk_name = disk_name[:-1]
         return part_real, DEV_DIR / disk_name
     raise RuntimeError(f"could not locate block device for partition {want}")
 
@@ -528,8 +530,9 @@ def cmd_arm(args: argparse.Namespace) -> int:
         log(
             f"flashing {tboot} -> {part_dev} for profile {trial['target_profile']} ({mode}, tries={tries})"
         )
-        digest = flash_and_verify(tboot, part_dev)
+        # Clear GPT SUCCESS before flashing so a mid-write 12V drop still allows ABL retry fallback.
         set_gpt_boot_flags(disk_dev, slot, success=False)
+        digest = flash_and_verify(tboot, part_dev)
         atomic_symlink(f"{target}/init", INIT_PATH)
         os.sync()
     except (OSError, ValueError, RuntimeError) as e:
@@ -558,6 +561,12 @@ def cmd_arm(args: argparse.Namespace) -> int:
 
 def cmd_confirm(_args: argparse.Namespace) -> int:
     slot = get_boot_slot()
+    # Mark GPT SUCCESS before clearing TRIAL_FILE so a GPT write failure cannot leave a silent
+    # unconfirmed slot after the watchdog exits.
+    if slot is not None:
+        _, disk_dev = find_boot_devices(slot)
+        set_gpt_boot_flags(disk_dev, slot, success=True)
+        log(f"marked boot_{slot} GPT SUCCESS")
     if TRIAL_FILE.is_file():
         try:
             TRIAL_FILE.unlink()
@@ -566,10 +575,6 @@ def cmd_confirm(_args: argparse.Namespace) -> int:
         atomic_write_text(RUN_STATE_FILE, "confirmed\n")
         os.sync()
         log("confirmed active NixOS boot trial")
-    if slot is not None:
-        _, disk_dev = find_boot_devices(slot)
-        set_gpt_boot_flags(disk_dev, slot, success=True)
-        log(f"marked boot_{slot} GPT SUCCESS")
     return 0
 
 
@@ -605,7 +610,11 @@ def cmd_watchdog(args: argparse.Namespace) -> int:
         time.sleep(5)
     if not TRIAL_FILE.is_file():
         return 0
-    trial = json.loads(TRIAL_FILE.read_text())
+    try:
+        trial = json.loads(TRIAL_FILE.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        log(f"corrupt trial file in watchdog ({e}); skipping rollback")
+        return 1
     tries_left = int(trial.get("tries_left", 0))
     if tries_left <= 0:
         log(

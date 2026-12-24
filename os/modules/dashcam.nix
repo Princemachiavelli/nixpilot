@@ -124,150 +124,194 @@ let
   '';
 
   dashcamCli = pkgs.writeShellScriptBin "nixpilot-dashcam" ''
-    set -euo pipefail
-    export PATH="${
-      lib.makeBinPath [
-        pkgs.coreutils
-        pkgs.curl
-        pkgs.gnused
-        pkgs.networkmanager
-        pkgs.python3
-      ]
-    }:/run/wrappers/bin:/run/current-system/sw/bin:$PATH"
+        set -euo pipefail
+        export PATH="${
+          lib.makeBinPath [
+            pkgs.coreutils
+            pkgs.curl
+            pkgs.gnused
+            pkgs.networkmanager
+            pkgs.python3
+          ]
+        }:/run/wrappers/bin:/run/current-system/sw/bin:$PATH"
 
-    CAM_HOST=${lib.escapeShellArg cfg.cameraHost}
-    REC_DIR=${lib.escapeShellArg cfg.recordingsDir}
-    PSK_FILE=${lib.escapeShellArg cfg.wifi.pskFile}
-    FRONT_PAR=${toString (if cfg.forwardChannelPar != null then cfg.forwardChannelPar else 0)}
-    REAR_PAR=${toString (if cfg.rearChannelPar != null then cfg.rearChannelPar else 1)}
-    PIP_PAR=${toString cfg.pipChannelPar}
+        CAM_HOST=${lib.escapeShellArg cfg.cameraHost}
+        REC_DIR=${lib.escapeShellArg cfg.recordingsDir}
+        PSK_FILE=${lib.escapeShellArg cfg.wifi.pskFile}
+        FRONT_PAR=${toString (if cfg.forwardChannelPar != null then cfg.forwardChannelPar else 0)}
+        REAR_PAR=${toString (if cfg.rearChannelPar != null then cfg.rearChannelPar else 1)}
+        PIP_PAR=${toString cfg.pipChannelPar}
 
-    usage() {
-      cat <<'EOF'
-    Usage: nixpilot-dashcam <command> [args]
+        usage() {
+          cat <<'EOF'
+        Usage: nixpilot-dashcam <command> [args]
 
-    Commands:
-      status                         Show camera firmware, SD free space, Wi-Fi SSID, and RTSP status
-      channel <front|rear|pip|0|1|2> Switch active live-view camera channel (cmd=3028)
-      list [front|rear|ro|all]       List recordings on the dashcam (newest first)
-      pull <filename> [dest_dir]     Download a recording with HTTP resume support
-      connect                        Bring up the nixpilot-dashcam NetworkManager Wi-Fi profile
-      set-wifi <ssid> <passphrase>   Update dashcam SSID & WPA2 passphrase (cmd=3003/3004/3018) and local NM profile
-    EOF
-    }
+        Commands:
+          status                         Show camera firmware, SD free space, Wi-Fi SSID, and RTSP status
+          channel <front|rear|pip|0|1|2> Switch active live-view camera channel (cmd=3028)
+          list [front|rear|ro|all]       List recordings on the dashcam (newest first)
+          pull <filename> [dest_dir]     Download a recording with HTTP resume support
+          connect                        Bring up the nixpilot-dashcam NetworkManager Wi-Fi profile
+          set-wifi <ssid> <passphrase>   Update dashcam SSID & WPA2 passphrase (cmd=3003/3004/3018) and local NM profile
+        EOF
+        }
 
-    cmd="''${1:-status}"
-    shift || true
+        cmd="''${1:-status}"
+        shift || true
 
-    case "$cmd" in
-      -h|--help|help)
-        usage
-        ;;
-      status)
-        echo "Camera: $CAM_HOST  (Front RTSP: ${cfg.forwardRtspUrl}, Rear RTSP: ${cfg.rearRtspUrl})"
-        echo -n "Firmware: "
-        curl -sf --max-time 3 "http://$CAM_HOST/?custom=1&cmd=3012" | sed -n 's|.*<String>\(.*\)</String>.*|\1|p' || echo "unreachable"
-        echo -n "Wi-Fi AP: "
-        curl -sf --max-time 3 "http://$CAM_HOST/?custom=1&cmd=3029" | tr '\r\n' ' ' || echo "unreachable"
-        echo
-        echo -n "SD Free:  "
-        free_b=$(curl -sf --max-time 3 "http://$CAM_HOST/?custom=1&cmd=3017" | sed -n 's|.*<Value>\(.*\)</Value>.*|\1|p' || true)
-        if [ -n "$free_b" ]; then
-          python3 -c "print(f'{int(\"$free_b\")/1073741824:.2f} GB')"
-        else
-          echo "unknown"
-        fi
-        ;;
-      channel)
-        target="''${1:-front}"
-        case "$target" in
-          front|forward) par="$FRONT_PAR" ;;
-          rear) par="$REAR_PAR" ;;
-          pip) par="$PIP_PAR" ;;
-          0|1|2|3|4) par="$target" ;;
-          *) echo "error: unknown channel '$target'" >&2; exit 2 ;;
-        esac
-        curl -sf --max-time 4 "http://$CAM_HOST/?custom=1&cmd=3028&par=$par"
-        echo
-        ;;
-      list)
-        filt="''${1:-all}"
-        python3 - "$CAM_HOST" "$filt" <<'PY'
-    import sys
-    sys.path.insert(0, "${dashcamScriptsDir}")
-    from dashcam_viewer import fetch_clips
-    host, filt = sys.argv[1], sys.argv[2].lower()
-    cam_filter = filt if filt in ("front", "rear") else "all"
-    clips = fetch_clips(host, cam_filter)
-    if filt == "ro":
-        clips = [c for c in clips if c.locked]
-    for c in clips[:50]:
-        lock = "[RO] " if c.locked else "     "
-        print(f"{c.timestamp:19s}  {c.size_label:9s}  {lock}{c.name}  {c.url}")
+        case "$cmd" in
+          -h|--help|help)
+            usage
+            ;;
+          status)
+            echo "Camera: $CAM_HOST  (Front RTSP: ${cfg.forwardRtspUrl}, Rear RTSP: ${cfg.rearRtspUrl})"
+            echo -n "Firmware: "
+            curl -sf --max-time 3 "http://$CAM_HOST/?custom=1&cmd=3012" | sed -n 's|.*<String>\(.*\)</String>.*|\1|p' || echo "unreachable"
+            echo -n "Wi-Fi AP: "
+            curl -sf --max-time 3 "http://$CAM_HOST/?custom=1&cmd=3029" | tr '\r\n' ' ' || echo "unreachable"
+            echo
+            echo -n "SD Free:  "
+            free_b=$(curl -sf --max-time 3 "http://$CAM_HOST/?custom=1&cmd=3017" | sed -n 's|.*<Value>\(.*\)</Value>.*|\1|p' || true)
+            if [ -n "$free_b" ]; then
+              python3 -c 'import sys
+    try:
+        print(f"{int(sys.argv[1])/1073741824:.2f} GB")
+    except ValueError:
+        print("unknown")
+    ' "$free_b"
+            else
+              echo "unknown"
+            fi
+            ;;
+          channel)
+            target="''${1:-front}"
+            case "$target" in
+              front|forward) par="$FRONT_PAR" ;;
+              rear) par="$REAR_PAR" ;;
+              pip) par="$PIP_PAR" ;;
+              0|1|2|3|4) par="$target" ;;
+              *) echo "error: unknown channel '$target'" >&2; exit 2 ;;
+            esac
+            curl -sf --max-time 4 "http://$CAM_HOST/?custom=1&cmd=3028&par=$par"
+            echo
+            ;;
+          list)
+            filt="''${1:-all}"
+            python3 - "$CAM_HOST" "$filt" <<'PY'
+        import sys
+        sys.path.insert(0, "${dashcamScriptsDir}")
+        from dashcam_viewer import fetch_clips
+        host, filt = sys.argv[1], sys.argv[2].lower()
+        cam_filter = filt if filt in ("front", "rear") else "all"
+        clips = fetch_clips(host, cam_filter)
+        if filt == "ro":
+            clips = [c for c in clips if c.locked]
+        for c in clips[:50]:
+            lock = "[RO] " if c.locked else "     "
+            print(f"{c.timestamp:19s}  {c.size_label:9s}  {lock}{c.name}  {c.url}")
+        PY
+            ;;
+          pull)
+            fname="''${1:?usage: nixpilot-dashcam pull <filename> [dest_dir]}"
+            dest_dir="''${2:-$REC_DIR}"
+            mkdir -p "$dest_dir"
+            url="http://$CAM_HOST/DCIM/Movie/$fname"
+            if ! curl -sfI --max-time 3 "$url" >/dev/null 2>&1; then
+              url="http://$CAM_HOST/DCIM/Movie/RO/$fname"
+            fi
+            echo "Downloading $url -> $dest_dir/$fname"
+            curl -fL -C - --progress-bar -o "$dest_dir/$fname" "$url"
+            ;;
+          connect)
+            if [ -S /run/wpa_supplicant/wlan0 ]; then
+              ${pkgs.python3}/bin/python3 - ${lib.escapeShellArg cfg.wifi.ssid} <<'PY'
+    import os, socket, sys, tempfile
+    target = sys.argv[1]
+    with tempfile.TemporaryDirectory(prefix="dashcam_wpa_", dir="/tmp") as tmpdir:
+      local = os.path.join(tmpdir, "ctrl.sock")
+      with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        s.bind(local)
+        s.settimeout(3)
+        s.connect("/run/wpa_supplicant/wlan0")
+        s.send(b"LIST_NETWORKS")
+        for line in s.recv(8192).decode(errors="replace").splitlines()[1:]:
+          parts = line.split("\t")
+          if len(parts) >= 2 and parts[1] == target:
+            s.send(f"SELECT_NETWORK {parts[0]}".encode())
+            print(f"Selected wpa_supplicant network {parts[0]} ({target}):", s.recv(1024).decode().strip())
+            sys.exit(0)
+        sys.exit(f"error: SSID {target!r} not found in wpa_supplicant")
     PY
-        ;;
-      pull)
-        fname="''${1:?usage: nixpilot-dashcam pull <filename> [dest_dir]}"
-        dest_dir="''${2:-$REC_DIR}"
-        mkdir -p "$dest_dir"
-        url="http://$CAM_HOST/DCIM/Movie/$fname"
-        if ! curl -sfI --max-time 3 "$url" >/dev/null 2>&1; then
-          url="http://$CAM_HOST/DCIM/Movie/RO/$fname"
-        fi
-        echo "Downloading $url -> $dest_dir/$fname"
-        curl -fL -C - --progress-bar -o "$dest_dir/$fname" "$url"
-        ;;
-      connect)
-        if [ -S /run/wpa_supplicant/wlan0 ]; then
-          ${pkgs.python3}/bin/python3 - ${lib.escapeShellArg cfg.wifi.ssid} <<'PY'
-import os, socket, sys, tempfile
-target = sys.argv[1]
-s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-local = tempfile.mktemp(prefix="dashcam_wpa_", dir="/tmp")
-s.bind(local); s.settimeout(3)
-try:
-  s.connect("/run/wpa_supplicant/wlan0")
-  s.send(b"LIST_NETWORKS")
-  for line in s.recv(8192).decode(errors="replace").splitlines()[1:]:
-    parts = line.split("\t")
-    if len(parts) >= 2 and parts[1] == target:
-      s.send(f"SELECT_NETWORK {parts[0]}".encode())
-      print(f"Selected wpa_supplicant network {parts[0]} ({target}):", s.recv(1024).decode().strip())
-      sys.exit(0)
-  sys.exit(f"error: SSID {target!r} not found in wpa_supplicant")
-finally:
-  s.close()
-  os.unlink(local)
-PY
-        else
-          sudo nmcli con up nixpilot-dashcam
-        fi
-        ;;
-      set-wifi)
-        new_ssid="''${1:?usage: nixpilot-dashcam set-wifi <ssid> <passphrase>}"
-        new_psk="''${2:?usage: nixpilot-dashcam set-wifi <ssid> <passphrase>}"
-        if [ "''${#new_psk}" -lt 8 ]; then
-          echo "error: WPA2 passphrase must be at least 8 characters" >&2
-          exit 2
-        fi
-        curl -sf --max-time 5 --get --data-urlencode "str=$new_ssid" "http://$CAM_HOST/?custom=1&cmd=3003"
-        echo
-        curl -sf --max-time 5 --get --data-urlencode "str=$new_psk" "http://$CAM_HOST/?custom=1&cmd=3004"
-        echo
-        curl -sf --max-time 3 "http://$CAM_HOST/?custom=1&cmd=3018" || true
-        echo
-        sudo mkdir -p "$(dirname "$PSK_FILE")"
-        printf '%s\n' "$new_psk" | sudo tee "$PSK_FILE" >/dev/null
-        sudo chmod 600 "$PSK_FILE"
-        sudo nmcli con modify nixpilot-dashcam 802-11-wireless.ssid "$new_ssid" wifi-sec.psk "$new_psk"
-        echo "Updated dashcam & local nixpilot-dashcam profile to SSID='$new_ssid'. Reconnect with: nixpilot-dashcam connect"
-        ;;
-      *)
-        echo "error: unknown command '$cmd'" >&2
-        usage >&2
-        exit 2
-        ;;
-    esac
+            elif systemctl is-active --quiet NetworkManager.service 2>/dev/null; then
+              sudo nmcli con up nixpilot-dashcam
+            else
+              echo "error: neither wpa_supplicant (/run/wpa_supplicant/wlan0) nor NetworkManager is active" >&2
+              exit 1
+            fi
+            ;;
+          set-wifi)
+            new_ssid="''${1:?usage: nixpilot-dashcam set-wifi <ssid> <passphrase>}"
+            new_psk="''${2:?usage: nixpilot-dashcam set-wifi <ssid> <passphrase>}"
+            if [ "''${#new_psk}" -lt 8 ]; then
+              echo "error: WPA2 passphrase must be at least 8 characters" >&2
+              exit 2
+            fi
+            curl -sf --max-time 5 --get --data-urlencode "str=$new_ssid" "http://$CAM_HOST/?custom=1&cmd=3003"
+            echo
+            curl -sf --max-time 5 --get --data-urlencode "str=$new_psk" "http://$CAM_HOST/?custom=1&cmd=3004"
+            echo
+            curl -sf --max-time 3 "http://$CAM_HOST/?custom=1&cmd=3018" || true
+            echo
+            sudo install -d -m 0755 "$(dirname "$PSK_FILE")"
+            (umask 077; printf '%s\n' "$new_psk" | sudo tee "$PSK_FILE" >/dev/null)
+            sudo chmod 600 "$PSK_FILE"
+            if [ -S /run/wpa_supplicant/wlan0 ]; then
+              ${pkgs.python3}/bin/python3 - ${lib.escapeShellArg cfg.wifi.ssid} "$new_ssid" "$new_psk" <<'PY'
+    import os, socket, sys, tempfile
+    old_ssid, new_ssid, new_psk = sys.argv[1], sys.argv[2], sys.argv[3]
+    def wpa_cmd(sock, cmd: str) -> str:
+      sock.send(cmd.encode("utf-8"))
+      return sock.recv(8192).decode(errors="replace").strip()
+    with tempfile.TemporaryDirectory(prefix="dashcam_wpa_", dir="/tmp") as tmpdir:
+      local = os.path.join(tmpdir, "ctrl.sock")
+      with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        s.bind(local)
+        s.settimeout(3)
+        s.connect("/run/wpa_supplicant/wlan0")
+        net_id = None
+        for line in wpa_cmd(s, "LIST_NETWORKS").splitlines()[1:]:
+          parts = line.split("\t")
+          if len(parts) >= 2 and parts[1] in (new_ssid, old_ssid):
+            net_id = parts[0]
+            break
+        if net_id is None:
+          net_id = wpa_cmd(s, "ADD_NETWORK")
+        ssid_hex = new_ssid.encode("utf-8").hex()
+        psk_escaped = new_psk.replace("\\", "\\\\").replace('"', '\\"')
+        for c in (
+          f"SET_NETWORK {net_id} ssid {ssid_hex}",
+          f'SET_NETWORK {net_id} psk "{psk_escaped}"',
+          f"ENABLE_NETWORK {net_id}",
+          "SAVE_CONFIG",
+        ):
+          resp = wpa_cmd(s, c)
+          if resp != "OK":
+            sys.exit(f"error: wpa_supplicant command {c.split()[0]} failed: {resp}")
+    PY
+              echo "Updated dashcam & wpa_supplicant profile to SSID='$new_ssid'. Reconnect with: nixpilot-dashcam connect"
+            elif systemctl is-active --quiet NetworkManager.service 2>/dev/null; then
+              sudo nmcli con modify nixpilot-dashcam 802-11-wireless.ssid "$new_ssid" wifi-sec.psk "$new_psk"
+              echo "Updated dashcam & local nixpilot-dashcam NM profile to SSID='$new_ssid'. Reconnect with: nixpilot-dashcam connect"
+            else
+              echo "Updated dashcam & $PSK_FILE (no active wpa_supplicant or NetworkManager to update)"
+            fi
+            ;;
+          *)
+            echo "error: unknown command '$cmd'" >&2
+            usage >&2
+            exit 2
+            ;;
+        esac
   '';
 
   dashcamKeepalive = pkgs.writeShellScript "nixpilot-dashcam-keepalive" ''
@@ -423,17 +467,19 @@ in
       pkgs.curl
     ];
 
-    systemd.services.nixpilot-dashcam-wifi = lib.mkIf cfg.wifi.enable {
-      description = "Provision safe NetworkManager profile for VIOFO / Novatek dashcam Wi-Fi";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "NetworkManager.service" ];
-      wants = [ "NetworkManager.service" ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        ExecStart = dashcamWifiProvision;
-      };
-    };
+    systemd.services.nixpilot-dashcam-wifi =
+      lib.mkIf (cfg.wifi.enable && config.networking.networkmanager.enable)
+        {
+          description = "Provision safe NetworkManager profile for VIOFO / Novatek dashcam Wi-Fi";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "NetworkManager.service" ];
+          wants = [ "NetworkManager.service" ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            ExecStart = dashcamWifiProvision;
+          };
+        };
 
     systemd.services.nixpilot-dashcam-keepalive = lib.mkIf cfg.keepalive.enable {
       description = "Send Novatek Wi-Fi keepalive heartbeat (cmd=3016) to dashcam";

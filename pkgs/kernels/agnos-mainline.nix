@@ -164,7 +164,7 @@ let
     "KEXEC_FILE"
   ];
 
-  # Prune unused arm64 defconfig subsystems (PCIe, UEFI, SATA, RAID, MTD/MMC, CROS_EC, SCMI,
+  # Prune unused arm64 defconfig subsystems (PCIe, UEFI, SATA, RAID, MTD/MMC, CROSS_EC, SCMI,
   # PS/2, 8250/legacy UARTs, non-DWC3 USB, non-DPU/10nm DRM_MSM, CAN/DSA/NFC/TV/CoreSight,
   # NUMA, DWARF/KALLSYMS_ALL, fbcon/fbdev, non-QCOM SoCs/NICs/WLAN) to cut uncompressed Image
   # size roughly in half (faster ABL UFS load + fewer synchronous initcalls).
@@ -204,7 +204,7 @@ let
     "ARCH_ASPEED"
     "ARCH_MICROCHIP"
     "SOC_TI"
-    "CROS_EC"
+    "CROSS_EC"
     "CHROME_PLATFORMS"
     "ARM_SCMI_PROTOCOL"
     "ARM_SCPI_PROTOCOL"
@@ -315,7 +315,7 @@ let
     "NET_VENDOR_SOLARFLARE"
     "NET_VENDOR_STMICRO"
     "NET_VENDOR_STMMAC"
-    "NET_VENDOR_SYNOPSYS"
+    "NET_VENDOR_SYNOPSIS"
     "NET_VENDOR_TI"
     "NET_VENDOR_XILINX"
     "NET_VENDOR_ZTE"
@@ -448,7 +448,7 @@ in
               ${lib.concatStringsSep " " cameraRequired}; do
             grep -qx "CONFIG_$o" .config || { echo "missing CONFIG_$o" >&2; exit 1; }
           done
-          for o in PCI EFI FRAMEBUFFER_CONSOLE DRM_FBDEV_EMULATION NUMA ATA MD MTD MMC CROS_EC SERIAL_8250 DRM_MSM_MDP4 DRM_MSM_MDP5 DRM_MSM_DP DRM_MSM_HDMI PINCTRL_SM8550 INTERCONNECT_QCOM_SM8550 KALLSYMS_ALL; do
+          for o in PCI EFI FRAMEBUFFER_CONSOLE DRM_FBDEV_EMULATION NUMA ATA MD MTD MMC CROSS_EC SERIAL_8250 DRM_MSM_MDP4 DRM_MSM_MDP5 DRM_MSM_DP DRM_MSM_HDMI PINCTRL_SM8550 INTERCONNECT_QCOM_SM8550 KALLSYMS_ALL; do
             ! grep -q "^CONFIG_$o=" .config || { echo "CONFIG_$o must be disabled" >&2; exit 1; }
           done
         ''

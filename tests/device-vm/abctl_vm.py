@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-# abctl of the stock image for the VM (ab-vm.nix bind-mounts this over /usr/sbin/abctl): the VM disks are virtio-scsi,
+# abctl of the stock image for the VM (ab-update.nix bind-mounts this over /usr/sbin/abctl): the VM disks are virtio-scsi,
 # not UFS, and have no UFS boot LUN attribute (bBootLunEn: LUN 1 = xbl_a, LUN 2 = xbl_b, the boot ROM reads it).
 # Only that UFS query ioctl is emulated, with a state file; the GPT changes are stock abctl's own code.
 import fcntl

@@ -43,6 +43,7 @@ Chain the two harnesses in series between the EyeSight camera and the vehicle ha
 ```
 
 **Why this order is required (CAN-bridged mode):**
+
 - The swapped v1 harness box + Red Panda sit **closest to the EyeSight camera** and break `P/U1 CAN` across Relay #2.
 - The comma's stock harness sits on the **car side** of the Red Panda so the comma intercepts Chassis/Steering CAN on Bus 0/2 while tapping the car-side `P/U1 CAN` on Bus 1, where both pandas exchange bridge frames (`0x223`–`0x227`, `0x229`, `0x22E`, `0x22F`).
 
@@ -57,7 +58,7 @@ Instead of depinning the 24-pin EyeSight plugs, `mpurnell1`'s guide swaps 8 wire
 | 3 | pink | top 10 (pin 8) | orange | top 12 (pin 4) |
 | 4 | green | top 11 (pin 6) | blue | top 9 (pin 10) |
 
-*(Orientation: wire side toward you, row holding orange/green/pink/blue on top, black wire at left; positions count 1..13 from left.)*
+> Orientation: wire side toward you, row holding orange/green/pink/blue on top, black wire at left; positions count 1..13 from left.
 
 ---
 
@@ -176,7 +177,7 @@ A Red Panda has **no internal relay** — it only has `SBU1`/`SBU2` relay-driver
 - **Camera echo (`CameraCopiesController`):** Openpilot echoes synthetic `0x040` (`Throttle`, matching EyeSight's requested `Cruise_Throttle` via the Ascent lookup table `[0, 1, 14, 35, 40, 46, 51, 52, 60, 73, 95]`) and `0x13C` (`Brake_Status`, matching `Cruise_Brake_Active`) back to EyeSight so EyeSight never trips its ~0.5 s mismatch `Cruise_Fault`. Real driver pedal presses are always passed through untouched.
 - **Why cluster `Cruise_Set_Speed` is a hard ceiling by default:** EyeSight still reads real `Wheel_Speeds` (`0x13A`) and regulates against cluster `Cruise_Set_Speed`. Going **below** `Cruise_Set_Speed` (0→20 mph launch, curve/speed-limit capping) does not trigger EyeSight braking, whereas exceeding `Cruise_Set_Speed` by ~2–4 mph triggers EyeSight's downhill overspeed hydraulic brake. Steering-wheel `SET/-` and `RES/+` buttons are wired directly to EyeSight as an analog resistor ladder on `Rf21` `Pin 19 (CR+)` ↔ `Pin 7 (CRG)` (not on CAN) — see **[CRUISE_SWITCH_INTERPOSER.md](CRUISE_SWITCH_INTERPOSER.md)** for the zero-cut PhotoMOS switch interposer (ATmega328P + Omron `G3VM-61A1`) that lets openpilot safely adjust EyeSight's set speed upward/downward and auto-resume from `HOLD` without spoofing `Wheel_Speeds`.
 - **Baseline flat-road Ascent closed-throttle drag is very weak (`0.0` to `-0.25 m/s²`):**
-  - `mpurnell1/opendbc` `_ASCENT_2023_LONG` measured `THR_DECEL_V = [0.25, 0.21, 0.0, 0.0, 0.0, -0.05, -0.05, -0.10, -0.15, -0.20, -0.25] m/s²` across `0..28 m/s`.
+  - `mpurnell1/opendbc` `_ASCENT_2023_LONG` measured `THE_DECEL_V = [0.25, 0.21, 0.0, 0.0, 0.0, -0.05, -0.05, -0.10, -0.15, -0.20, -0.25] m/s²` across `0..28 m/s`.
   - Our own `subaru-gen2-long` patch (`0001-Subaru-Gen2-longitudinal-and-AHB.patch`) clamped `apply_rpm` flat at `1200 RPM` on `actuators.accel < 0`, yielding only **`-0.15 m/s²`** coasting drag on route `0000002c`.
 
 To bridge the gap between `-0.15 m/s²` coasting drag and full lead-car hydraulic braking, we will empirically test **both** deceleration tracks below.

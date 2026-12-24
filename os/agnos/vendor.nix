@@ -50,9 +50,9 @@ stdenv.mkDerivation {
     ln -s libgbm.so.1 $out/lib/libgbm.so
     # abctl is a Python script with #!/usr/bin/python3 (absent on NixOS) and defaults to 7 retries;
     # point it at the NixOS system profile Python and use 3 boot retries for faster A/B rollback.
-    sed -i -e '1s|^#!/usr/bin/python3$|#!/run/current-system/sw/bin/python3|' \
-           -e 's|^RETRIES = 7 << 51$|RETRIES = 3 << 51|' \
-           $bin/bin/abctl
+    substituteInPlace $bin/bin/abctl \
+      --replace-fail '#!/usr/bin/python3' '#!/run/current-system/sw/bin/python3' \
+      --replace-fail 'RETRIES = 7 << 51' 'RETRIES = 3 << 51'
     runHook postInstall
   '';
 

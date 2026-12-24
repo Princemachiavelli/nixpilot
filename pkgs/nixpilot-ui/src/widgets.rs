@@ -97,12 +97,6 @@ impl StatusFade {
     self.w_ovr.update(if eff == UiStatus::Override { 1.0 } else { 0.0 }, dt);
   }
 
-  pub fn update(&mut self, status: UiStatus, dt: f32) {
-    self.w_dis.update(if status == UiStatus::Disengaged { 1.0 } else { 0.0 }, dt);
-    self.w_eng.update(if status == UiStatus::Engaged { 1.0 } else { 0.0 }, dt);
-    self.w_ovr.update(if status == UiStatus::Override { 1.0 } else { 0.0 }, dt);
-  }
-
   pub fn weight(&self, s: UiStatus) -> f32 {
     match s {
       UiStatus::Disengaged => self.w_dis.x,
@@ -572,35 +566,6 @@ impl NavChrome {
 
 /// Visual rendering helpers for standard `mici` buttons (`BigButton`, `BigToggle`,
 /// `BigMultiToggle`, `GreyBigButton`, `InfoLayoutMici`, `WifiButton`, `ScanningButton`).
-pub fn draw_big_button(
-  canvas: &mut Canvas,
-  assets: &mut Assets,
-  rect: RectF,
-  title: &str,
-  subtitle: &str,
-  icon_rel: Option<(&str, u32, u32)>,
-  pressed: bool,
-  enabled: bool,
-  toggle_state: Option<bool>,
-  grey_card: bool,
-) {
-  draw_big_button_ex(
-    canvas,
-    assets,
-    rect,
-    title,
-    subtitle,
-    icon_rel,
-    pressed,
-    enabled,
-    toggle_state,
-    None,
-    grey_card,
-    None,
-    false,
-  );
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn draw_big_button_ex(
   canvas: &mut Canvas,
@@ -668,8 +633,8 @@ pub fn draw_big_button_ex(
     right_reserve = 88.0;
   } else if let Some((rel, iw, ih)) = icon_rel {
     let ix = rect.x + rect.w - 30.0 - iw as f32;
-    let iy = by + 30.0;
-    canvas.draw_icon(assets, rel, ix, iy, iw, ih, if enabled { 0.92 } else { 0.35 });
+    let it = by + 30.0;
+    canvas.draw_icon(assets, rel, ix, it, iw, ih, if enabled { 0.92 } else { 0.35 });
     right_reserve = iw as f32 + 12.0;
   }
 

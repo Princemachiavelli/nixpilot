@@ -254,7 +254,7 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
                            turn_plan_weight: float = 0.0,
                            approach_curvature_bias: float = 0.0) -> log.ModelDataV2.Action:
    if 'action' not in model_output:
-@@ -138,6 +141,8 @@
+@@ -138,8 +141,10 @@
                                                 v_ego,
                                                 lat_action_t)
        desired_curvature = (1.0 - turn_plan_weight) * desired_curvature + turn_plan_weight * plan_curvature
@@ -287,7 +287,7 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
        extrinsics_calibration_seen = True
  
      traffic_convention = np.zeros(2)
-@@ -589,9 +602,25 @@
+@@ -589,10 +602,25 @@
        approach_dist = right_turn_approach_distance(
          nav_instruction, sm['carState'], desire, DH.lane_change_state, sm['carControl'].latActive, DH.early_e2e_nav
        )

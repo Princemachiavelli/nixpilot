@@ -33,6 +33,7 @@
   accel ? "tcg",
 }:
 let
+  vmLib = import ./lib.nix { inherit lib; };
   kvm =
     if accel == "kvm" then
       import ./kvm.nix { inherit lib; } {
@@ -41,12 +42,13 @@ let
       }
     else
       null;
-  qemuStart =
+  qemuSetup = if kvm == null then "cp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin ." else kvm.setup;
+  qemuMachine =
     if kvm == null then
-      "cp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin .\n# the device tree with the model of the comma 4 (openpilot's device type)\ntimeout 3600 qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernel)} -smp 4 -m 4096 -nographic -no-reboot \\\n  -dtb ${tfa.deviceDtb { }}"
+      "# the device tree with the model of the comma 4 (openpilot's device type)\nqemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernel)} -smp 4 -m 4096 -nographic -no-reboot \\\n  -dtb ${tfa.deviceDtb { }}"
     # KVM: no timing jitter for the entropy of the 4.9 kernel, systemd-random-seed waits for ever without virtio-rng
     else
-      "${kvm.setup}timeout 3600 qemu-system-aarch64 ${kvm.args} -device virtio-rng-device -nographic -no-reboot";
+      "qemu-system-aarch64 ${kvm.args} -device virtio-rng-device -nographic -no-reboot";
   cache = mkBinaryCache { rootPaths = [ branch.runtime ]; };
   closure = closureInfo { rootPaths = [ branch.runtime ]; };
 
@@ -128,33 +130,26 @@ runCommand "agnos-stock-vm-test-${branch.name}${lib.optionalString (kvm != null)
     cp ${builtins.toFile "nixpilot-check.sh" check} data/nixpilot-check.sh
     # room for the copy of the closure into /data/nix, the cache and the branch, and openpilot's files
     store=$(xargs du -sm --total < ${closure}/store-paths | tail -1 | cut -f1)
-    size=$(( $(du -sm data | cut -f1) + store + 4096 ))
-    # owner 1000: the comma user of AGNOS, also the build user here (the files keep its uid)
-    mkfs.ext4 -q -E root_owner=1000:1000 -d data userdata.img ''${size}M
-    for p in cache persist dsp_a modem_a; do mkfs.ext4 -q $p.img 64M; done
+    ${vmLib.mkDataDiskScript {
+      userdataSizeExpr = "$(du -sm data | cut -f1) + store + 4096";
+      userdataDir = "data";
+      sparse = false;
+    }}
 
-    # the GPT: 1 MiB aligned, in this order
-    truncate -s $(( size + 4 * 64 + 4 ))M data.img
-    sfdisk -q data.img <<EOT
-    label: gpt
-    start=1MiB, size=''${size}MiB, name=userdata
-    size=64MiB, name=cache
-    size=64MiB, name=persist
-    size=64MiB, name=dsp_a
-    size=64MiB, name=modem_a
-    EOT
-    start=1
-    for p in userdata:$size cache:64 persist:64 dsp_a:64 modem_a:64; do
-      dd if=''${p%%:*}.img of=data.img bs=1M seek=$start conv=notrunc status=none
-      start=$(( start + ''${p##*:} ))
-    done
-
-    ${qemuStart} \
-      -kernel ${kernel}/Image -append ${lib.escapeShellArg cmdline} \
-      -device virtio-scsi-device,id=scsi \
-      -drive file=system.img,if=none,id=system,format=raw -device scsi-hd,drive=system,bus=scsi.0,scsi-id=0,lun=0 \
-      -drive file=data.img,if=none,id=data,format=raw -device scsi-hd,drive=data,bus=scsi.0,scsi-id=1,lun=0 \
-      -serial mon:stdio < /dev/null | tee console.log || true
+    ${qemuSetup}
+    ${vmLib.runQemuFailFast {
+      qemuCmd = ''
+        ${qemuMachine} \
+          -kernel ${kernel}/Image -append ${lib.escapeShellArg cmdline} \
+          -device virtio-scsi-device,id=scsi \
+          -drive file=system.img,if=none,id=system,format=raw -device scsi-hd,drive=system,bus=scsi.0,scsi-id=0,lun=0 \
+          -drive file=data.img,if=none,id=data,format=raw -device scsi-hd,drive=data,bus=scsi.0,scsi-id=1,lun=0 \
+          -serial mon:stdio
+      '';
+      logFile = "console.log";
+      timeoutSec = 3600;
+      streamOutput = true;
+    }}
 
     grep -a nixpilot-stock console.log
     check() { grep -aq "$1" console.log || { echo "check failed: $1" >&2; exit 1; }; }

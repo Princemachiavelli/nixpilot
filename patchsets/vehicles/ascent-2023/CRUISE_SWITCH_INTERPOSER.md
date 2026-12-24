@@ -73,6 +73,7 @@ ATmega328P (Arduino Nano/Uno/Pro Mini)    Omron G3VM-61A1 (DIP-4, top view)     
 Complete zero-collision layout for your **Arduino Nano (ATmega328P 5 V)** with **USB facing out at Row 1 (`D13=C1, VIN=C15, D12=G1, TX1=G15`)** + all **6× Omron `G3VM-61A1`** PhotoMOS relays on a single **BB400** (`30 rows`, split across `E–F`). Right side (`F–J`, `R-`) is strictly MCU/USB; left side (`A–E`, `L+`, `L-`) is strictly galvanically isolated Car `Rf21`.
 
 ### Rail Assignments
+
 - **`R-` (Right Blue):** MCU `GND`
 - **`R+` (Right Red):** unused
 - **`L-` (Left Blue):** Car `Pin 7` (`CRG`, `PT2` white)
@@ -91,6 +92,7 @@ Complete zero-collision layout for your **Arduino Nano (ATmega328P 5 V)** with *
 | **1×** | **`4.7 kΩ`** *(or `4.02 kΩ`, bench only)* | Dummy steering-wheel load across `L+`/`L-` (or `A24`/`L-`) |
 
 ### Hole-by-Hole Placement
+
 1. **ICs** *(Nano USB facing out at Row 1 top. For all 6× `G3VM-61A1`, rotate 180° so **Pin 1 dot = bottom-right in Column `F`**, even row)*:
    - **Arduino Nano:** `C1–C15` (Left: `D13, 3V3, REF, A0..A7, 5V, RST, GND, VIN`) & `G1–G15` (Right: `D12..D2, GND, RST, RX0, TX1`)
    - **`U2` (`SET/-`, `D3`):** `E17–E18` / `F17–F18` *(Pin 1 dot at `F18`)*
@@ -157,6 +159,7 @@ Verify each step matches the resistance table above (`~4,020 Ω` idle → `~1,47
 1. Confirm IG-ON resting voltage on `subaru_d` `PT10` (`Pin 19`) ↔ `PT2` (`Pin 7`) is `2.2–2.4 V` and pressing the real wheel `RES/+` and `SET/-` buttons reads `~1.7 V` and `~0.55 V`.
 2. Connect the bench-verified PhotoMOS board in parallel across `PT10` and `PT2`.
 3. Verify zero EyeSight warnings on IG-ON and verify live `0x321` `Cruise_Set_Speed` / `0x221` button flags respond cleanly to single pulses:
+
    ```bash
    # Verify link & status:
    patchsets/vehicles/ascent-2023/scripts/cruise-switch-test status
@@ -173,6 +176,7 @@ Verify each step matches the resistance table above (`~4,020 Ω` idle → `~1,47
 ## Staged Integration Plan (Roadmap)
 
 ### Phase 1 — Bench & Standalone Bring-Up (No 2nd CAN Harness Needed)
+
 1. **Bench validate** ATmega328P + `G3VM-61A1` PhotoMOS board (`470 Ω` @ 5 V or `330 Ω` @ 3.3 V LED resistors; `2.32 kΩ` `RES/+`, `267 Ω` `SET/-`) with `cruise-switch-test bench` against a `4.02 kΩ` dummy load.
 2. **Verify 2023 Ascent `subaru_d` voltages** at IG-ON (`PT10` Pin 19 `CR+` ↔ `PT2` Pin 7 `CRG`: `~2.3 V` idle, `~1.7 V` `RES/+`, `~0.55 V` `SET/-`).
 3. **Tap `PT10` & `PT2` in parallel** (zero-cut Posi-Taps) and plug ATmega328P into comma 4 Port 2 (confirm `cdc_acm` / `ch341` / `ftdi_sio` kernel driver enabled in `nixpilot`).
@@ -181,16 +185,18 @@ Verify each step matches the resistance table above (`~4,020 Ω` idle → `~1,47
    - **Closed-loop `mapd` / curve speed control (`>= 20 mph`):** read live `ES_DashStatus.Cruise_Set_Speed` (`0x321`, 10 Hz) and `ES_Brake.Brake_Pressure` (`0x220`, 20 Hz), pacing `SET/-` taps just below `vEgo` for smooth OEM hydraulic slowing and `RES/+` taps to restore set speed after the curve/limit clears.
 
 ### Phase 2 — Hybrid Integration with Dual-Bus Red Panda (`CAMERA_BRAKE`)
+
 Combine this interposer with the inline Bus-1 Red Panda bridge in [DUAL_BUS_HARNESS.md](DUAL_BUS_HARNESS.md):
+
 - **Eliminate fixed set-speed ceiling:** Openpilot taps `RES/+` to move EyeSight's cluster set speed upward whenever openpilot wants to accelerate higher, preventing EyeSight downhill overspeed braking from fighting openpilot's `0x221`/`0x22C` throttle.
 - **Safe OEM-native non-lead hydraulic braking (`>= 20 mph`):** When openpilot requests deceleration stronger than CVT engine braking (and no lead car is tracked), step `SET/-` slightly below `vEgo` (`v_set = v_ego - Δv`) to recruit EyeSight's own hydraulic brakes smoothly—zero `Wheel_Speeds` spoofing and zero AEB/TTC corruption.
 - **Keep optional `A0` sense (`SENSE 1`) or upgrade to full inline interpose** (NC fail-safe relay cutting `PT10`) if we later want openpilot to own/remap physical steering-wheel `RES/+` and `SET/-` clicks independently of EyeSight's cluster set speed.
 
 ### Phase 3 — Optional Hardware Upgrades & Alternatives
+
 | Controller / Relay Option | Role | Notes |
 | --- | --- | --- |
 | **ATmega328P + Omron `G3VM-61A1`** *(on hand, primary)* | In-car build | Hardware `250 ms` WDT + hard pulse clamp + `A0` 5 V ADC; `R_on ≈ 1 Ω`, 100% silent |
 | **`UM232H` (FT232H) + `G3VM-61A1`** *(on hand)* | Zero-firmware bench / USB-UART | Drive active-low on `AC0–AC3` (`3V3 → 330 Ω → Pin 1`) via `pyftdi`; no onboard WDT |
 | **Seeed `XIAO ESP32-C3` / `S3` + `TLP241A` (or `MIKROE-3319` Opto 3 Click)** | Compact wireless upgrade | 21 × 18 mm, native USB-C CDC (`/dev/ttyACM0`, proper CC resistors), Wi-Fi OTA + BLE + TWAI CAN |
 | **`Yocto-Relay-C` / `Yocto-MaxiCoupler-V2-C`** | Zero-firmware commercial | Native USB-C HID + hardware `pulse(ms)` timer (`MaxiCoupler` uses 8× `G3VM-61GR2` PhotoMOS) |
-

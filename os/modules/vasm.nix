@@ -19,16 +19,12 @@ let
   cfg = config.nixpilot.vasm;
   np = config.nixpilot;
   dsp = config.nixpilot.dsp;
+  inherit (import ./lib/sandbox.nix { inherit lib; }) mkMainlineSandbox;
 
-  openpilotPythonPath = lib.concatStringsSep ":" [
+  vasmPythonPath = lib.concatStringsSep ":" [
     "${dsp.package}"
     "${dsp.opencvPackage}/${pkgs.python312.sitePackages}"
-    "${np.openpilot}"
-    "${np.openpilot}/msgq_repo"
-    "${np.openpilot}/opendbc_repo"
-    "${np.openpilot}/rednose_repo"
-    "${np.openpilot}/teleoprtc_repo"
-    "${np.openpilot}/tinygrad_repo"
+    np.openpilotPythonPath
   ];
 
   vasmConfigFile = pkgs.writeText "nixpilot-vasm-config.json" (
@@ -155,7 +151,7 @@ in
   config = lib.mkIf cfg.enable {
     environment.etc."nixpilot/vasm.json".source = vasmConfigFile;
 
-    # Linux 4.9 + Linux 7.3 compatible unit (no systemd 5.x sandboxing directives)
+    # Mainline systemd sandboxing is applied conditionally via mkMainlineSandbox (omitted on AGNOS 4.9).
     systemd.services.nixpilot-vasm = {
       description = "StarPilot V-ASM (Visual Adjacent-Spot Monitoring) on Hexagon v65 CDSP";
       after = [
@@ -167,7 +163,7 @@ in
       wantedBy = [ "multi-user.target" ];
       environment = {
         PYTHONDONTWRITEBYTECODE = "1";
-        PYTHONPATH = openpilotPythonPath;
+        PYTHONPATH = vasmPythonPath;
         ADSP_LIBRARY_PATH = "${dsp.package}/starpilot/assets/vision_models/vasm;${dsp.package}/starpilot/assets/vision_models;/dsp/cdsp;/usr/lib/dsp";
         DSP_LIBRARY_PATH = "${dsp.package}/starpilot/assets/vision_models/vasm;${dsp.package}/starpilot/assets/vision_models;/dsp/cdsp;/usr/lib/dsp";
       };
@@ -182,31 +178,19 @@ in
       // lib.optionalAttrs np.isMainline {
         Type = "notify";
         WatchdogSec = "60s";
-        NoNewPrivileges = true;
-        CapabilityBoundingSet = "";
-        ProtectSystem = "strict";
-        ReadWritePaths = [
+      }
+      // mkMainlineSandbox {
+        enable = np.isMainline;
+        rwPaths = [
           "/data"
           "/dev/shm"
           "/run/nixpilot"
           "/tmp"
         ];
-        ProtectHome = true;
         # VisionIPC sockets live at /tmp/visionipc_camerad (msgq/visionipc/visionipc_server.cc).
-        PrivateTmp = false;
-        PrivateNetwork = true;
-        ProtectClock = true;
-        ProtectHostname = true;
-        ProtectKernelLogs = true;
-        ProtectKernelTunables = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictNamespaces = true;
-        RestrictRealtime = true;
-        RestrictSUIDSGID = true;
-        LockPersonality = true;
-        SystemCallArchitectures = "native";
-        RestrictAddressFamilies = [ "AF_UNIX" ];
+        privateTmp = false;
+        privateNetwork = true;
+        addressFamilies = [ "AF_UNIX" ];
       };
     };
   };

@@ -27,6 +27,7 @@
 #include "stage2_config.h"
 
 static int kmsg_fd = -1;
+static bool etc_overlay_mounted = false;
 
 static void klog(int level, const char *fmt, ...) {
   char buf[512];
@@ -97,13 +98,34 @@ static int write_if_changed(const char *path, const char *data, size_t len, mode
     }
     close(fd);
   }
-  fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+  char tmp[PATH_MAX + 32];
+  int ret = snprintf(tmp, sizeof(tmp), "%s.stage2.tmp", path);
+  if (ret < 0 || (size_t)ret >= sizeof(tmp)) {
+    errno = ENAMETOOLONG;
+    return -1;
+  }
+  unlink(tmp);
+  fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
   if (fd < 0) return -1;
   int rc = write_all(fd, data, len);
+  if (rc == 0) rc = fsync(fd);
   int saved = errno;
-  close(fd);
-  errno = saved;
-  return rc;
+  if (close(fd) != 0 && rc == 0) {
+    rc = -1;
+    saved = errno;
+  }
+  if (rc != 0) {
+    unlink(tmp);
+    errno = saved;
+    return -1;
+  }
+  if (rename(tmp, path) != 0) {
+    saved = errno;
+    unlink(tmp);
+    errno = saved;
+    return -1;
+  }
+  return 0;
 }
 
 static void write_sysfs_if_exists(const char *path, const char *data, size_t len) {
@@ -145,14 +167,34 @@ static int symlink_atomic_if_changed(const char *link_path, const char *target) 
   return 0;
 }
 
+static void cleanup_bin_tmp(void) {
+  struct stat st;
+  if (lstat("/.bin.tmp", &st) != 0) return;
+  if (S_ISDIR(st.st_mode)) {
+    DIR *dir = opendir("/.bin.tmp");
+    if (dir) {
+      int dfd = dirfd(dir);
+      struct dirent *de;
+      while ((de = readdir(dir)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        (void)unlinkat(dfd, de->d_name, 0);
+      }
+      closedir(dir);
+    }
+    (void)rmdir("/.bin.tmp");
+  } else {
+    (void)unlink("/.bin.tmp");
+  }
+}
+
 static int setup_bin_symlink(void) {
+  cleanup_bin_tmp();
   char cur[PATH_MAX];
   ssize_t n = readlink("/bin", cur, sizeof(cur) - 1);
   if (n >= 0) {
     cur[n] = '\0';
     if (strcmp(cur, "usr/bin") == 0) return 0;
   }
-  unlink("/.bin.tmp");
   if (symlink("usr/bin", "/.bin.tmp") != 0) return -1;
 
   struct stat st;
@@ -163,8 +205,7 @@ static int setup_bin_symlink(void) {
       errno = saved;
       return -1;
     }
-    unlink("/.bin.tmp/sh");
-    (void)rmdir("/.bin.tmp");
+    cleanup_bin_tmp();
     return 0;
   }
   if (rename("/.bin.tmp", "/bin") != 0) {
@@ -291,6 +332,7 @@ static int mount_etc_overlay(void) {
     errno = saved;
     return -1;
   }
+  etc_overlay_mounted = true;
   return 0;
 }
 
@@ -435,6 +477,11 @@ static void mount_early_partitions(void) {
 
 static void fallback_exec(const char *fallback_init, char *const argv[], const char *step, int err) {
   klog(3, "%s failed (%s), falling back to %s\n", step, strerror(err), fallback_init);
+  if (etc_overlay_mounted) {
+    (void)umount2("/etc", MNT_DETACH);
+    (void)umount2("/run/nixos-etc-metadata", MNT_DETACH);
+    etc_overlay_mounted = false;
+  }
   if (kmsg_fd >= 0) {
     close(kmsg_fd);
     kmsg_fd = -1;

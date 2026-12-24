@@ -1,5 +1,5 @@
-# The QEMU machine of the VM tests on an aarch64-linux host with KVM (accel = "kvm"; vm.nix, stock-vm.nix,
-# ab-vm.nix). The TCG tests boot through TF-A (tfa.nix: EL3 for the SCM calls of the AGNOS kernel, secure=on). KVM
+# The QEMU machine of the VM tests on an aarch64-linux host with KVM (accel = "kvm"; boot.nix, stock-install.nix,
+# ab-update.nix). The TCG tests boot through TF-A (tfa.nix: EL3 for the SCM calls of the AGNOS kernel, secure=on). KVM
 # has no EL3: QEMU loads the kernel directly, and KVM answers the SMC calls of the AGNOS kernel with "not supported",
 # as BL31 does. The CPU is the host's (-cpu host), the GIC too (gic-version=host: GICv2 on a Raspberry Pi, v3 on
 # server cores). The device tree is dumped in the run (it has the host's CPU and GIC), with the model of a comma

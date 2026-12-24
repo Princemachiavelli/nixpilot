@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Wed, 23 Dec 2026 20:04:39 -0800
+Subject: [PATCH 4/4] Subaru: Ascent 2023 FW fingerprints and cold-boot
+ recovery
+
+Squashed from original 0002, 0005, 0010, 0011:
+- Add Ascent 2023 community and owner ABS FW versions
+- Fix cold-boot FW fingerprinting and mark engine ECU non-essential
+---
+ opendbc/car/subaru/fingerprints.py | 12 ++++++++++++
+ opendbc/car/subaru/values.py       |  9 +++++++++
+ 2 files changed, 21 insertions(+)
+
+diff --git a/opendbc/car/subaru/fingerprints.py b/opendbc/car/subaru/fingerprints.py
+index 00fe719..4938404 100644
+--- a/opendbc/car/subaru/fingerprints.py
++++ b/opendbc/car/subaru/fingerprints.py
+@@ -37,18 +37,30 @@ FW_VERSIONS = {
+   CAR.SUBARU_ASCENT_2023: {
+     (Ecu.abs, 0x7b0, None): [
+       b'\xa5 #\x03\x00',
++      b'\xa5 #\x03\x01',
++      b'\xa5 %\x03\x01',
+     ],
+     (Ecu.eps, 0x746, None): [
+       b'%\xc0\xd0\x11',
++      b'U\xc0\xd0\x10',
+     ],
+     (Ecu.fwdCamera, 0x787, None): [
+       b'\x05!\x08\x1dK\x05!\x08\x01/',
++      b'\x05!\x08\x1dK\x00\x00\x00\x00\x00',
++      b'\x05!\x08\x1eL\x0e!\x08\x018',
++      b'\x05!\x08\x1eL\x00\x00\x00\x00\x00',
++      b'\x17!\x08\x01A\x12!\x08\x00;',
++      b'\x17!\x08\x01A\x00\x00\x00\x00\x00',
+     ],
+     (Ecu.engine, 0x7a2, None): [
++      b'\x11,\xa00\x07',
+       b'\xe5,\xa0P\x07',
++      b'\xe5,\xa0p\x07',
+     ],
+     (Ecu.transmission, 0x7a3, None): [
+       b'\x04\xfe\xf3\x00\x00',
++      b'\x04\xfe\xf6\x00\x00',
++      b'\x05\xfe\xe7\x00\x00',
+     ],
+   },
+   CAR.SUBARU_LEGACY: {
+diff --git a/opendbc/car/subaru/values.py b/opendbc/car/subaru/values.py
+index 765fd36..7bef78e 100644
+--- a/opendbc/car/subaru/values.py
++++ b/opendbc/car/subaru/values.py
+@@ -225,6 +225,7 @@ class CAR(Platforms):
+ 
+ NON_ESSENTIAL_ECUS = {
+   Ecu.eps: [c for c in CAR if c.config.flags & SubaruFlags.GLOBAL_GEN2],
++  Ecu.engine: [CAR.SUBARU_ASCENT_2023],
+ }
+ 
+ 
+@@ -407,6 +408,14 @@ FW_QUERY_CONFIG = FwQueryConfig(
+       bus=1,
+       obd_multiplexing=False,
+     ),
++    # Fallback direct Bus-1 query without TesterPresent for Gen2 ECUs (0x7a2 engine can drop 02 3e 00 right after OBD-mux toggle)
++    Request(
++      [SUBARU_VERSION_REQUEST],
++      [SUBARU_VERSION_RESPONSE],
++      whitelist_ecus=[Ecu.abs, Ecu.engine, Ecu.transmission],
++      bus=1,
++      obd_multiplexing=False,
++    ),
+   ],
+   # We don't get the EPS from non-OBD queries on GEN2 cars. Note that we still attempt to match when it exists
+   non_essential_ecus=NON_ESSENTIAL_ECUS,

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Reusable post-drive route analyzer for Subaru Gen2 long + SNG/MADS debugging.
 #
-# Usage: [SSH_OPTS=...] scripts/analyze-route [route-prefix|latest] [comma@host]
-#   Example: scripts/analyze-route latest
-#   Example: scripts/analyze-route 0000002d
+# Usage: [SSH_OPTS=...] examples/ascent-2023/scripts/analyze-route [route-prefix|latest] [comma@host]
+#   Example: examples/ascent-2023/scripts/analyze-route latest
+#   Example: examples/ascent-2023/scripts/analyze-route 0000002d
 set -euo pipefail
 
 ROUTE=${1:-latest}
@@ -28,7 +28,7 @@ else
 fi
 
 # shellcheck disable=SC2086
-ssh $SSH_OPTS -o ConnectTimeout=5 "$TARGET" "ROUTE_ARG='$ROUTE' nixpilot-python -" <<'PY'
+ssh $SSH_OPTS -o ConnectTimeout=5 "$TARGET" "$(printf 'ROUTE_ARG=%q nixpilot-python -' "$ROUTE")" <<'PY'
 import glob, os, zstandard
 from collections import Counter
 from pathlib import Path

@@ -466,9 +466,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--config", type=Path, default=None, help="Path to V-ASM JSON configuration"
     )
-    parser.add_argument(
-        "--model", type=Path, default=None, help="Path to vasm.dlc"
-    )
+    parser.add_argument("--model", type=Path, default=None, help="Path to vasm.dlc")
     parser.add_argument(
         "--params-dir",
         type=Path,
@@ -527,11 +525,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     publish_cereal = _make_cereal_publisher()
     require_onroad = True
-    if args.config is not None and args.config.is_file():
-        try:
-            require_onroad = bool(json.loads(args.config.read_text()).get("requireOnroad", True))
-        except (OSError, ValueError):
-            pass
+    try:
+        require_onroad = load_effective_config(
+            args.config, args.params_dir
+        ).require_onroad
+    except (OSError, ValueError, KeyError, TypeError) as err:
+        LOG.warning("Failed reading effective V-ASM config: %s", err)
 
     service: VasmService | None = None
     last_wd = time.monotonic()
@@ -544,10 +543,14 @@ def main(argv: list[str] | None = None) -> int:
                 last_wd = t0
             if service is None:
                 sm.update(0)
-                onroad = bool(sm.alive.get("deviceState", False) and sm["deviceState"].started)
+                onroad = bool(
+                    sm.alive.get("deviceState", False) and sm["deviceState"].started
+                )
                 if not require_onroad or onroad:
                     service = VasmService(
-                        config_loader=lambda: load_effective_config(args.config, args.params_dir),
+                        config_loader=lambda: load_effective_config(
+                            args.config, args.params_dir
+                        ),
                         inference_factory=lambda: _make_vasm_inference(args.model),
                         client_factory=_make_cabin_client,
                         submaster=sm,

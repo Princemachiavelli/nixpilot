@@ -12,17 +12,28 @@ root=$(<"$here/root")
 cache=$(<"$here/cache")
 
 nix=("$here/nix")
+is_nixos=0
 if [ -e /etc/NIXOS ]; then
   # the NixOS image (agnos-manifest): /nix is the system store, with its own nix
+  is_nixos=1
   nix=(nix)
 else
   if [ ! -d /nix ]; then
     echo "nixpilot: making /nix on the read-only root"
     sudo mount -o remount,rw /
+    trap 'sudo mount -o remount,ro / 2>/dev/null || true' EXIT
     sudo mkdir /nix
     sudo mount -o remount,ro /
+    trap - EXIT
   fi
-  sudo mkdir -p /data/nix
+  owner=$(id -un)
+  group=$(id -gn)
+  sudo mkdir -p /data/nix/store /data/nix/var/nix/gcroots
+  if [ "$(stat -c %U /data/nix)" != "$owner" ] || [ "$(stat -c %U /data/nix/var/nix/db 2>/dev/null || echo "$owner")" != "$owner" ]; then
+    sudo chown -R "$owner:$group" /data/nix
+  else
+    sudo chown "$owner:$group" /data/nix /data/nix/store /data/nix/var /data/nix/var/nix /data/nix/var/nix/gcroots
+  fi
   mountpoint -q /nix || sudo mount --bind /data/nix /nix
 fi
 
@@ -30,16 +41,30 @@ if [ ! -e "$root" ]; then
   echo "nixpilot: copying $root from $cache"
   if [ -f "$here/public-key" ]; then
     sigs=(--option trusted-public-keys "$(<"$here/public-key")")
-  else
-    echo "nixpilot: warning: no .nixpilot/public-key configured for $cache; falling back to --no-check-sigs" >&2
+  elif [[ $cache == file://* ]] || [ "${NIXPILOT_ALLOW_UNSIGNED_CACHE:-0}" = "1" ]; then
+    echo "nixpilot: warning: no .nixpilot/public-key configured for $cache; using --no-check-sigs" >&2
     sigs=(--no-check-sigs)
+  else
+    echo "nixpilot: error: refusing unsigned copy from remote cache $cache without .nixpilot/public-key (set NIXPILOT_ALLOW_UNSIGNED_CACHE=1 to override)" >&2
+    exit 1
   fi
-  # as root, no builds: no build users (stock AGNOS: a single-user store in /data/nix)
-  # the home directory is on the read-only root: the nix cache directory in /tmp
-  sudo env XDG_CACHE_HOME=/tmp/nixpilot-cache "${nix[@]}" --extra-experimental-features nix-command \
-    --option build-users-group "" \
-    copy "${sigs[@]}" --from "$cache" "$root"
+  # Stock AGNOS uses a single-user store in /data/nix owned by $owner (matching bootstrap-nix.sh);
+  # NixOS uses the system store via sudo. The home directory on AGNOS is on the read-only root,
+  # so keep nix's cache directory in /tmp.
+  copy_cmd=(env XDG_CACHE_HOME=/tmp/nixpilot-cache "${nix[@]}" --extra-experimental-features nix-command
+    --option build-users-group ""
+    copy "${sigs[@]}" --from "$cache" "$root")
+  if [ "$is_nixos" = 1 ]; then
+    sudo "${copy_cmd[@]}"
+  else
+    "${copy_cmd[@]}"
+  fi
 fi
 # keep the current closure; `nix store gc` removes the closures of older branches
-sudo mkdir -p /nix/var/nix/gcroots
-sudo ln -sfn "$root" /nix/var/nix/gcroots/nixpilot
+if [ "$is_nixos" = 1 ]; then
+  sudo mkdir -p /nix/var/nix/gcroots
+  sudo ln -sfn "$root" /nix/var/nix/gcroots/nixpilot
+else
+  mkdir -p /nix/var/nix/gcroots
+  ln -sfn "$root" /nix/var/nix/gcroots/nixpilot
+fi

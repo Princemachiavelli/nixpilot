@@ -191,7 +191,7 @@ closure on both AGNOS and NixOS; ~50 LOC single-file PR upstream.
 
 ---
 
-### 1.4 Unpin `pycapnp` (Resolve 2.2.x Memory Leak) YES - check if bumping nixpkgs would get fixed version.
+### 1.4 Unpin `pycapnp` (Resolve 2.2.x Memory Leak) YES - check if bumping nixpkgs would get fixed version
 
 **Current state:**
 
@@ -497,7 +497,7 @@ bring-up, serial framing overhead, manual `ip route` + `resolvectl` +
 
 ---
 
-### 2.5 AGNOS Script Migration — Drop `reference.nix` (1+ GiB Stock Rootfs) from Mainline YES, use small git src or implement ourself.
+### 2.5 AGNOS Script Migration — Drop `reference.nix` (1+ GiB Stock Rootfs) from Mainline YES, use small git src or implement ourself
 
 **Current state:**
 Even on `agnos-mainline`, `os/agnos/comma-userspace.nix` starts by copying
@@ -530,7 +530,7 @@ input `agnos-builder-mainline` (no LFS blobs needed!). Making
 
 ---
 
-## 3. Recommended Execution Order YES commit each item itself, test only after possible boot breaking changes.
+## 3. Recommended Execution Order YES commit each item itself, test only after possible boot breaking changes
 
 Ordered by impact, risk, and upstream readiness:
 
@@ -562,8 +562,8 @@ All agreed P0–P3 items (plus `commaai/openpilot#37752` replacing NetworkManage
 | **1.3 Replace `inputs` 0.5 → `evdev`** | `6985972` | `patchsets/modernize/openpilot/0001-joystick-replace-inputs-with-evdev.patch` ports `joystick_control.py` to Linux `evdev` (`EVIOCGABS` axis bounds), moves dep to optional `tools`, and drops custom `inputs 0.5` package. |
 | **1.1 Replace `json11` → `nlohmann/json`** | `bdeeb05` | `patchsets/modernize/openpilot/0002-replace-json11-with-nlohmann-json.patch` ports all 14 C++ files (`swaglog`, `replay`, `cabana`, `jotpluggler`) to header-only `nlohmann/json 3.12.0`. Full host + cross-aarch64 builds verified. |
 | **2.3 Wi-Fi `iw` nl80211 status (and `iwd` evaluation)** | `1c48577` | `patchsets/modernize/openpilot/0003-hardware-wifi-status-via-iw-nl80211.patch` queries Wi-Fi SSID/RSSI via kernel `iw dev wlan0 link` (zero D-Bus). Evaluated `iwd` (`src/ap.c`): lacks 802.11ac/VHT80 and configurable `beacon_int`, so `hostapd` is still required for `ap0`; superseded on mainline by `74b1391`. |
-| **2.4 Cellular Quectel CDC-ECM (`usb0`)** | `8621ba0` | Added `nixpilot.cellularMode` (`"ecm"` default on mainline, `"ppp"` on 4.9) + `os/agnos/patch_modem_ecm.py` switching Quectel EG25-G to `AT+QCFG="usbnet",1` (`cdc_ether`, route-metric 1000) while preserving `/dev/shm/modem` + `/dev/shm/modem.lock` for `lpa.py` & `qcomgpsd.py`. |
-| **1.2 Upgrade `acados` → `v0.6.2` & drop `qpOASES`** | `248b235` | Upgraded `pkgs/acados/default.nix` to `v0.6.2` (`blasfeo` `0a3df868`, `hpipm` `802bbac2`, `t_renderer v0.2.1`, `-DACADOS_WITH_QPOASES=OFF`, dropping old C/CMake compat flags). `0004-acados-upgrade-drop-qpoases.patch` updates `long_mpc.py` (`N_horizon`, `code_gen_options`, stage `1..N-1` `Zl`, scalar `time_tot`) and `SConscript`. Verified host + device builds, zero `qpOASES`, and live `LongitudinalMpc` solves (`0.063–0.074 ms`, `status=0`). |
+| **2.4 Cellular Quectel CDC-ECM (`usb0`)** | `8621ba0` | Added `nixpilot.cellularMode` (`"ecm"` default on mainline, `"ppp"` on 4.9) + `os/agnos/patches/modem-ecm-watchdog-nitz.patch` switching Quectel EG25-G to `AT+QCFG="usbnet",1` (`cdc_ether`, route-metric 1000) while preserving `/dev/shm/modem` + `/dev/shm/modem.lock` for `lpa.py` & `qcomgpsd.py`. |
+| **1.2 Upgrade `acados` → `v0.6.2` & drop `qpOASES`** | `248b235` | Upgraded `pkgs/acados/default.nix` to `v0.6.2` (`blasfeo` `0a3df868`, `hpipm` `802bbac2`, `t_renderer v0.2.1`, `-DACADOS_WITH_QPOASES=OFF`, dropping old C/CMake compat flags). `0003-acados-upgrade-drop-qpoases.patch` updates `long_mpc.py` (`N_horizon`, `code_gen_options`, stage `1..N-1` `Zl`, scalar `time_tot`) and `SConscript`. Verified host + device builds, zero `qpOASES`, and live `LongitudinalMpc` solves (`0.063–0.074 ms`, `status=0`). |
 | **#37752 Replace NetworkManager with `systemd-networkd` Varlink + `wpa_supplicant`** | `74b1391` | `patchsets/modernize/openpilot-networkd/0001-replace-networkmanager-with-networkd-wpa-supplicant.patch` replaces D-Bus NetworkManager/`jeepney` in `wifi_manager.py` with a zero-dependency `NetworkdVarlink` JSON client (`/run/systemd/netif/io.systemd.Network`), direct `wpa_supplicant` Unix socket (`/run/wpa_supplicant/wlan0`), `hostapd` tethering, and `/data/etc/wifi_metered.json`. `agnos-mainline.nix` switches to `systemd-networkd` (also replacing `dnsmasq` on `ap0` and adding `migrate-wifi-to-wpa.py` + `nixpilot-chrony-burst`), leaving **zero** `NetworkManager`, `iwd`, or `ppp` in the mainline closure. |
 | **1.5 DSP Vision Models (SNPE 1.61)** | Deferred | No changes now; kept as long-term P4 once `.onnx` weights are available. |
 

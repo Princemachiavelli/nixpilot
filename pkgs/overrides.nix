@@ -144,9 +144,6 @@ in
     patches = (o.patches or [ ]) ++ [ ./patches/renode-fixes.patch ];
   });
 
-  # not in nixpkgs: openpilot's JSON library (comma-deps-json11, UPSTREAM.md)
-  json11 = final.callPackage ./json11.nix { };
-
   # not in nixpkgs: Qualcomm Protection Domain mapper over QRTR (linux-msm/pd-mapper, for mainline kernels)
   pd-mapper = final.callPackage ./pd-mapper.nix { };
 
@@ -156,18 +153,10 @@ in
   # agnos-builder#779: support /readonly/vendor/firmware_mnt/image/ and /readonly/vendor/firmware/ paths
   # and serve wlanmdsp.mbn from /lib/firmware/ath10k/WCN3990/hw1.0/wlanmdsp.mbn (linux-firmware).
   tqftpserv = prev.tqftpserv.overrideAttrs (o: {
-    patches = (o.patches or [ ]) ++ [ ./patches/tqftpserv-sd-notify.patch ];
-    postPatch = (o.postPatch or "") + ''
-      substituteInPlace translate.c \
-        --replace-fail '#define READONLY_PATH	"/readonly/firmware/image/"' \
-          $'#define READONLY_PATH\t"/readonly/firmware/image/"\n#define READONLY_VENDOR_PATH\t"/readonly/vendor/firmware/"\n#define READONLY_VENDOR_MNT_PATH\t"/readonly/vendor/firmware_mnt/image/"' \
-        --replace-fail \
-          'if (!strncmp(path, READONLY_PATH, strlen(READONLY_PATH)))' \
-          $'if (strstr(path, "wlanmdsp.mbn") && access("/lib/firmware/ath10k/WCN3990/hw1.0/wlanmdsp.mbn", F_OK) == 0)\n\t\treturn open("/lib/firmware/ath10k/WCN3990/hw1.0/wlanmdsp.mbn", O_RDONLY);\n\tif (!strncmp(path, READONLY_PATH, strlen(READONLY_PATH)))' \
-        --replace-fail \
-          'else if (!strncmp(path, READWRITE_PATH, strlen(READWRITE_PATH)))' \
-          $'else if (!strncmp(path, READONLY_VENDOR_MNT_PATH, strlen(READONLY_VENDOR_MNT_PATH)))\n\t\treturn translate_readonly(path + strlen(READONLY_VENDOR_MNT_PATH));\n\telse if (!strncmp(path, READONLY_VENDOR_PATH, strlen(READONLY_VENDOR_PATH)))\n\t\treturn translate_readonly(path + strlen(READONLY_VENDOR_PATH));\n\telse if (!strncmp(path, READWRITE_PATH, strlen(READWRITE_PATH)))'
-    '';
+    patches = (o.patches or [ ]) ++ [
+      ./patches/tqftpserv-sd-notify.patch
+      ./patches/tqftpserv-vendor-firmware-paths.patch
+    ];
   });
 
   # Headless fastfetch for comma device terminals: disables X11, Wayland, Vulkan, ImageMagick,
@@ -233,9 +222,13 @@ in
   # (causing systemd to log exit status 1 on every boot/daemon-reload on NixOS).
   networkmanager = prev.networkmanager.overrideAttrs (o: {
     postInstall = (o.postInstall or "") + ''
-      if [ -f "$out/lib/systemd/system-generators/nm-initrd-generator.sh" ]; then
-        substituteInPlace "$out/lib/systemd/system-generators/nm-initrd-generator.sh" \
-          --replace-quiet "#!/bin/bash" "#!${final.bash}/bin/bash"
+      gen="$out/lib/systemd/system-generators/nm-initrd-generator.sh"
+      if [ -f "$gen" ]; then
+        HOST_PATH="${final.bash}/bin" patchShebangs --host --update "$gen"
+        head -n 1 "$gen" | grep -qF "#!${final.bash}/bin/bash" || {
+          echo "ERROR: failed to patch shebang in $gen" >&2
+          exit 1
+        }
       fi
     '';
   });

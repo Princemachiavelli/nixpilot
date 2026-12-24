@@ -104,15 +104,36 @@ stdenv.mkDerivation {
   postPatch = ''
     patchShebangs --build .
 
-    # the mode of the LFS pointer stays (the fetched file is 444; the updater is a program). Without a pointer
-    # (a file that the tree does not have, StarPilot): 444
-    ${lib.concatStrings (
-      lib.mapAttrsToList (path: file: ''
-        mode=$(stat -c %a ${lib.escapeShellArg path} 2> /dev/null || echo 444)
-        cp --remove-destination ${file} ${lib.escapeShellArg path}
-        chmod "$mode" ${lib.escapeShellArg path}
-      '') lfsFiles
-    )}
+    # Hydrate Git LFS pointer files while preserving fork-customized assets:
+    # - Missing file (e.g. StarPilot, which omits some upstream LFS pointers): install with mode 444.
+    # - Existing file that is a Git LFS pointer matching f.oid: replace while preserving its mode.
+    # - Existing file that is not a matching Git LFS pointer (fork-customized asset): leave untouched.
+    while IFS=$'\t' read -r relpath oid srcfile; do
+      [ -n "$relpath" ] || continue
+      if [ ! -e "$relpath" ]; then
+        mkdir -p "$(dirname "$relpath")"
+        cp --remove-destination "$srcfile" "$relpath"
+        chmod 444 "$relpath"
+      elif head -n 1 "$relpath" 2>/dev/null | grep -qx 'version https://git-lfs.github.com/spec/v1' \
+        && { [ -z "$oid" ] || grep -qx "oid sha256:$oid" "$relpath"; }; then
+        mode=$(stat -c %a "$relpath")
+        cp --remove-destination "$srcfile" "$relpath"
+        chmod "$mode" "$relpath"
+      fi
+    done < ${
+      buildPackages.writeText "openpilot-lfs-manifest.tsv" (
+        lib.concatStrings (
+          lib.mapAttrsToList (
+            path: entry:
+            let
+              file = entry.file or entry;
+              oid = entry.oid or "";
+            in
+            "${path}\t${oid}\t${file}\n"
+          ) lfsFiles
+        )
+      )
+    }
     # Patch SCons & build scripts for hermetic native/cross Nix builds (openpilot/patch-scons-nix.sh)
     NIX_DEVICE=${if device then "1" else "0"} \
     NIX_COMMA_HARDWARE=${if device then "True" else "False"} \
@@ -199,9 +220,10 @@ stdenv.mkDerivation {
     # Chunked models (on the device, StarPilot's committed QCOM models): common/file_chunker.py joins the chunks
     # into <model>.unchunked beside them and uses that file when its size and digest match. The tree is
     # read-only at runtime, so join them here.
-    find $out -name '*.chunkmanifest' | while read -r m; do
+    find $out -name '*.chunkmanifest' | while IFS= read -r m; do
       base=''${m%.chunkmanifest}
-      cat $(ls "$base".chunk[0-9]*of[0-9]* | sort) > "$base.unchunked"
+      mapfile -t chunks < <(printf '%s\n' "$base".chunk[0-9]*of[0-9]* | sort -V)
+      cat "''${chunks[@]}" > "$base.unchunked"
     done
     # Upstream shebangs (#!/usr/bin/env python3): the build platform interpreters were for the build only,
     # the runtime Python comes from PATH

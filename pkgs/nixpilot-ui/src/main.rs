@@ -1,14 +1,16 @@
-#![allow(dead_code, unused_imports)]
-
+#[allow(dead_code, unused_imports)]
 pub mod car_capnp {
   include!(concat!(env!("OUT_DIR"), "/car_capnp.rs"));
 }
+#[allow(dead_code, unused_imports)]
 pub mod custom_capnp {
   include!(concat!(env!("OUT_DIR"), "/custom_capnp.rs"));
 }
+#[allow(dead_code, unused_imports)]
 pub mod deprecated_capnp {
   include!(concat!(env!("OUT_DIR"), "/deprecated_capnp.rs"));
 }
+#[allow(dead_code, unused_imports)]
 pub mod log_capnp {
   include!(concat!(env!("OUT_DIR"), "/log_capnp.rs"));
 }
@@ -197,7 +199,7 @@ fn main() {
       app.render(&mut canvas, &mut assets, &st, dt);
       let cpu_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
       if SNAPSHOT_FLAG.swap(false, Ordering::Relaxed) {
-        let _ = canvas.save_png(std::path::Path::new("/tmp/nixpilot-ui-snapshot.png"));
+        let _ = canvas.save_png_atomic_nofollow(std::path::Path::new("/tmp/nixpilot-ui-snapshot.png"));
       }
       display.present(canvas.data());
       let frame_ms = frame_start.elapsed().as_secs_f64() * 1000.0;
@@ -205,7 +207,7 @@ fn main() {
     } else {
       if SNAPSHOT_FLAG.swap(false, Ordering::Relaxed) {
         app.render(&mut canvas, &mut assets, &st, dt);
-        let _ = canvas.save_png(std::path::Path::new("/tmp/nixpilot-ui-snapshot.png"));
+        let _ = canvas.save_png_atomic_nofollow(std::path::Path::new("/tmp/nixpilot-ui-snapshot.png"));
       }
       std::thread::sleep(Duration::from_millis(33));
     }

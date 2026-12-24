@@ -21,7 +21,9 @@ let
       # keep-sorted start
       ABL = "ABL"; # Qualcomm Android Boot Loader
       Inforce = "Inforce"; # Inforce 6701 SDM845 board vendor
+      NED = "NED"; # North-East-Down navigation frame (orientationNED)
       abl = "abl"; # Qualcomm abl partition / binary
+      controllen = "controllen"; # POSIX struct msghdr::msg_controllen
       hda = "hda"; # Intel HD Audio kernel module (snd_hda_intel)
       importd = "importd"; # systemd-importd service name
       persisten = "persisten"; # upstream vamOS 0016 patch filename truncation

@@ -368,7 +368,7 @@ class TestNixosProfilesUi:
             assert pushed[-1].title == "reboot: revert sng"
 
 
-def test_mapd_binary_msgq_header_abi(tmp_path):
+def test_mapd_binary_msgq_header_abi(tmp_path, monkeypatch: pytest.MonkeyPatch):
     """Verify the compiled standalone mapd binary uses upstream commaai/msgq NUM_READERS=25 (624B header).
 
     Regression test for b4b6c2e where `overrideModAttrs = _: { postPatch = ""; }` left
@@ -376,8 +376,10 @@ def test_mapd_binary_msgq_header_abi(tmp_path):
     causing openpilot's C++ msgq_msg_recv() to SIGABRT on `msgq_mapdOut`.
     """
     import os
+    import shutil
     import subprocess
     import time
+    import uuid
 
     from openpilot.cereal import messaging
 
@@ -389,18 +391,17 @@ def test_mapd_binary_msgq_header_abi(tmp_path):
     expected_ring_bytes = 2 * 1024 * 1024  # QueueSize.MEDIUM = 2 MiB
     expected_total = expected_ring_bytes + expected_header_bytes
 
+    prefix = f"test_mapd_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+    monkeypatch.setenv("OPENPILOT_PREFIX", prefix)
+
     shm_dir = Path("/dev/shm") if os.access("/dev/shm", os.W_OK) else Path("/tmp")
-    cli_path = shm_dir / "msgq_mapdCli"
-    out_path = shm_dir / "msgq_mapdOut"
-    for p in (
-        cli_path,
-        out_path,
-        shm_dir / "msgq_mapdExtendedOut",
-        shm_dir / "msgq_mapdIn",
-    ):
-        p.unlink(missing_ok=True)
+    prefix_dir = shm_dir / f"msgq_{prefix}"
+    prefix_dir.mkdir(parents=True, exist_ok=True)
+    cli_path = prefix_dir / "mapdCli"
+    out_path = prefix_dir / "mapdOut"
 
     env = os.environ.copy()
+    env["OPENPILOT_PREFIX"] = prefix
     env["USE_MSGQ_PREFIX"] = "true"
     env["MAPD_BASE_PATH"] = str(tmp_path)
     env["GOMAXPROCS"] = "2"
@@ -412,7 +413,8 @@ def test_mapd_binary_msgq_header_abi(tmp_path):
         stderr=subprocess.PIPE,
     )
     try:
-        deadline = time.monotonic() + 5.0
+        # mapd retries LoadWithRetries(5) (~5s) when /data/params/d/MapdSettings is absent
+        deadline = time.monotonic() + 12.0
         while time.monotonic() < deadline:
             if cli_path.exists() and out_path.exists():
                 break
@@ -443,10 +445,4 @@ def test_mapd_binary_msgq_header_abi(tmp_path):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=3)
-        for p in (
-            cli_path,
-            out_path,
-            shm_dir / "msgq_mapdExtendedOut",
-            shm_dir / "msgq_mapdIn",
-        ):
-            p.unlink(missing_ok=True)
+        shutil.rmtree(prefix_dir, ignore_errors=True)

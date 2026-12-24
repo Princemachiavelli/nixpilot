@@ -29,6 +29,7 @@
   accel ? "tcg",
 }:
 let
+  vmLib = import ./lib.nix { inherit lib; };
   kvm =
     if accel == "kvm" then
       import ./kvm.nix { inherit lib; } {
@@ -37,14 +38,18 @@ let
       }
     else
       null;
-  # BL1 loads BL2 and BL31 from the current directory (semihosting)
-  qemuStart =
+  qemuSetup =
     if kvm == null then
-      "# BL1 loads BL2 and BL31 from the current directory (semihosting)\ncp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin .\nqemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernel)} -smp 4 -m 3072 -nographic -no-reboot \\\n  -dtb ${
+      "# BL1 loads BL2 and BL31 from the current directory (semihosting)\ncp ${tfa}/bl1.bin ${tfa}/bl2.bin ${tfa}/bl31.bin ."
+    else
+      kvm.setup;
+  qemuMachine =
+    if kvm == null then
+      "qemu-system-aarch64 ${lib.escapeShellArgs (tfa.qemuArgs kernel)} -smp 4 -m 3072 -nographic -no-reboot \\\n  -dtb ${
         tfa.deviceDtb { memory = 3072; }
       }"
     else
-      "${kvm.setup}qemu-system-aarch64 ${kvm.args} -nographic -no-reboot";
+      "qemu-system-aarch64 ${kvm.args} -nographic -no-reboot";
   # Camera kernel modules expected to be present or absent for this (kernelType, camera) pair
   expectedMods =
     if kernelType == "vamos" && camera == "spectra" then
@@ -205,25 +210,20 @@ runCommand
   )
   ''
     ${checkDisk}
-    touch console.log
-    ${qemuStart} -kernel ${kernel}/Image -append ${lib.escapeShellArg cmdline} \
-      ${checkDrive} \
-      -drive file=${systemImg},if=none,id=root,format=raw,snapshot=on,readonly=off -device virtio-blk-device,drive=root \
-      -device virtio-rng-device -serial mon:stdio < /dev/null > console.log 2>&1 &
-    qemu=$!
-    tail -f --pid=$qemu console.log &
-    tail=$!
+    ${qemuSetup}
     # fail fast: a passing boot powers off after about 320 s (the checks wait for the boot jobs). Stop when PID 1
     # freezes or the kernel panics, or after 25 min (a hung boot, or a unit in a restart loop)
-    for i in $(seq 300); do
-      kill -0 $qemu 2>/dev/null || break
-      if grep -aqE "Freezing execution|Kernel panic" console.log; then echo "fail fast: PID 1 or the kernel stopped" >&2; break; fi
-      [ $i = 300 ] && echo "fail fast: no poweroff after 25 min" >&2
-      sleep 5
-    done
-    kill $qemu 2>/dev/null || true
-    wait $qemu || true
-    wait $tail || true
+    ${vmLib.runQemuFailFast {
+      qemuCmd = ''
+        ${qemuMachine} -kernel ${kernel}/Image -append ${lib.escapeShellArg cmdline} \
+          ${checkDrive} \
+          -drive file=${systemImg},if=none,id=root,format=raw,snapshot=on,readonly=off -device virtio-blk-device,drive=root \
+          -device virtio-rng-device -serial mon:stdio
+      '';
+      logFile = "console.log";
+      timeoutSec = 1500;
+      streamOutput = true;
+    }}
     grep -a "nixpilot-vm" console.log || { tail -n 80 console.log >&2; exit 1; }
     check() { grep -aq "$1" console.log || { echo "check failed: $1" >&2; exit 1; }; }
     check "nixpilot-vm: kernel ${kernel.modDirVersion}"

@@ -1,0 +1,26 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -64,15 +64,6 @@
+ 
+ set_target_properties(libdatachannel_ext PROPERTIES OUTPUT_NAME "libdatachannel_ext")
+ 
+-# 型スタブ (.pyi) ファイルの自動生成
+-nanobind_add_stub(
+-  libdatachannel_stub
+-  MODULE libdatachannel_ext
+-  OUTPUT __init__.pyi
+-  PYTHON_PATH $<TARGET_FILE_DIR:libdatachannel_ext>
+-  DEPENDS libdatachannel_ext
+-  MARKER_FILE py.typed
+-)
+ 
+ # Wheel に配置するためのインストール先を指定
+ set(PY_PACKAGE "libdatachannel")
+@@ -80,7 +71,3 @@
+   LIBRARY DESTINATION ${PY_PACKAGE}
+   RUNTIME DESTINATION ${PY_PACKAGE}
+ )
+-
+-# 型スタブファイルとマーカーファイルをインストール
+-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/__init__.pyi DESTINATION ${PY_PACKAGE})
+-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/py.typed DESTINATION ${PY_PACKAGE})

@@ -12,6 +12,7 @@ let
   npPkgs = cfg.pkgs;
   fwPkgs = cfg.firmwarePkgs;
   alsaUtils = npPkgs.alsa-utils-minimal;
+  inherit (import ../lib/sandbox.nix { inherit lib; }) mkMainlineSandbox;
 
   mainlineRmtfsStage = pkgs.writeShellScript "nixpilot-rmtfs-stage" (
     builtins.readFile ./scripts/rmtfs-stage.sh
@@ -58,23 +59,97 @@ let
     ${lib.optionalString (cfg.splashImage != null) ''
       img="${xblSplashImage}"
       sz=$(${pkgs.coreutils}/bin/stat -c%s "$img")
+      part_sz=$(${pkgs.util-linux}/bin/blockdev --getsize64 /dev/disk/by-partlabel/splash)
+      if [ "$sz" -gt "$part_sz" ]; then
+        echo "nixpilot-sync-splash: splash image ($sz bytes) exceeds partition ($part_sz bytes)" >&2
+        exit 1
+      fi
       want=$(${pkgs.coreutils}/bin/sha256sum "$img" | ${pkgs.gawk}/bin/awk '{print $1}')
       cur=$(${pkgs.coreutils}/bin/head -c "$sz" /dev/disk/by-partlabel/splash | ${pkgs.coreutils}/bin/sha256sum | ${pkgs.gawk}/bin/awk '{print $1}')
       if [ "$cur" != "$want" ]; then
         echo "nixpilot-sync-splash: updating /dev/disk/by-partlabel/splash ($sz bytes, sha256=''${want:0:12})"
         ${pkgs.coreutils}/bin/dd if="$img" of=/dev/disk/by-partlabel/splash bs=4096 conv=fsync status=none
+        got=$(${pkgs.coreutils}/bin/head -c "$sz" /dev/disk/by-partlabel/splash | ${pkgs.coreutils}/bin/sha256sum | ${pkgs.gawk}/bin/awk '{print $1}')
+        if [ "$got" != "$want" ]; then
+          echo "nixpilot-sync-splash: splash partition read-back mismatch ($got != $want)" >&2
+          exit 1
+        fi
       fi
     ''}
-    for slot in a b; do
-      dev="/dev/disk/by-partlabel/xbl_$slot"
-      [ -b "$dev" ] || continue
-      ${cfg.python}/bin/python3 ${../../../scripts/patch-xbl-splash.py} \
-        --slot "$slot" --brightness 0xA5 --in-place-if-needed "$dev" "$dev"
-    done
+    ${lib.optionalString cfg.patchXblSplash ''
+      # Only patch the INACTIVE xbl slot by default (pass --all-slots manually to patch both)
+      # so A/B primary bootloader redundancy is never jeopardized in a single live switch.
+      active_slot=$(${pkgs.gnused}/bin/sed -n 's/.*androidboot\.slot_suffix=_\([ab]\).*/\1/p' /proc/cmdline)
+      slots=""
+      if [ "''${1:-}" = "--all-slots" ]; then
+        slots="a b"
+      elif [ "$active_slot" = "a" ]; then
+        slots="b"
+      elif [ "$active_slot" = "b" ]; then
+        slots="a"
+      else
+        echo "nixpilot-sync-splash: cannot determine active slot; pass --all-slots to override" >&2
+        exit 0
+      fi
+      for slot in $slots; do
+        dev="/dev/disk/by-partlabel/xbl_$slot"
+        [ -b "$dev" ] || continue
+        ${cfg.python}/bin/python3 ${../../../scripts/patch-xbl-splash.py} \
+          --slot "$slot" --brightness 0xA5 --in-place-if-needed "$dev" "$dev"
+      done
+    ''}
   '';
+  netplanWifiLib = pkgs.writeTextDir "netplan_wifi.py" (builtins.readFile ../scripts/netplan_wifi.py);
   migrateWifiToWpa = pkgs.writeScript "migrate-wifi-to-wpa" ''
     #!${cfg.python}/bin/python3
+    import sys
+    sys.path.insert(0, "${netplanWifiLib}")
     ${builtins.readFile ../scripts/migrate-wifi-to-wpa.py}
+  '';
+  slotMountScript = pkgs.writeShellScript "nixpilot-slot-mounts" ''
+    set -euo pipefail
+    mp=${pkgs.util-linux}/bin/mountpoint
+    if "$mp" -q /firmware && "$mp" -q /dsp; then
+      exit 0
+    fi
+    slot=$(${pkgs.gnused}/bin/sed -n 's/.*androidboot\.slot_suffix=\(_[ab]\)\([[:space:]]\|$\).*/\1/p' /proc/cmdline | ${pkgs.coreutils}/bin/head -n 1)
+    case "$slot" in
+      _a|_b) ;;
+      *) slot="_a" ;;
+    esac
+
+    find_part() {
+      local want="$1"
+      if [ -b "/dev/disk/by-partlabel/$want" ]; then
+        printf '%s\n' "/dev/disk/by-partlabel/$want"
+        return 0
+      fi
+      for uevent_file in /sys/class/block/[sv]d[a-f][0-9]*/uevent; do
+        [ -r "$uevent_file" ] || continue
+        local dev="''${uevent_file#/sys/class/block/}"
+        dev="''${dev%/uevent}"
+        while IFS='=' read -r k v; do
+          if [ "$k" = "PARTNAME" ] && [ "$v" = "$want" ] && [ -b "/dev/$dev" ]; then
+            printf '/dev/%s\n' "$dev"
+            return 0
+          fi
+        done < "$uevent_file"
+      done
+      return 1
+    }
+
+    if ! "$mp" -q /firmware; then
+      if dev=$(find_part "modem$slot"); then
+        ${pkgs.coreutils}/bin/mkdir -p /firmware
+        ${pkgs.util-linux}/bin/mount -t vfat -o ro "$dev" /firmware || true
+      fi
+    fi
+    if ! "$mp" -q /dsp; then
+      if dev=$(find_part "dsp$slot"); then
+        ${pkgs.coreutils}/bin/mkdir -p /dsp
+        ${pkgs.util-linux}/bin/mount -t ext4 -o ro "$dev" /dsp || true
+      fi
+    fi
   '';
   tetherdHandler = pkgs.writeScript "nixpilot-tetherd" ''
     #!${cfg.python}/bin/python3
@@ -92,6 +167,29 @@ let
         sys.stdout.flush()
       except BrokenPipeError:
         os._exit(0)
+
+    def write_file_mode(path: pathlib.Path, text: str, mode: int, uid=None, gid=None):
+      path.parent.mkdir(parents=True, exist_ok=True)
+      tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+      fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+      try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+          fd = -1
+          f.write(text)
+          f.flush()
+          os.fsync(f.fileno())
+        if uid is not None and gid is not None:
+          os.chown(tmp, uid, gid)
+        os.replace(tmp, path)
+      except BaseException:
+        if fd >= 0:
+          os.close(fd)
+        try:
+          tmp.unlink()
+        except OSError:
+          pass
+        raise
 
     raw = sys.stdin.readline(16384)
     if not raw:
@@ -120,31 +218,45 @@ let
       fwd = bool(req.get("ipv4_forward", False))
       RUN_DIR.mkdir(parents=True, exist_ok=True)
       NET_FILE.parent.mkdir(parents=True, exist_ok=True)
-      CONF_FILE.write_text(
+      write_file_mode(
+        CONF_FILE,
         f"interface={iface}\ndriver=nl80211\nssid={ssid}\nhw_mode=g\nchannel=6\n"
         f"ieee80211n=1\nwmm_enabled=1\nauth_algs=1\nwpa=2\nwpa_key_mgmt=WPA-PSK\n"
         f"rsn_pairwise=CCMP\nwpa_passphrase={pw}\n",
-        encoding="utf-8",
+        0o600,
       )
-      os.chmod(CONF_FILE, 0o600)
-      NET_FILE.write_text(
+      write_file_mode(
+        NET_FILE,
         f"[Match]\nType=wlan\nDriver=ath10k_snoc\nWLANInterfaceType=ap\n\n"
         f"[Network]\nAddress=192.168.43.1/24\nDHCPServer=yes\n"
         f"IPMasquerade={'ipv4' if fwd else 'no'}\nConfigureWithoutCarrier=yes\n\n"
         f"[DHCPServer]\nEmitRouter=yes\nEmitDNS=yes\n",
-        encoding="utf-8",
+        0o644,
       )
       try:
         pathlib.Path("/proc/sys/net/ipv4/ip_forward").write_text("1\n" if fwd else "0\n")
       except OSError:
         pass
       subprocess.run([NETWORKCTL, "reload"], check=False, timeout=5)
-      subprocess.run([SYSTEMCTL, "restart", "openpilot-tethering.service"], check=False, timeout=10)
+      r = subprocess.run([SYSTEMCTL, "restart", "openpilot-tethering.service"], check=False, timeout=10)
+      if r.returncode != 0:
+        NET_FILE.unlink(missing_ok=True)
+        try:
+          pathlib.Path("/proc/sys/net/ipv4/ip_forward").write_text("0\n")
+        except OSError:
+          pass
+        subprocess.run([NETWORKCTL, "reload"], check=False, timeout=5)
+        respond({"ok": False, "error": f"openpilot-tethering restart failed (rc={r.returncode})"})
+        sys.exit(0)
       subprocess.run([NETWORKCTL, "reconfigure", iface], check=False, timeout=5)
       respond({"ok": True})
     elif op == "stop":
       subprocess.run([SYSTEMCTL, "stop", "openpilot-tethering.service"], check=False, timeout=10)
       NET_FILE.unlink(missing_ok=True)
+      try:
+        pathlib.Path("/proc/sys/net/ipv4/ip_forward").write_text("0\n")
+      except OSError:
+        pass
       subprocess.run([NETWORKCTL, "reload"], check=False, timeout=5)
       subprocess.run([NETWORKCTL, "reconfigure", iface], check=False, timeout=5)
       subprocess.run([SYSTEMCTL, "start", f"wpa_supplicant-{iface}.service"], check=False, timeout=10)
@@ -166,17 +278,14 @@ let
         respond({"ok": False, "error": "invalid save_json request"})
         sys.exit(0)
       path, mode = target_info
-      path.parent.mkdir(parents=True, exist_ok=True)
-      tmp = path.with_suffix(path.suffix + ".tmp")
-      tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-      os.chmod(tmp, mode)
+      uid = gid = None
       try:
         import pwd
         pw = pwd.getpwnam("comma")
-        os.chown(tmp, pw.pw_uid, pw.pw_gid)
+        uid, gid = pw.pw_uid, pw.pw_gid
       except (KeyError, OSError):
         pass
-      os.replace(tmp, path)
+      write_file_mode(path, json.dumps(data, indent=2, sort_keys=True) + "\n", mode, uid=uid, gid=gid)
       respond({"ok": True})
     else:
       respond({"ok": False, "error": f"unknown op {op}"})
@@ -405,28 +514,8 @@ in
           "nr_inodes=1M"
         ];
       };
-      "/dsp" = {
-        device = "/dev/disk/by-partlabel/dsp_a";
-        fsType = "ext4";
-        noCheck = true;
-        options = [
-          "ro"
-          "nofail"
-          "x-systemd.device-timeout=5s"
-          "x-systemd.before=local-fs.target"
-        ];
-      };
-      "/firmware" = {
-        device = "/dev/disk/by-partlabel/modem_a";
-        fsType = "vfat";
-        noCheck = true;
-        options = [
-          "ro"
-          "nofail"
-          "x-systemd.device-timeout=5s"
-          "x-systemd.before=local-fs.target"
-        ];
-      };
+      # /firmware (modem_<slot>) and /dsp (dsp_<slot>) are mounted slot-aware by stage2-init.c
+      # (with nixpilot-slot-mounts.service as fallback) rather than hardcoded *_a fstab entries.
       "/persist" = {
         device = "/dev/disk/by-partlabel/persist";
         fsType = "squashfs";
@@ -471,12 +560,15 @@ in
       };
     };
 
-    # Only comma-owned paths under /data belong in tmpfiles (root-owned /data/persist/*
-    # subdirs are created by tqftpserv.service ExecStartPre; /data/etc/wpa_supplicant by migrate-wifi-to-wpa).
+    # Ensure /data subdirs exist on a fresh userdata partition so ProtectSystem=strict units
+    # (tqftpserv, wpa_supplicant-wlan0, journald) never hit EROFS on first boot.
     systemd.tmpfiles.rules = [
       "d /data 0755 comma comma -"
       "D /data/tmp 0755 comma comma -"
       "d /data/ssh 0755 comma comma -"
+      "d /data/persist 0755 root root -"
+      "d /data/etc 0755 root root -"
+      "d /data/etc/wpa_supplicant 0750 root root -"
       "d /data/log/journal 2755 root systemd-journal -"
       "d /run/openpilot-tethering 0755 root root -"
       "w- /sys/class/firmware/timeout - - - - 1"
@@ -511,7 +603,7 @@ in
 
     # Replace NetworkManager + D-Bus Wi-Fi stack with systemd-networkd (Varlink) + wpa_supplicant
     # Unix control socket + hostapd (commaai/openpilot#37752).
-    networking.networkmanager.enable = lib.mkForce false;
+    networking.networkmanager.enable = lib.mkOverride 900 false;
     networking.useNetworkd = lib.mkDefault true;
     # Enable native nftables stateful firewall on mainline (Linux 7.3 has CONFIG_NF_TABLES=y
     # without xt_pkttype or NFT_LOG): allow SSH, mDNS (via avahi.openFirewall), and openpilot
@@ -621,19 +713,17 @@ in
       nixpilotSyncSplash
     ];
 
-    systemd.sockets.nixpilot-tetherd =
-      lib.mkIf (!config.networking.networkmanager.enable)
-        {
-          description = "Privileged tethering/networkd helper socket for unprivileged openpilot WifiManager";
-          wantedBy = [ "sockets.target" ];
-          socketConfig = {
-            ListenStream = "/run/nixpilot-tetherd/sock";
-            SocketMode = "0660";
-            SocketGroup = "netdev";
-            DirectoryMode = "0755";
-            Accept = true;
-          };
-        };
+    systemd.sockets.nixpilot-tetherd = lib.mkIf (!config.networking.networkmanager.enable) {
+      description = "Privileged tethering/networkd helper socket for unprivileged openpilot WifiManager";
+      wantedBy = [ "sockets.target" ];
+      socketConfig = {
+        ListenStream = "/run/nixpilot-tetherd/sock";
+        SocketMode = "0660";
+        SocketGroup = "netdev";
+        DirectoryMode = "0755";
+        Accept = true;
+      };
+    };
 
     systemd.paths.nixpilot-timezone = {
       description = "Watch LTE NITZ timezone updates from modem.service";
@@ -659,8 +749,32 @@ in
         IOSchedulingPriority = 4;
       };
 
+      # Slot-aware fallback mount for /firmware (modem_<slot>) and /dsp (dsp_<slot>) when not
+      # already pre-mounted by stage2-init.c (e.g. init.sh fallback on slot _a or _b).
+      nixpilot-slot-mounts = {
+        description = "Mount active A/B slot /firmware and /dsp partitions if not pre-mounted";
+        before = [
+          "local-fs.target"
+          "systemd-modules-load.service"
+          "nixpilot-dsp-wake.service"
+          "nixpilot-rmtfs-stage.service"
+          "shutdown.target"
+        ];
+        conflicts = [ "shutdown.target" ];
+        wantedBy = [ "local-fs.target" ];
+        unitConfig.DefaultDependencies = false;
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = "${slotMountScript}";
+        };
+      };
+
       # Ensure firmware-dependent modules (qcom_q6v5_pas, venus, snd_soc_sdm845) load after /firmware mounts.
-      systemd-modules-load.after = [ "firmware.mount" ];
+      systemd-modules-load.after = [
+        "nixpilot-slot-mounts.service"
+        "firmware.mount"
+      ];
 
       # Declarative hostapd unit for openpilot UI tethering (atomically stops wpa_supplicant-wlan0 via Conflicts=).
       openpilot-tethering = lib.mkIf (!config.networking.networkmanager.enable) {
@@ -670,14 +784,9 @@ in
         unitConfig.ConditionPathExists = "/run/openpilot-tethering/hostapd.conf";
         serviceConfig = {
           ExecStart = "${pkgs.hostapd}/bin/hostapd /run/openpilot-tethering/hostapd.conf";
-          ProtectSystem = "strict";
-          ProtectHome = true;
-          PrivateTmp = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          LockPersonality = true;
-          CapabilityBoundingSet = [
+        }
+        // mkMainlineSandbox {
+          caps = [
             "CAP_NET_ADMIN"
             "CAP_NET_RAW"
           ];
@@ -690,12 +799,12 @@ in
           ExecStart = "${tetherdHandler}";
           StandardInput = "socket";
           StandardOutput = "socket";
-          ProtectHome = true;
-          PrivateTmp = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          LockPersonality = true;
+        }
+        // mkMainlineSandbox {
+          noNewPrivileges = false;
+          protectSystem = false;
+          protectKernelTunables = false;
+          caps = null;
         };
       };
 
@@ -706,25 +815,13 @@ in
         User = "";
         DynamicUser = true;
         SupplementaryGroups = [ "video" ];
-        NoNewPrivileges = true;
-        CapabilityBoundingSet = "";
-        ProtectSystem = "strict";
-        ReadWritePaths = [ "/sys/class/backlight" ];
-        ProtectHome = true;
-        PrivateTmp = true;
-        PrivateDevices = true;
-        PrivateNetwork = true;
-        ProtectClock = true;
-        ProtectHostname = true;
-        ProtectKernelLogs = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictNamespaces = true;
-        RestrictRealtime = true;
-        RestrictSUIDSGID = true;
-        LockPersonality = true;
-        SystemCallArchitectures = "native";
-        SystemCallFilter = [
+      }
+      // mkMainlineSandbox {
+        rwPaths = [ "/sys/class/backlight" ];
+        privateDevices = true;
+        privateNetwork = true;
+        protectKernelTunables = false;
+        systemCallFilter = [
           "@system-service"
           "~@privileged"
         ];
@@ -761,28 +858,14 @@ in
             "dialout"
             "chrony"
           ];
-          NoNewPrivileges = true;
-          CapabilityBoundingSet = "";
-          ProtectSystem = "strict";
-          ReadWritePaths = [
+        }
+        // mkMainlineSandbox {
+          rwPaths = [
             "/dev/shm"
             "-/data/etc"
             "/run/chrony"
           ];
-          ProtectHome = true;
-          PrivateTmp = true;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectKernelLogs = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          SystemCallArchitectures = "native";
-          RestrictAddressFamilies = [
+          addressFamilies = [
             "AF_UNIX"
             "AF_NETLINK"
           ];
@@ -799,54 +882,34 @@ in
           OpenFile = "";
           Type = "notify";
           WatchdogSec = "30s";
-          NoNewPrivileges = true;
-          CapabilityBoundingSet = "";
-          ProtectSystem = "strict";
-          ReadWritePaths = [
+        }
+        // mkMainlineSandbox {
+          rwPaths = [
             "/tmp"
             "/sys/class/backlight"
           ];
-          ProtectHome = true;
-          PrivateNetwork = true;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectKernelLogs = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          SystemCallArchitectures = "native";
-          RestrictAddressFamilies = [ "AF_UNIX" ];
+          privateTmp = false;
+          privateNetwork = true;
+          protectKernelTunables = false;
+          addressFamilies = [ "AF_UNIX" ];
         };
       };
 
       power_monitor.serviceConfig = {
         Type = "notify";
         WatchdogSec = "180s";
-        ProtectSystem = "strict";
-        ReadWritePaths = [
+      }
+      // mkMainlineSandbox {
+        rwPaths = [
           "/data/params"
           "/var/tmp"
         ];
-        ProtectHome = true;
-        ProtectClock = true;
-        ProtectHostname = true;
-        ProtectKernelLogs = true;
-        ProtectKernelTunables = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictNamespaces = true;
-        RestrictRealtime = true;
-        RestrictSUIDSGID = true;
-        LockPersonality = true;
-        SystemCallArchitectures = "native";
-        CapabilityBoundingSet = [
+        privateTmp = false;
+        caps = [
           "CAP_DAC_OVERRIDE"
           "CAP_SYS_BOOT"
         ];
-        RestrictAddressFamilies = [
+        addressFamilies = [
           "AF_UNIX"
           "AF_NETLINK"
         ];
@@ -882,6 +945,7 @@ in
         description = "SDM845 mainline ADSP/CDSP remoteproc and Venus video codec wake";
         after = [
           "local-fs.target"
+          "nixpilot-slot-mounts.service"
           "firmware.mount"
           "systemd-modules-load.service"
         ];
@@ -904,8 +968,11 @@ in
       # replaces qrtr-ns; each Qualcomm daemon is supervised directly by systemd).
       nixpilot-rmtfs-stage = {
         description = "Stage compact 2 MiB EFS copies in /run/rmtfs for Qualcomm rmtfs";
-        after = [ "firmware.mount" ];
-        wants = [ "firmware.mount" ];
+        after = [
+          "nixpilot-slot-mounts.service"
+          "firmware.mount"
+        ];
+        wants = [ "nixpilot-slot-mounts.service" ];
         before = [ "shutdown.target" ];
         conflicts = [ "shutdown.target" ];
         restartIfChanged = false;
@@ -946,31 +1013,20 @@ in
           StateDirectory = "tqftpserv";
           Restart = "always";
           RestartSec = 1;
-          ProtectSystem = "strict";
-          ReadWritePaths = [
+        }
+        // mkMainlineSandbox {
+          rwPaths = [
+            "-/data"
             "-/data/persist"
             "/var/lib/tqftpserv"
           ];
-          ProtectHome = true;
-          PrivateTmp = true;
-          PrivateDevices = true;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectKernelLogs = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          MemoryDenyWriteExecute = true;
-          SystemCallArchitectures = "native";
-          CapabilityBoundingSet = [
+          privateDevices = true;
+          memoryDenyWriteExecute = true;
+          caps = [
             "CAP_NET_ADMIN"
             "CAP_DAC_OVERRIDE"
           ];
-          RestrictAddressFamilies = [
+          addressFamilies = [
             "AF_QIPCRTR"
             "AF_UNIX"
           ];
@@ -993,29 +1049,16 @@ in
           Type = "notify";
           WatchdogSec = "90s";
           DynamicUser = true;
-          NoNewPrivileges = true;
-          AmbientCapabilities = [ "CAP_NET_ADMIN" ];
-          CapabilityBoundingSet = [ "CAP_NET_ADMIN" ];
           ExecStart = "${npPkgs.pd-mapper}/bin/pd-mapper";
           Restart = "always";
           RestartSec = 1;
-          ProtectSystem = "strict";
-          ProtectHome = true;
-          PrivateTmp = true;
-          PrivateDevices = true;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectKernelLogs = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          MemoryDenyWriteExecute = true;
-          SystemCallArchitectures = "native";
-          RestrictAddressFamilies = [
+        }
+        // mkMainlineSandbox {
+          privateDevices = true;
+          memoryDenyWriteExecute = true;
+          ambientCaps = [ "CAP_NET_ADMIN" ];
+          caps = [ "CAP_NET_ADMIN" ];
+          addressFamilies = [
             "AF_QIPCRTR"
             "AF_UNIX"
           ];
@@ -1058,29 +1101,19 @@ in
           SuccessExitStatus = "SIGKILL";
           Restart = "always";
           RestartSec = 1;
-          ProtectSystem = "strict";
-          ReadWritePaths = [
+        }
+        // mkMainlineSandbox {
+          rwPaths = [
             "/run/rmtfs"
             "/sys/devices"
           ];
-          ProtectHome = true;
-          PrivateTmp = true;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectKernelLogs = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          MemoryDenyWriteExecute = true;
-          SystemCallArchitectures = "native";
-          CapabilityBoundingSet = [
+          protectKernelTunables = false;
+          memoryDenyWriteExecute = true;
+          caps = [
             "CAP_NET_ADMIN"
             "CAP_DAC_OVERRIDE"
           ];
-          RestrictAddressFamilies = [
+          addressFamilies = [
             "AF_QIPCRTR"
             "AF_UNIX"
           ];
@@ -1120,24 +1153,10 @@ in
           Type = "oneshot";
           DynamicUser = true;
           SupplementaryGroups = [ "gpio" ];
-          NoNewPrivileges = true;
-          CapabilityBoundingSet = "";
-          ProtectSystem = "strict";
-          InaccessiblePaths = [ "/sys/class/gpio" ];
-          ProtectHome = true;
-          PrivateTmp = true;
-          PrivateNetwork = true;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectKernelLogs = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          SystemCallArchitectures = "native";
+        }
+        // mkMainlineSandbox {
+          inaccessiblePaths = [ "/sys/class/gpio" ];
+          privateNetwork = true;
         };
       };
 
@@ -1167,24 +1186,10 @@ in
           TimeoutStartSec = "90s";
           DynamicUser = true;
           SupplementaryGroups = [ "gpio" ];
-          NoNewPrivileges = true;
-          CapabilityBoundingSet = "";
-          ProtectSystem = "strict";
-          InaccessiblePaths = [ "/sys/class/gpio" ];
-          ProtectHome = true;
-          PrivateTmp = true;
-          PrivateNetwork = true;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectKernelLogs = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          SystemCallArchitectures = "native";
+        }
+        // mkMainlineSandbox {
+          inaccessiblePaths = [ "/sys/class/gpio" ];
+          privateNetwork = true;
         };
       };
 
@@ -1211,27 +1216,19 @@ in
           Group = "netdev";
           Restart = "on-failure";
           RestartSec = 2;
-          ProtectSystem = "strict";
-          ReadWritePaths = [
+        }
+        // mkMainlineSandbox {
+          rwPaths = [
+            "-/data"
             "-/data/etc"
             "/run/wpa_supplicant"
             "/tmp"
           ];
-          ProtectHome = true;
           # Host /tmp must remain visible so wpa_supplicant can reply to WifiManager's /tmp/wpa_ctrl_* datagram sockets.
-          PrivateTmp = false;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectKernelLogs = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          MemoryDenyWriteExecute = true;
-          SystemCallArchitectures = "native";
-          CapabilityBoundingSet = [
+          privateTmp = false;
+          protectKernelTunables = false;
+          memoryDenyWriteExecute = true;
+          caps = [
             "CAP_NET_ADMIN"
             "CAP_NET_RAW"
             "CAP_DAC_OVERRIDE"
@@ -1266,25 +1263,11 @@ in
               echo "nixpilot-timezone: /etc/localtime -> $target"
             fi
           '';
-          NoNewPrivileges = true;
-          CapabilityBoundingSet = "";
-          ProtectSystem = "strict";
-          ReadWritePaths = [ "/etc" ];
-          ProtectHome = true;
-          PrivateTmp = true;
-          PrivateDevices = true;
-          PrivateNetwork = true;
-          ProtectClock = true;
-          ProtectHostname = true;
-          ProtectKernelLogs = true;
-          ProtectKernelTunables = true;
-          ProtectKernelModules = true;
-          ProtectControlGroups = true;
-          RestrictNamespaces = true;
-          RestrictRealtime = true;
-          RestrictSUIDSGID = true;
-          LockPersonality = true;
-          SystemCallArchitectures = "native";
+        }
+        // mkMainlineSandbox {
+          rwPaths = [ "/etc" ];
+          privateDevices = true;
+          privateNetwork = true;
         };
       };
 
@@ -1353,25 +1336,11 @@ in
               ExecStart = "${chronyRouteWatcher}";
               Restart = "always";
               RestartSec = 2;
-              NoNewPrivileges = true;
-              CapabilityBoundingSet = "";
-              ProtectSystem = "strict";
-              ReadWritePaths = [ "/run/chrony" ];
-              ProtectHome = true;
-              PrivateTmp = true;
-              PrivateDevices = true;
-              ProtectClock = true;
-              ProtectHostname = true;
-              ProtectKernelLogs = true;
-              ProtectKernelTunables = true;
-              ProtectKernelModules = true;
-              ProtectControlGroups = true;
-              RestrictNamespaces = true;
-              RestrictRealtime = true;
-              RestrictSUIDSGID = true;
-              LockPersonality = true;
-              SystemCallArchitectures = "native";
-              RestrictAddressFamilies = [
+            }
+            // mkMainlineSandbox {
+              rwPaths = [ "/run/chrony" ];
+              privateDevices = true;
+              addressFamilies = [
                 "AF_NETLINK"
                 "AF_UNIX"
               ];

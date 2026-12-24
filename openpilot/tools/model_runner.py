@@ -73,14 +73,17 @@ def compile_tinygrad(
     tmp = out.with_suffix(".tmp")
     print(f"compiling {out.name} for {dev} ...", flush=True)
     # in the cache directory: dump_pickle writes a temporary file to the current directory
-    subprocess.run(
-        [sys.executable, *[a.replace("{out}", str(tmp)) for a in args]],
-        env=env,
-        check=True,
-        stdout=subprocess.DEVNULL,
-        cwd=out.parent,
-    )
-    tmp.rename(out)
+    try:
+        subprocess.run(
+            [sys.executable, *[a.replace("{out}", str(tmp)) for a in args]],
+            env=env,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            cwd=out.parent,
+        )
+        tmp.rename(out)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def compile_model(onnx: Path, out: Path, dev: str, float16: bool):
@@ -112,9 +115,17 @@ BIG_COMPILE = """import runpy, sys, threading
 sys.setrecursionlimit(1_000_000)
 threading.stack_size(1 << 30)
 sys.argv = sys.argv[1:]
-t = threading.Thread(target=lambda: runpy.run_path(sys.argv[0], run_name="__main__"))
+exc = []
+def _run():
+    try:
+        runpy.run_path(sys.argv[0], run_name="__main__")
+    except BaseException as e:
+        exc.append(e)
+t = threading.Thread(target=_run)
 t.start()
-t.join()"""
+t.join()
+if exc:
+    raise exc[0]"""
 
 
 # StarPilot: the bundled driving model ch3 is an artifact of StarPilot's compiler (with its warps), as the host
@@ -134,33 +145,35 @@ def compile_starpilot(cache: Path, dev: str, float16: bool):
     # tinygrad's disk device opens the ONNX file for writing: a copy, the tree is read-only
     onnx = cache / "driving_supercombo.onnx"
     cache.mkdir(parents=True, exist_ok=True)
-    onnx.write_bytes((MODELS / onnx.name).read_bytes())
-    compile_tinygrad(
-        out,
-        dev,
-        float16,
-        [
-            "-c",
-            STARPILOT_COMPILE,
-            "--model-type",
-            "supercombo",
-            "--model-size",
-            "512x256",
-            "--camera-resolutions",
-            "1928x1208",
-            "1344x760",
-            "--behavior-version",
-            "v16",
-            "--output",
-            "{out}",
-            "--out-of-band",
-            "--image-history-pipeline",
-            "policy",
-            "--supercombo-onnx",
-            str(onnx),
-        ],
-    )
-    onnx.unlink()
+    try:
+        onnx.write_bytes((MODELS / onnx.name).read_bytes())
+        compile_tinygrad(
+            out,
+            dev,
+            float16,
+            [
+                "-c",
+                STARPILOT_COMPILE,
+                "--model-type",
+                "supercombo",
+                "--model-size",
+                "512x256",
+                "--camera-resolutions",
+                "1928x1208",
+                "1344x760",
+                "--behavior-version",
+                "v16",
+                "--output",
+                "{out}",
+                "--out-of-band",
+                "--image-history-pipeline",
+                "policy",
+                "--supercombo-onnx",
+                str(onnx),
+            ],
+        )
+    finally:
+        onnx.unlink(missing_ok=True)
 
 
 def compile_warps(cache: Path, dev: str, float16: bool):
@@ -663,8 +676,6 @@ def watch_non_finite(cls):
     # NIXPILOT_NAN_DEBUG=1: count the model runs with non-finite outputs and log the first one with its inputs.
     # With NIXPILOT_NAN_DUMP=<file.npz>, also save that frame (camera frames, transforms, inputs, recurrent state
     # before the run, raw output).
-    import numpy as np
-
     orig = cls.run
     state = {"runs": 0, "bad": 0}
     dump = os.environ.get("NIXPILOT_NAN_DUMP")
@@ -713,7 +724,6 @@ def watch_non_finite(cls):
 
 
 def process_test(argv: list[str]):
-    import json as _json
     import runpy
 
     from openpilot.common import git
@@ -728,7 +738,7 @@ def process_test(argv: list[str]):
     work.mkdir(parents=True, exist_ok=True)
     process_replay.PROC_REPLAY_DIR = str(work)
     process_replay.FAKEDATA = str(work / "fakedata") + "/"
-    commit = _json.loads((TREE / "build.json").read_text())["openpilot"]["git_commit"]
+    commit = json.loads((TREE / "build.json").read_text())["openpilot"]["git_commit"]
     git.get_commit = lambda *a, **k: commit
     print(f"tree: {TREE}\nwork: {work}", flush=True)
     sys.argv = ["test_processes.py", *argv]

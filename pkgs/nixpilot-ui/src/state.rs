@@ -77,9 +77,6 @@ impl PrimeType {
   pub fn is_paired(self) -> bool {
     (self as i32) >= 0
   }
-  pub fn is_prime(self) -> bool {
-    matches!(self, Self::Magenta | Self::Lite | Self::Blue | Self::MagentaNew | Self::Purple)
-  }
   pub fn is_full_prime(self) -> bool {
     matches!(self, Self::Magenta | Self::Blue | Self::MagentaNew | Self::Purple)
   }
@@ -100,7 +97,9 @@ pub struct ActiveAlert {
   pub text2: String,
   pub alert_type: String,
   pub status: u16, // 0=normal, 1=userPrompt, 2=critical
+  #[allow(dead_code)]
   pub size: u16,   // 0=none, 1=small, 2=mid, 3=full
+  #[allow(dead_code)]
   pub hud_visual: u16, // VisualAlert enum (0=none, 1=fcw, 2=steerRequired, ...)
 }
 
@@ -138,6 +137,7 @@ pub struct LeadSnap {
   pub present: bool,
   pub d_rel: f32,
   pub y_rel: f32,
+  #[allow(dead_code)]
   pub v_rel: f32,
 }
 
@@ -153,6 +153,7 @@ pub struct MapdSnapshot {
 }
 
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
 pub struct NavLaneSnap {
   pub directions: Vec<u16>, // 0=none, 1=left, 2=right, 3=straight, 4=slightLeft, 5=slightRight
   pub active: bool,
@@ -240,6 +241,40 @@ pub struct UiState {
   pub confirm_nav_turns: bool,
   pub prime_type: PrimeType,
   pub cached_offroad_alerts: Vec<OffroadAlertItem>,
+
+  // Cached slow params (refreshed at ~1 Hz to avoid per-frame disk I/O on RT thread)
+  pub version: String,
+  pub git_branch: String,
+  pub git_commit_date: String,
+  pub git_commit: String,
+  pub dongle_id: String,
+  pub hardware_serial: String,
+  pub initial_cruise_speed_kph: i32,
+  pub always_on_lateral: bool,
+  pub always_on_dm_lock: bool,
+  pub is_ldw_enabled: bool,
+  pub openpilot_enabled_toggle: bool,
+  pub gsm_roaming: bool,
+  pub gsm_metered: bool,
+  pub record_front: bool,
+  pub record_front_lock: bool,
+  pub record_audio_param: bool,
+  pub updater_current_desc: String,
+  pub updater_state: String,
+  pub updater_fetch_available: bool,
+  pub update_failed_count: i32,
+  pub update_available: bool,
+  pub updater_new_desc: String,
+  pub updater_target_branch: String,
+  pub updater_available_branches: String,
+  pub firehose_count: i64,
+  pub github_username: String,
+  pub jetlink_link: i32,
+  pub adb_enabled: bool,
+  pub ssh_enabled: bool,
+  pub joystick_debug_mode: bool,
+  pub longitudinal_maneuver_mode: bool,
+  pub lateral_maneuver_mode: bool,
 
   // Network / hardware icons
   pub net_type: NetType,
@@ -342,21 +377,36 @@ const TOPICS: &[&str] = &[
 
 impl UiState {
   pub fn new(now: f64) -> Self {
-    let params = Params::new();
     let mut subs = HashMap::new();
     for &t in TOPICS {
       if let Ok(s) = SubSocket::new(t, true) {
         subs.insert(t, s);
       }
     }
-    let mut st = Self {
-      params,
-      subs,
-      pub_ui_debug: PubSocket::new("uiDebug").ok(),
-      pub_bookmark: PubSocket::new("bookmarkButton").ok(),
-      pub_user_bookmark: PubSocket::new("userBookmark").ok(),
-      raw_buf: Vec::with_capacity(65536),
-      frame: 0,
+    let mut st = Self::new_headless(now);
+    st.subs = subs;
+    st.pub_ui_debug = PubSocket::new("uiDebug").ok();
+    st.pub_bookmark = PubSocket::new("bookmarkButton").ok();
+    st.pub_user_bookmark = PubSocket::new("userBookmark").ok();
+    st.raw_buf = Vec::with_capacity(65536);
+    st.frame = 0;
+    st.last_params_refresh = -10.0;
+    st.refresh_params();
+    st.load_persistent_car_params();
+    st
+  }
+
+  /// Hermetic constructor for unit tests and `--render-frame` headless rendering
+  /// (never touches `/dev/shm/msgq_*` or `/data/params`).
+  pub fn new_headless(now: f64) -> Self {
+    Self {
+      params: Params::new(),
+      subs: HashMap::new(),
+      pub_ui_debug: None,
+      pub_bookmark: None,
+      pub_user_bookmark: None,
+      raw_buf: Vec::new(),
+      frame: 1,
       now,
       started: false,
       started_time: 0.0,
@@ -383,110 +433,38 @@ impl UiState {
       confirm_nav_turns: false,
       prime_type: PrimeType::Unknown,
       cached_offroad_alerts: Vec::new(),
-      net_type: NetType::None,
-      net_strength: 0,
-      net_metered: false,
-      chestnut_present: false,
-      chestnut_active: false,
-      chestnut_loading: false,
-      chestnut_state: ChestnutState::Disconnected,
-      gps_has_fix: false,
-      v_ego: 0.0,
-      v_ego_cluster: 0.0,
-      v_ego_cluster_seen: false,
-      v_cruise_cluster: 255.0,
-      steering_angle_deg: 0.0,
-      standstill: true,
-      brake_pressed: false,
-      left_blinker: false,
-      right_blinker: false,
-      cruise_enabled: false,
-      cc_enabled: false,
-      lat_active: false,
-      actuator_torque: 0.0,
-      lat_is_angle_or_curv: false,
-      curvature: 0.0,
-      desired_curvature: 0.0,
-      roll: 0.0,
-      e2e_long_source: false,
-      rpy_calib: [0.0; 3],
-      wide_from_device_euler: [0.0; 3],
-      calib_height: 1.22,
-      calibrated: false,
-      calib_valid: false,
-      wide_exposure_pct: 50.0,
-      wide_cam_valid: false,
-      radar_valid: false,
-      alert: None,
-      alert_hud_visual: 0,
-      model: ModelSnapshot::default(),
-      lead_one: LeadSnap::default(),
-      lead_two: LeadSnap::default(),
-      dm: DmSnapshot::default(),
-      mapd: MapdSnapshot::default(),
-      nav: NavSnapshot::default(),
-      cp: CarParamsSnap {
-        max_lateral_accel: 3.0,
-        ..Default::default()
-      },
-      vasm_left: false,
-      vasm_right: false,
-      cam_speed_limit_mps: 0.0,
-      stop_sign_detected: false,
-      last_rx: HashMap::new(),
-      last_rx_frame: HashMap::new(),
-      last_valid: HashMap::new(),
-      last_params_refresh: -10.0,
-      awake: true,
-      interactive_timed_out: false,
-      last_interaction: now,
-      interactive_timeout_override: None,
-      brightness_filtered: 65.0,
-      screen_dim_alpha: 0.0,
-      backlight: Backlight::new(),
-    };
-    st.refresh_params();
-    st.load_persistent_car_params();
-    st
-  }
-
-  /// Hermetic constructor for unit tests and `--render-frame` headless rendering
-  /// (never touches `/dev/shm/msgq_*` or `/data/params`).
-  pub fn new_headless(now: f64) -> Self {
-    Self {
-      params: Params::new(),
-      subs: HashMap::new(),
-      pub_ui_debug: None,
-      pub_bookmark: None,
-      pub_user_bookmark: None,
-      raw_buf: Vec::new(),
-      frame: 1,
-      now,
-      started: false,
-      started_time: 0.0,
-      started_frame: 0,
-      ignition: false,
-      device_type: 7,
-      narrow_sensor: 3,
-      status: UiStatus::Disengaged,
-      engaged: false,
-      engageable: false,
-      panda_known: false,
-      is_body: false,
-      is_metric: false,
-      is_release: false,
-      always_on_dm: false,
-      alpha_long_enabled: false,
-      recording_audio: false,
-      navigation_enabled: false,
-      nav_destination_set: false,
-      show_debug_info: false,
-      personality_param: 1,
-      personality: 1,
-      early_e2e_nav: false,
-      confirm_nav_turns: false,
-      prime_type: PrimeType::Unknown,
-      cached_offroad_alerts: Vec::new(),
+      version: String::new(),
+      git_branch: String::new(),
+      git_commit_date: String::new(),
+      git_commit: String::new(),
+      dongle_id: String::new(),
+      hardware_serial: String::new(),
+      initial_cruise_speed_kph: 40,
+      always_on_lateral: true,
+      always_on_dm_lock: false,
+      is_ldw_enabled: false,
+      openpilot_enabled_toggle: true,
+      gsm_roaming: false,
+      gsm_metered: true,
+      record_front: false,
+      record_front_lock: false,
+      record_audio_param: false,
+      updater_current_desc: String::new(),
+      updater_state: "idle".to_string(),
+      updater_fetch_available: false,
+      update_failed_count: 0,
+      update_available: false,
+      updater_new_desc: String::new(),
+      updater_target_branch: String::new(),
+      updater_available_branches: String::new(),
+      firehose_count: 0,
+      github_username: String::new(),
+      jetlink_link: 0,
+      adb_enabled: false,
+      ssh_enabled: false,
+      joystick_debug_mode: false,
+      longitudinal_maneuver_mode: false,
+      lateral_maneuver_mode: false,
       net_type: NetType::None,
       net_strength: 0,
       net_metered: false,
@@ -559,6 +537,7 @@ impl UiState {
   }
 
   /// Decode an injected serialized Cap'n Proto `Event` message directly (no msgq).
+  #[cfg(test)]
   pub(crate) fn inject_event(&mut self, topic: &'static str, bytes: &[u8]) {
     self.frame += 1;
     self.last_rx.insert(topic, self.now);
@@ -583,10 +562,6 @@ impl UiState {
       .unwrap_or(false)
   }
 
-  pub fn topic_valid(&self, topic: &str) -> bool {
-    self.last_valid.get(topic).copied().unwrap_or(false)
-  }
-
   pub fn received_since_started(&self, topic: &str) -> bool {
     self
       .last_rx_frame
@@ -604,8 +579,9 @@ impl UiState {
     self.is_release = self.params.get_bool("IsReleaseBranch");
     self.always_on_dm = self.params.get_bool("AlwaysOnDM");
     self.alpha_long_enabled = self.params.get_bool("AlphaLongitudinalEnabled");
+    self.record_audio_param = self.params.get_bool("RecordAudio");
     // Mirrors ui_state.py:272 — only show mic icon while actually onroad
-    self.recording_audio = self.params.get_bool("RecordAudio") && self.started;
+    self.recording_audio = self.record_audio_param && self.started;
     self.navigation_enabled = self.params.get_bool("NavigationEnabled");
     self.nav_destination_set = self
       .params
@@ -624,6 +600,51 @@ impl UiState {
       .unwrap_or(1)
       .clamp(0, 2) as usize;
     self.cached_offroad_alerts = self.params.active_offroad_alerts();
+
+    // Cached slow metadata & settings params (refreshed at ~1 Hz)
+    self.version = self.params.get_str("Version").unwrap_or_default();
+    self.git_branch = self.params.get_str("GitBranch").unwrap_or_default();
+    self.git_commit_date = self.params.get_str("GitCommitDate").unwrap_or_default();
+    self.git_commit = self.params.get_str("GitCommit").unwrap_or_default();
+    self.dongle_id = self.params.get_str("DongleId").unwrap_or_default();
+    self.hardware_serial = self.params.get_str("HardwareSerial").unwrap_or_default();
+    self.initial_cruise_speed_kph = self
+      .params
+      .get_int("InitialCruiseSpeedKph")
+      .unwrap_or(40)
+      .clamp(40, 145);
+    self.always_on_lateral = self.params.get_bool("AlwaysOnLateral");
+    self.always_on_dm_lock = self.params.get_bool("AlwaysOnDMLock");
+    self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled");
+    self.openpilot_enabled_toggle = self.params.get_bool("OpenpilotEnabledToggle");
+    self.gsm_roaming = self.params.get_bool("GsmRoaming");
+    self.gsm_metered = self.params.get_bool("GsmMetered");
+    self.record_front = self.params.get_bool("RecordFront");
+    self.record_front_lock = self.params.get_bool("RecordFrontLock");
+    self.updater_current_desc = self.params.get_str("UpdaterCurrentDescription").unwrap_or_default();
+    self.updater_state = self
+      .params
+      .get_str("UpdaterState")
+      .unwrap_or_else(|| "idle".into());
+    self.updater_fetch_available = self.params.get_bool("UpdaterFetchAvailable");
+    self.update_failed_count = self.params.get_int("UpdateFailedCount").unwrap_or(0);
+    self.update_available = self.params.get_bool("UpdateAvailable");
+    self.updater_new_desc = self.params.get_str("UpdaterNewDescription").unwrap_or_default();
+    self.updater_target_branch = self.params.get_str("UpdaterTargetBranch").unwrap_or_default();
+    self.updater_available_branches = self.params.get_str("UpdaterAvailableBranches").unwrap_or_default();
+    self.firehose_count = self
+      .params
+      .get_str("ApiCache_FirehoseStats")
+      .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+      .and_then(|v| v.get("firehose").and_then(|x| x.as_i64()))
+      .unwrap_or(0);
+    self.github_username = self.params.get_str("GithubUsername").unwrap_or_default();
+    self.jetlink_link = self.params.get_int("JetlinkLink").unwrap_or(0).clamp(0, 2);
+    self.adb_enabled = self.params.get_bool("AdbEnabled");
+    self.ssh_enabled = self.params.get_bool("SshEnabled");
+    self.joystick_debug_mode = self.params.get_bool("JoystickDebugMode");
+    self.longitudinal_maneuver_mode = self.params.get_bool("LongitudinalManeuverMode");
+    self.lateral_maneuver_mode = self.params.get_bool("LateralManeuverMode");
 
     // Update unified Chestnut/Jetlink state
     let has_chestnut_fail = self
@@ -714,8 +735,7 @@ impl UiState {
     }
 
     // Drain every subscribed msgq topic non-blockingly
-    let topic_list: Vec<&'static str> = TOPICS.to_vec();
-    for topic in topic_list {
+    for &topic in TOPICS {
       let got = if let Some(sub) = self.subs.get_mut(topic) {
         sub.recv_into(&mut self.raw_buf)
       } else {

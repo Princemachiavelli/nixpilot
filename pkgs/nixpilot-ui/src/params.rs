@@ -3,8 +3,12 @@
 
 use serde_json::Value;
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Mirrors non-empty defaults from `openpilot/common/params_keys.h`.
 pub fn default_str(key: &str) -> Option<&'static str> {
@@ -22,7 +26,6 @@ pub struct OffroadAlertItem {
   pub key: String,
   pub title: String,
   pub body: String,
-  pub full_text: String,
   pub severity: i32, // -1=update, 0=normal/orange, 1+=critical/red
   pub icon: Option<String>,
 }
@@ -81,10 +84,21 @@ impl Params {
 
   pub fn put_bytes(&self, key: &str, data: &[u8]) {
     let _ = fs::create_dir_all(&self.dir);
-    let tmp = self.dir.join(format!(".tmp.{}.{}", key, std::process::id()));
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = self
+      .dir
+      .join(format!(".tmp.{}.{}.{:x}", key, std::process::id(), seq));
     let dst = self.dir.join(key);
-    if fs::write(&tmp, data).is_ok() {
-      let _ = fs::rename(&tmp, &dst);
+    let write_ok = File::create(&tmp).and_then(|mut f| {
+      f.write_all(data)?;
+      f.sync_all()
+    });
+    if write_ok.is_ok() {
+      if fs::rename(&tmp, &dst).is_err() {
+        let _ = fs::remove_file(&tmp);
+      }
+    } else {
+      let _ = fs::remove_file(&tmp);
     }
   }
 
@@ -113,7 +127,6 @@ impl Params {
         key: "UpdateAvailable".to_string(),
         title,
         body,
-        full_text: full,
         severity: -1,
         icon: Some("icons_mici/settings/device/green_wheel.png".to_string()),
       });
@@ -151,7 +164,6 @@ impl Params {
         key: name,
         title,
         body,
-        full_text: text,
         severity,
         icon,
       });
@@ -228,7 +240,6 @@ pub fn read_profile_meta(name: &str) -> HashMap<String, String> {
 
 #[derive(Clone, Debug, Default)]
 pub struct LastWorking {
-  pub target: String,
   pub profile: String,
   pub rev: String,
   pub kernel: String,
@@ -274,7 +285,6 @@ pub fn read_last_working() -> Option<LastWorking> {
       .to_string(),
     distance_mi: rec.get("distance_mi").and_then(|v| v.as_f64()).unwrap_or(0.0),
     active: !cur.is_empty() && cur == target_s,
-    target: target_s,
   })
 }
 

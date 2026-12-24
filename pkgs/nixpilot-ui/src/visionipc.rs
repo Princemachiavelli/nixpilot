@@ -98,12 +98,19 @@ impl MappedVisionBuf {
 
   #[inline]
   pub fn y_plane(&self) -> &[u8] {
+    if self.addr.is_null() || self.mmap_len == 0 || self.len > self.mmap_len {
+      return &[];
+    }
     unsafe { std::slice::from_raw_parts(self.addr, self.len) }
   }
 
   #[inline]
   pub fn uv_plane(&self) -> &[u8] {
-    if self.uv_offset >= self.len {
+    if self.addr.is_null()
+      || self.mmap_len == 0
+      || self.len > self.mmap_len
+      || self.uv_offset >= self.len
+    {
       return &[];
     }
     unsafe {
@@ -141,20 +148,19 @@ fn endpoint_name(name: &str, stream_type: u32) -> String {
 }
 
 fn connect_seqpacket(path: &str) -> Option<RawFd> {
-  let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0) };
-  if fd < 0 {
-    return None;
-  }
-  let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-  addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
   let cpath = CString::new(path).ok()?;
   let bytes = cpath.as_bytes_with_nul();
+  let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+  addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
   if bytes.len() > addr.sun_path.len() {
-    unsafe { libc::close(fd) };
     return None;
   }
   unsafe {
     ptr::copy_nonoverlapping(bytes.as_ptr() as *const libc::c_char, addr.sun_path.as_mut_ptr(), bytes.len());
+  }
+  let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0) };
+  if fd < 0 {
+    return None;
   }
   let rc = unsafe {
     libc::connect(
@@ -284,14 +290,18 @@ impl VisionIpcClient {
 
     let mut fds: Vec<RawFd> = Vec::new();
     unsafe {
+      let hdr_len = libc::CMSG_LEN(0) as usize;
       let mut cmsg = libc::CMSG_FIRSTHDR(&rmsg);
       while !cmsg.is_null() {
         if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
-          let data_len = (*cmsg).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
-          let count = data_len / std::mem::size_of::<RawFd>();
-          let data_ptr = libc::CMSG_DATA(cmsg) as *const RawFd;
-          for i in 0..count {
-            fds.push(ptr::read_unaligned(data_ptr.add(i)));
+          let cmsg_len = (*cmsg).cmsg_len as usize;
+          if cmsg_len > hdr_len {
+            let data_len = cmsg_len - hdr_len;
+            let count = data_len / std::mem::size_of::<RawFd>();
+            let data_ptr = libc::CMSG_DATA(cmsg) as *const RawFd;
+            for i in 0..count {
+              fds.push(ptr::read_unaligned(data_ptr.add(i)));
+            }
           }
         }
         cmsg = libc::CMSG_NXTHDR(&rmsg, cmsg);
@@ -299,15 +309,24 @@ impl VisionIpcClient {
     }
 
     let expected = fds.len() * std::mem::size_of::<WireVisionBuf>();
-    if fds.is_empty() || recvd as usize != expected {
+    if fds.is_empty() || fds.len() > VISIONIPC_MAX_FDS || recvd as usize != expected {
       for bfd in fds {
         unsafe { libc::close(bfd) };
       }
       return false;
     }
 
-    for (i, bfd) in fds.into_iter().enumerate() {
+    let mut fd_iter = fds.into_iter().enumerate();
+    while let Some((i, bfd)) = fd_iter.next() {
       let wb = wire_bufs[i];
+      if wb.mmap_len == 0 || wb.len > wb.mmap_len {
+        unsafe { libc::close(bfd) };
+        for (_, rem_fd) in fd_iter {
+          unsafe { libc::close(rem_fd) };
+        }
+        self.buffers.clear();
+        return false;
+      }
       let addr = unsafe {
         libc::mmap(
           ptr::null_mut(),
@@ -320,6 +339,9 @@ impl VisionIpcClient {
       };
       if addr == libc::MAP_FAILED {
         unsafe { libc::close(bfd) };
+        for (_, rem_fd) in fd_iter {
+          unsafe { libc::close(rem_fd) };
+        }
         self.buffers.clear();
         return false;
       }

@@ -36,6 +36,7 @@ Measured live on comma four (`mainline-pix-sng-e2e`, commit `149257e`):
 ## 3. Pros & Cons
 
 ### Nixpilot (`systemd-networkd` + `wpa_supplicant`)
+
 - **Pros:**
   - **Zero custom root network daemon** to maintain: `systemd-networkd` is battle-tested C already shipping in systemd, handling Wi-Fi, Quectel ECM LTE (`cdc_ether`), USB tethering (`rndis_host`/`cdc_ncm`), wired Ethernet, IPv6 RA, deterministic route metrics, and `IgnoreCarrierLoss=3s` uniformly.
   - **Full WPA3-SAE + PMF** (`key_mgmt=WPA-PSK SAE`, `sae_pwe=2`, `ieee80211w=1`) with native `wpa_supplicant` config persistence.
@@ -47,6 +48,7 @@ Measured live on comma four (`mainline-pix-sng-e2e`, commit `149257e`):
   - Hotspot uses `hostapd` (separate package) rather than `wpa_supplicant`'s built-in `mode=2` AP.
 
 ### Upstream `commaai/openpilot#39719` (`networkd.py`)
+
 - **Pros:**
   - **Self-contained inside openpilot:** works identically on Ubuntu-based AGNOS without depending on `systemd-networkd` or Varlink versions.
   - **100% backward-compatible with `.nmconnection` files** on existing comma 3/3X/4 devices (no migration script needed).

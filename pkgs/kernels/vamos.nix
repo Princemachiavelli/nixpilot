@@ -49,6 +49,8 @@ in
             lib.filter (lib.hasSuffix ".patch") (lib.attrNames (builtins.readDir "${tree}/kernel/patches"))
           )
         )
+        # 7.3 renamed of_drm_get_panel_orientation() (drm_connector.h) to drm_of_get_panel_orientation() (drm_of.h)
+        ++ [ ./patches/vamos-panel-dwo-linux73.patch ]
         # 0008 rebased on 7.3: 7.3 has the CAMSS_INIT_BUF_COUNT loop and vfe_bpl_align_pix(), and 17x uses the common
         # vfe_get_output_v2() (the patch changes both)
         ++ lib.optionals (camera == "camss") [
@@ -61,10 +63,6 @@ in
       postPatch = ''
         cp ${tree}/kernel/dts/*.dts ${tree}/kernel/dts/*.dtsi arch/arm64/boot/dts/qcom/
         cp -r ${vamos}/kernel/firmware vamos-firmware
-        # 7.3 renamed of_drm_get_panel_orientation() (drm_connector.h) to drm_of_get_panel_orientation() (drm_of.h)
-        substituteInPlace drivers/gpu/drm/panel/panel-dwo-do0200fat07.c \
-          --replace-fail of_drm_get_panel_orientation drm_of_get_panel_orientation \
-          --replace-fail '#include <drm/drm_modes.h>' $'#include <drm/drm_modes.h>\n#include <drm/drm_of.h>'
       ''
       + lib.optionalString (camera == "camss") ''
         cp ${./patches/vamos-camss.dtsi} arch/arm64/boot/dts/qcom/sdm845-comma-camss.dtsi
@@ -164,7 +162,6 @@ in
         '';
       });
 
-  vamosKernelSrc = final.vamosKernelSrcFor "none";
   vamosKernel = final.vamosKernelFor "none";
 
   # the kernel packages of each camera path; "spectra" with its external module

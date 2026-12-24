@@ -366,6 +366,30 @@ in
         python3 ${../pkgs/nixpilot-nav-bridge/nav_bridge_test.py} ${../pkgs/nixpilot-nav-bridge/nav_bridge.py} -v 2>&1 | tee $out
       '';
 
+      # Pure-Python host unit tests (dashcam viewer, Subaru panda-enum safety gates, cruise-switch interposer)
+      purePytestPython = pkgs.python312.withPackages (ps: [ ps.pytest ]);
+
+      dashcamViewerTest =
+        pkgs.runCommand "dashcam-viewer-test" { nativeBuildInputs = [ purePytestPython ]; }
+          ''
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../pkgs/nixpilot-dashcam}/dashcam_viewer_test.py" 2>&1 | tee $out
+          '';
+
+      pandaEnumControlTest =
+        pkgs.runCommand "panda-enum-control-test" { nativeBuildInputs = [ purePytestPython ]; }
+          ''
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../patchsets/vehicles/ascent-2023/scripts}/test_panda_enum_control.py" 2>&1 | tee $out
+          '';
+
+      cruiseSwitchTest =
+        pkgs.runCommand "cruise-switch-test" { nativeBuildInputs = [ purePytestPython ]; }
+          ''
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../patchsets/vehicles/ascent-2023/scripts}/test_cruise_switch_test.py" 2>&1 | tee $out
+          '';
+
       # Host unit tests for Blendful lane-center curvature blending & camera offset (selfdrive/modeld/blendful.py)
       blendfulTest =
         pkgs.runCommand "blendful-test"
@@ -403,7 +427,7 @@ in
           ''
             src="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-src}"
             export PYTHONPATH="$src:$src/opendbc_repo"
-            pytest -v -o cache_dir=/tmp/pytest-cache "$src/openpilot/selfdrive/controls/tests/test_desire_helper.py" 2>&1 | tee $out
+            pytest -v -o cache_dir="$TMPDIR/pytest-cache" "$src/openpilot/selfdrive/controls/tests/test_desire_helper.py" 2>&1 | tee $out
           '';
 
       # Closed-loop 2D lateral maneuver & LatControlAngle suite against empirical 2023 Subaru Ascent EPS plant
@@ -416,6 +440,26 @@ in
         ]
       );
 
+      mkHostPytestCheck =
+        {
+          name,
+          testFile,
+          stack ? stacks.example-ascent-2023-mainline-pix-sng,
+          extraEnv ? "",
+          extraPythonPath ? "",
+        }:
+        pkgs.runCommand name
+          {
+            nativeBuildInputs = [ hostTestPython ];
+          }
+          ''
+            host="${stack.openpilot-host { }}"
+            export PYTHONPATH="${extraPythonPath}$host:$host/opendbc_repo:$host/msgq_repo"
+            export HOME="$TMPDIR"
+            ${extraEnv}
+            pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${testFile}" 2>&1 | tee $out
+          '';
+
       lateralManeuversTest =
         pkgs.runCommand "lateral-maneuvers-test"
           {
@@ -427,7 +471,7 @@ in
             export HOME="$TMPDIR"
             mkdir -p "$out/trajectories"
             export NIXPILOT_PATH_DUMP_DIR="$out/trajectories"
-            pytest -v -o cache_dir=/tmp/pytest-cache \
+            pytest -v -o cache_dir="$TMPDIR/pytest-cache" \
               "$host/openpilot/selfdrive/controls/tests/test_latcontrol.py" \
               "${../tests/sim-container/lateral_maneuvers_closed_loop.py}" 2>&1 | tee "$out/pytest.log"
           '';
@@ -447,7 +491,7 @@ in
             export NIXPILOT_FONT_DIR="${pkgs.dejavu_fonts}/share/fonts/truetype"
             export NIXPILOT_SIM_VIEWER_DIR="${../tools/sim-viewer}"
             export HOME="$TMPDIR"
-            pytest -v -o cache_dir=/tmp/pytest-cache "${../tests/host/test_sim_viewer.py}" 2>&1 | tee $out
+            pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../tests/host/test_sim_viewer.py}" 2>&1 | tee $out
           '';
 
       # Host tests for tools/drive-index (segment classifier, DuckDB Parquet, R2 config, and Drive Explorer HTTP API)
@@ -465,50 +509,27 @@ in
           ''
             export NIXPILOT_DRIVE_INDEX_DIR="${../tools/drive-index}"
             export HOME="$TMPDIR"
-            pytest -v -o cache_dir=/tmp/pytest-cache "${../tests/host/test_drive_index.py}" 2>&1 | tee $out
+            pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../tests/host/test_drive_index.py}" 2>&1 | tee $out
           '';
 
       # Host tests for controlsd MADS pause/resume/EPS-stall guards and card.py cold-boot POST wait
-      controlsdMadsCardTest =
-        pkgs.runCommand "controlsd-mads-card-test"
-          {
-            nativeBuildInputs = [ hostTestPython ];
-          }
-          ''
-            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
-            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
-            export HOME="$TMPDIR"
-            pytest -v -o cache_dir=/tmp/pytest-cache \
-              "${../tests/host/test_controlsd_mads_and_card.py}" 2>&1 | tee $out
-          '';
+      controlsdMadsCardTest = mkHostPytestCheck {
+        name = "controlsd-mads-card-test";
+        testFile = ../tests/host/test_controlsd_mads_and_card.py;
+      };
 
       # Host tests for Early E2E 0007 modeld turn action->plan curvature blend & Blendful gating interaction
-      modeldTurnBlendTest =
-        pkgs.runCommand "modeld-turn-blend-test"
-          {
-            nativeBuildInputs = [ hostTestPython ];
-          }
-          ''
-            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
-            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
-            export HOME="$TMPDIR"
-            pytest -v -o cache_dir=/tmp/pytest-cache \
-              "${../tests/host/test_modeld_turn_blend_and_blendful.py}" 2>&1 | tee $out
-          '';
+      modeldTurnBlendTest = mkHostPytestCheck {
+        name = "modeld-turn-blend-test";
+        testFile = ../tests/host/test_modeld_turn_blend_and_blendful.py;
+      };
 
       # Closed-loop Ascent 2023 longitudinal & subaru-gen2-long CAN/UDS DID 0x1530 protocol tests
-      ascentLongitudinalTest =
-        pkgs.runCommand "ascent-longitudinal-test"
-          {
-            nativeBuildInputs = [ hostTestPython ];
-          }
-          ''
-            host="${stacks.example-ascent-2023-mainline-pix-long.openpilot-host { }}"
-            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
-            export HOME="$TMPDIR"
-            pytest -v -o cache_dir=/tmp/pytest-cache \
-              "${../tests/host/test_ascent_longitudinal_closed_loop.py}" 2>&1 | tee $out
-          '';
+      ascentLongitudinalTest = mkHostPytestCheck {
+        name = "ascent-longitudinal-test";
+        stack = stacks.example-ascent-2023-mainline-pix-long;
+        testFile = ../tests/host/test_ascent_longitudinal_closed_loop.py;
+      };
 
       # Pinned official public 2023 Subaru Ascent CI segment (openpilotci) for deterministic open-loop replay
       ascent2023CiRlog = pkgs.fetchurl {
@@ -533,7 +554,7 @@ in
             export PYTHONPATH="$TMPDIR/opendbc_repo:$host:$host/msgq_repo"
             export ASCENT_CI_RLOG="${ascent2023CiRlog}"
             export HOME="$TMPDIR"
-            pytest -v -o cache_dir=/tmp/pytest-cache \
+            pytest -v -o cache_dir="$TMPDIR/pytest-cache" \
               "${../tests/host/test_ascent_route_replay.py}" 2>&1 | tee $out
           '';
 
@@ -567,36 +588,22 @@ in
           '';
 
       # Host behavioral tests for mapd (cereal + M-TSC planner cap) & nixos-profiles-ui
-      mapdProfilesTest =
-        pkgs.runCommand "mapd-profiles-test"
-          {
-            nativeBuildInputs = [ hostTestPython ];
-          }
-          ''
-            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
-            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
-            export MAPD_BIN="${npPkgs.nixpilot-mapd}/bin/mapd"
-            export HOME="$TMPDIR"
-            pytest -v -o cache_dir=/tmp/pytest-cache \
-              "${../tests/host/test_mapd_and_profiles_ui.py}" 2>&1 | tee $out
-          '';
+      mapdProfilesTest = mkHostPytestCheck {
+        name = "mapd-profiles-test";
+        testFile = ../tests/host/test_mapd_and_profiles_ui.py;
+        extraEnv = ''export MAPD_BIN="${npPkgs.nixpilot-mapd}/bin/mapd"'';
+      };
 
       # Host unit & integration tests for standalone DSP V-ASM + Vision Speed/STOP signs
-      dspVisionTest =
-        pkgs.runCommand "dsp-vision-test"
-          {
-            nativeBuildInputs = [ hostTestPython ];
-          }
-          ''
-            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
-            dsp="${npPkgs.nixpilot-dsp-vision-agnos}"
-            export PYTHONPATH="$dsp:$host:$host/opendbc_repo:$host/msgq_repo"
-            export VASM_DAEMON_PATH="${../pkgs/nixpilot-vasm/vasm_daemon.py}"
-            export VISION_SIGNS_DAEMON_PATH="${../pkgs/nixpilot-vision-signs/vision_signs_daemon.py}"
-            export HOME="$TMPDIR"
-            pytest -v -o cache_dir=/tmp/pytest-cache \
-              "${../tests/host/test_dsp_vision.py}" 2>&1 | tee $out
-          '';
+      dspVisionTest = mkHostPytestCheck {
+        name = "dsp-vision-test";
+        testFile = ../tests/host/test_dsp_vision.py;
+        extraPythonPath = "${npPkgs.nixpilot-dsp-vision-agnos}:";
+        extraEnv = ''
+          export VASM_DAEMON_PATH="${../pkgs/nixpilot-vasm/vasm_daemon.py}"
+          export VISION_SIGNS_DAEMON_PATH="${../pkgs/nixpilot-vision-signs/vision_signs_daemon.py}"
+        '';
+      };
 
       # NixOS module evaluation + cross-compiled ELF & mainline /dev/fastrpc-cdsp wiring checks
       dspVisionNixosCheck =
@@ -629,13 +636,14 @@ in
         assert mainlineCfg.systemd.services ? nixpilot-vasm;
         assert mainlineCfg.systemd.services ? nixpilot-vision-signs;
         assert mainlineCfg.systemd.services ? cdsprpcd;
-        assert mainlineCfg.systemd.services ? nixpilot-cdsp-init;
+        assert mainlineCfg.systemd.services ? nixpilot-dsp-wake;
         assert mainlineCfg.nixpilot.extraEnv.NIXPILOT_VISION_SLC == "1";
         assert mainlineCfg.nixpilot.bootImg.enableCdsp;
-        assert !(lib.hasInfix "fastrpc" mainlineCfg.nixpilot.bootImg.cmdline);
+        assert lib.elem "fastrpc" mainlineCfg.boot.kernelModules;
+        assert !(lib.elem "fastrpc" mainlineCfg.boot.blacklistedKernelModules);
         assert !noDspCfg.nixpilot.dsp.enable;
         assert !noDspCfg.nixpilot.bootImg.enableCdsp;
-        assert lib.hasInfix "fastrpc" noDspCfg.nixpilot.bootImg.cmdline;
+        assert lib.elem "fastrpc" noDspCfg.boot.blacklistedKernelModules;
         pkgs.runCommand "dsp-vision-nixos-check"
           {
             nativeBuildInputs = [ pkgs.binutils ];
@@ -649,7 +657,7 @@ in
             readelf -h "$agnos/starpilot/assets/vision_models/vasm/libsnpe_dsp_v65_domains_v2_skel.so" | grep -q "QUALCOMM DSP6 Processor"
 
             # Verify mainline SNPE runtime swaps in quic/fastrpc (libyaml + libbsd RPATH intact, no libcutils)
-            readelf -d "$mainline/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -q "libyaml-0.so.2"
+            readelf -d "$mainline/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -qE "libyaml-0\.so\.[12]"
             readelf -d "$mainline/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -q "libbsd.so.0"
             ! readelf -d "$mainline/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -q "libcutils.so.0"
             readelf -d "$mainline/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -q "RUNPATH.*libyaml"
@@ -830,8 +838,6 @@ in
             mkdir -p "$HOME" "$TMPDIR/upstreams" "$TMPDIR/pushed" "$TMPDIR/gitcache"
             export GIT_AUTHOR_NAME="nixpilot-test"
             export GIT_AUTHOR_EMAIL="test@nixpilot.invalid"
-            export GIT_COMMITTER_NAME="nixpilot-test"
-            export GIT_COMMITTER_EMAIL="test@nixpilot.invalid"
 
             # Synthesize local bare upstream repos with real commit SHAs matching the manifest structure
             sub_revs_json="{}"
@@ -848,7 +854,7 @@ in
               GIT_DIR="$repo" GIT_WORK_TREE="$wt" GIT_INDEX_FILE="$idx" git add -A -f .
               t=$(GIT_DIR="$repo" GIT_INDEX_FILE="$idx" git write-tree)
               rm -f "$idx"
-              rev=$(GIT_DIR="$repo" git commit-tree "$t" -m "upstream base")
+              rev=$(GIT_DIR="$repo" GIT_COMMITTER_NAME="nixpilot-test" GIT_COMMITTER_EMAIL="test@nixpilot.invalid" git commit-tree "$t" -m "upstream base")
               git --git-dir="$repo" update-ref refs/heads/master "$rev"
               sub_revs_json=$(jq --arg n "$name" --arg r "$rev" '. + {($n): $r}' <<<"$sub_revs_json")
               local_args+=(--local-upstream "$name=$repo")
@@ -869,7 +875,7 @@ in
             done < <(jq -r '.submodules[] | "\(.name)\t\(.path)"' ${b.deploy-manifest})
             op_t=$(GIT_DIR="$op_repo" GIT_INDEX_FILE="$op_idx" git write-tree)
             rm -f "$op_idx"
-            op_rev=$(GIT_DIR="$op_repo" git commit-tree "$op_t" -m "upstream openpilot base")
+            op_rev=$(GIT_DIR="$op_repo" GIT_COMMITTER_NAME="nixpilot-test" GIT_COMMITTER_EMAIL="test@nixpilot.invalid" git commit-tree "$op_t" -m "upstream openpilot base")
             git --git-dir="$op_repo" update-ref refs/heads/master "$op_rev"
             local_args+=(--local-upstream "openpilot=$op_repo")
 
@@ -954,8 +960,6 @@ in
             mkdir -p "$HOME" "$TMPDIR/upstreams" "$TMPDIR/pushed" "$TMPDIR/gitcache"
             export GIT_AUTHOR_NAME="nixpilot-test"
             export GIT_AUTHOR_EMAIL="test@nixpilot.invalid"
-            export GIT_COMMITTER_NAME="nixpilot-test"
-            export GIT_COMMITTER_EMAIL="test@nixpilot.invalid"
 
             # 1. Verify ZERO /nix/store symlinks exist in nix-branch or os-branch
             python3 - ${nixBranch} ${osBranch} <<'PY'
@@ -1009,7 +1013,7 @@ in
             GIT_DIR="$op_repo" GIT_WORK_TREE="$op_wt" GIT_INDEX_FILE="$op_idx" git add -A -f .
             op_t=$(GIT_DIR="$op_repo" GIT_INDEX_FILE="$op_idx" git write-tree)
             rm -f "$op_idx"
-            op_rev=$(GIT_DIR="$op_repo" git commit-tree "$op_t" -m "upstream base")
+            op_rev=$(GIT_DIR="$op_repo" GIT_COMMITTER_NAME="nixpilot-test" GIT_COMMITTER_EMAIL="test@nixpilot.invalid" git commit-tree "$op_t" -m "upstream base")
             git --git-dir="$op_repo" update-ref refs/heads/master "$op_rev"
             jq --arg op_rev "$op_rev" '.openpilot.rev = $op_rev' ${b.deploy-manifest} > "$TMPDIR/manifest.json"
 
@@ -1084,6 +1088,9 @@ in
           gpu-isp-math-test-mainline-pix = gpuIspMathTest;
           boot-rollback-test = bootRollbackTest;
           nav-bridge-test = navBridgeTest;
+          dashcam-viewer-test = dashcamViewerTest;
+          panda-enum-control-test = pandaEnumControlTest;
+          cruise-switch-test = cruiseSwitchTest;
           blendful-test = blendfulTest;
           early-e2e-test = earlyE2ETest;
           lateral-maneuvers-test = lateralManeuversTest;

@@ -19,6 +19,8 @@ def chunks(f, blocks):
     run_type, run_data, run = None, None, []
     for _ in range(blocks):
         b = f.read(BLOCK)
+        if len(b) != BLOCK:
+            raise OSError(f"short read: expected {BLOCK} bytes, got {len(b)}")
         word = b[:4]
         if b == word * (BLOCK // 4):
             t, d = 0xCAC2, word

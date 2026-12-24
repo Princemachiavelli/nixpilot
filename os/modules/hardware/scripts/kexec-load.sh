@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # SDM845 kexec final preparation (runs from prepare-kexec.service after rmtfs.service stops).
 # Unbinds qcom_rmtfs_mem so TrustZone reclaims the rmtfs region back to HLOS, then loads
 # the active NixOS specialisation kernel with the live FDT and cmdline if not already loaded.
@@ -5,7 +6,7 @@ set -euo pipefail
 
 if [ -e /sys/bus/platform/drivers/qcom_rmtfs_mem/f0800000.rmtfs-region ]; then
   echo "prepare-kexec: unbinding qcom_rmtfs_mem/f0800000.rmtfs-region"
-  echo f0800000.rmtfs-region > /sys/bus/platform/drivers/qcom_rmtfs_mem/unbind || true
+  echo f0800000.rmtfs-region >/sys/bus/platform/drivers/qcom_rmtfs_mem/unbind || true
 fi
 
 if [ "$(cat /sys/kernel/kexec_loaded 2>/dev/null || echo 0)" = "1" ]; then

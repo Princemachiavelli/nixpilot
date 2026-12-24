@@ -299,7 +299,8 @@ def watch_drive() -> None:
     drive_params = snapshot_driving_params()
     comma_pid = get_comma_pid()
     start_t = time.monotonic()
-    last_t = start_t
+    last_car_state_t: float | None = None
+    last_car_control_t: float | None = None
     last_pid_check = start_t
 
     dist_m = 0.0
@@ -314,18 +315,21 @@ def watch_drive() -> None:
         while read_param("IsOnroad") == "1":
             sm.update(200)
             now = time.monotonic()
-            dt = now - last_t
-            last_t = now
-            if not (0.0 < dt < 5.0):
-                dt = 0.0
 
             if not route:
                 route = read_param("CurrentRoute")
 
             if sm.updated["carState"]:
+                if last_car_state_t is not None:
+                    cs_dt = now - last_car_state_t
+                    if not (0.0 < cs_dt < 5.0):
+                        cs_dt = 0.0
+                else:
+                    cs_dt = 0.0
+                last_car_state_t = now
                 cs = sm["carState"]
                 v = max(0.0, float(cs.vEgo))
-                dist_m += v * dt
+                dist_m += v * cs_dt
                 max_v = max(max_v, v)
                 if disqualified is None:
                     if cs.steerFaultPermanent:
@@ -335,8 +339,16 @@ def watch_drive() -> None:
                     elif cs.accFaulted:
                         disqualified = "accFaulted"
 
-            if sm.updated["carControl"] and sm["carControl"].latActive:
-                lat_active_s += dt
+            if sm.updated["carControl"]:
+                if last_car_control_t is not None:
+                    cc_dt = now - last_car_control_t
+                    if not (0.0 < cc_dt < 5.0):
+                        cc_dt = 0.0
+                else:
+                    cc_dt = 0.0
+                last_car_control_t = now
+                if sm["carControl"].latActive:
+                    lat_active_s += cc_dt
 
             if sm.updated["pandaStates"] and disqualified is None:
                 for ps in sm["pandaStates"]:

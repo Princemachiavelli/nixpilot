@@ -5,6 +5,7 @@
     {
       pkgs,
       pkgsDevice,
+      npPkgsDevice,
       stacks,
       deviceVmsFor,
       nixosFor,
@@ -19,6 +20,84 @@
     }:
     let
       springbok = pkgs.callPackage ../tests/sim-container/springbok.nix { };
+
+      mkFlashApp =
+        {
+          name,
+          description,
+          manifest,
+        }:
+        {
+          type = "app";
+          meta.description = description;
+          program = "${
+            pkgs.writeShellApplication {
+              inherit name;
+              runtimeInputs = with pkgs; [
+                openssh
+                jq
+                python3
+              ];
+              text = ''exec bash ${../os/image/flash.sh} ${manifest} "$@"'';
+            }
+          }/bin/${name}";
+        };
+
+      mkSwitchApp =
+        {
+          name,
+          description,
+          toplevel,
+        }:
+        {
+          type = "app";
+          meta.description = description;
+          program = "${
+            pkgs.writeShellApplication {
+              inherit name;
+              runtimeInputs = with pkgs; [
+                openssh
+                zstd
+                nix
+              ];
+              text = ''exec bash ${../os/image/switch.sh} ${toplevel} "$@"'';
+            }
+          }/bin/${name}";
+        };
+
+      mkDeployNixApp =
+        {
+          name,
+          description,
+          b,
+          nixBranch,
+        }:
+        {
+          type = "app";
+          meta.description = description;
+          program = "${pkgs.writeShellScript name ''
+            exec ${b.deploy}/bin/deploy-${b.name} --tree ${nixBranch} --branch ${b.name}-nix \
+              --closure ${nixBranch.runtime} --cache ${lib.escapeShellArg nixBranch.cache} "$@"
+          ''}";
+        };
+
+      mkDeployOsApp =
+        {
+          name,
+          description,
+          b,
+          osBranch,
+          nixBranch,
+        }:
+        {
+          type = "app";
+          meta.description = description;
+          program = "${pkgs.writeShellScript name ''
+            exec ${b.deploy}/bin/deploy-${b.name} --tree ${osBranch} --branch ${b.name}-os \
+              --closure ${nixBranch.runtime} --cache ${lib.escapeShellArg nixBranch.cache} \
+              --release ${osBranch.manifest} --tag ${osBranch.manifest.version} "$@"
+          ''}";
+        };
 
       mkGpuVmApp =
         {
@@ -60,68 +139,28 @@
           in
           {
             # nix run .#flash-<ps> -- <ssh destination> [--reboot]: flash NixOS image to inactive slot (dev)
-            flash = {
-              type = "app";
-              meta.description = "Flash the ${b.name} NixOS image to the device's inactive A/B slot over SSH";
-              program = "${
-                pkgs.writeShellApplication {
-                  name = "flash-${b.name}";
-                  runtimeInputs = with pkgs; [
-                    openssh
-                    jq
-                    python3
-                  ];
-                  text = ''exec bash ${../os/image/flash.sh} ${manifestFor b} "$@"'';
-                }
-              }/bin/flash-${b.name}";
+            flash = mkFlashApp {
+              name = "flash-${b.name}";
+              description = "Flash the ${b.name} NixOS image to the device's inactive A/B slot over SSH";
+              manifest = manifestFor b;
             };
             # nix run .#switch-<ps> -- <ssh destination> [--boot]: fast incremental NixOS update on a running NixOS device
-            switch = {
-              type = "app";
-              meta.description = "Incrementally update a running Native NixOS device to ${b.name} over SSH";
-              program = "${
-                pkgs.writeShellApplication {
-                  name = "switch-${b.name}";
-                  runtimeInputs = with pkgs; [
-                    openssh
-                    zstd
-                    nix
-                  ];
-                  text = ''exec bash ${../os/image/switch.sh} ${(nixosFor b).config.system.build.toplevel} "$@"'';
-                }
-              }/bin/switch-${b.name}";
+            switch = mkSwitchApp {
+              name = "switch-${b.name}";
+              description = "Incrementally update a running Native NixOS device to ${b.name} over SSH";
+              toplevel = (nixosFor b).config.system.build.toplevel;
             };
           }
           // lib.optionalAttrs (b ? openpilot-device-with-models) {
-            flash-with-models = {
-              type = "app";
-              meta.description = "Flash the ${b.name} NixOS image (with pre-compiled QCOM models) to the device's inactive A/B slot over SSH";
-              program = "${
-                pkgs.writeShellApplication {
-                  name = "flash-with-models-${b.name}";
-                  runtimeInputs = with pkgs; [
-                    openssh
-                    jq
-                    python3
-                  ];
-                  text = ''exec bash ${../os/image/flash.sh} ${manifestWithModelsFor b} "$@"'';
-                }
-              }/bin/flash-with-models-${b.name}";
+            flash-with-models = mkFlashApp {
+              name = "flash-with-models-${b.name}";
+              description = "Flash the ${b.name} NixOS image (with pre-compiled QCOM models) to the device's inactive A/B slot over SSH";
+              manifest = manifestWithModelsFor b;
             };
-            switch-with-models = {
-              type = "app";
-              meta.description = "Incrementally update a running Native NixOS device to ${b.name} (with pre-compiled QCOM models) over SSH";
-              program = "${
-                pkgs.writeShellApplication {
-                  name = "switch-with-models-${b.name}";
-                  runtimeInputs = with pkgs; [
-                    openssh
-                    zstd
-                    nix
-                  ];
-                  text = ''exec bash ${../os/image/switch.sh} ${(nixosWithModelsFor b).config.system.build.toplevel} "$@"'';
-                }
-              }/bin/switch-with-models-${b.name}";
+            switch-with-models = mkSwitchApp {
+              name = "switch-with-models-${b.name}";
+              description = "Incrementally update a running Native NixOS device to ${b.name} (with pre-compiled QCOM models) over SSH";
+              toplevel = (nixosWithModelsFor b).config.system.build.toplevel;
             };
           }
           // {
@@ -166,51 +205,35 @@
               program = "${b.deploy}/bin/deploy-${b.name}";
             };
             # Method (1): push Nix branch (<ps>-nix) and upload closure to binary cache
-            deploy-nix = {
-              type = "app";
-              meta.description = "Push ${b.name}-nix branch and upload /data/nix closure (Method 1: stock AGNOS)";
-              program = "${pkgs.writeShellScript "deploy-nix-${b.name}" ''
-                exec ${b.deploy}/bin/deploy-${b.name} --tree ${b.nix-branch} --branch ${b.name}-nix \
-                  --closure ${b.nix-branch.runtime} --cache ${lib.escapeShellArg b.nix-branch.cache} "$@"
-              ''}";
+            deploy-nix = mkDeployNixApp {
+              name = "deploy-nix-${b.name}";
+              description = "Push ${b.name}-nix branch and upload /data/nix closure (Method 1: stock AGNOS)";
+              inherit b;
+              nixBranch = b.nix-branch;
             };
             # Method (2): push OS branch (<ps>-os) and publish NixOS image release
-            deploy-os =
-              let
-                o = osBranchFor b;
-              in
-              {
-                type = "app";
-                meta.description = "Push ${b.name}-os branch and publish NixOS OTA release (Method 2: native NixOS)";
-                program = "${pkgs.writeShellScript "deploy-os-${b.name}" ''
-                  exec ${b.deploy}/bin/deploy-${b.name} --tree ${o} --branch ${b.name}-os \
-                    --closure ${b.nix-branch.runtime} --cache ${lib.escapeShellArg b.nix-branch.cache} \
-                    --release ${o.manifest} --tag ${o.manifest.version} "$@"
-                ''}";
-              };
+            deploy-os = mkDeployOsApp {
+              name = "deploy-os-${b.name}";
+              description = "Push ${b.name}-os branch and publish NixOS OTA release (Method 2: native NixOS)";
+              inherit b;
+              osBranch = osBranchFor b;
+              nixBranch = b.nix-branch;
+            };
           }
           // lib.optionalAttrs (b ? openpilot-device-with-models) {
-            deploy-nix-with-models = {
-              type = "app";
-              meta.description = "Push ${b.name}-nix branch with pre-compiled QCOM models and upload closure (Method 1)";
-              program = "${pkgs.writeShellScript "deploy-nix-with-models-${b.name}" ''
-                exec ${b.deploy}/bin/deploy-${b.name} --tree ${b.nix-branch-with-models} --branch ${b.name}-nix \
-                  --closure ${b.nix-branch-with-models.runtime} --cache ${lib.escapeShellArg b.nix-branch-with-models.cache} "$@"
-              ''}";
+            deploy-nix-with-models = mkDeployNixApp {
+              name = "deploy-nix-with-models-${b.name}";
+              description = "Push ${b.name}-nix branch with pre-compiled QCOM models and upload closure (Method 1)";
+              inherit b;
+              nixBranch = b.nix-branch-with-models;
             };
-            deploy-os-with-models =
-              let
-                o = osBranchWithModelsFor b;
-              in
-              {
-                type = "app";
-                meta.description = "Push ${b.name}-os branch and publish NixOS OTA release with pre-compiled QCOM models (Method 2)";
-                program = "${pkgs.writeShellScript "deploy-os-with-models-${b.name}" ''
-                  exec ${b.deploy}/bin/deploy-${b.name} --tree ${o} --branch ${b.name}-os \
-                    --closure ${b.nix-branch-with-models.runtime} --cache ${lib.escapeShellArg b.nix-branch-with-models.cache} \
-                    --release ${o.manifest} --tag ${o.manifest.version} "$@"
-                ''}";
-              };
+            deploy-os-with-models = mkDeployOsApp {
+              name = "deploy-os-with-models-${b.name}";
+              description = "Push ${b.name}-os branch and publish NixOS OTA release with pre-compiled QCOM models (Method 2)";
+              inherit b;
+              osBranch = osBranchWithModelsFor b;
+              nixBranch = b.nix-branch-with-models;
+            };
           }
           // lib.optionalAttrs (b.name == "upstream") {
             # Springbok (openpilot 1.0 chestnut driving model) in place of the on-device model
@@ -277,7 +300,7 @@
                   curl
                   jq
                 ];
-                text = ''exec bash ${../openpilot/deploy/bootstrap-tailscale-ssh.sh} ${pkgsDevice.tailscale-static}/bin/tailscaled ${../openpilot/deploy/bootstrap-tailscale.sh} "$@"'';
+                text = ''exec bash ${../openpilot/deploy/bootstrap-tailscale-ssh.sh} ${npPkgsDevice.tailscale-static}/bin/tailscaled ${../openpilot/deploy/bootstrap-tailscale.sh} "$@"'';
               }
             }/bin/bootstrap-tailscale";
           };
@@ -285,9 +308,9 @@
           # Interactive comma four (mici) QEMU + noVNC hardware mockup showing full boot + Rust nixpilot-ui
           vm-ui =
             let
-              runner =
-                deviceVmsFor.example-ascent-2023-mainline-pix-sng.tcg.ui-mockup
-                  (nixosFor stacks.example-ascent-2023-mainline-pix-sng);
+              runner = deviceVmsFor.example-ascent-2023-mainline-pix-sng.tcg.ui-mockup (
+                nixosFor stacks.example-ascent-2023-mainline-pix-sng
+              );
             in
             {
               type = "app";

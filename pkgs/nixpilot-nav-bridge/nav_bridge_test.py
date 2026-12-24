@@ -137,6 +137,20 @@ class TestNavBridgeHttp(unittest.TestCase):
         self.assertEqual(code, 400)
         self.assertFalse(json.loads(body)["ok"])
 
+    def test_invalid_content_length_returns_400(self) -> None:
+        import http.client
+
+        for cl in ("-5", "not-a-number"):
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+            conn.putrequest("POST", "/nav")
+            conn.putheader("Content-Length", cl)
+            conn.endheaders()
+            resp = conn.getresponse()
+            body = resp.read()
+            conn.close()
+            self.assertEqual(resp.status, 400, f"expected 400 for Content-Length={cl}")
+            self.assertFalse(json.loads(body)["ok"])
+
     def test_hud_manifest_and_sse_events(self) -> None:
         code, body = self._req("GET", "/hud")
         self.assertEqual(code, 200)

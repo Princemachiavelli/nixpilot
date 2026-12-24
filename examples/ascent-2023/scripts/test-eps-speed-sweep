@@ -6,7 +6,7 @@
 # blocks a frame. Stops comma.service while running and restarts it on exit.
 #
 # Usage:
-#   ./scripts/test-eps-speed-sweep [comma@<host>]
+#   examples/ascent-2023/scripts/test-eps-speed-sweep [comma@<host>]
 #
 # Optional env vars:
 #   SIGN=-1|1                 Turn direction (-1=right circle [default], +1=left)
@@ -41,25 +41,43 @@ fi
 
 echo "Target: $TARGET (Test 2: Parking-Lot Speed-vs-Angle Sweep)"
 
+REMOTE_ENV=$(printf 'SIGN=%q START_DEG=%q MAX_DEG=%q STEP_DEG=%q HOLD_S=%q RATE=%q MIN_SPEED_MPH=%q MAX_SPEED_MPH=%q ABORT_TORQUE=%q CONTINUE_ON_WARN=%q' \
+  "${SIGN:--1}" \
+  "${START_DEG:-160}" \
+  "${MAX_DEG:-320}" \
+  "${STEP_DEG:-10}" \
+  "${HOLD_S:-1.5}" \
+  "${RATE:-40}" \
+  "${MIN_SPEED_MPH:-2.0}" \
+  "${MAX_SPEED_MPH:-15.0}" \
+  "${ABORT_TORQUE:-150}" \
+  "${CONTINUE_ON_WARN:-0}")
+
 ssh -T -i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=8 -o ServerAliveInterval=5 "$TARGET" \
-  "SIGN='${SIGN:--1}' START_DEG='${START_DEG:-160}' MAX_DEG='${MAX_DEG:-320}' STEP_DEG='${STEP_DEG:-10}' HOLD_S='${HOLD_S:-1.5}' RATE='${RATE:-40}' MIN_SPEED_MPH='${MIN_SPEED_MPH:-2.0}' MAX_SPEED_MPH='${MAX_SPEED_MPH:-15.0}' ABORT_TORQUE='${ABORT_TORQUE:-150}' CONTINUE_ON_WARN='${CONTINUE_ON_WARN:-0}' bash -s" <<'REMOTE'
+  "$REMOTE_ENV bash -s" <<'REMOTE'
 set -euo pipefail
 
-LAUNCH=$(systemctl cat comma 2>/dev/null | sed -n 's|.*tmux new-session -s comma -d ||p' | tail -n 1 || true)
 OP_PYTHON=""
-OP_PYTHONPATH=""
-if [ -n "$LAUNCH" ] && [ -r "$LAUNCH" ]; then
-  OP_PYTHONPATH=$(sed -n 's|^export PYTHONPATH="\([^"]*\)"|\1|p' "$LAUNCH" | head -n 1 || true)
-  OP_PYTHON=$(sed -n 's|^exec "\([^"]*\)" \./manager\.py|\1|p' "$LAUNCH" | head -n 1 || true)
+if command -v nixpilot-python >/dev/null 2>&1; then
+  OP_PYTHON=$(command -v nixpilot-python)
+elif [ -x /run/current-system/sw/bin/nixpilot-python ]; then
+  OP_PYTHON=/run/current-system/sw/bin/nixpilot-python
+else
+  LAUNCH=$(systemctl cat comma 2>/dev/null | sed -n 's|.*tmux new-session -s comma -d ||p' | tail -n 1 || true)
+  OP_PYTHONPATH=""
+  if [ -n "$LAUNCH" ] && [ -r "$LAUNCH" ]; then
+    OP_PYTHONPATH=$(sed -n 's|^export PYTHONPATH="\([^"]*\)"|\1|p' "$LAUNCH" | head -n 1 || true)
+    OP_PYTHON=$(sed -n 's|^exec "\([^"]*\)" \./manager\.py|\1|p' "$LAUNCH" | head -n 1 || true)
+  fi
+  if [ -z "$OP_PYTHONPATH" ]; then
+    op_dir=$(ls -1d /nix/store/*-openpilot-device-with-models-* 2>/dev/null | tail -n 1 || true)
+    OP_PYTHONPATH="$op_dir:$op_dir/msgq_repo:$op_dir/opendbc_repo:$op_dir/rednose_repo:$op_dir/teleoprtc_repo:$op_dir/tinygrad_repo"
+  fi
+  if [ -z "$OP_PYTHON" ]; then
+    OP_PYTHON=$(ls -1 /nix/store/*-python3-*-env/bin/python3 2>/dev/null | tail -n 1 || command -v python3)
+  fi
+  export PYTHONPATH="$OP_PYTHONPATH"
 fi
-if [ -z "$OP_PYTHONPATH" ]; then
-  op_dir=$(ls -1d /nix/store/*-openpilot-device-with-models-* 2>/dev/null | tail -n 1 || true)
-  OP_PYTHONPATH="$op_dir:$op_dir/msgq_repo:$op_dir/opendbc_repo:$op_dir/rednose_repo:$op_dir/teleoprtc_repo:$op_dir/tinygrad_repo"
-fi
-if [ -z "$OP_PYTHON" ]; then
-  OP_PYTHON=$(ls -1 /nix/store/*-python3-*-env/bin/python3 2>/dev/null | tail -n 1 || command -v python3)
-fi
-export PYTHONPATH="$OP_PYTHONPATH"
 
 cleanup() {
   echo ""

@@ -57,8 +57,12 @@ let
       fi
       systemctl start --no-block nixpilot-tribuchet-powersave.service || true
     else
-      if [ -S /var/run/tailscale/tailscaled.sock ] && ! systemctl is-active --quiet tribuchet-worker.service; then
-        echo "nixpilot-tribuchet-gate: vehicle parked & tailscale up, starting tribuchet-worker"
+      if ${
+        lib.optionalString (cfg.auth == "tailscale") "[ -S /var/run/tailscale/tailscaled.sock ] && "
+      }! systemctl is-active --quiet tribuchet-worker.service; then
+        echo "nixpilot-tribuchet-gate: vehicle parked${
+          lib.optionalString (cfg.auth == "tailscale") " & tailscale up"
+        }, starting tribuchet-worker"
         systemctl start --no-block tribuchet-worker.service || true
       fi
     fi
@@ -297,14 +301,8 @@ in
 
           nixpilot-tribuchet-gate = {
             description = "Start tribuchet-worker only while parked (IsOnroad != 1)";
-            wantedBy = [
-              "multi-user.target"
-              "tailscaled.service"
-            ];
-            after = [
-              "tailscaled.service"
-              "comma.service"
-            ];
+            wantedBy = [ "multi-user.target" ] ++ lib.optional (cfg.auth == "tailscale") "tailscaled.service";
+            after = [ "comma.service" ] ++ lib.optional (cfg.auth == "tailscale") "tailscaled.service";
             path = [
               pkgs.coreutils
               config.systemd.package
@@ -332,12 +330,14 @@ in
 
         systemd.paths = {
           nixpilot-tribuchet-gate = {
-            description = "Watch IsOnroad and tailscaled socket for offroad tribuchet-worker gating";
+            description = "Watch IsOnroad${
+              lib.optionalString (cfg.auth == "tailscale") " and tailscaled socket"
+            } for offroad tribuchet-worker gating";
             wantedBy = [ "multi-user.target" ];
             pathConfig.PathChanged = [
               "/data/params/d/IsOnroad"
-              "/var/run/tailscale/tailscaled.sock"
-            ];
+            ]
+            ++ lib.optional (cfg.auth == "tailscale") "/var/run/tailscale/tailscaled.sock";
           };
           nixpilot-tribuchet-powersave = {
             description = "Watch active tribuchet builds to toggle nixpilot-powersave";

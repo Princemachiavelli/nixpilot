@@ -28,12 +28,12 @@ What it tests:
 Set ignition to ON (or engine idling if turning the steering wheel) before running.
 
 Examples:
-  scripts/probe-subaru-obd --id <BLE_ID> --log obd.log --json report.json all
-  scripts/probe-subaru-obd --id <BLE_ID> sniff --watch 0x11A --duration 30
-  scripts/probe-subaru-obd --id <BLE_ID> sniff --watch 0x228 --duration 30
-  scripts/probe-subaru-obd --id <BLE_ID> dtcs --scan
-  scripts/probe-subaru-obd --id <BLE_ID> watch-ecu --tx 0x7XX --duration 120
-  scripts/probe-subaru-obd --id <BLE_ID> scan-dids --tx 0x746 --diff
+  examples/ascent-2023/scripts/probe-subaru-obd --id <BLE_ID> --log obd.log --json report.json all
+  examples/ascent-2023/scripts/probe-subaru-obd --id <BLE_ID> sniff --watch 0x11A --duration 30
+  examples/ascent-2023/scripts/probe-subaru-obd --id <BLE_ID> sniff --watch 0x228 --duration 30
+  examples/ascent-2023/scripts/probe-subaru-obd --id <BLE_ID> dtcs --scan
+  examples/ascent-2023/scripts/probe-subaru-obd --id <BLE_ID> watch-ecu --tx 0x7XX --duration 120
+  examples/ascent-2023/scripts/probe-subaru-obd --id <BLE_ID> scan-dids --tx 0x746 --diff
 """
 from __future__ import annotations
 

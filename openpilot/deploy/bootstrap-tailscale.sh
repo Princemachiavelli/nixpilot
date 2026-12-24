@@ -11,6 +11,10 @@ wait_up=0
 while [ $# -gt 0 ]; do
   case "$1" in
   --from)
+    if [ $# -lt 2 ]; then
+      echo "error: --from requires an argument" >&2
+      exit 2
+    fi
     ts_src=$2
     shift
     ;;
@@ -127,7 +131,13 @@ if sudo test -f /data/tailscale/authkey; then
   if [ "$wait_up" = 1 ]; then
     autoconnect
   else
-    # Do not block openpilot boot if the device is offline; retry in background.
-    autoconnect >/tmp/nixpilot-tailscale.log 2>&1 &
+    # Do not block openpilot boot if the device is offline; serialize retries with flock.
+    sudo touch /run/tailscale/autoconnect.lock /run/tailscale/autoconnect.log
+    sudo chown "$(id -un):$(id -gn)" /run/tailscale/autoconnect.lock /run/tailscale/autoconnect.log
+    sudo chmod 600 /run/tailscale/autoconnect.lock /run/tailscale/autoconnect.log
+    (
+      flock -n 9 || exit 0
+      autoconnect
+    ) 9>/run/tailscale/autoconnect.lock >>/run/tailscale/autoconnect.log 2>&1 &
   fi
 fi

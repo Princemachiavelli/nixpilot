@@ -11,7 +11,7 @@ let
   npPkgs = cfg.pkgs;
   fwPkgs = cfg.firmwarePkgs;
   compat = import ../compat.nix;
-  isMainline = cfg.isMainline;
+  inherit (cfg) isMainline;
   alsaUtils = npPkgs.alsa-utils-minimal;
 
   # Machine-config-bound firmware & device-artifact scope (analogous to jetpack-nixos's
@@ -167,6 +167,11 @@ in
     default = false;
     description = "Suppress early framebuffer kernel and systemd boot logs (quiet loglevel=3, systemd.show_status=false) for a clean boot straight into the splash screen";
   };
+  options.nixpilot.patchXblSplash = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = "Opt-in: patch unsigned SDM845 xbl_<inactive> EnvDxe/brightness in nixpilot-sync-splash (disabled by default to avoid touching primary bootloaders during live switches)";
+  };
   options.nixpilot.version = lib.mkOption {
     type = lib.types.str;
     # changes with each part of the image, so that openpilot's updater flashes a new image (it compares /VERSION
@@ -233,7 +238,8 @@ in
       # /sbin/init is also in the image (agnos-system-img), the kernel needs it on the first boot
       boot.loader.initScript.enable = true;
       boot.initrd.includeDefaultModules = false;
-      boot.kernelModules = lib.mkForce [ ];
+      # AGNOS 4.9 is monolithic (no loadable modules); mainline kernels load modules from boot.kernelModules.
+      boot.kernelModules = lib.mkIf (!isMainline) (lib.mkForce [ ]);
       # the kernel command line is in boot.img; the root partition comes from ABL
       fileSystems."/" = {
         device = "/dev/root";
@@ -312,7 +318,7 @@ in
         serviceConfig = {
           Type = "oneshot";
           ExecStart = pkgs.writeShellScript "nixpilot-grow-root" ''
-            slot=$(sed -n 's/.*androidboot\.slot_suffix=\(_[ab]\).*/\1/p' /proc/cmdline)
+            slot=$(${pkgs.gnused}/bin/sed -n 's/.*androidboot\.slot_suffix=\(_[ab]\).*/\1/p' /proc/cmdline)
             [ -n "$slot" ] && [ -b "/dev/disk/by-partlabel/system$slot" ] || exit 0
             ${pkgs.e2fsprogs}/bin/resize2fs "/dev/disk/by-partlabel/system$slot" || true
           '';

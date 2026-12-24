@@ -55,25 +55,10 @@ python.pkgs.buildPythonPackage {
     chmod -R u+w $sourceRoot/raylib-src
     patch -d $sourceRoot/raylib-src -p1 < ${mainlineDrmPatch}
   '';
-  postPatch = ''
-    sed -i '/^if \[ ! -d "raylib-src\/.git" \]/,/^git reset --hard/d' build.sh
-    # no ccache in the sandbox
-    sed -i '/^CC="ccache/d' build.sh
-    substituteInPlace build.sh --replace-fail 'CC="''${CC:-gcc}"' 'CC="$CC" AR="$AR"'
-    substituteInPlace build.sh --replace-fail 'for backend in $BACKENDS; do' 'for backend in $NIX_RAYLIB_BACKENDS; do'
-    substituteInPlace setup.py --replace-fail \
-      'backends = (detect_backend(),) if os.environ.get("RAYLIB_BACKEND") else host_backends()' \
-      'backends = tuple(os.environ["NIX_RAYLIB_BACKENDS"].split())'
-    # the header preprocessor (-undef -nostdinc: the same for every target) by the name of the toolchain
-    substituteInPlace build_cffi.py --replace-fail "command = ['gcc', " "command = [os.environ.get('CC', 'gcc'), "
-    # the tests import numpy: keep the PYTHONPATH of the build
-    substituteInPlace setup.py --replace-fail \
-      'PYTHONPATH=str(Path(self.build_lib).resolve()),' \
-      'PYTHONPATH=os.pathsep.join([str(Path(self.build_lib).resolve()), os.environ.get("PYTHONPATH", "")]),'
-  ''
-  + lib.optionalString cross ''
-    sed -i '/"-m", "unittest", "discover"/d; /"gen_stubs.py"/d' setup.py
-  '';
+  patches = [
+    ./patches/raylib-nix-build.patch
+  ]
+  ++ lib.optional cross ./patches/raylib-cross-skip-host-tests.patch;
   env = {
     NIX_RAYLIB_BACKENDS = toString backends;
   }

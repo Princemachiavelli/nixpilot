@@ -100,7 +100,6 @@
               opPackages
               nixpilotRev
               ;
-            pkgsArm64 = pkgsKvm;
             agnosVendor = osFor.upstream.vendor;
           };
           vehicles = import ../patchsets/vehicles { inherit lib; };
@@ -271,9 +270,7 @@
               pkgsDevice
               npPkgs
               npPkgsDevice
-              pkgsKvm
               python
-              components
               opPackages
               stackLib
               vehicles

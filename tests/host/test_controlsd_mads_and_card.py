@@ -14,42 +14,55 @@ Covers:
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
 # controlsd.py imports LAT_SMOOTH_SECONDS from modeld.py, which imports tinygrad at top level.
-# Stub tinygrad/opencl when running lightweight CPU host tests without tinygrad installed.
-if "tinygrad" not in sys.modules:
-    for mod_name, attrs in [
-        ("tinygrad", {}),
-        (
-            "tinygrad.device",
-            {"Buffer": object, "Device": SimpleNamespace(DEFAULT="CPU")},
-        ),
-        (
-            "tinygrad.dtype",
-            {
-                "DType": object,
-                "dtypes": SimpleNamespace(uint8="uint8", float32="float32"),
-            },
-        ),
-        ("tinygrad.engine", {}),
-        ("tinygrad.engine.jit", {"CapturedJit": object}),
-        ("tinygrad.codegen", {}),
-        ("tinygrad.codegen.compile", {"lower_and_compile": lambda *a, **kw: None}),
-        ("tinygrad.tensor", {"Tensor": object}),
-        ("tinygrad.helpers", {"round_up": lambda x, n: ((x + n - 1) // n) * n}),
-        ("tinygrad.uop", {}),
-        ("tinygrad.uop.ops", {"UOp": object}),
-    ]:
-        m = types.ModuleType(mod_name)
-        for k, v in attrs.items():
-            setattr(m, k, v)
-        sys.modules[mod_name] = m
+# Delegate to tests/host/_stubs.py when run in-tree (conftest.py also installs it for pytest
+# sessions), with a compact fallback for isolated single-file Nix sandbox runs.
+if "tinygrad" not in sys.modules and importlib.util.find_spec("tinygrad") is None:
+    _stubs_path = Path(__file__).resolve().parent / "_stubs.py"
+    if _stubs_path.is_file():
+        _spec = importlib.util.spec_from_file_location(
+            "_nixpilot_test_stubs", _stubs_path
+        )
+        assert _spec is not None and _spec.loader is not None
+        _stubs_mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_stubs_mod)
+        _stubs_mod.install_tinygrad_stubs()
+    else:
+        for _name, _attrs in (
+            ("tinygrad", {}),
+            (
+                "tinygrad.device",
+                {"Buffer": object, "Device": SimpleNamespace(DEFAULT="CPU")},
+            ),
+            (
+                "tinygrad.dtype",
+                {
+                    "DType": object,
+                    "dtypes": SimpleNamespace(uint8="uint8", float32="float32"),
+                },
+            ),
+            ("tinygrad.engine", {}),
+            ("tinygrad.engine.jit", {"CapturedJit": object}),
+            ("tinygrad.codegen", {}),
+            ("tinygrad.codegen.compile", {"lower_and_compile": lambda *a, **kw: None}),
+            ("tinygrad.tensor", {"Tensor": object}),
+            ("tinygrad.helpers", {"round_up": lambda x, n: ((x + n - 1) // n) * n}),
+            ("tinygrad.uop", {}),
+            ("tinygrad.uop.ops", {"UOp": object}),
+        ):
+            _m = types.ModuleType(_name)
+            for _k, _v in _attrs.items():
+                setattr(_m, _k, _v)
+            sys.modules[_name] = _m
 
 from opendbc.car.structs import car
 from opendbc.car.subaru.interface import CarInterface
@@ -350,7 +363,9 @@ class TestControlsdMads:
 
 
 class TestCardColdBootPostWait:
-    def _run_card_init(self, *, has_cached_cp: bool, replay: bool):
+    def _run_card_init(
+        self, *, has_cached_cp: bool, replay: bool, complete_cache: bool = True
+    ):
         from openpilot.selfdrive.car import card
 
         fake_now = [100.0]
@@ -367,6 +382,10 @@ class TestCardColdBootPostWait:
             drained[0] += 1
 
         fake_cp = CarInterface.get_non_essential_params(CAR.SUBARU_ASCENT_2023)
+        cached_cp = CarInterface.get_non_essential_params(CAR.SUBARU_ASCENT_2023)
+        if complete_cache:
+            cached_cp.carVin = "4S4WMAMD0P3400001"
+            cached_cp.init("carFw", 1)
         fake_ci = SimpleNamespace(CP=fake_cp, CC=object())
 
         def fake_get_car(*args, **kwargs):
@@ -376,7 +395,7 @@ class TestCardColdBootPostWait:
         class _FakeParams:
             def __init__(self):
                 self._store = {
-                    "CarParamsCache": fake_cp.to_bytes() if has_cached_cp else None,
+                    "CarParamsCache": cached_cp.to_bytes() if has_cached_cp else None,
                     "AlphaLongitudinalEnabled": False,
                     "IsReleaseBranch": False,
                     "AlwaysOnLateral": True,
@@ -452,6 +471,13 @@ class TestCardColdBootPostWait:
         waited_s, drains = self._run_card_init(has_cached_cp=True, replay=False)
         assert waited_s == pytest.approx(0.0)
         assert drains == 0
+
+    def test_incomplete_cached_carparams_still_waits(self):
+        waited_s, drains = self._run_card_init(
+            has_cached_cp=True, replay=False, complete_cache=False
+        )
+        assert waited_s >= 6.5
+        assert drains >= 100
 
     def test_replay_mode_skips_post_wait(self):
         waited_s, drains = self._run_card_init(has_cached_cp=False, replay=True)

@@ -26,7 +26,6 @@ use crate::widgets::{
   draw_wifi_button, split_description_cards, wifi_forget_rect, ConfirmSlider, HScroller,
   InputDialog, NavChrome, VScroller,
 };
-use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -768,7 +767,12 @@ impl App {
     }
 
     // Top of nav stack
-    let chrome_handled = self.stack.last_mut().unwrap().chrome_mut().handle_touch(ev);
+    let chrome_handled = {
+      let Some(top) = self.stack.last_mut() else {
+        return;
+      };
+      top.chrome_mut().handle_touch(ev)
+    };
     if chrome_handled {
       self.pressed_id = None;
       return;
@@ -776,16 +780,21 @@ impl App {
 
     // Handle vertical scroller screens (OffroadAlerts, Regulatory)
     if matches!(self.stack.last(), Some(Screen::OffroadAlerts { .. } | Screen::Regulatory { .. })) {
-      let (is_alerts, v_offset, dragged) = match self.stack.last_mut().unwrap() {
-        Screen::OffroadAlerts { scroller, .. } => {
-          let d = scroller.handle_touch(ev, true);
-          (true, scroller.offset, d)
+      let (is_alerts, v_offset, dragged) = {
+        let Some(top) = self.stack.last_mut() else {
+          return;
+        };
+        match top {
+          Screen::OffroadAlerts { scroller, .. } => {
+            let d = scroller.handle_touch(ev, true);
+            (true, scroller.offset, d)
+          }
+          Screen::Regulatory { scroller, .. } => {
+            let d = scroller.handle_touch(ev, true);
+            (false, scroller.offset, d)
+          }
+          _ => (false, 0.0, false),
         }
-        Screen::Regulatory { scroller, .. } => {
-          let d = scroller.handle_touch(ev, true);
-          (false, scroller.offset, d)
-        }
-        _ => (false, 0.0, false),
       };
       if is_alerts && ev.released && !dragged {
         self.handle_offroad_alert_tap(v_offset, ev.y, st, ev.t);
@@ -793,46 +802,56 @@ impl App {
       return;
     }
 
-    match self.stack.last_mut().unwrap() {
-      Screen::Confirm { slider, .. } => {
-        slider.handle_touch(ev);
+    {
+      let Some(top) = self.stack.last_mut() else {
         return;
+      };
+      match top {
+        Screen::Confirm { slider, .. } => {
+          slider.handle_touch(ev);
+          return;
+        }
+        Screen::Input { dialog, .. } => {
+          dialog.handle_touch(ev);
+          return;
+        }
+        Screen::Dialog { .. } | Screen::CabinPreview { .. } => {
+          return;
+        }
+        _ => {}
       }
-      Screen::Input { dialog, .. } => {
-        dialog.handle_touch(ev);
-        return;
-      }
-      Screen::Dialog { .. } | Screen::CabinPreview { .. } => {
-        return;
-      }
-      _ => {}
     }
 
     // Horizontal carousel screen interaction
     let items = self.build_top_items(st);
-    let (offset, dragged) = match self.stack.last_mut().unwrap() {
-      Screen::Settings { scroller, .. }
-      | Screen::Profiles { scroller, .. }
-      | Screen::Driving { scroller, .. }
-      | Screen::InitialCruiseSpeed { scroller, .. }
-      | Screen::Network { scroller, .. }
-      | Screen::WifiList { scroller, .. }
-      | Screen::EsimStatus { scroller, .. }
-      | Screen::Device { scroller, .. }
-      | Screen::PrimeQr { scroller, .. }
-      | Screen::Software { scroller, .. }
-      | Screen::BranchSelect { scroller, .. }
-      | Screen::Firehose { scroller, .. }
-      | Screen::Developer { scroller, .. }
-      | Screen::AlphaLongConfirm { scroller, .. }
-      | Screen::Description { scroller, .. } => {
-        let d = scroller.handle_touch(ev, true);
-        if d {
-          self.pressed_id = None;
+    let (offset, dragged) = {
+      let Some(top) = self.stack.last_mut() else {
+        return;
+      };
+      match top {
+        Screen::Settings { scroller, .. }
+        | Screen::Profiles { scroller, .. }
+        | Screen::Driving { scroller, .. }
+        | Screen::InitialCruiseSpeed { scroller, .. }
+        | Screen::Network { scroller, .. }
+        | Screen::WifiList { scroller, .. }
+        | Screen::EsimStatus { scroller, .. }
+        | Screen::Device { scroller, .. }
+        | Screen::PrimeQr { scroller, .. }
+        | Screen::Software { scroller, .. }
+        | Screen::BranchSelect { scroller, .. }
+        | Screen::Firehose { scroller, .. }
+        | Screen::Developer { scroller, .. }
+        | Screen::AlphaLongConfirm { scroller, .. }
+        | Screen::Description { scroller, .. } => {
+          let d = scroller.handle_touch(ev, true);
+          if d {
+            self.pressed_id = None;
+          }
+          (scroller.offset, d)
         }
-        (scroller.offset, d)
+        _ => (0.0, false),
       }
-      _ => (0.0, false),
     };
 
     if ev.pressed {
@@ -1036,7 +1055,7 @@ impl App {
           );
         }
         if st.cp.loaded && st.has_longitudinal_control() && !st.cp.pcm_cruise {
-          let kph = st.params.get_int("InitialCruiseSpeedKph").unwrap_or(40).clamp(40, 145);
+          let kph = st.initial_cruise_speed_kph;
           let val = if st.is_metric {
             format!("{} kph", kph)
           } else {
@@ -1053,44 +1072,44 @@ impl App {
         if show_subaru {
           items.push(
             CarouselItem::rect_btn("p:AlwaysOnLateral", "always-on lateral", "")
-              .with_toggle(st.params.get_bool("AlwaysOnLateral"))
+              .with_toggle(st.always_on_lateral)
               .with_enabled(!st.engaged)
               .with_desc("Keep openpilot steering active while Cruise Main is on, including through stops."),
           );
           items.push(
             CarouselItem::rect_btn("p:EarlyE2ENavEnabled", "early e2e turns", "")
-              .with_toggle(st.params.get_bool("EarlyE2ENavEnabled"))
+              .with_toggle(st.early_e2e_nav)
               .with_enabled(!st.engaged)
               .with_desc("Keep MADS steering live through low-speed turns and feed nav/blinker turn desires."),
           );
           items.push(
             CarouselItem::rect_btn("p:EarlyE2EConfirmTurns", "confirm nav turns", "")
-              .with_toggle(st.params.get_bool("EarlyE2EConfirmTurns"))
+              .with_toggle(st.confirm_nav_turns)
               .with_enabled(!st.engaged)
               .with_desc("Require matching turn signal before firing 90-degree nav turns."),
           );
         }
         items.push(
           CarouselItem::rect_btn("p:AlwaysOnDM", "always-on driver monitor", "")
-            .with_toggle(st.params.get_bool("AlwaysOnDM"))
-            .with_enabled(!st.params.get_bool("AlwaysOnDMLock"))
+            .with_toggle(st.always_on_dm)
+            .with_enabled(!st.always_on_dm_lock)
             .with_desc("Monitor the driver even when openpilot is not engaged."),
         );
         items.push(
           CarouselItem::rect_btn("p:IsLdwEnabled", "lane departure warnings", "")
-            .with_toggle(st.params.get_bool("IsLdwEnabled"))
+            .with_toggle(st.is_ldw_enabled)
             .with_desc("Warn when drifting across a lane line above 31 mph without a turn signal."),
         );
         items.push(
           CarouselItem::rect_btn("p:OpenpilotEnabledToggle", "enable openpilot", "")
-            .with_toggle(st.params.get_bool("OpenpilotEnabledToggle"))
+            .with_toggle(st.openpilot_enabled_toggle)
             .with_enabled(!st.engaged)
             .with_desc("Enable to use openpilot driver assistance."),
         );
         items
       }
       Screen::InitialCruiseSpeed { options, .. } => {
-        let cur_kph = st.params.get_int("InitialCruiseSpeedKph").unwrap_or(40).clamp(40, 145);
+        let cur_kph = st.initial_cruise_speed_kph;
         let cur_disp = if st.is_metric {
           cur_kph
         } else {
@@ -1192,7 +1211,7 @@ impl App {
         if !st.prime_type.is_full_prime() {
           items.push(
             CarouselItem::rect_btn("p:GsmRoaming", "enable roaming", "")
-              .with_toggle(st.params.get_bool("GsmRoaming"))
+              .with_toggle(st.gsm_roaming)
               .with_desc("Allow cellular data while roaming on partner networks."),
           );
           items.push(
@@ -1201,7 +1220,7 @@ impl App {
           );
           items.push(
             CarouselItem::rect_btn("p:GsmMetered", "cellular metered", "")
-              .with_toggle(st.params.get_bool("GsmMetered"))
+              .with_toggle(st.gsm_metered)
               .with_desc("Treat cellular connection as metered to prevent large driving data uploads."),
           );
         }
@@ -1308,8 +1327,8 @@ impl App {
         ]
       }
       Screen::Device { .. } => {
-        let dongle = st.params.get_str("DongleId").unwrap_or_else(|| "N/A".into());
-        let serial = st.params.get_str("HardwareSerial").unwrap_or_else(|| "N/A".into());
+        let dongle = if st.dongle_id.is_empty() { "N/A".to_string() } else { st.dongle_id.clone() };
+        let serial = if st.hardware_serial.is_empty() { "N/A".to_string() } else { st.hardware_serial.clone() };
         let (pair_title, pair_sub, pair_icon) = if st.prime_type.is_paired() {
           let sub = match st.prime_type {
             PrimeType::Lite => "prime lite",
@@ -1329,11 +1348,11 @@ impl App {
             .with_toggle(st.is_metric)
             .with_desc("Display speed in km/h instead of mph."),
           CarouselItem::rect_btn("p:RecordFront", "record & upload cabin camera", "")
-            .with_toggle(st.params.get_bool("RecordFront"))
-            .with_enabled(!st.engaged && !st.params.get_bool("RecordFrontLock"))
+            .with_toggle(st.record_front)
+            .with_enabled(!st.engaged && !st.record_front_lock)
             .with_desc("Upload data from the driver facing camera to help improve the driver monitoring algorithm."),
           CarouselItem::rect_btn("p:RecordAudio", "record & upload mic audio", "")
-            .with_toggle(st.params.get_bool("RecordAudio"))
+            .with_toggle(st.record_audio_param)
             .with_enabled(!st.engaged)
             .with_desc("Record and upload microphone audio while driving."),
           CarouselItem::rect_btn("cabin_preview", "driver\ncamera preview", "")
@@ -1369,18 +1388,18 @@ impl App {
         ),
       ],
       Screen::Software { .. } => {
-        let cur_desc = st.params.get_str("UpdaterCurrentDescription").unwrap_or_default();
+        let cur_desc = st.updater_current_desc.as_str();
         let (ver_line, branch_line) = if let Some((l1, l2)) = cur_desc.split_once(" / ") {
           (l1.trim().to_string(), l2.trim().to_string())
         } else {
-          let ver = st.params.get_str("Version").unwrap_or_else(|| "unknown".into());
-          let branch = st.params.get_str("GitBranch").unwrap_or_else(|| "nixpilot".into());
-          let commit: String = st.params.get_str("GitCommit").unwrap_or_default().chars().take(7).collect();
+          let ver = if st.version.is_empty() { "unknown".to_string() } else { st.version.clone() };
+          let branch = if st.git_branch.is_empty() { "nixpilot".to_string() } else { st.git_branch.clone() };
+          let commit: String = st.git_commit.chars().take(7).collect();
           (ver, format!("{} ({})", branch, commit))
         };
-        let state = st.params.get_str("UpdaterState").unwrap_or_else(|| "idle".into());
-        let fetch_avail = st.params.get_bool("UpdaterFetchAvailable");
-        let failed_cnt = st.params.get_int("UpdateFailedCount").unwrap_or(0);
+        let state = st.updater_state.as_str();
+        let fetch_avail = st.updater_fetch_available;
+        let failed_cnt = st.update_failed_count;
         let check_title = if fetch_avail {
           "download update"
         } else if failed_cnt > 0 {
@@ -1390,27 +1409,29 @@ impl App {
         };
         let mut items = vec![
           CarouselItem::info_panel("sw_info", "version", ver_line, "branch", branch_line, 380.0),
-          CarouselItem::rect_btn("check_update", check_title, &state)
+          CarouselItem::rect_btn("check_update", check_title, state)
             .with_icon("icons_mici/settings/device/update.png", 64, 75)
             .with_enabled(!st.started),
         ];
-        if !st.started && st.params.get_bool("UpdateAvailable") {
-          let new_desc = st
-            .params
-            .get_str("UpdaterNewDescription")
-            .unwrap_or_else(|| "reboot to apply".into());
+        if !st.started && st.update_available {
+          let new_desc = if st.updater_new_desc.is_empty() {
+            "reboot to apply".to_string()
+          } else {
+            st.updater_new_desc.clone()
+          };
           items.push(
             CarouselItem::rect_btn("install_update", "install now", new_desc)
               .with_icon("icons_mici/settings/device/reboot.png", 64, 70),
           );
         }
-        let target_branch = st
-          .params
-          .get_str("UpdaterTargetBranch")
-          .filter(|s| !s.is_empty())
-          .or_else(|| st.params.get_str("GitBranch"))
-          .unwrap_or_else(|| "default".into());
-        if st.params.get_str("UpdaterAvailableBranches").map(|s| !s.trim().is_empty()).unwrap_or(false) {
+        let target_branch = if !st.updater_target_branch.is_empty() {
+          st.updater_target_branch.clone()
+        } else if !st.git_branch.is_empty() {
+          st.git_branch.clone()
+        } else {
+          "default".to_string()
+        };
+        if !st.updater_available_branches.trim().is_empty() {
           items.push(
             CarouselItem::rect_btn("target_branch", "target branch", target_branch)
               .with_enabled(!st.started)
@@ -1425,23 +1446,18 @@ impl App {
         items
       }
       Screen::BranchSelect { branches, .. } => {
-        let cur = st.params.get_str("UpdaterTargetBranch").unwrap_or_default();
+        let cur = st.updater_target_branch.as_str();
         branches
           .iter()
           .map(|b| {
-            CarouselItem::rect_btn(format!("set_branch:{}", b), b, if b == &cur { "selected" } else { "" })
-              .with_check_prefix(b == &cur)
+            CarouselItem::rect_btn(format!("set_branch:{}", b), b, if b == cur { "selected" } else { "" })
+              .with_check_prefix(b == cur)
           })
           .collect()
       }
       Screen::Firehose { .. } => {
         // Exact JSON key is `"firehose"` (firehose.py:55), NOT `"segments"`!
-        let count = st
-          .params
-          .get_str("ApiCache_FirehoseStats")
-          .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-          .and_then(|v| v.get("firehose").and_then(|x| x.as_i64()))
-          .unwrap_or(0);
+        let count = st.firehose_count;
         let active = !st.net_metered && st.net_type != NetType::None;
         let mut items = vec![
           CarouselItem::grey_card(
@@ -1478,20 +1494,22 @@ impl App {
       Screen::Developer { .. } => {
         let gh = if self.ssh_fetch_loading {
           "loading...".to_string()
+        } else if st.github_username.is_empty() {
+          "not set".to_string()
         } else {
-          st.params.get_str("GithubUsername").filter(|s| !s.is_empty()).unwrap_or_else(|| "not set".into())
+          st.github_username.clone()
         };
-        let jl_idx = st.params.get_int("JetlinkLink").unwrap_or(0).clamp(0, 2) as usize;
+        let jl_idx = st.jetlink_link.clamp(0, 2) as usize;
         let jl = match jl_idx {
           1 => "usb",
           2 => "ios",
           _ => "off",
         };
         let mut items = vec![
-          CarouselItem::circle_btn("p:AdbEnabled", "icons_mici/adb_short.png", 82, 82, false, Some(st.params.get_bool("AdbEnabled")))
+          CarouselItem::circle_btn("p:AdbEnabled", "icons_mici/adb_short.png", 82, 82, false, Some(st.adb_enabled))
             .with_enabled(!st.started && jl_idx == 0)
             .with_desc("Enable Android Debug Bridge (ADB) over USB or network."),
-          CarouselItem::circle_btn("p:SshEnabled", "icons_mici/ssh_short.png", 82, 82, false, Some(st.params.get_bool("SshEnabled")))
+          CarouselItem::circle_btn("p:SshEnabled", "icons_mici/ssh_short.png", 82, 82, false, Some(st.ssh_enabled))
             .with_desc("Enable SSH access using your configured GitHub SSH keys."),
           CarouselItem::rect_btn("ssh_keys", "ssh keys", gh)
             .with_icon("icons_mici/settings/developer/ssh.png", 56, 64)
@@ -1501,19 +1519,19 @@ impl App {
         if !st.is_release {
           items.push(
             CarouselItem::rect_btn("p:JoystickDebugMode", "joystick debug\nmode", "")
-              .with_toggle(st.params.get_bool("JoystickDebugMode"))
+              .with_toggle(st.joystick_debug_mode)
               .with_enabled(!st.started)
               .with_desc("Use a joystick to manually send gas, brake, and steering commands for testing."),
           );
           items.push(
             CarouselItem::rect_btn("p:LongitudinalManeuverMode", "longitudinal maneuver mode", "")
-              .with_toggle(st.params.get_bool("LongitudinalManeuverMode"))
+              .with_toggle(st.longitudinal_maneuver_mode)
               .with_enabled(!st.started && st.cp.loaded && st.has_longitudinal_control())
               .with_desc("Run repeatable longitudinal acceleration and braking test maneuvers."),
           );
           items.push(
             CarouselItem::rect_btn("p:LateralManeuverMode", "lateral maneuver mode", "")
-              .with_toggle(st.params.get_bool("LateralManeuverMode"))
+              .with_toggle(st.lateral_maneuver_mode)
               .with_enabled(!st.started && st.cp.loaded)
               .with_desc("Run repeatable lateral steering test maneuvers."),
           );
@@ -1738,6 +1756,7 @@ impl App {
         if let Ok(v) = s.trim_start_matches("set_ics:").parse::<i32>() {
           let kph = if st.is_metric { v } else { (v as f32 * 1.60934).round() as i32 }.clamp(40, 145);
           st.params.put_str("InitialCruiseSpeedKph", &kph.to_string());
+          st.refresh_params();
           self.stack.pop();
         }
       }
@@ -1916,6 +1935,7 @@ impl App {
       s if s.starts_with("set_branch:") => {
         let b = s.trim_start_matches("set_branch:");
         st.params.put_str("UpdaterTargetBranch", b);
+        st.refresh_params();
         signal_updater(libc::SIGUSR1);
         self.stack.pop();
       }
@@ -1969,6 +1989,7 @@ impl App {
         let cur = st.params.get_int("JetlinkLink").unwrap_or(0);
         let next = (cur + 1) % 3;
         st.params.put_str("JetlinkLink", &next.to_string());
+        st.refresh_params();
       }
       _ => {}
     }
@@ -2034,6 +2055,7 @@ impl App {
         if user.is_empty() {
           st.params.remove("GithubUsername");
           st.params.remove("GithubSshKeys");
+          st.refresh_params();
         } else {
           self.ssh_fetch_loading = true;
           fetch_github_ssh_keys_async(user, self.ssh_fetch_res.clone());
@@ -2107,19 +2129,18 @@ impl App {
       false,
     );
 
-    // Version + commit date + branch + Nixpilot profile/rev line
-    let ver = st.params.get_str("Version").unwrap_or_default();
-    let branch = st.params.get_str("GitBranch").unwrap_or_default();
-    let date_raw = st.params.get_str("GitCommitDate").unwrap_or_default();
-    let date_short = format_git_date_short(&date_raw);
+    // Version + commit date + branch + Nixpilot profile/rev line (cached in UiState at ~1 Hz)
+    let ver = st.version.as_str();
+    let branch = st.git_branch.as_str();
+    let date_short = format_git_date_short(&st.git_commit_date);
     let ver_line = if date_short.is_empty() {
-      ver.clone()
+      ver.to_string()
     } else if ver.is_empty() {
       date_short
     } else {
       format!("{} {}", ver, date_short)
     };
-    let branch_disp = if st.is_release { "release".to_string() } else { branch.clone() };
+    let branch_disp = if st.is_release { "release".to_string() } else { branch.to_string() };
 
     let ver_y = rect.y + 84.0 + 22.0 * (1.0 - p_ver).powi(3);
     if !ver_line.is_empty() || !branch_disp.is_empty() {
@@ -2143,7 +2164,7 @@ impl App {
         let rev = self.build_info.get("nixpilot_rev").map(|s| s.as_str()).unwrap_or("");
         if rev.is_empty() { format!("nix:{}", prof) } else { format!("nix:{} ({})", prof, rev) }
       } else {
-        st.params.get_str("GitCommit").unwrap_or_default().chars().take(7).collect()
+        st.git_commit.chars().take(7).collect()
       };
       if !line2.is_empty() {
         canvas.draw_text_line(assets, FontWeight::Roman, 32.0, rect.x + HOME_PAD, ver_y + 38.0, &line2, Rgba::GREY.with_alpha(p_ver), 0.0, false);
@@ -2360,9 +2381,9 @@ impl App {
           This device complies with Part 15 of the FCC Rules and ISED Canada licence-exempt RSS standards. \
           Operation is subject to the following two conditions: (1) this device may not cause harmful interference, \
           and (2) this device must accept any interference received, including interference that may cause undesired operation.\n\n\
-          Le présent appareil est conforme aux CNR d'ISDE Canada applicables aux appareils radio exempts de licence. \
-          L'exploitation est autorisée aux deux conditions suivantes: (1) l'appareil ne doit pas produire de brouillage, \
-          et (2) l'appareil doit accepter tout brouillage radioélectrique subi.";
+          Le présent apparel est conforme aux CNR d'ISDE Canada applicables aux appareils radio exempts de licence. \
+          L'exploitation est autorisée aux deux conditions suivantes: (1) l'apparel ne doit pas produire de brouillage, \
+          et (2) l'apparel doit accepter tout brouillage radioélectrique subi.";
         let lines = assets.wrap_lines(FontWeight::Roman, 24.0, legal, LOGICAL_W as f32 - 40.0, 0.0);
         let legal_h: f32 = lines.len() as f32 * 28.0 + 20.0;
         canvas.draw_text_box(

@@ -1,26 +1,44 @@
 #!/usr/bin/env bash
+# Subaru Gen2 EyeSight UDS diagnostic probe (0x787/0x78F on bus 2, parked only).
+#
+# Usage:
+#   examples/ascent-2023/scripts/probe-subaru-uds [comma@host] [probe|watch|scan|discover|sparse|find-button] [duration]
 set -euo pipefail
 
 TARGET="${1:-comma@192.168.4.26}"
-MODE="${2:-probe}" # probe | watch | scan
+MODE="${2:-probe}" # probe | watch | scan | discover | sparse | find-button
 DURATION="${3:-20}"
 
 read -r -a SSH_OPT_ARR <<< "${SSH_OPTS:--i $HOME/.ssh/personal -o ControlPath=none}"
 
-ssh "${SSH_OPT_ARR[@]}" "$TARGET" "MODE='$MODE' DURATION='$DURATION' bash -s" <<'REMOTE'
+REMOTE_ENV=$(printf 'MODE=%q DURATION=%q' "$MODE" "$DURATION")
+if [ -n "${WATCH_DIDS:-}" ]; then
+  REMOTE_ENV+=" $(printf 'WATCH_DIDS=%q' "$WATCH_DIDS")"
+fi
+if [ -n "${SKIP_SPEED_CHECK:-}" ]; then
+  REMOTE_ENV+=" $(printf 'SKIP_SPEED_CHECK=%q' "$SKIP_SPEED_CHECK")"
+fi
+
+ssh "${SSH_OPT_ARR[@]}" "$TARGET" "$REMOTE_ENV bash -s" <<'REMOTE'
 set -euo pipefail
 
-pid=$(pgrep -f "manager\.py|system\.manager" | head -n 1 || true)
-OP_PYTHONPATH=""
-if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
-  OP_PYTHONPATH=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^PYTHONPATH=//p' | head -n 1 || true)
+if command -v nixpilot-python >/dev/null 2>&1; then
+  PYBIN=$(command -v nixpilot-python)
+elif [ -x /run/current-system/sw/bin/nixpilot-python ]; then
+  PYBIN=/run/current-system/sw/bin/nixpilot-python
+else
+  pid=$(pgrep -f "manager\.py|system\.manager" | head -n 1 || true)
+  OP_PYTHONPATH=""
+  if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
+    OP_PYTHONPATH=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^PYTHONPATH=//p' | head -n 1 || true)
+  fi
+  if [ -z "$OP_PYTHONPATH" ]; then
+    op_dir=$(ls -1d /nix/store/*-openpilot-device-with-models-* 2>/dev/null | head -n 1 || true)
+    OP_PYTHONPATH="$op_dir:$op_dir/msgq_repo:$op_dir/opendbc_repo:$op_dir/rednose_repo:$op_dir/teleoprtc_repo:$op_dir/tinygrad_repo"
+  fi
+  export PYTHONPATH="$OP_PYTHONPATH"
+  PYBIN=$(command -v python3 || echo /usr/local/venv/bin/python3)
 fi
-if [ -z "$OP_PYTHONPATH" ]; then
-  # Fallback: read from current-system openpilot store path
-  op_dir=$(ls -1d /nix/store/*-openpilot-device-with-models-* 2>/dev/null | head -n 1 || true)
-  OP_PYTHONPATH="$op_dir:$op_dir/msgq_repo:$op_dir/opendbc_repo:$op_dir/rednose_repo:$op_dir/teleoprtc_repo:$op_dir/tinygrad_repo"
-fi
-export PYTHONPATH="$OP_PYTHONPATH"
 
 cleanup() {
   echo "Restarting comma.service..."
@@ -32,17 +50,24 @@ echo "Stopping comma.service briefly to access panda..."
 sudo systemctl stop comma.service
 sleep 0.5
 
-PYBIN=$(command -v nixpilot-python || command -v python3 || echo /usr/local/venv/bin/python3)
 "$PYBIN" - <<'PY'
-import os, time
+import os, signal, sys, time
 from panda import Panda
+
+def _sig_handler(signum, _frame):
+  raise SystemExit(128 + signum)
+
+signal.signal(signal.SIGTERM, _sig_handler)
 
 mode = os.environ.get("MODE", "probe")
 duration = float(os.environ.get("DURATION", "20"))
+skip_speed_check = os.environ.get("SKIP_SPEED_CHECK") == "1"
 
 TX_ADDR = 0x787
 RX_ADDR = 0x78F
 BUS = 2
+SUBARU_WHEEL_SPEEDS_ADDR = 0x13A
+ALT_BUS = 1
 
 def uds_xfer(p, payload: bytes, timeout: float = 0.25):
   p.send_heartbeat()
@@ -75,209 +100,236 @@ def uds_xfer(p, payload: bytes, timeout: float = 0.25):
     time.sleep(0.001)
   return bytes(buf) if buf else None
 
+def check_parked(p, sample_s: float = 0.6):
+  deadline = time.monotonic() + sample_s
+  max_kph = None
+  while time.monotonic() < deadline:
+    p.send_heartbeat()
+    for addr, data, src_bus in p.can_recv():
+      if src_bus == ALT_BUS and addr == SUBARU_WHEEL_SPEEDS_ADDR and len(data) == 8:
+        w1 = int.from_bytes(data[1:4], "little")
+        w3 = int.from_bytes(data[3:6], "little")
+        w4 = int.from_bytes(data[4:7], "little")
+        w6 = int.from_bytes(data[6:8], "little")
+        fr = (w1 >> 4) & 0x1FFF
+        rr = (w3 >> 1) & 0x1FFF
+        rl = (w4 >> 6) & 0x1FFF
+        fl = (w6 >> 3) & 0x1FFF
+        kph = ((fr + rr + rl + fl) / 4.0) * 0.057
+        max_kph = kph if max_kph is None else max(max_kph, kph)
+    time.sleep(0.01)
+  return max_kph
+
 p = Panda()
 print("Connected to panda:", p.get_serial())
 SAFETY_SILENT = 0
-SAFETY_ALLOUTPUT = 17
-SAFETY_ELM327 = 19
-p.set_safety_mode(SAFETY_ALLOUTPUT, 0)
-p.send_heartbeat()
-p.can_clear(0xFFFF)
-time.sleep(0.1)
-sample = p.can_recv()
-print(f"Pre-probe RX sample count={len(sample)}, buses={sorted({s for _,_,s in sample})}, health_tx_blk={p.health()['safety_tx_blocked']}")
+SAFETY_ELM327 = 3  # opendbc/car/car.capnp SafetyModel.elm327 (param=1: CAN_MODE_NORMAL)
 
-print("1) Extended Diagnostic Session (10 03):", (uds_xfer(p, b"\x10\x03") or b"").hex(), "tx_blk=", p.health()["safety_tx_blocked"])
+try:
+  p.set_safety_mode(SAFETY_ELM327, 1)
+  p.send_heartbeat()
+  p.can_clear(0xFFFF)
+  time.sleep(0.1)
+  sample = p.can_recv()
+  print(f"Pre-probe RX sample count={len(sample)}, buses={sorted({s for _,_,s in sample})}, health_tx_blk={p.health()['safety_tx_blocked']}")
 
-if mode in ("sparse", "find-button"):
-  r_dis = uds_xfer(p, b"\x28\x03\x01")
-  print("2) CommunicationControl (28 03 01):", r_dis.hex() if r_dis else "TIMEOUT", flush=True)
-  # Walk availability bitmasks on sparse live-monitor pages
-  roots = [0x1500, 0x1600, 0x4200] if mode == "find-button" else [0x1500, 0x1600, 0x2800, 0x2900, 0x2a00, 0x2b00, 0x2c00, 0x4000, 0x4100, 0x4200, 0x4500, 0x4600, 0xff00]
-  dids = []
-  last_tp = time.monotonic()
-  for root in roots:
-    base = root
-    while True:
+  if not skip_speed_check:
+    max_kph = check_parked(p)
+    if max_kph is None:
+      sys.exit("REFUSING UDS PROBE: Wheel_Speeds (0x13A) not seen on bus 1 (set SKIP_SPEED_CHECK=1 to override while parked)")
+    if max_kph >= 0.2:
+      sys.exit(f"REFUSING UDS PROBE: vehicle moving ({max_kph:.2f} km/h)")
+    print(f"Parked check OK: max wheel speed = {max_kph:.2f} km/h")
+
+  print("1) Extended Diagnostic Session (10 03):", (uds_xfer(p, b"\x10\x03") or b"").hex(), "tx_blk=", p.health()["safety_tx_blocked"])
+
+  if mode in ("sparse", "find-button"):
+    r_dis = uds_xfer(p, b"\x28\x03\x01")
+    print("2) CommunicationControl (28 03 01):", r_dis.hex() if r_dis else "TIMEOUT", flush=True)
+    # Walk availability bitmasks on sparse live-monitor pages
+    roots = [0x1500, 0x1600, 0x4200] if mode == "find-button" else [0x1500, 0x1600, 0x2800, 0x2900, 0x2a00, 0x2b00, 0x2c00, 0x4000, 0x4100, 0x4200, 0x4500, 0x4600, 0xff00]
+    dids = []
+    last_tp = time.monotonic()
+    for root in roots:
+      base = root
+      while True:
+        if time.monotonic() - last_tp >= 1.0:
+          p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
+          last_tp = time.monotonic()
+        r = uds_xfer(p, bytes([0x22, (base >> 8) & 0xFF, base & 0xFF]), timeout=0.04)
+        if not r or r[0] != 0x62 or len(r) < 7:
+          break
+        mask = int.from_bytes(r[3:7], "big")
+        for bit in range(1, 32):
+          if mask & (1 << (32 - bit)):
+            dids.append(base + bit)
+        if (mask & 1) and ((base & 0xFF) < 0xE0):
+          base += 0x20
+        else:
+          break
+    print(f"Discovered {len(dids)} sparse leaf DIDs; reading baseline...", flush=True)
+    baseline = {}
+    for did in dids:
       if time.monotonic() - last_tp >= 1.0:
         p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
         last_tp = time.monotonic()
-      r = uds_xfer(p, bytes([0x22, (base >> 8) & 0xFF, base & 0xFF]), timeout=0.04)
-      if not r or r[0] != 0x62 or len(r) < 7:
-        break
-      mask = int.from_bytes(r[3:7], "big")
-      for bit in range(1, 32):
-        if mask & (1 << (32 - bit)):
-          dids.append(base + bit)
-      if (mask & 1) and ((base & 0xFF) < 0xE0):
-        base += 0x20
-      else:
-        break
-  print(f"Discovered {len(dids)} sparse leaf DIDs; reading baseline...", flush=True)
-  baseline = {}
-  for did in dids:
-    if time.monotonic() - last_tp >= 1.0:
-      p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
-      last_tp = time.monotonic()
-    r = uds_xfer(p, bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), timeout=0.04)
-    if r and r[0] == 0x62:
-      baseline[did] = r[3:]
-      if mode == "sparse":
-        print(f"  DID 0x{did:04x}: {r[3:].hex()}", flush=True)
-  print(f"Readable baseline DIDs: {len(baseline)}", flush=True)
-  if mode == "find-button":
-    print(f"\nWATCHING {len(baseline)} DIDs for {duration:.0f}s — PRESS & HOLD CRUISE MAIN, SET/-, RES/+, DIST+, DIST-, LKAS NOW!", flush=True)
-    last = dict(baseline)
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < duration:
-      now = time.monotonic()
-      if now - last_tp >= 1.0:
-        p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
-        last_tp = now
-      for did in list(baseline):
-        r = uds_xfer(p, bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), timeout=0.03)
-        if r and r[0] == 0x62:
-          val = r[3:]
-          if val != last[did]:
-            print(f"  t={now - t0:5.2f}s DID 0x{did:04x}: {last[did].hex()} -> {val.hex()}", flush=True)
-            last[did] = val
-      time.sleep(0.01)
-  uds_xfer(p, b"\x28\x00\x01")
-  uds_xfer(p, b"\x10\x01")
-  p.set_safety_mode(SAFETY_SILENT)
-  p.close()
-  raise SystemExit(0)
-
-if mode == "discover":
-  # Test 28 01 01 (disableTx only, keeping RX enabled) first
-  r_dtx = uds_xfer(p, b"\x28\x01\x01")
-  print("2) CommunicationControl disableTx (28 01 01):", r_dtx.hex() if r_dtx else "TIMEOUT")
-  # Re-enable before testing 28 03 01
-  uds_xfer(p, b"\x28\x00\x01")
-  r_dis = uds_xfer(p, b"\x28\x03\x01")
-  print("3) CommunicationControl disableRxAndTx (28 03 01):", r_dis.hex() if r_dis else "TIMEOUT")
-
-  # Scan all 256 DID page bitmasks (0x0000, 0x0100, ..., 0xFF00) - read-only 0x22
-  print("\n4) Scanning 256 DID page headers (0xXX00) via 0x22...", flush=True)
-  pages = []
-  last_tp = time.monotonic()
-  for hi in range(256):
-    if time.monotonic() - last_tp >= 1.0:
-      p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
-      last_tp = time.monotonic()
-    did = hi << 8
-    resp = uds_xfer(p, bytes([0x22, hi, 0x00]), timeout=0.02)
-    if resp and resp[0] == 0x62:
-      print(f"  PAGE 0x{did:04x}: {resp.hex()}", flush=True)
-      pages.append((hi, resp[3:]))
-
-  # Also scan UDS 0x21 (ReadDataByLocalIdentifier 0x00..0xFF) - read-only!
-  print("\n5) Scanning ReadDataByLocalIdentifier (0x21 0x00..0xFF)...", flush=True)
-  lid_found = []
-  for lid in range(256):
-    if time.monotonic() - last_tp >= 1.0:
-      p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
-      last_tp = time.monotonic()
-    resp = uds_xfer(p, bytes([0x21, lid]), timeout=0.02)
-    if resp and resp[0] == 0x61:
-      print(f"  LID 0x{lid:02x}: {resp.hex()}", flush=True)
-      lid_found.append((lid, resp.hex()))
-  print(f"Discover done: {len(pages)} DID pages, {len(lid_found)} LIDs.")
-
-  # Also check if any DID in 0x1000..0x101F or 0xF100..0xF1FF exists outside already-known pages
-  print("\n6) Checking non-0x00-aligned common Subaru DIDs (0x0101..0x0125, 0x1101..0x1145, 0x2001..0x2030, 0x3000..0x3030, 0xF000..0xF030, 0xF180..0xF1A0)...", flush=True)
-  extra_ranges = (
-    list(range(0x0101, 0x0125))
-    + list(range(0x3000, 0x3040))
-    + list(range(0x4000, 0x4040))
-    + list(range(0xF000, 0xF040))
-    + list(range(0xF180, 0xF1A0))
-  )
-  for did in extra_ranges:
-    if time.monotonic() - last_tp >= 1.0:
-      p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
-      last_tp = time.monotonic()
-    resp = uds_xfer(p, bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), timeout=0.02)
-    if resp and resp[0] == 0x62:
-      print(f"  DID 0x{did:04x}: {resp.hex()}", flush=True)
-
-  uds_xfer(p, b"\x28\x00\x01")
-  uds_xfer(p, b"\x10\x01")
-  p.set_safety_mode(SAFETY_SILENT)
-  p.close()
-  raise SystemExit(0)
-
-r_before = uds_xfer(p, b"\x22\x11\x30")
-print("2) DID 0x1130 BEFORE disable_ecu:", r_before.hex() if r_before else "TIMEOUT")
-
-r_dis = uds_xfer(p, b"\x28\x03\x01")
-print("3) CommunicationControl disableRxAndTx (28 03 01):", r_dis.hex() if r_dis else "TIMEOUT")
-
-r_after = uds_xfer(p, b"\x22\x11\x30")
-print("4) DID 0x1130 AFTER disable_ecu:", r_after.hex() if r_after else "TIMEOUT")
-
-if mode == "watch":
-  dids_env = os.environ.get(
-    "WATCH_DIDS",
-    ",".join([
-      "0x0201","0x0202","0x0203","0x0204","0x0205","0x0206","0x0207","0x0208","0x0209","0x020a",
-      "0x0221","0x0222","0x0223","0x0224","0x0225","0x0226","0x0227","0x022b","0x022c","0x022e","0x022f",
-      "0x0230","0x0231","0x0232","0x0233","0x0234","0x0235","0x0236","0x0237","0x0238","0x0239","0x023a","0x023b","0x023c","0x023e","0x023f",
-      "0x0250","0x0251","0x0261","0x0262","0x0263","0x0264",
-      "0x1001","0x1002","0x1003","0x1004","0x1005","0x1006","0x1007","0x1008","0x1009","0x100a","0x101c",
-    ]),
-  )
-  watch_dids = [int(x, 0) for x in dids_env.split(",") if x.strip()]
-  baseline = {}
-  for did in watch_dids:
-    r = uds_xfer(p, bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), timeout=0.05)
-    if r and r[0] == 0x62:
-      baseline[did] = r[3:]
-  print("Baseline DIDs:", {hex(k): v.hex() for k, v in baseline.items()}, flush=True)
-  print(f"\nWatching {len(baseline)} DIDs for {duration:.0f}s — press CRUISE MAIN, SET/-, RES/+, CANCEL, DIST, LKAS!", flush=True)
-  last = dict(baseline)
-  t0 = time.monotonic()
-  last_tp = t0
-  while time.monotonic() - t0 < duration:
-    now = time.monotonic()
-    if now - last_tp >= 1.0:
-      p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
-      last_tp = now
-    for did in list(baseline):
       r = uds_xfer(p, bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), timeout=0.04)
       if r and r[0] == 0x62:
-        val = r[3:]
-        if val != last[did]:
-          # Ignore tiny 1-2 LSB ADC jitter on 0x1005/0x1007 unless >20 counts
-          if did in (0x1004, 0x1005, 0x1006, 0x1007) and len(val) == 2 and len(last[did]) == 2:
-            v0 = int.from_bytes(last[did], "big")
-            v1 = int.from_bytes(val, "big")
-            if abs(v1 - v0) < 25:
-              continue
-          print(f"  t={now - t0:5.2f}s DID 0x{did:04x}: {last[did].hex()} -> {val.hex()}", flush=True)
-          last[did] = val
-    time.sleep(0.02)
+        baseline[did] = r[3:]
+        if mode == "sparse":
+          print(f"  DID 0x{did:04x}: {r[3:].hex()}", flush=True)
+    print(f"Readable baseline DIDs: {len(baseline)}", flush=True)
+    if mode == "find-button":
+      print(f"\nWATCHING {len(baseline)} DIDs for {duration:.0f}s — PRESS & HOLD CRUISE MAIN, SET/-, RES/+, DIST+, DIST-, LKAS NOW!", flush=True)
+      last = dict(baseline)
+      t0 = time.monotonic()
+      while time.monotonic() - t0 < duration:
+        now = time.monotonic()
+        if now - last_tp >= 1.0:
+          p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
+          last_tp = now
+        for did in list(baseline):
+          r = uds_xfer(p, bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), timeout=0.03)
+          if r and r[0] == 0x62:
+            val = r[3:]
+            if val != last[did]:
+              print(f"  t={now - t0:5.2f}s DID 0x{did:04x}: {last[did].hex()} -> {val.hex()}", flush=True)
+              last[did] = val
+        time.sleep(0.01)
 
-if mode == "scan":
-  print("\nScanning EyeSight DIDs (0x0000..0x02FF, 0x1000..0x13FF, 0x2000..0x22FF)...", flush=True)
-  found = []
-  last_tp = time.monotonic()
-  ranges = list(range(0x0000, 0x0300)) + list(range(0x1000, 0x1400)) + list(range(0x2000, 0x2300))
-  for did in ranges:
-    if time.monotonic() - last_tp >= 1.0:
-      p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
-      last_tp = now if 'now' in locals() else time.monotonic()
+  elif mode == "discover":
+    # Test 28 01 01 (disableTx only, keeping RX enabled) first
+    r_dtx = uds_xfer(p, b"\x28\x01\x01")
+    print("2) CommunicationControl disableTx (28 01 01):", r_dtx.hex() if r_dtx else "TIMEOUT")
+    # Re-enable before testing 28 03 01
+    uds_xfer(p, b"\x28\x00\x01")
+    r_dis = uds_xfer(p, b"\x28\x03\x01")
+    print("3) CommunicationControl disableRxAndTx (28 03 01):", r_dis.hex() if r_dis else "TIMEOUT")
+
+    # Scan all 256 DID page bitmasks (0x0000, 0x0100, ..., 0xFF00) - read-only 0x22
+    print("\n4) Scanning 256 DID page headers (0xXX00) via 0x22...", flush=True)
+    pages = []
+    last_tp = time.monotonic()
+    for hi in range(256):
+      if time.monotonic() - last_tp >= 1.0:
+        p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
+        last_tp = time.monotonic()
+      did = hi << 8
+      resp = uds_xfer(p, bytes([0x22, hi, 0x00]), timeout=0.02)
+      if resp and resp[0] == 0x62:
+        print(f"  PAGE 0x{did:04x}: {resp.hex()}", flush=True)
+        pages.append((hi, resp[3:]))
+
+    # Also scan UDS 0x21 (ReadDataByLocalIdentifier 0x00..0xFF) - read-only!
+    print("\n5) Scanning ReadDataByLocalIdentifier (0x21 0x00..0xFF)...", flush=True)
+    lid_found = []
+    for lid in range(256):
+      if time.monotonic() - last_tp >= 1.0:
+        p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
+        last_tp = time.monotonic()
+      resp = uds_xfer(p, bytes([0x21, lid]), timeout=0.02)
+      if resp and resp[0] == 0x61:
+        print(f"  LID 0x{lid:02x}: {resp.hex()}", flush=True)
+        lid_found.append((lid, resp.hex()))
+    print(f"Discover done: {len(pages)} DID pages, {len(lid_found)} LIDs.")
+
+    # Also check if any DID in 0x1000..0x101F or 0xF100..0xF1FF exists outside already-known pages
+    print("\n6) Checking non-0x00-aligned common Subaru DIDs (0x0101..0x0125, 0x1101..0x1145, 0x2001..0x2030, 0x3000..0x3030, 0xF000..0xF030, 0xF180..0xF1A0)...", flush=True)
+    extra_ranges = (
+      list(range(0x0101, 0x0125))
+      + list(range(0x3000, 0x3040))
+      + list(range(0x4000, 0x4040))
+      + list(range(0xF000, 0xF040))
+      + list(range(0xF180, 0xF1A0))
+    )
+    for did in extra_ranges:
+      if time.monotonic() - last_tp >= 1.0:
+        p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
+        last_tp = time.monotonic()
+      resp = uds_xfer(p, bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), timeout=0.02)
+      if resp and resp[0] == 0x62:
+        print(f"  DID 0x{did:04x}: {resp.hex()}", flush=True)
+
+  else:
+    r_before = uds_xfer(p, b"\x22\x11\x30")
+    print("2) DID 0x1130 BEFORE disable_ecu:", r_before.hex() if r_before else "TIMEOUT")
+
+    r_dis = uds_xfer(p, b"\x28\x03\x01")
+    print("3) CommunicationControl disableRxAndTx (28 03 01):", r_dis.hex() if r_dis else "TIMEOUT")
+
+    r_after = uds_xfer(p, b"\x22\x11\x30")
+    print("4) DID 0x1130 AFTER disable_ecu:", r_after.hex() if r_after else "TIMEOUT")
+
+    if mode == "watch":
+      dids_env = os.environ.get(
+        "WATCH_DIDS",
+        ",".join([
+          "0x0201","0x0202","0x0203","0x0204","0x0205","0x0206","0x0207","0x0208","0x0209","0x020a",
+          "0x0221","0x0222","0x0223","0x0224","0x0225","0x0226","0x0227","0x022b","0x022c","0x022e","0x022f",
+          "0x0230","0x0231","0x0232","0x0233","0x0234","0x0235","0x0236","0x0237","0x0238","0x0239","0x023a","0x023b","0x023c","0x023e","0x023f",
+          "0x0250","0x0251","0x0261","0x0262","0x0263","0x0264",
+          "0x1001","0x1002","0x1003","0x1004","0x1005","0x1006","0x1007","0x1008","0x1009","0x100a","0x101c",
+        ]),
+      )
+      watch_dids = [int(x, 0) for x in dids_env.split(",") if x.strip()]
+      baseline = {}
+      for did in watch_dids:
+        r = uds_xfer(p, bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), timeout=0.05)
+        if r and r[0] == 0x62:
+          baseline[did] = r[3:]
+      print("Baseline DIDs:", {hex(k): v.hex() for k, v in baseline.items()}, flush=True)
+      print(f"\nWatching {len(baseline)} DIDs for {duration:.0f}s — press CRUISE MAIN, SET/-, RES/+, CANCEL, DIST, LKAS!", flush=True)
+      last = dict(baseline)
+      t0 = time.monotonic()
+      last_tp = t0
+      while time.monotonic() - t0 < duration:
+        now = time.monotonic()
+        if now - last_tp >= 1.0:
+          p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
+          last_tp = now
+        for did in list(baseline):
+          r = uds_xfer(p, bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), timeout=0.04)
+          if r and r[0] == 0x62:
+            val = r[3:]
+            if val != last[did]:
+              # Ignore tiny 1-2 LSB ADC jitter on 0x1005/0x1007 unless >20 counts
+              if did in (0x1004, 0x1005, 0x1006, 0x1007) and len(val) == 2 and len(last[did]) == 2:
+                v0 = int.from_bytes(last[did], "big")
+                v1 = int.from_bytes(val, "big")
+                if abs(v1 - v0) < 25:
+                  continue
+              print(f"  t={now - t0:5.2f}s DID 0x{did:04x}: {last[did].hex()} -> {val.hex()}", flush=True)
+              last[did] = val
+        time.sleep(0.02)
+
+    if mode == "scan":
+      print("\nScanning EyeSight DIDs (0x0000..0x02FF, 0x1000..0x13FF, 0x2000..0x22FF)...", flush=True)
+      found = []
       last_tp = time.monotonic()
-    resp = uds_xfer(p, bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), timeout=0.025)
-    if resp and resp[0] == 0x62:
-      print(f"  DID 0x{did:04x}: {resp.hex()}", flush=True)
-      found.append((did, resp.hex()))
-  print(f"Scan complete: {len(found)} DIDs found.")
-
-# Re-enable communication cleanly before exiting
-uds_xfer(p, b"\x28\x00\x01")
-uds_xfer(p, b"\x10\x01")
-p.set_safety_mode(SAFETY_SILENT)
-p.close()
+      ranges = list(range(0x0000, 0x0300)) + list(range(0x1000, 0x1400)) + list(range(0x2000, 0x2300))
+      for did in ranges:
+        if time.monotonic() - last_tp >= 1.0:
+          p.can_send(TX_ADDR, b"\x02\x3e\x80\x00\x00\x00\x00\x00", BUS)
+          last_tp = time.monotonic()
+        resp = uds_xfer(p, bytes([0x22, (did >> 8) & 0xFF, did & 0xFF]), timeout=0.025)
+        if resp and resp[0] == 0x62:
+          print(f"  DID 0x{did:04x}: {resp.hex()}", flush=True)
+          found.append((did, resp.hex()))
+      print(f"Scan complete: {len(found)} DIDs found.")
+finally:
+  # Always re-enable EyeSight communication and drop panda to SAFETY_SILENT
+  for cmd in (b"\x28\x00\x01", b"\x10\x01"):
+    try:
+      uds_xfer(p, cmd)
+    except Exception:
+      pass
+  try:
+    p.set_safety_mode(SAFETY_SILENT, 0)
+  except Exception:
+    pass
+  try:
+    p.close()
+  except Exception:
+    pass
 PY
 REMOTE

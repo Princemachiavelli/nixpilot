@@ -61,11 +61,11 @@ in
       tag = version;
       hash = "sha256-B1WI0lTNAEy2CWxFnetwftl02F0NgDGB7w3sH011q1A=";
     };
-    patches = [ ./libdatachannel-py-system-libdatachannel.patch ];
+    patches = [
+      ./libdatachannel-py-system-libdatachannel.patch
+    ]
     # Cross: no type stubs, the stub generator imports the module of the host platform.
-    postPatch = lib.optionalString cross ''
-      sed -i '/^nanobind_add_stub(/,/^)/d; /__init__.pyi\|py.typed/d' CMakeLists.txt
-    '';
+    ++ lib.optional cross ./libdatachannel-py-cross-no-stubs.patch;
     # the CMake package of nanobind is in its Python package (upstream's dev.py gives it the same way).
     # Cross: CMake 4 does not search a Python interpreter without an emulator (CMP0190): env as the emulator, the
     # build Python runs (the sysconfigdata hook gives it the host's module suffix), with the headers of the host

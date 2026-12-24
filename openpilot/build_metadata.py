@@ -12,9 +12,11 @@ from pathlib import Path
 d = Path(sys.argv[1])
 m = json.loads(sys.argv[2])
 op = m.setdefault("openpilot", {})
-op["version"] = re.search(
-    r'"(.*)"', (d / "openpilot/common/version.h").read_text()
-).group(1)
+version_h = d / "openpilot/common/version.h"
+version_match = re.search(r'"(.*)"', version_h.read_text())
+if version_match is None:
+    raise ValueError(f"Could not extract version string from {version_h}")
+op["version"] = version_match.group(1)
 releases = d / "RELEASES.md"
 op["release_notes"] = (
     releases.read_text().split("\n\n\n")[0] if releases.exists() else ""

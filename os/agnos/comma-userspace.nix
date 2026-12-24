@@ -37,133 +37,151 @@ stdenv.mkDerivation {
   ];
 
   installPhase = ''
-        runHook preInstall
-        mkdir -p $out/lib/systemd/system $bin/bin
-        ${
-          if mainline then
-            ''
-              # Mainline Linux 7.3: source comma scripts, systemd units, UFS BSG abctl, and asound.conf
-              # directly from the small agnos-builder-mainline git tree (no 1+ GiB stock AGNOS rootfs
-              # reference.nix download or unpack required).
-              cp -a ${agnos-builder-mainline}/userspace/root/usr/comma $out/comma
-              cp -a ${agnos-builder-mainline}/userspace/root/usr/lib/systemd/system/*.service \
-                    ${agnos-builder-mainline}/userspace/root/usr/lib/systemd/system/*.path \
-                    $out/lib/systemd/system/
-              chmod -R u+w $out
-              rm -rf $out/comma/agnos-apps* $out/comma/setup $out/comma/reset $out/comma/updater \
-                     $out/comma/wlan $out/comma/boot.sh $out/comma/wifi.sh $out/comma/uevent_helper.sh \
-                     $out/comma/ultimate_provisioning.sh $out/comma/apt_setup.sh $out/comma/apt_teardown.sh \
-                     $out/comma/avahi-publish-service.sh $out/comma/debug.py $out/comma/test_agnos.py
-              rm -f $out/lib/systemd/system/{boot,wifi,uevent-helper,ultimate_provisioning}.service
-              install -Dm644 ${agnos-builder-mainline}/userspace/root/etc/asound.conf $out/etc/asound.conf
-              sed -i -e 's|/usr/sbin/halt|/run/current-system/sw/bin/halt|g' \
-                     $out/comma/power_drop_monitor.py
-              sed -i -e 's|sudo poweroff|/run/current-system/sw/bin/systemctl poweroff|g' \
-                     $out/comma/power_monitor.py
-              # Start DRM splash (magic.service) right after local-fs.target in parallel with boot.service
-              # (/dev/dri/card0 is ready at ~0.84s; magic does not need ADSP/CDSP remoteproc wake).
-              # Also remove Conflicts=/Before=shutdown.target so magic.service keeps the splash on screen
-              # throughout shutdown/unmounts until systemd-shutdown hands off to hardware reboot().
-              sed -i -e 's|^After=boot.service$|After=local-fs.target|' \
-                     -e '/^Before=shutdown\.target$/d' \
-                     -e '/^Conflicts=shutdown\.target$/d' \
-                     $out/lib/systemd/system/magic.service
-              # Start LTE/modem early (systemd drop-ins cannot clear After= with an empty value).
-              sed -i -e 's|^After=boot.service network.target$|After=systemd-udev-trigger.service|' \
-                     $out/lib/systemd/system/lte.service
-              sed -i -e 's|^After=lte.service network.target$|After=lte.service|' \
-                     $out/lib/systemd/system/modem.service
-            ''
-          else
-            ''
-              cp -a ${reference}/rootfs/usr/comma $out/comma
-              cp -a ${reference}/rootfs/usr/lib/systemd/system/* $out/lib/systemd/system/
-              chmod -R u+w $out
-              # Unused prebuilt Ubuntu binaries (123 MiB, unpatched for Nix glibc); Native NixOS launches
-              # openpilot directly from /nix/store and manages OS updates via NixOS/flash.sh.
-              rm -rf $out/comma/agnos-apps $out/comma/setup $out/comma/reset $out/comma/updater
-            ''
-        }
-        # Replaced on all kernels by native services.avahi.extraServiceFiles and systemd-pstore.service
-        rm -f $out/lib/systemd/system/avahi-ssh-publish.service $out/lib/systemd/system/agnos-debug.service
-        # Rewrite Ubuntu, /usr/local/venv, and /usr/comma paths in units to Nix store / system profile paths
-        sed -i -e 's|/usr/local/venv/bin/python3|${python}/bin/python3|g' \
-               -e 's|/usr/local/venv/bin/python|${python}/bin/python|g' \
-               -e "s|/usr/comma|$out/comma|g" \
-               -e 's|/usr/bin/|/run/current-system/sw/bin/|g' \
-               -e 's|=-/bin/bash |=-/run/current-system/sw/bin/bash |g' \
-               -e 's|=/bin/bash |=/run/current-system/sw/bin/bash |g' \
-               -e 's|=/bin/sh |=/run/current-system/sw/bin/sh |g' \
-               -e 's|=-/sbin/agetty |=-/run/current-system/sw/bin/agetty |g' \
-               -e 's|=-/bin/stty |=-/run/current-system/sw/bin/stty |g' \
-               $out/lib/systemd/system/*
-        # run_in_app_group.sh moves the app units to the v1 root cpuset: systemd settings do this here (isolation.nix)
-        sed -i "s|=$out/comma/run_in_app_group.sh |=|" $out/lib/systemd/system/*
-        ! grep -l run_in_app_group $out/lib/systemd/system/*
-
-        # Rewrite hardcoded /usr/comma and /usr/local/venv references inside comma scripts to Nix store paths
-        sed -i -e "s|/usr/comma/bg.png|$out/comma/bg.png|g" $out/comma/magic.py
-        sed -i -e "s|/usr/comma/|$out/comma/|g" \
-               -e "s|/usr/local/venv/bin/python|${python}/bin/python|g" \
-               $out/comma/comma.sh
-        if [ -f $out/comma/shims/pip ]; then
-          sed -i -e "s|/usr/local/venv/bin/pip|${python}/bin/pip|g" $out/comma/shims/pip
+    runHook preInstall
+    mkdir -p $out/lib/systemd/system $bin/bin
+    replace_in_units() {
+      local from="$1" to="$2" matched=0
+      for unit in "$out"/lib/systemd/system/*; do
+        if grep -qF -- "$from" "$unit"; then
+          substituteInPlace "$unit" --replace-fail "$from" "$to"
+          matched=1
         fi
-
-        ${lib.optionalString (!mainline) ''
-          sed -i -e "s|/usr/comma/|$out/comma/|g" \
-                 -e "s|/usr/local/venv/bin/python|${python}/bin/python|g" \
-                 $out/comma/boot.sh
-          # NixOS root is read-write ext4 (not read-only with /usr/default/home); mounting tmpfs over /var would hide
-          # /var/empty (breaking sshd) and /var/lib/nixos, and /usr/default/home does not exist.
-          sed -i -e 's#^run_init mount_var$#\# nixpilot: /var lives on rw rootfs#' \
-                 -e 's#^run_init mount_home$#\# nixpilot: /home lives on rw rootfs#' \
-                 -e 's#^  mount -t tmpfs -o rw,nosuid,nodev,size=150M,nr_inodes=1M,mode=1777 tmpfs /tmp$#  mountpoint -q /tmp || mount -t tmpfs -o rw,nosuid,nodev,size=150M,nr_inodes=1M,mode=1777 tmpfs /tmp#' \
-                 $out/comma/boot.sh
-
-          # Qualcomm modem/Wi-Fi daemons live in /run/current-system/sw/bin (from agnos-vendor) on NixOS
-          sed -i -e 's|/usr/bin/irsc_util|/run/current-system/sw/bin/irsc_util|g' \
-                 -e 's|/usr/sbin/rmt_storage|/run/current-system/sw/bin/rmt_storage|g' \
-                 -e 's|/usr/sbin/tftp_server|/run/current-system/sw/bin/tftp_server|g' \
-                 -e 's|/usr/bin/pdmappersvc|/run/current-system/sw/bin/pdmappersvc|g' \
-                 -e 's|/usr/sbin/cnss_daemon|/run/current-system/sw/bin/cnss_daemon|g' \
-                 $out/comma/wifi.sh
-
-          # Use POSIX uname -n instead of hostname (avoids extra inetutils dependency)
-          sed -i 's|$(hostname)|$(uname -n)|g' $out/comma/avahi-publish-service.sh
-        ''}
-
-        # NixOS uses socket-activated sshd.socket (services.openssh.startWhenNeeded = true)
-        sed -i -e 's|systemctl start ssh$|systemctl start sshd.socket|' \
-               -e 's|systemctl stop ssh.socket ssh$|systemctl stop sshd.socket|' \
-               $out/comma/set_ssh.sh
-
-        # ppp's chat binary lives in /run/current-system/sw/bin on NixOS
-        sed -i 's|/usr/sbin/chat|/run/current-system/sw/bin/chat|g' $out/comma/modem.py
-
-        ${lib.optionalString mainline ''
-          # Support Quectel EG25-G/EG916Q USB CDC-ECM mode (MODEM_DATA_MODE=ecm) on mainline
-          ${buildPackages.python312}/bin/python3 ${./patch_modem_ecm.py} "$out/comma/modem.py"
-          # Make lte.sh start idempotent (skip warm-boot hard reset when modem is already enumerated)
-          # and add an explicit `lte.sh reset` subcommand for automatic OnFailure recovery.
-          ${buildPackages.python312}/bin/python3 ${./patch_lte.py} "$out/comma/lte/lte.sh"
+      done
+      if [ "$matched" -eq 0 ]; then
+        echo "ERROR: expected pattern not found in any systemd unit: $from" >&2
+        exit 1
+      fi
+    }
+    ${
+      if mainline then
+        ''
+          # Mainline Linux 7.3: source comma scripts, systemd units, UFS BSG abctl, and asound.conf
+          # directly from the small agnos-builder-mainline git tree (no 1+ GiB stock AGNOS rootfs
+          # reference.nix download or unpack required).
+          cp -a ${agnos-builder-mainline}/userspace/root/usr/comma $out/comma
+          cp -a ${agnos-builder-mainline}/userspace/root/usr/lib/systemd/system/*.service \
+                ${agnos-builder-mainline}/userspace/root/usr/lib/systemd/system/*.path \
+                $out/lib/systemd/system/
+          chmod -R u+w $out
+          rm -rf $out/comma/agnos-apps* $out/comma/setup $out/comma/reset $out/comma/updater \
+                 $out/comma/wlan $out/comma/boot.sh $out/comma/wifi.sh $out/comma/uevent_helper.sh \
+                 $out/comma/ultimate_provisioning.sh $out/comma/apt_setup.sh $out/comma/apt_teardown.sh \
+                 $out/comma/avahi-publish-service.sh $out/comma/debug.py $out/comma/test_agnos.py
+          rm -f $out/lib/systemd/system/{boot,wifi,uevent-helper,ultimate_provisioning}.service
+          install -Dm644 ${agnos-builder-mainline}/userspace/root/etc/asound.conf $out/etc/asound.conf
+          # Shared zero-dependency systemd sd_notify(3) helper imported by magic/modem/brightnessd/power_monitor.
+          install -Dm644 ${./nixpilot_sdnotify.py} $out/comma/nixpilot_sdnotify.py
+          # Apply mainline upstream patches before path substitutions so patches match pristine upstream context.
+          patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/magic-slot-label.patch}
+          patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/magic-sd-notify.patch}
+          patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/modem-ecm-watchdog-nitz.patch}
+          patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/lte-fast-warm-boot.patch}
+          patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/brightnessd-sd-notify.patch}
+          patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/power-monitor-sd-notify.patch}
           bash -n "$out/comma/lte/lte.sh"
-        ''}
+          substituteInPlace $out/comma/power_drop_monitor.py \
+            --replace-fail '/usr/sbin/halt' '/run/current-system/sw/bin/halt'
+          substituteInPlace $out/comma/power_monitor.py \
+            --replace-fail 'sudo poweroff' '/run/current-system/sw/bin/systemctl poweroff'
+          # Start DRM splash (magic.service) right after local-fs.target in parallel with boot.service
+          # (/dev/dri/card0 is ready at ~0.84s; magic does not need ADSP/CDSP remoteproc wake).
+          # Also remove Conflicts=/Before=shutdown.target so magic.service keeps the splash on screen
+          # throughout shutdown/unmounts until systemd-shutdown hands off to hardware reboot().
+          substituteInPlace $out/lib/systemd/system/magic.service \
+            --replace-fail $'After=boot.service\nBefore=shutdown.target\nConflicts=shutdown.target' \
+                           'After=local-fs.target'
+          # Start LTE/modem early (systemd drop-ins cannot clear After= with an empty value).
+          substituteInPlace $out/lib/systemd/system/lte.service \
+            --replace-fail 'After=boot.service network.target' 'After=systemd-udev-trigger.service'
+          substituteInPlace $out/lib/systemd/system/modem.service \
+            --replace-fail 'After=lte.service network.target' 'After=lte.service'
+        ''
+      else
+        ''
+          cp -a ${reference}/rootfs/usr/comma $out/comma
+          cp -a ${reference}/rootfs/usr/lib/systemd/system/* $out/lib/systemd/system/
+          chmod -R u+w $out
+          # Unused prebuilt Ubuntu binaries (123 MiB, unpatched for Nix glibc); Native NixOS launches
+          # openpilot directly from /nix/store and manages OS updates via NixOS/flash.sh.
+          rm -rf $out/comma/agnos-apps $out/comma/setup $out/comma/reset $out/comma/updater
+          # Show "slot _a (ok)" (or _b / tries:N) and shutdown state on the boot splash drawn by magic.py.
+          patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/magic-slot-label.patch}
+        ''
+    }
+    # Replaced on all kernels by native services.avahi.extraServiceFiles and systemd-pstore.service
+    rm -f $out/lib/systemd/system/avahi-ssh-publish.service $out/lib/systemd/system/agnos-debug.service
+    # Rewrite Ubuntu, /usr/local/venv, and /usr/comma paths in units to Nix store / system profile paths
+    replace_in_units '/usr/local/venv/bin/python' '${python}/bin/python'
+    replace_in_units '/usr/comma' "$out/comma"
+    replace_in_units '/usr/bin/' '/run/current-system/sw/bin/'
+    replace_in_units '=/bin/bash ' '=/run/current-system/sw/bin/bash '
+    replace_in_units '=-/sbin/agetty ' '=-/run/current-system/sw/bin/agetty '
+    ${
+      if mainline then
+        ''
+          replace_in_units '=-/bin/stty ' '=-/run/current-system/sw/bin/stty '
+        ''
+      else
+        ''
+          replace_in_units '=-/bin/bash ' '=-/run/current-system/sw/bin/bash '
+          replace_in_units '=/bin/sh ' '=/run/current-system/sw/bin/sh '
+          replace_in_units '=/bin/stty ' '=/run/current-system/sw/bin/stty '
+        ''
+    }
+    # run_in_app_group.sh moves the app units to the v1 root cpuset: systemd settings do this here (isolation.nix)
+    replace_in_units "=$out/comma/run_in_app_group.sh " "="
+    ! grep -lE 'run_in_app_group|/usr/comma|/usr/local/venv|/usr/bin/|=-?/bin/|=-?/sbin/' "$out"/lib/systemd/system/*
 
-        ${lib.optionalString (splashImage != null) ''
-          # Optional custom boot splash image (overrides stock AGNOS /usr/comma/bg.png).
-          install -Dm644 ${splashImage} $out/comma/bg.png
-        ''}
+    # Rewrite hardcoded /usr/comma and /usr/local/venv references inside comma scripts to Nix store paths
+    substituteInPlace $out/comma/magic.py \
+      --replace-fail '/usr/comma/bg.png' "$out/comma/bg.png"
+    substituteInPlace $out/comma/comma.sh \
+      --replace-fail '/usr/comma/' "$out/comma/"
+    if [ -f $out/comma/shims/pip ]; then
+      substituteInPlace $out/comma/shims/pip \
+        --replace-fail '/usr/local/venv/bin/pip' '${python}/bin/pip'
+    fi
 
-        # Show "NixOS  slot _a" (or _b) on the boot splash drawn by magic.py (and add sd_notify READY/WATCHDOG on mainline).
-        ${buildPackages.python312}/bin/python3 ${./patch_magic.py} "$out/comma/magic.py" ${lib.optionalString mainline "--notify"}
-        ${lib.optionalString mainline ''
-          # Patch brightnessd.py and power_monitor.py with sd_notify READY=1 + WATCHDOG=1 (zero deps)
-          ${buildPackages.python312}/bin/python3 ${./patch_sd_notify.py} "$out/comma/brightnessd.py" "$out/comma/power_monitor.py"
-        ''}
-        # Pre-compile deterministic hash-checked Python 3.12 bytecode matching target runtime (survives Nix epoch-1 mtime reset).
-        ${buildPackages.python312}/bin/python3 -m compileall -q -f --invalidation-mode checked-hash "$out/comma"
-        runHook postInstall
+    ${lib.optionalString (!mainline) ''
+      substituteInPlace $out/comma/boot.sh \
+        --replace-fail '/usr/comma/' "$out/comma/" \
+        --replace-fail '/usr/local/venv/bin/python' '${python}/bin/python' \
+        --replace-fail 'run_init mount_var' '# nixpilot: /var lives on rw rootfs' \
+        --replace-fail 'run_init mount_home' '# nixpilot: /home lives on rw rootfs' \
+        --replace-fail \
+          '  mount -t tmpfs -o rw,nosuid,nodev,size=150M,nr_inodes=1M,mode=1777 tmpfs /tmp' \
+          '  mountpoint -q /tmp || mount -t tmpfs -o rw,nosuid,nodev,size=150M,nr_inodes=1M,mode=1777 tmpfs /tmp'
+
+      # Qualcomm modem/Wi-Fi daemons live in /run/current-system/sw/bin (from agnos-vendor) on NixOS
+      substituteInPlace $out/comma/wifi.sh \
+        --replace-fail '/usr/bin/irsc_util' '/run/current-system/sw/bin/irsc_util' \
+        --replace-fail '/usr/sbin/rmt_storage' '/run/current-system/sw/bin/rmt_storage' \
+        --replace-fail '/usr/sbin/tftp_server' '/run/current-system/sw/bin/tftp_server' \
+        --replace-fail '/usr/bin/pdmappersvc' '/run/current-system/sw/bin/pdmappersvc' \
+        --replace-fail '/usr/sbin/cnss_daemon' '/run/current-system/sw/bin/cnss_daemon'
+
+      # Use POSIX uname -n instead of hostname (avoids extra inetutils dependency)
+      substituteInPlace $out/comma/avahi-publish-service.sh \
+        --replace-fail '$(hostname)' '$(uname -n)'
+    ''}
+
+    # NixOS uses socket-activated sshd.socket (services.openssh.startWhenNeeded = true)
+    substituteInPlace $out/comma/set_ssh.sh \
+      --replace-fail 'systemctl start ssh' 'systemctl start sshd.socket' \
+      --replace-fail 'systemctl stop ssh.socket ssh' 'systemctl stop sshd.socket'
+
+    # ppp's chat binary lives in /run/current-system/sw/bin on NixOS
+    substituteInPlace $out/comma/modem.py \
+      --replace-fail '/usr/sbin/chat' '/run/current-system/sw/bin/chat'
+
+    ${lib.optionalString (splashImage != null) ''
+      # Optional custom boot splash image (overrides stock AGNOS /usr/comma/bg.png).
+      install -Dm644 ${splashImage} $out/comma/bg.png
+    ''}
+
+    # Pre-compile deterministic hash-checked Python 3.12 bytecode matching target runtime (survives Nix epoch-1 mtime reset).
+    ${buildPackages.python312}/bin/python3 -m compileall -q -f --invalidation-mode checked-hash "$out/comma"
+    runHook postInstall
   '';
 
   # Force target (aarch64) bash and Python interpreters in $out/comma: reference.nix (built on x86_64)

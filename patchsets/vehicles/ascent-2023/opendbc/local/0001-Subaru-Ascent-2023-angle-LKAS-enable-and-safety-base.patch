@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Wed, 23 Dec 2026 20:04:39 -0800
+Subject: [PATCH 1/4] Subaru: Ascent 2023 angle LKAS enable and safety baseline
+
+Squashed from original 0001, 0003, 0004:
+- Allow Ascent 2023 angle LKAS on non-release builds
+- Restore vehicle speed tracking for angle LKAS limits in subaru.h
+- Restore safety test helpers removed upstream
+---
+ opendbc/car/subaru/interface.py     |  3 +++
+ opendbc/safety/modes/subaru.h       |  4 ++++
+ opendbc/safety/tests/test_subaru.py | 10 ++++++----
+ 3 files changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/opendbc/car/subaru/interface.py b/opendbc/car/subaru/interface.py
+index 88619b7..e2c9556 100644
+--- a/opendbc/car/subaru/interface.py
++++ b/opendbc/car/subaru/interface.py
+@@ -46,6 +46,9 @@ class CarInterface(CarInterfaceBase):
+ 
+     if ret.flags & SubaruFlags.LKAS_ANGLE:
+       ret.steerControlType = structs.CarParams.SteerControlType.angle
++      # unvalidated upstream, allow on non-release builds only
++      if candidate == CAR.SUBARU_ASCENT_2023:
++        ret.dashcamOnly = is_release
+ 
+     elif candidate == CAR.SUBARU_ASCENT:
+       ret.steerActuatorDelay = 0.3  # end-to-end angle controller
+diff --git a/opendbc/safety/modes/subaru.h b/opendbc/safety/modes/subaru.h
+index cd1c01c..829f139 100644
+--- a/opendbc/safety/modes/subaru.h
++++ b/opendbc/safety/modes/subaru.h
+@@ -104,6 +104,10 @@ static void subaru_rx_hook(const CANPacket_t *msg) {
+     uint32_t fl = (GET_BYTES_LE(msg, 6, 2) >> 3) & 0x1FFFU;
+ 
+     safety.vehicle_moving = (fr | rr | rl | fl) != 0U;
++
++    // angle LKAS limits depend on vehicle speed
++    uint32_t speed_sum = fr + rr + rl + fl;
++    UPDATE_VEHICLE_SPEED((float)speed_sum / 4.0f * 0.057f * KPH_TO_MS);
+   }
+ 
+   if (msg_matches(msg, MSG_SUBARU_Brake_Status, alt_main_bus)) {
+diff --git a/opendbc/safety/tests/test_subaru.py b/opendbc/safety/tests/test_subaru.py
+index ef55535..573e098 100755
+--- a/opendbc/safety/tests/test_subaru.py
++++ b/opendbc/safety/tests/test_subaru.py
+@@ -19,6 +19,7 @@ class SubaruMsg(enum.IntEnum):
+   Steering_Torque   = 0x119
+   Wheel_Speeds      = 0x13a
+   ES_LKAS           = 0x122
++  ES_LKAS_ANGLE     = 0x124
+   ES_Distance       = 0x221
+   ES_DashStatus     = 0x321
+   ES_LKAS_State     = 0x322
+@@ -30,16 +31,16 @@ SUBARU_ALT_BUS  = 1
+ SUBARU_CAM_BUS  = 2
+ 
+ 
+-def lkas_tx_msgs(alt_bus):
+-  return [[SubaruMsg.ES_LKAS,           SUBARU_MAIN_BUS],
++def lkas_tx_msgs(alt_bus, lkas_msg=SubaruMsg.ES_LKAS):
++  return [[lkas_msg,                    SUBARU_MAIN_BUS],
+           [SubaruMsg.ES_Distance,       alt_bus],
+           [SubaruMsg.ES_DashStatus,     SUBARU_MAIN_BUS],
+           [SubaruMsg.ES_LKAS_State,     SUBARU_MAIN_BUS],
+           [SubaruMsg.ES_Infotainment,   SUBARU_MAIN_BUS]]
+ 
+ 
+-def fwd_blacklisted_addr():
+-  return {SUBARU_CAM_BUS: [SubaruMsg.ES_LKAS, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State, SubaruMsg.ES_Infotainment]}
++def fwd_blacklisted_addr(lkas_msg=SubaruMsg.ES_LKAS):
++  return {SUBARU_CAM_BUS: [lkas_msg, SubaruMsg.ES_DashStatus, SubaruMsg.ES_LKAS_State, SubaruMsg.ES_Infotainment]}
+ 
+ 
+ class TestSubaruSafetyBase(common.CarSafetyTest):
+@@ -126,6 +127,7 @@ class TestSubaruGen2TorqueStockLongitudinalSafety(TestSubaruStockLongitudinalSaf
+ 
+ class TestSubaruAngleSafetyBase(TestSubaruSafetyBase, common.AngleSteeringSafetyTest):
+   STEER_ANGLE_MAX = 450
++  DEG_TO_CAN = 100
+ 
+   LATERAL_FREQUENCY = 50
+ 

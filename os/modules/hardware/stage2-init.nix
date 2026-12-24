@@ -13,9 +13,7 @@
 let
   cfg = config.nixpilot;
   enabled =
-    cfg.kernel == "agnos-mainline"
-    && !config.boot.initrd.enable
-    && config.system.etc.overlay.enable;
+    cfg.kernel == "agnos-mainline" && !config.boot.initrd.enable && config.system.etc.overlay.enable;
 
   expectedStage2Hash = "47dc9b711308d834c76525c3071fdfc92543c6f5df5cff714ec63ec8921d1a65";
   expectedEtcNixHash = "b3560c10bfb37a8f1cdebd7a215a7c17f8d2eb3e38fc603cdb4f8d73f8a290af";
@@ -34,17 +32,17 @@ let
     "usrbinenv"
   ];
 
-  # Collect every non-empty activation script name (excluding the combined `script` runner).
-  activeScripts = builtins.filter (
+  # Collect every non-empty activation script name not already handled by C stage2-init.
+  # Check `handledActivationScripts` BEFORE reading `.text` so evaluating `config.assertions`
+  # does not eagerly force `agnosHardware.text` -> `nixpilot.version` -> `boot.kernelPackages`.
+  unhandledScripts = builtins.filter (
     name:
     let
       v = config.system.activationScripts.${name};
       txt = if builtins.isAttrs v then (v.text or "") else v;
     in
-    name != "script" && txt != ""
+    name != "script" && !(lib.elem name handledActivationScripts) && txt != ""
   ) (builtins.attrNames config.system.activationScripts);
-
-  unhandledScripts = builtins.filter (n: !(lib.elem n handledActivationScripts)) activeScripts;
 
   # Map VFS mount option names to Linux MS_* flags; unknown flags fail assertions.
   vfsFlagMap = {

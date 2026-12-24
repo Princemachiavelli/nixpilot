@@ -3,7 +3,7 @@
  * The CAMSS camera path of vamOS (branch liberation-day-camerad, c6c24d7): the camera nodes of its
  * sdm845-comma-common.dtsi, without the other changes of that branch (GPU, panel, EDL reboot: vamOS master
  * has them, or they are not for the camera). Mainline CAMSS and CCI, three OX03C10 sensors on CSIPHY 0-2.
- * The mici and tizi device trees include this file in the CAMSS variant (overlays/kernels/vamos.nix, vamosKernelSrc).
+ * The mici and tizi device trees include this file in the CAMSS variant (pkgs/kernels/vamos.nix, vamosKernelSrcFor).
  */
 
 / {

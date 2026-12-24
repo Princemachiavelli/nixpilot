@@ -1,0 +1,51 @@
+--- a/lte/lte.sh
++++ b/lte/lte.sh
+@@ -123,7 +123,13 @@
+   return 1
+ }
+ 
+-if ! detect_tlmm; then
++for _tlmm_try in $(seq 1 40); do
++  if detect_tlmm; then
++    break
++  fi
++  sleep 0.05
++done
++if [ -z "$TLMM_CHIP" ] && [ -z "$TLMM_BASE" ]; then
+   echo "lte.sh: could not detect TLMM (3400000.pinctrl) GPIO controller; refusing to toggle wrong GPIO" >&2
+   exit 1
+ fi
+@@ -135,7 +141,11 @@
+   start)
+     echo "Starting LTE..."
+ 
+-    reset
++    if is_modem_up; then
++      echo "  Modem already online, skipping reset."
++      exit 0
++    fi
++
+     power_button
+     until is_online; do
+       reset
+@@ -143,6 +153,20 @@
+     done
+ 
+     ;;
++  reset)
++    echo "Hard-resetting LTE modem..."
++
++    for _attempt in 1 2 3; do
++      reset
++      power_button
++      if is_online; then
++        exit 0
++      fi
++    done
++    echo "lte.sh: modem failed to come online after 3 hard-reset attempts" >&2
++    exit 1
++
++    ;;
+   stop)
+     echo "Stopping LTE..."
+ 

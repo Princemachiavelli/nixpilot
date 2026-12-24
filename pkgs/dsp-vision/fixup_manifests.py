@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Regenerate StarPilot DSP runtime SHA-256 manifests after NixOS patchelf/fastrpc packaging
-and adapt dsp_signs.supported() for NixOS AGNOS 4.9 (/dev/adsprpc-smd) & mainline (/dev/fastrpc-cdsp)."""
+and rewrite internal `openpilot.starpilot` imports to `nixpilot_dsp.starpilot`."""
 
 import hashlib
 import json
@@ -20,12 +20,17 @@ def main() -> None:
 
     # 0. Rewrite internal `openpilot.starpilot` imports to `nixpilot_dsp.starpilot` so the standalone
     #    package coexists cleanly with stock `openpilot` on the same PYTHONPATH.
-    for pyfile in pyroot.rglob("*.py"):
+    rewritten = 0
+    for pyfile in sorted(pyroot.rglob("*.py")):
         src = pyfile.read_text()
         if "openpilot.starpilot" in src:
             pyfile.write_text(
                 src.replace("openpilot.starpilot", "nixpilot_dsp.starpilot")
             )
+            rewritten += 1
+    assert rewritten >= 1, (
+        f"expected >=1 openpilot.starpilot import rewrite under {pyroot}"
+    )
 
     # 1. Regenerate vasm/runtime.json digests for the NixOS-patched ARM64 binaries/libraries
     vasm_dir = assets / "vasm"
@@ -49,33 +54,6 @@ def main() -> None:
     start = ts_src.index(old_marker) + len(old_marker)
     end = ts_src.index('"', start)
     ts_path.write_text(ts_src[:start] + new_manifest_sha + ts_src[end:])
-
-    # 3. Replace hardcoded `/VERSION == '20.8.3'` check in dsp_signs.supported() with device-node detection
-    ds_path = pyroot / "speed_limits/vision/dsp_signs.py"
-    ds_src = ds_path.read_text()
-    old_fn = (
-        "def supported(is_metric: bool) -> bool:\n"
-        "  if is_metric or os.environ.get('STARPILOT_SIGNS_DSP') == '0':\n"
-        "    return False\n"
-        "  try:\n"
-        "    return (\n"
-        "      Path('/AGNOS').is_file()\n"
-        "      and Path('/VERSION').read_text().strip() == '20.8.3'\n"
-        "      and Path('/sys/firmware/devicetree/base/model').read_text().strip('\\x00') in ('comma tici', 'comma tizi', 'comma mici')\n"
-        "    )\n"
-        "  except OSError:\n"
-        "    return False"
-    )
-    new_fn = (
-        "def supported(is_metric: bool) -> bool:\n"
-        "  if is_metric or os.environ.get('STARPILOT_SIGNS_DSP') == '0':\n"
-        "    return False\n"
-        "  if os.environ.get('STARPILOT_SIGNS_DSP') == '1':\n"
-        "    return True\n"
-        "  return Path('/dev/adsprpc-smd').exists() or Path('/dev/fastrpc-cdsp').exists()"
-    )
-    assert old_fn in ds_src, "expected supported() signature not found in dsp_signs.py"
-    ds_path.write_text(ds_src.replace(old_fn, new_fn, 1))
 
 
 if __name__ == "__main__":

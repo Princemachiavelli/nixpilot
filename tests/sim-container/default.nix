@@ -118,7 +118,11 @@ let
         # the models load (CUDA: compile) before modelV2 starts
         comma.wait_until_succeeds("journalctl -u openpilot-modeld | grep -q 'modeld starting'", timeout=1800)
         comma.wait_until_succeeds("journalctl -u openpilot-dmonitoringmodeld | grep -q 'dmonitoringmodeld starting'", timeout=1800)
-        comma.sleep(20)
+        # poll live telemetry (modelV2, carControl, selfdriveState) instead of blind sleep
+        comma.wait_until_succeeds(
+            "setpriv --reuid=comma --regid=comma --init-groups openpilot-sim-check --wait-ready 10",
+            timeout=120,
+        )
         comma.succeed("DISPLAY=:0 xwd -root -silent | magick xwd:- /tmp/ui.png")
         comma.copy_from_machine("/tmp/ui.png")
         # model_runner.py logs (and saves) the first non-finite model output
@@ -128,10 +132,11 @@ let
             if comma.execute("test -e /var/cache/openpilot/nan-dump.npz")[0] == 0:
                 comma.copy_from_machine("/var/cache/openpilot/nan-dump.npz")
         # as the user of the openpilot units: msgq makes its shared memory files for that user
-        status, out = comma.execute("setpriv --reuid=comma --regid=comma --init-groups openpilot-sim-check --seconds 30 ${lib.optionalString cuda "--expect-engaged"}")
+        comma.execute("rm -f /tmp/check.json")
+        status, out = comma.execute("setpriv --reuid=comma --regid=comma --init-groups openpilot-sim-check --seconds 30 --output /tmp/check.json ${lib.optionalString cuda "--expect-engaged"}")
         print(out)
-        comma.succeed("cat > /tmp/check.json << 'EOF'\n" + out + "\nEOF")
-        comma.copy_from_machine("/tmp/check.json")
+        if comma.execute("test -f /tmp/check.json")[0] == 0:
+            comma.copy_from_machine("/tmp/check.json")
         assert not nan, "modeld produced non-finite values"
         assert status == 0, "openpilot-sim-check failed"
       '';

@@ -61,11 +61,9 @@ stdenv.mkDerivation {
       chmod -R u+w $sourceRoot/external/''${d%%:*}
     done
   '';
-  postPatch = ''
-    # Out-of-tree CMake generates blasfeo_target.h in the build dir, not the source tree.
-    substituteInPlace external/blasfeo/kernel/armv8a/kernel_dgetrf_pivot_lib4.c \
-      --replace-fail '#include "../../include/blasfeo_target.h"' '#include <blasfeo_target.h>'
-  '';
+  # Out-of-tree blasfeo_target.h include, relative imports for comma's nested `acados` package,
+  # optional matplotlib/scipy/deprecated compatibility, and deferred Cython AcadosOcpIterate import.
+  patches = [ ./nix-compat.patch ];
   nativeBuildInputs = [ cmake ];
   cmakeFlags = [
     "-DACADOS_WITH_QPOASES=OFF"
@@ -87,57 +85,6 @@ stdenv.mkDerivation {
     install -Dm644 ../lib/link_libs.json $out/lib/link_libs.json
     printf '%s\n' "${rev}" > $out/lib/git_commit_hash
     cp -r ../interfaces/acados_template/acados_template $out/acados_template
-    # Relative imports so acados_template works when nested under comma's `acados` package.
-    substituteInPlace $out/acados_template/acados_ocp_qp.py \
-      --replace-fail "from acados_template.acados_ocp_iterate import AcadosOcpIterate" \
-                     "from .acados_ocp_iterate import AcadosOcpIterate"
-    substituteInPlace $out/acados_template/gnsf.py \
-      --replace-fail "from acados_template import AcadosModel, AcadosOcpDims, AcadosSimDims" \
-                     "from . import AcadosModel, AcadosOcpDims, AcadosSimDims"
-    # Make matplotlib, scipy, and Deprecated optional so codegen needs only numpy + casadi.
-    substituteInPlace $out/acados_template/__init__.py \
-      --replace-fail \
-        "from .plot_utils import latexify_plot, plot_convergence, plot_contraction_rates, plot_trajectories, get_acados_colors, create_acados_cmap" \
-        $'try:\n    from .plot_utils import latexify_plot, plot_convergence, plot_contraction_rates, plot_trajectories, get_acados_colors, create_acados_cmap\nexcept ImportError:\n    pass'
-    cat > $out/acados_template/_compat.py <<'EOF'
-    import numpy as np
-
-    try:
-        from scipy.linalg import block_diag
-    except ImportError:
-        def block_diag(*arrs):
-            if not arrs:
-                return np.empty((0, 0))
-            mats = [np.atleast_2d(np.asarray(a)) for a in arrs]
-            rows = sum(m.shape[0] for m in mats)
-            cols = sum(m.shape[1] for m in mats)
-            out = np.zeros((rows, cols), dtype=np.result_type(*mats))
-            r = c = 0
-            for m in mats:
-                rr, cc = m.shape
-                out[r:r + rr, c:c + cc] = m
-                r += rr
-                c += cc
-            return out
-
-    try:
-        from deprecated.sphinx import deprecated
-    except ImportError:
-        def deprecated(*args, **kwargs):
-            return lambda f: f
-    EOF
-    substituteInPlace $out/acados_template/acados_ocp.py \
-      --replace-fail "from scipy.linalg import block_diag" "from ._compat import block_diag"
-    substituteInPlace $out/acados_template/acados_ocp_solver.py \
-      --replace-fail "import scipy.linalg" "from . import _compat as _scipy_linalg" \
-      --replace-fail "scipy.linalg.block_diag" "_scipy_linalg.block_diag"
-    find $out/acados_template -name '*.py' -exec sed -i 's/^from deprecated\.sphinx import deprecated$/from ._compat import deprecated/' {} +
-    # Defer AcadosOcpIterate import in the Cython wrapper so compiled solvers have zero runtime
-    # dependency on acados_template / scipy / deprecated.
-    substituteInPlace $out/acados_template/acados_ocp_solver_pyx.pyx \
-      --replace-fail "from acados_template.acados_ocp_iterate import AcadosOcpIterate" "" \
-      --replace-fail "def get_iterate(self, int iteration=-1) -> AcadosOcpIterate:" \
-                     $'def get_iterate(self, int iteration=-1):\n        from acados.acados_template.acados_ocp_iterate import AcadosOcpIterate'
     install -Dm755 ${lib.getExe t_renderer} $out/bin/t_renderer
   '';
   passthru = { inherit t_renderer; };

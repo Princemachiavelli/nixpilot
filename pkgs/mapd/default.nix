@@ -40,6 +40,7 @@ buildGoModule (finalAttrs: {
   src = "${src}/mapd_repo";
   vendorHash = "sha256-kD3qf7MEXt2FzhN4uxHJbh1rxWCON1rALcWREmI8S7k=";
   overrideModAttrs = _: {
+    patches = [ ];
     postPatch = "";
     preBuild = "";
   };
@@ -62,20 +63,7 @@ buildGoModule (finalAttrs: {
   nativeBuildInputs = [ pkg-config ] ++ lib.optional isStarpilot buildPackages.python3;
   buildInputs = [ zlib ];
 
-  postPatch = lib.optionalString (!isStarpilot) ''
-    # Match upstream commaai/msgq NUM_READERS = 25 (header size 624 bytes)
-    substituteInPlace third_party/gomsgq/msgq.go \
-      --replace-fail 'const NUM_READERS = 64' 'const NUM_READERS = 25'
-
-    # Allow optional read-only Nix store offline tile directory via MAPD_BASE_PATH
-    substituteInPlace params/params.go \
-      --replace-fail 'func GetBaseOpPath() string {' $'func GetBaseOpPath() string {\n\tif p := os.Getenv("MAPD_BASE_PATH"); p != "" {\n\t\treturn p\n\t}' \
-      --replace-fail 'func GetBasePath() string {' $'func GetBasePath() string {\n\tif p := os.Getenv("MAPD_BASE_PATH"); p != "" {\n\t\treturn p\n\t}'
-
-    # Allow NixOS-supplied default settings JSON via MAPD_DEFAULTS_PATH (immutable /nix/store path)
-    substituteInPlace settings/settings.go \
-      --replace-fail '	// overwrite default values with custom defaults' $'\tif p := os.Getenv("MAPD_DEFAULTS_PATH"); p != "" {\n\t\tif b, err := os.ReadFile(p); err == nil {\n\t\t\tif err := json.Unmarshal(b, s); err != nil {\n\t\t\t\tslog.Warn("failed to load MAPD_DEFAULTS_PATH", "path", p, "error", err)\n\t\t\t}\n\t\t} else {\n\t\t\tslog.Warn("failed to read MAPD_DEFAULTS_PATH", "path", p, "error", err)\n\t\t}\n\t}\n\t// overwrite default values with custom defaults'
-  '';
+  patches = lib.optionals (!isStarpilot) [ ./nix-paths.patch ];
 
   # sourceDigest: StarPilot's own function (standard library only), over the source as the tree has it.
   # In standalone mode, `overrideModAttrs` clears `postPatch` so both modes share one vendorHash,

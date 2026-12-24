@@ -90,9 +90,6 @@ impl RectF {
   pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
     Self { x, y, w, h }
   }
-  pub fn contains(&self, px: f32, py: f32) -> bool {
-    px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
-  }
 }
 
 struct CachedGlyph {
@@ -145,16 +142,25 @@ impl Assets {
         return pb;
       }
     }
+    if let Ok(exe) = std::env::current_exe() {
+      if let Some(dir) = exe.parent() {
+        let cand = dir.join("../share/nixpilot-ui/assets");
+        if cand.is_dir() {
+          return cand;
+        }
+      }
+    }
     for cand in [
-      "/data/openpilot/openpilot/selfdrive/assets",
       "/run/current-system/sw/share/nixpilot-ui/assets",
+      "/data/openpilot/openpilot/selfdrive/assets",
+      "/data/openpilot/selfdrive/assets",
     ] {
       let pb = PathBuf::from(cand);
       if pb.is_dir() {
         return pb;
       }
     }
-    PathBuf::from(env!("NIXPILOT_OPENPILOT_SRC")).join("openpilot/selfdrive/assets")
+    PathBuf::from("/data/openpilot/selfdrive/assets")
   }
 
   fn font(&mut self, weight: FontWeight) -> Option<&Font> {
@@ -294,40 +300,6 @@ impl Assets {
     }
     self.qrs.get(&key)
   }
-
-  pub fn qr_pixmap(&mut self, data: &str, target_px: u32) -> Option<&Pixmap> {
-    let key = (data.to_string(), target_px);
-    if !self.qrs.contains_key(&key) {
-      if let Ok(code) = QrCode::new(data.as_bytes()) {
-        let dim = code.width();
-        let quiet = 2usize;
-        let total = dim + quiet * 2;
-        let scale = (target_px as usize / total).max(1);
-        let side = (total * scale) as u32;
-        if let Some(mut pm) = Pixmap::new(side, side) {
-          pm.fill(Color::WHITE);
-          let px = pm.pixels_mut();
-          let black = PremultipliedColorU8::from_rgba(0, 0, 0, 255).unwrap();
-          for y in 0..dim {
-            for x in 0..dim {
-              if code[(x, y)] == qrcode::Color::Dark {
-                let x0 = (x + quiet) * scale;
-                let y0 = (y + quiet) * scale;
-                for dy in 0..scale {
-                  let row = (y0 + dy) * (side as usize);
-                  for dx in 0..scale {
-                    px[row + x0 + dx] = black;
-                  }
-                }
-              }
-            }
-          }
-          self.qrs.insert(key.clone(), pm);
-        }
-      }
-    }
-    self.qrs.get(&key)
-  }
 }
 
 fn load_png_resized(path: &Path, target_w: u32, target_h: u32, flip_x: bool) -> Option<Pixmap> {
@@ -402,7 +374,9 @@ fn load_png_resized(path: &Path, target_w: u32, target_h: u32, flip_x: bool) -> 
 pub struct Canvas {
   pub pixmap: Pixmap,
   clip_stack: Vec<RectF>,
-  clip_mask: Option<Mask>,
+  clip_mask_buf: Mask,
+  has_clip: bool,
+  tint_scratch: Option<Pixmap>,
 }
 
 impl Canvas {
@@ -410,7 +384,9 @@ impl Canvas {
     Self {
       pixmap: Pixmap::new(LOGICAL_W as u32, LOGICAL_H as u32).expect("pixmap alloc"),
       clip_stack: Vec::new(),
-      clip_mask: None,
+      clip_mask_buf: Mask::new(LOGICAL_W as u32, LOGICAL_H as u32).expect("clip mask alloc"),
+      has_clip: false,
+      tint_scratch: None,
     }
   }
 
@@ -451,15 +427,16 @@ impl Canvas {
 
   fn rebuild_clip_mask(&mut self) {
     if let Some(r) = self.clip_stack.last().copied() {
-      if let Some(mut mask) = Mask::new(LOGICAL_W as u32, LOGICAL_H as u32) {
-        if let Some(sr) = Rect::from_xywh(r.x, r.y, r.w.max(0.001), r.h.max(0.001)) {
-          let path = PathBuilder::from_rect(sr);
-          mask.fill_path(&path, FillRule::Winding, false, Transform::identity());
-        }
-        self.clip_mask = Some(mask);
+      self.clip_mask_buf.data_mut().fill(0);
+      if let Some(sr) = Rect::from_xywh(r.x, r.y, r.w.max(0.001), r.h.max(0.001)) {
+        let path = PathBuilder::from_rect(sr);
+        self
+          .clip_mask_buf
+          .fill_path(&path, FillRule::Winding, false, Transform::identity());
       }
+      self.has_clip = true;
     } else {
-      self.clip_mask = None;
+      self.has_clip = false;
     }
   }
 
@@ -473,9 +450,8 @@ impl Canvas {
     let mut paint = Paint::default();
     paint.set_color(c.to_skia());
     paint.anti_alias = false;
-    self
-      .pixmap
-      .fill_rect(sr, &paint, Transform::identity(), self.clip_mask.as_ref());
+    let mask = self.has_clip.then_some(&self.clip_mask_buf);
+    self.pixmap.fill_rect(sr, &paint, Transform::identity(), mask);
   }
 
   pub fn fill_gradient_v(&mut self, r: RectF, top: Rgba, bottom: Rgba) {
@@ -499,9 +475,8 @@ impl Canvas {
     };
     let mut paint = Paint::default();
     paint.shader = shader;
-    self
-      .pixmap
-      .fill_rect(sr, &paint, Transform::identity(), self.clip_mask.as_ref());
+    let mask = self.has_clip.then_some(&self.clip_mask_buf);
+    self.pixmap.fill_rect(sr, &paint, Transform::identity(), mask);
   }
 
   fn rounded_rect_path(r: RectF, radius: f32) -> Option<tiny_skia::Path> {
@@ -543,7 +518,7 @@ impl Canvas {
       &paint,
       FillRule::Winding,
       Transform::identity(),
-      self.clip_mask.as_ref(),
+      self.has_clip.then_some(&self.clip_mask_buf),
     );
   }
 
@@ -568,7 +543,7 @@ impl Canvas {
       &paint,
       &stroke,
       Transform::identity(),
-      self.clip_mask.as_ref(),
+      self.has_clip.then_some(&self.clip_mask_buf),
     );
   }
 
@@ -587,7 +562,7 @@ impl Canvas {
       &paint,
       FillRule::Winding,
       Transform::identity(),
-      self.clip_mask.as_ref(),
+      self.has_clip.then_some(&self.clip_mask_buf),
     );
   }
 
@@ -624,7 +599,7 @@ impl Canvas {
       &paint,
       FillRule::Winding,
       Transform::identity(),
-      self.clip_mask.as_ref(),
+      self.has_clip.then_some(&self.clip_mask_buf),
     );
   }
 
@@ -649,7 +624,7 @@ impl Canvas {
       &paint,
       FillRule::Winding,
       Transform::identity(),
-      self.clip_mask.as_ref(),
+      self.has_clip.then_some(&self.clip_mask_buf),
     );
   }
 
@@ -687,34 +662,7 @@ impl Canvas {
       &paint,
       FillRule::Winding,
       Transform::identity(),
-      self.clip_mask.as_ref(),
-    );
-  }
-
-  pub fn draw_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Rgba) {
-    if c.a == 0 || width <= 0.0 {
-      return;
-    }
-    let mut pb = PathBuilder::new();
-    pb.move_to(x0, y0);
-    pb.line_to(x1, y1);
-    let Some(path) = pb.finish() else {
-      return;
-    };
-    let mut paint = Paint::default();
-    paint.set_color(c.to_skia());
-    paint.anti_alias = true;
-    let stroke = Stroke {
-      width,
-      line_cap: LineCap::Round,
-      ..Stroke::default()
-    };
-    self.pixmap.stroke_path(
-      &path,
-      &paint,
-      &stroke,
-      Transform::identity(),
-      self.clip_mask.as_ref(),
+      self.has_clip.then_some(&self.clip_mask_buf),
     );
   }
 
@@ -728,7 +676,7 @@ impl Canvas {
     let xform = Transform::from_scale(scale, scale).post_translate(x, y);
     self
       .pixmap
-      .draw_pixmap(0, 0, pm.as_ref(), &paint, xform, self.clip_mask.as_ref());
+      .draw_pixmap(0, 0, pm.as_ref(), &paint, xform, self.has_clip.then_some(&self.clip_mask_buf));
   }
 
   pub fn draw_pixmap_tinted(&mut self, pm: &Pixmap, cx: f32, cy: f32, rotation_deg: f32, tint: Rgba) {
@@ -737,9 +685,18 @@ impl Canvas {
     }
     let w = pm.width();
     let h = pm.height();
-    let Some(mut tinted) = Pixmap::new(w, h) else {
-      return;
-    };
+    let needs_alloc = self
+      .tint_scratch
+      .as_ref()
+      .map(|s| s.width() != w || s.height() != h)
+      .unwrap_or(true);
+    if needs_alloc {
+      let Some(scratch) = Pixmap::new(w, h) else {
+        return;
+      };
+      self.tint_scratch = Some(scratch);
+    }
+    let tinted = self.tint_scratch.as_mut().unwrap();
     let src = pm.pixels();
     let dst = tinted.pixels_mut();
     let tr = tint.r as u32;
@@ -750,6 +707,7 @@ impl Canvas {
       let p = src[i];
       let a = (p.alpha() as u32 * ta + 127) / 255;
       if a == 0 {
+        dst[i] = PremultipliedColorU8::TRANSPARENT;
         continue;
       }
       let r = ((p.red() as u32 * tr + 127) / 255 * ta + 127) / 255;
@@ -765,9 +723,10 @@ impl Canvas {
     let xform = Transform::from_translate(-hw, -hh)
       .post_rotate(rotation_deg)
       .post_translate(cx, cy);
+    let mask = self.has_clip.then_some(&self.clip_mask_buf);
     self
       .pixmap
-      .draw_pixmap(0, 0, tinted.as_ref(), &paint, xform, self.clip_mask.as_ref());
+      .draw_pixmap(0, 0, tinted.as_ref(), &paint, xform, mask);
   }
 
   pub fn draw_icon(&mut self, assets: &mut Assets, rel: &str, x: f32, y: f32, w: u32, h: u32, opacity: f32) {
@@ -781,7 +740,7 @@ impl Canvas {
         pm.as_ref(),
         &paint,
         Transform::from_translate(x, y),
-        self.clip_mask.as_ref(),
+        self.has_clip.then_some(&self.clip_mask_buf),
       );
     }
   }
@@ -794,7 +753,7 @@ impl Canvas {
       let xform = Transform::from_scale(scale, scale).post_translate(x, y);
       self
         .pixmap
-        .draw_pixmap(0, 0, pm.as_ref(), &paint, xform, self.clip_mask.as_ref());
+        .draw_pixmap(0, 0, pm.as_ref(), &paint, xform, self.has_clip.then_some(&self.clip_mask_buf));
     }
   }
 
@@ -810,8 +769,8 @@ impl Canvas {
     rotation_deg: f32,
     tint: Rgba,
   ) {
-    if let Some(pm) = assets.icon(rel, w, h, flip_x).cloned() {
-      self.draw_pixmap_tinted(&pm, cx, cy, rotation_deg, tint);
+    if let Some(pm) = assets.icon(rel, w, h, flip_x) {
+      self.draw_pixmap_tinted(pm, cx, cy, rotation_deg, tint);
     }
   }
 
@@ -1036,34 +995,6 @@ impl Canvas {
     }
   }
 
-  /// Direct fast CPU NV12 -> RGBA8888 blit with automatic aspect-preserving center-crop.
-  pub fn blit_nv12(
-    &mut self,
-    y_plane: &[u8],
-    uv_plane: &[u8],
-    src_w: usize,
-    src_h: usize,
-    stride: usize,
-    dst: RectF,
-    flip_x: bool,
-    sat_256: i32,
-    rgb_lut: &[u8; 256],
-  ) {
-    if src_w == 0 || src_h == 0 || dst.w <= 0.0 || dst.h <= 0.0 {
-      return;
-    }
-    let src_ar = src_w as f32 / src_h as f32;
-    let dst_ar = dst.w / dst.h;
-    let src_rect = if src_ar > dst_ar {
-      let cw = src_h as f32 * dst_ar;
-      RectF::new((src_w as f32 - cw) * 0.5, 0.0, cw, src_h as f32)
-    } else {
-      let ch = src_w as f32 / dst_ar;
-      RectF::new(0.0, (src_h as f32 - ch) * 0.5, src_w as f32, ch)
-    };
-    self.blit_nv12_src(y_plane, uv_plane, src_w, src_h, stride, src_rect, dst, flip_x, sat_256, rgb_lut);
-  }
-
   /// Blit `mapsd` 1-channel grayscale map (256x256) 1:1 ego-anchored (`EGO=(128,192)`, 18px below ego)
   /// with exact `mici/onroad/navigation.py` dimming (`0.45x`) and route highlight (`127..=129` -> `(72,235,132)`).
   pub fn blit_map_gray(&mut self, gray: &[u8], src_w: usize, src_h: usize, stride: usize, dst: RectF) {
@@ -1104,6 +1035,36 @@ impl Canvas {
 
   pub fn save_png(&self, path: &Path) -> std::io::Result<()> {
     let file = File::create(path)?;
+    self.write_png_to_file(file)
+  }
+
+  /// Atomically save a PNG to `path` via an `O_CREAT | O_EXCL | O_NOFOLLOW` temp file + `rename`,
+  /// preventing symlink attacks in shared directories like `/tmp`.
+  pub fn save_png_atomic_nofollow(&self, path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SNAP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("/tmp"));
+    let name = path
+      .file_name()
+      .and_then(|n| n.to_str())
+      .unwrap_or("snapshot.png");
+    let seq = SNAP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{}.{}.{:x}.tmp", name, std::process::id(), seq));
+    let file = fs::OpenOptions::new()
+      .write(true)
+      .create_new(true)
+      .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+      .mode(0o644)
+      .open(&tmp)?;
+    let res = self.write_png_to_file(file).and_then(|()| fs::rename(&tmp, path));
+    if res.is_err() {
+      let _ = fs::remove_file(&tmp);
+    }
+    res
+  }
+
+  fn write_png_to_file(&self, file: File) -> std::io::Result<()> {
     let w = BufWriter::new(file);
     let mut enc = png::Encoder::new(w, LOGICAL_W as u32, LOGICAL_H as u32);
     enc.set_color(png::ColorType::Rgba);

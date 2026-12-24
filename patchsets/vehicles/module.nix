@@ -18,7 +18,13 @@ let
   cfg = config.vehicle;
   fmtFloat = builtins.toJSON;
   fmtInt = builtins.toString;
-  hasAny = attrs: lib.any (v: v != null) (lib.attrValues attrs);
+
+  # All *.patch files in dir, in file-name order (0001-, 0002-, ...)
+  patchesIn =
+    dir:
+    map (n: dir + "/${n}") (
+      lib.sort lib.lessThan (lib.filter (lib.hasSuffix ".patch") (lib.attrNames (builtins.readDir dir)))
+    );
 in
 {
   options = {
@@ -388,10 +394,12 @@ in
         };
       };
 
-      overrideJson = mkOption {
-        type = types.str;
+      patchesIn = mkOption {
+        type = types.raw;
         readOnly = true;
-        description = "Serialized JSON manifest of all typed vehicle overrides (installed alongside opendbc/NixOS config).";
+        internal = true;
+        default = patchesIn;
+        description = "Helper returning sorted *.patch files in a directory.";
       };
     };
 
@@ -468,26 +476,11 @@ in
       }
     ];
 
-    vehicle.overrideJson = builtins.toJSON {
-      inherit (cfg)
-        name
-        brand
-        platform
-        geometry
-        lateral
-        longitudinal
-        fingerprint
-        safety
-        mads
-        features
-        ;
-    };
+    _module.args.patchesIn = patchesIn;
 
     # Stamp typed vehicle constants into patched sources:
-    # - For SUBARU_ASCENT_2023 (custom angle-LKAS port), update both Python CarSpecs and C panda safety
-    #   in lockstep so C and Python never drift.
-    # - For all vehicles with geometry/lateral/longitudinal overrides, emit a machine-readable manifest
-    #   at `opendbc/car/nixpilot_vehicle.json` for brand-agnostic inspection and tooling.
+    # For SUBARU_ASCENT_2023 (custom angle-LKAS port), update both Python CarSpecs and C panda safety
+    # in lockstep so C and Python never drift.
     vehicle.postPatch = {
       opendbc =
         lib.optionalString
@@ -508,18 +501,7 @@ in
                 '.steer_ratio = ${fmtFloat cfg.geometry.steerRatio},' \
               --replace-fail '.wheelbase = 2.89,' \
                 '.wheelbase = ${fmtFloat cfg.geometry.wheelbase},'
-          ''
-        +
-          lib.optionalString
-            (
-              cfg.platform != "SUBARU_ASCENT_2023"
-              && (hasAny cfg.geometry || hasAny cfg.lateral || hasAny cfg.longitudinal)
-            )
-            ''
-              cat > opendbc/car/nixpilot_vehicle.json <<'EOF'
-              ${cfg.overrideJson}
-              EOF
-            '';
+          '';
 
       openpilot = ''
         if grep -q 'MADS_OVERRIDE_TORQUE' openpilot/selfdrive/controls/controlsd.py; then

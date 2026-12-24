@@ -36,13 +36,22 @@ ephemeral=false
 keep_authkey=0
 ssh_opts=()
 
+need_arg() {
+  if [ "$2" -lt 2 ]; then
+    echo "error: $1 requires an argument" >&2
+    exit 2
+  fi
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
   --auth-key)
+    need_arg "$1" $#
     auth_key=$2
     shift
     ;;
   --auth-key-file)
+    need_arg "$1" $#
     auth_key=$(tr -d '\r\n' <"$2")
     shift
     ;;
@@ -50,6 +59,7 @@ while [ $# -gt 0 ]; do
     use_oauth=1
     ;;
   --tag)
+    need_arg "$1" $#
     tag=$2
     shift
     ;;
@@ -75,9 +85,14 @@ if [ "$use_oauth" = 1 ]; then
   : "${TAILSCALE_OAUTH_CLIENT_ID:?set TAILSCALE_OAUTH_CLIENT_ID for --oauth}"
   : "${TAILSCALE_OAUTH_CLIENT_SECRET:?set TAILSCALE_OAUTH_CLIENT_SECRET for --oauth}"
   echo "minting single-use Tailscale pre-auth key ($tag) via OAuth..."
-  token=$(curl -fsS -X POST https://api.tailscale.com/api/v2/oauth/token \
-    -d "client_id=${TAILSCALE_OAUTH_CLIENT_ID}" \
-    -d "client_secret=${TAILSCALE_OAUTH_CLIENT_SECRET}" | jq -r '.access_token')
+  # Pass credentials via stdin (never argv) so client_secret does not leak to process listings.
+  token=$(
+    jq -rn '"client_id=\(env.TAILSCALE_OAUTH_CLIENT_ID | @uri)&client_secret=\(env.TAILSCALE_OAUTH_CLIENT_SECRET | @uri)"' |
+      curl -fsS -X POST https://api.tailscale.com/api/v2/oauth/token \
+        -H "Content-Type: application/x-www-form-urlencoded" \
+        --data-binary @- |
+      jq -er '.access_token | select(type == "string" and length > 0)'
+  )
   payload=$(jq -nc --arg tag "$tag" --argjson ephemeral "$ephemeral" '{
     capabilities: {
       devices: {
@@ -91,20 +106,32 @@ if [ "$use_oauth" = 1 ]; then
     expirySeconds: 300,
     description: "nixpilot comma bootstrap"
   }')
-  auth_key=$(curl -fsS -X POST https://api.tailscale.com/api/v2/tailnet/-/keys \
-    -H "Authorization: Bearer $token" \
-    -H "Content-Type: application/json" \
-    -d "$payload" | jq -r '.key')
+  auth_key=$(
+    printf 'header = "Authorization: Bearer %s"\n' "$token" |
+      curl -fsS -K - -X POST https://api.tailscale.com/api/v2/tailnet/-/keys \
+        -H "Content-Type: application/json" \
+        -d "$payload" |
+      jq -er '.key | select(type == "string" and length > 0)'
+  )
 fi
 
 is_nixos=$(ssh "${ssh_opts[@]}" "$device" '[ -e /etc/NIXOS ] && echo yes || echo no')
+
+uploaded_bin=""
+cleanup() {
+  if [ -n "$uploaded_bin" ]; then
+    # shellcheck disable=SC2029
+    ssh "${ssh_opts[@]}" "$device" "rm -f $(printf '%q' "$uploaded_bin")" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT
 
 if [ "$is_nixos" = "no" ]; then
   local_sha=$(sha256sum "$ts_bin" | awk '{print $1}')
   remote_sha=$(ssh "${ssh_opts[@]}" "$device" 'sha256sum /data/tailscale-bin/tailscaled 2>/dev/null | awk "{print \$1}"' || true)
   if [ "$local_sha" != "$remote_sha" ]; then
     echo "uploading static aarch64 tailscaled to $device..."
-    ssh "${ssh_opts[@]}" "$device" 'cat > /tmp/nixpilot-tailscaled && chmod 755 /tmp/nixpilot-tailscaled' <"$ts_bin"
+    uploaded_bin=$(ssh "${ssh_opts[@]}" "$device" 'tmp=$(mktemp /tmp/nixpilot-tailscaled.XXXXXX) && cat > "$tmp" && chmod 755 "$tmp" && printf "%s\n" "$tmp"' <"$ts_bin")
   else
     echo "static tailscaled already up to date on $device"
   fi
@@ -119,8 +146,11 @@ if [ -n "$auth_key" ]; then
   fi
 fi
 
-if [ "$is_nixos" = "no" ]; then
-  ssh "${ssh_opts[@]}" "$device" 'bash -s -- --from /tmp/nixpilot-tailscaled --wait && rm -f /tmp/nixpilot-tailscaled' <"$bootstrap_script"
+if [ -n "$uploaded_bin" ]; then
+  q_bin=$(printf '%q' "$uploaded_bin")
+  # shellcheck disable=SC2029
+  ssh "${ssh_opts[@]}" "$device" "f=$q_bin; trap 'rm -f \"\$f\"' EXIT; bash -s -- --from \"\$f\" --wait" <"$bootstrap_script"
+  uploaded_bin=""
 else
   ssh "${ssh_opts[@]}" "$device" 'bash -s -- --wait' <"$bootstrap_script"
 fi

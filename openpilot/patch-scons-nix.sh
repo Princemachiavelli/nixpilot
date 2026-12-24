@@ -1,53 +1,54 @@
+# shellcheck shell=bash
 # Patch openpilot's SCons build scripts for hermetic Nix (native & aarch64 cross) builds.
-# Invoked from openpilot/build.nix postPatch with NIX_* environment variables.
-set -euo pipefail
+# Sourced from openpilot/build.nix postPatch with NIX_* environment variables (do not set -u here:
+# leaking nounset into stdenv phases breaks nixpkgs hooks that reference unset variables).
 
 # tinygrad finds libLLVM via LLVM_PATH; ctypes.util.find_library does not work in the Nix sandbox.
 substituteInPlace openpilot/selfdrive/modeld/SConscript \
   --replace-fail "ctypes.util.find_library('LLVM') is None" "not os.environ.get('LLVM_PATH')"
 
 # Avoid hardcoding AGNOS's /usr/comma/lte/lte.sh; restart lte.service via systemd instead.
-if [ -f openpilot/common/esim/lpa.py ]; then
+if [ -f openpilot/common/esim/lpa.py ] && grep -qF "subprocess.run(['/usr/comma/lte/lte.sh', 'start'], capture_output=True)" openpilot/common/esim/lpa.py; then
   substituteInPlace openpilot/common/esim/lpa.py \
-    --replace-quiet "subprocess.run(['/usr/comma/lte/lte.sh', 'start'], capture_output=True)" \
-                    "subprocess.run(['sudo', 'systemctl', 'restart', 'lte.service'], capture_output=True)"
+    --replace-fail "subprocess.run(['/usr/comma/lte/lte.sh', 'start'], capture_output=True)" \
+    "subprocess.run(['sudo', 'systemctl', 'restart', 'lte.service'], capture_output=True)"
 fi
 
 # Backward-compat for unpatched forks (upstream/starpilot/sunnypilot) against acados v0.6.2 (no qpOASES).
-# Modernized patchsets apply patchsets/modernize/openpilot/0004-acados-upgrade-drop-qpoases.patch directly.
+# Modernized patchsets apply patchsets/modernize/openpilot/0003-acados-upgrade-drop-qpoases.patch directly.
 mpc_dir=openpilot/selfdrive/controls/lib/longitudinal_mpc_lib
-if [ -f "$mpc_dir/SConscript" ] && grep -q 'libqpOASES_e' "$mpc_dir/SConscript"; then
+if [ -f "$mpc_dir/SConscript" ] && grep -qF 'libqpOASES_e' "$mpc_dir/SConscript"; then
   substituteInPlace "$mpc_dir/SConscript" \
-    --replace-quiet "f'{gen}/long_model/long_expl_vde_forw.c'," $'f\'{gen}/long_model/long_expl_vde_forw.c\',\n  f\'{gen}/long_model/long_expl_vde_adj.c\',' \
-    --replace-quiet $'  f\'{gen}/long_model/long_expl_vde_adj.c\',\n\n' "" \
-    --replace-quiet "f'{gen}/long_cost/long_cost_y_hess.c'," "" \
-    --replace-quiet "f'{gen}/long_cost/long_cost_y_e_hess.c'," "" \
-    --replace-quiet "f'{gen}/long_cost/long_cost_y_0_hess.c'," "" \
-    --replace-quiet "'acados_ocp_long.json'," "f'{gen}/acados_ocp_long.json'," \
-    --replace-quiet '"libblasfeo.so", "libhpipm.so", "libqpOASES_e.so.3.1"' '"libblasfeo.so", "libblasfeo.so.0", "libhpipm.so"' \
-    --replace-quiet 'lenv["CFLAGS"].append("-DACADOS_WITH_QPOASES")' '' \
-    --replace-quiet 'lenv["CXXFLAGS"].append("-DACADOS_WITH_QPOASES")' '' \
-    --replace-quiet ", 'qpOASES_e'" ''
+    --replace-fail "f'{gen}/long_model/long_expl_vde_forw.c'," $'f\'{gen}/long_model/long_expl_vde_forw.c\',\n  f\'{gen}/long_model/long_expl_vde_adj.c\',' \
+    --replace-fail $'  f\'{gen}/long_model/long_expl_vde_adj.c\',\n\n' "" \
+    --replace-fail "f'{gen}/long_cost/long_cost_y_hess.c'," "" \
+    --replace-fail "f'{gen}/long_cost/long_cost_y_e_hess.c'," "" \
+    --replace-fail "f'{gen}/long_cost/long_cost_y_0_hess.c'," "" \
+    --replace-fail "'acados_ocp_long.json'," "f'{gen}/acados_ocp_long.json'," \
+    --replace-fail '"libblasfeo.so", "libhpipm.so", "libqpOASES_e.so.3.1"' '"libblasfeo.so", "libblasfeo.so.0", "libhpipm.so"' \
+    --replace-fail 'lenv["CFLAGS"].append("-DACADOS_WITH_QPOASES")' '' \
+    --replace-fail 'lenv["CXXFLAGS"].append("-DACADOS_WITH_QPOASES")' '' \
+    --replace-fail ", 'qpOASES_e'" ''
 fi
-if [ -f "$mpc_dir/long_mpc.py" ] && grep -q 'AcadosOcpSolver.generate(ocp, json_file=JSON_FILE)' "$mpc_dir/long_mpc.py"; then
+if [ -f "$mpc_dir/long_mpc.py" ] && grep -qF 'AcadosOcpSolver.generate(ocp, json_file=JSON_FILE)' "$mpc_dir/long_mpc.py"; then
   substituteInPlace "$mpc_dir/long_mpc.py" \
-    --replace-quiet 'ocp.model = gen_long_model()' $'ocp.name = MODEL_NAME\n  ocp.model = gen_long_model()' \
-    --replace-quiet 'ocp.dims.N = N' 'ocp.solver_options.N_horizon = N' \
-    --replace-quiet 'ocp.code_export_directory = EXPORT_DIR' $'ocp.code_gen_options.code_export_directory = EXPORT_DIR\n  ocp.code_gen_options.json_file = "acados_ocp_long.json"' \
-    --replace-quiet $'    Zl = np.array(constraint_cost_weights)\n    for i in range(N):\n      self.solver.cost_set(i, '\''Zl'\'', Zl)' $'    Zl = np.array(constraint_cost_weights)\n    for i in range(1, N):\n      self.solver.cost_set(i, '\''Zl'\'', Zl)' \
-    --replace-quiet "float(self.solver.get_stats('time_tot')[0])" "float(self.solver.get_stats('time_tot'))" \
-    --replace-quiet 'AcadosOcpSolver.generate(ocp, json_file=JSON_FILE)' 'AcadosOcpSolver.generate(ocp)'
+    --replace-fail 'ocp.model = gen_long_model()' $'ocp.name = MODEL_NAME\n  ocp.model = gen_long_model()' \
+    --replace-fail 'ocp.dims.N = N' 'ocp.solver_options.N_horizon = N' \
+    --replace-fail 'ocp.code_export_directory = EXPORT_DIR' $'ocp.code_gen_options.code_export_directory = EXPORT_DIR\n  ocp.code_gen_options.json_file = "acados_ocp_long.json"' \
+    --replace-fail $'    Zl = np.array(constraint_cost_weights)\n    for i in range(N):\n      self.solver.cost_set(i, '\''Zl'\'', Zl)' $'    Zl = np.array(constraint_cost_weights)\n    for i in range(1, N):\n      self.solver.cost_set(i, '\''Zl'\'', Zl)' \
+    --replace-fail "float(self.solver.get_stats('time_tot')[0])" "float(self.solver.get_stats('time_tot'))" \
+    --replace-fail 'AcadosOcpSolver.generate(ocp, json_file=JSON_FILE)' 'AcadosOcpSolver.generate(ocp)'
 fi
 
 # Platform & compiler from Nix stdenv rather than probing the build host.
 substituteInPlace SConstruct \
   --replace-fail "COMMA_HARDWARE = os.path.isfile('/AGNOS')" "COMMA_HARDWARE = $NIX_COMMA_HARDWARE" \
   --replace-fail 'arch = subprocess.check_output(["uname", "-m"], encoding='"'"'utf8'"'"').rstrip()' \
-                 "arch = \"$NIX_ARCH\"" \
+  "arch = \"$NIX_ARCH\"" \
   --replace-fail "'/data/scons_cache'" "os.environ['TMPDIR'] + '/scons_cache'" \
   --replace-fail "'/tmp/scons_cache'" "os.environ['TMPDIR'] + '/scons_cache'" \
   --replace-fail 'env = Environment(' \
-                 'env = Environment(CC=os.environ["CC"], CXX=os.environ["CXX"], AR=os.environ["AR"], RANLIB=os.environ["RANLIB"],' \
+  'env = Environment(CC=os.environ["CC"], CXX=os.environ["CXX"], AR=os.environ["AR"], RANLIB=os.environ["RANLIB"],' \
   --replace-fail 'env["CC"] = "clang"' "" \
   --replace-fail 'env["CXX"] = "clang++"' "" \
   --replace-fail '  ENV={' '  ENV={**os.environ,' \
@@ -79,14 +80,16 @@ fi
 panda_ver=$(python3 "$NIX_PANDA_VERSION_PY" panda opendbc_repo)
 substituteInPlace panda/SConscript \
   --replace-fail \
-    'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
-    "git = \"$panda_ver\"" \
+  'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
+  "git = \"$panda_ver\"" \
   --replace-fail \
-    'common_flags = []' \
-    'common_flags = ["-fmacro-prefix-map=panda/board/=board/", "-fmacro-prefix-map=./board/=board/", f"-fmacro-prefix-map={opendbc.INCLUDE_PATH}/="]'
-substituteInPlace panda/SConscript --replace-quiet \
-  'Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], encoding='"'"'utf8'"'"').strip())' \
-  'Path(".")'
+  'common_flags = []' \
+  'common_flags = ["-fmacro-prefix-map=panda/board/=board/", "-fmacro-prefix-map=./board/=board/", f"-fmacro-prefix-map={opendbc.INCLUDE_PATH}/="]'
+if grep -qF 'Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], encoding='"'"'utf8'"'"').strip())' panda/SConscript; then
+  substituteInPlace panda/SConscript --replace-fail \
+    'Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], encoding='"'"'utf8'"'"').strip())' \
+    'Path(".")'
+fi
 
 if [ "$NIX_DEVICE" = "1" ]; then
   # Models are compiled on device (DEV=QCOM requires the Adreno GPU).

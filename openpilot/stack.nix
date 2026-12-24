@@ -3,7 +3,6 @@
   pkgsDevice,
   npPkgs,
   npPkgsDevice,
-  pkgsArm64,
   lib,
   python,
   components,
@@ -21,6 +20,30 @@ let
     };
 
   shortRev = src: lib.substring 0 8 (src.rev or "dirty");
+
+  lfsManifest = lib.importJSON ./lfs.json;
+
+  # Content-addressed GITVERSION & normalized __FILE__ patching for panda/SConscript
+  patchPandaSConscript =
+    {
+      sconscript ? "SConscript",
+      pandaDir ? ".",
+      opendbcDir,
+    }:
+    ''
+      panda_ver=$(python3 ${./panda_version.py} ${pandaDir} ${opendbcDir})
+      substituteInPlace ${sconscript} \
+        --replace-fail \
+          'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
+          "git = \"$panda_ver\"" \
+        --replace-fail \
+          'common_flags = []' \
+          'common_flags = ["-fmacro-prefix-map=panda/board/=board/", "-fmacro-prefix-map=./board/=board/", f"-fmacro-prefix-map={opendbc.INCLUDE_PATH}/="]'
+      # StarPilot also reads the repository root from git (for its upstream-sync.json)
+      substituteInPlace ${sconscript} --replace-quiet \
+        'Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], encoding='"'"'utf8'"'"').strip())' \
+        'Path(".")'
+    '';
 
 in
 {
@@ -215,18 +238,16 @@ in
         # all LFS files except the big model for chestnut (comma's USB GPU), like upstream without INCLUDE_BIG_MODEL
         lfsFiles =
           lib.mapAttrs
-            (
-              path: f:
-              pkgs.fetchurl {
+            (path: f: {
+              file = pkgs.fetchurl {
                 name = lib.strings.sanitizeDerivationName (baseNameOf path);
                 url = "https://huggingface.co/buckets/commaai/openpilot-lfs/resolve/sha256/${f.oid}";
                 sha256 = f.oid;
-              }
-            )
+              };
+              inherit (f) oid;
+            })
             (
-              lib.filterAttrs (path: _: !lib.hasPrefix "openpilot/selfdrive/modeld/models/big_" path) (
-                lib.importJSON ./lfs.json
-              )
+              lib.filterAttrs (path: _: !lib.hasPrefix "openpilot/selfdrive/modeld/models/big_" path) lfsManifest
             );
       };
       # openpilot built on the PC, like a developer checkout after `scons`.
@@ -324,7 +345,7 @@ in
         strictDeps = true;
         src = panda-src;
         nativeBuildInputs = [
-          pkgs.scons
+          npPkgs.python312.pkgs.scons
           npPkgs.gcc-arm-embedded
           pkgs.git
           pkgs.removeReferencesTo
@@ -339,18 +360,7 @@ in
           patchShebangs board/crypto/sign.py
           # No .git in the sandbox: derive GITVERSION strictly from panda + opendbc/safety C sources
           # so unrelated openpilot/car/DBC/profile changes keep the exact same firmware signature.
-          panda_ver=$(python3 ${./panda_version.py} . ${opendbc-safety})
-          substituteInPlace SConscript \
-            --replace-fail \
-              'git = subprocess.check_output(["git", "rev-parse", "--short=8", "HEAD"], encoding='"'"'utf8'"'"').strip()' \
-              "git = \"$panda_ver\"" \
-            --replace-fail \
-              'common_flags = []' \
-              'common_flags = ["-fmacro-prefix-map=panda/board/=board/", "-fmacro-prefix-map=./board/=board/", f"-fmacro-prefix-map={opendbc.INCLUDE_PATH}/="]'
-          # StarPilot also reads the repository root from git (for its upstream-sync.json)
-          substituteInPlace SConscript --replace-quiet \
-            'Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], encoding='"'"'utf8'"'"').strip())' \
-            'Path(".")'
+          ${patchPandaSConscript { opendbcDir = opendbc-safety; }}
         '';
 
         enableParallelBuilding = true;
@@ -364,7 +374,7 @@ in
           # test_build.py copies the files of `git ls-files`. board/obj/.placeholder is tracked upstream but ignored.
           git init -q && git add -A && git add -f board/obj/.placeholder
           # StarPilot's test_build.py runs `python -m SCons` (the scons command finds its module itself)
-          export PYTHONPATH=$PYTHONPATH:${pkgs.scons}/${pkgs.python3.sitePackages}
+          export PYTHONPATH=$PYTHONPATH:${npPkgs.python312.pkgs.scons}/${npPkgs.python312.sitePackages}
           python -m unittest -v tests/test_build.py
           runHook postCheck
         '';
@@ -574,7 +584,6 @@ in
       # camera/NV12 metadata files so all patchsets sharing those inputs evaluate to one cached store path.
       # Mainline kernels use MSM DRM (DRM_IOCTL_MSM_GEM_SUBMIT baked into the compiled hcq2 linear by
       # QCOMComputeQueue.submit) and apply tinygrad patches; KGSL (AGNOS 4.9) stays unchanged.
-      lfsManifest = lib.importJSON ./lfs.json;
       hasQcomModels =
         !(ps.vendored or false)
         && lfsManifest ? "openpilot/selfdrive/modeld/models/driving_supercombo.onnx"
@@ -789,7 +798,7 @@ in
         opendbcTestWith
           {
             testPython = runPython.override (o: {
-              extraLibs = o.extraLibs ++ [ pkgs.python312Packages.pytest ];
+              extraLibs = o.extraLibs ++ [ npPkgs.python312.pkgs.pytest ];
             });
             testPath = (hostEnvVars (openpilot-host { })).PYTHONPATH;
           }

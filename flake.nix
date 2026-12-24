@@ -93,7 +93,7 @@
       url = "github:suburbazine/agnos-builder/6e907cde0729d2f575fd48f2ae1bac47a6cb1ed0";
       flake = false;
     };
-    # Older nixpkgs snapshots for systemd 257 and 258 (Linux 4.9 support; GOAL.md, "systemd vs Linux 4.9").
+    # Older nixpkgs snapshots for systemd 257 and 258 (Linux 4.9 support; docs/architecture.md, "systemd vs Linux 4.9").
     nixpkgs-systemd257 = {
       url = "github:NixOS/nixpkgs/nixos-25.05";
       flake = false;

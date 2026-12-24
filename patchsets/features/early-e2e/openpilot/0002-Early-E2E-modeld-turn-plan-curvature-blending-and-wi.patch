@@ -1,0 +1,227 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Wed, 23 Dec 2026 20:04:38 -0800
+Subject: [PATCH 2/3] Early E2E: modeld turn plan curvature blending and wide
+ approach
+
+Squashed from original Early E2E modeld commits:
+- Blend model plan curvature during 90-deg turns to fix action-head understeer
+- Guard stale plan curvature boost, prevent right-turn curb cutting, and add
+  wide right-turn approach bias
+---
+ openpilot/selfdrive/modeld/modeld.py | 157 ++++++++++++++++++++++++++-
+ 1 file changed, 151 insertions(+), 6 deletions(-)
+
+diff --git a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/modeld.py
+index afae284..e68f6a2 100755
+--- a/openpilot/selfdrive/modeld/modeld.py
++++ b/openpilot/selfdrive/modeld/modeld.py
+@@ -38,7 +38,11 @@ from openpilot.common.realtime import config_realtime_process, DT_MDL
+ from openpilot.common.transformations.camera import DEVICE_CAMERAS
+ from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
+ from openpilot.common.transformations.model import get_warp_matrix
+-from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
++from openpilot.selfdrive.controls.lib.desire_helper import (
++  DesireHelper,
++  NAV_TURN_MAX_SPEED,
++  right_turn_approach_distance,
++)
+ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
+ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
+ from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
+@@ -51,10 +55,125 @@ LAT_SMOOTH_SECONDS = 0.0
+ LONG_SMOOTH_SECONDS = 0.3
+ MIN_LAT_CONTROL_SPEED = 0.3
+ BIG_MODEL_TIMEOUT = 60
++RIGHT_TURN_PLAN_WEIGHT_MAX = 0.65
++TURN_PLAN_SPEED_MIN = 1.2
++TURN_PLAN_SPEED_FULL = 3.0
++RIGHT_TURN_CURB_EDGE_MIN = 3.2
++RIGHT_TURN_CURB_EDGE_OPEN = 4.5
++RIGHT_TURN_CURB_FLOOR = 0.15
++RIGHT_APPROACH_OFFSET_M = 0.40
++RIGHT_APPROACH_LEFT_EDGE_MIN = 2.4
++RIGHT_APPROACH_LEFT_LINE_MIN = 1.45
++RIGHT_APPROACH_MAX_CURV = 0.006
++
++
++def compute_turn_plan_weight(model_output: dict[str, np.ndarray], desire: int, v_ego: float,
++                             early_e2e_nav: bool) -> float:
++  """Compute plan-vs-action curvature blend weight for Early E2E 90-deg turns.
++
++  Gated on an active DesireHelper turnLeft/turnRight desire so Springbock's stale recurrent
++  desire_state never amplifies plan curvature after a turn completes or cancels. Ramps above
++  crawl speed (1.2..3.0 m/s) to avoid stop-bar curb diving, keeps full 1.0 weight for wide
++  RHT left turns, and caps right turns at 0.65 with a tight right-road-edge curb guard.
++  """
++  if not early_e2e_nav or v_ego > NAV_TURN_MAX_SPEED:
++    return 0.0
++  if desire not in (log.Desire.turnLeft, log.Desire.turnRight):
++    return 0.0
++
++  raw_desire_state = model_output['desire_state'][0].reshape(-1)
++  dir_prob = float(raw_desire_state[desire])
++  prob_weight = float(np.clip((dir_prob - 0.15) / 0.35, 0.0, 1.0))
++  if prob_weight <= 0.0:
++    return 0.0
++
++  speed_scale = float(np.clip((v_ego - TURN_PLAN_SPEED_MIN) / (TURN_PLAN_SPEED_FULL - TURN_PLAN_SPEED_MIN), 0.0, 1.0))
++  weight = prob_weight * speed_scale
++
++  if desire == log.Desire.turnRight:
++    weight *= RIGHT_TURN_PLAN_WEIGHT_MAX
++    if 'road_edges' in model_output:
++      re_right_y = model_output['road_edges'][0, 1, :, 0]
++      re_right_5m = float(np.interp(5.0, ModelConstants.X_IDXS, re_right_y))
++      re_right_9m = float(np.interp(9.0, ModelConstants.X_IDXS, re_right_y))
++      re_right_eff = max(re_right_5m, 0.90 * re_right_9m)
++      curb_scale = float(np.clip(
++        (re_right_eff - RIGHT_TURN_CURB_EDGE_MIN) / (RIGHT_TURN_CURB_EDGE_OPEN - RIGHT_TURN_CURB_EDGE_MIN),
++        RIGHT_TURN_CURB_FLOOR,
++        1.0,
++      ))
++      weight *= curb_scale
++
++  return float(weight)
++
++
++def compute_right_turn_approach_curvature(model_output: dict[str, np.ndarray], nav_dist: float | None,
++                                          v_ego: float) -> float:
++  """Compute a gentle, bounded left-of-lane curvature bias before a confirmed right turn.
++
++  Convention (openpilot modelV2): y < 0 is left, desiredCurvature < 0 steers left.
++  Hugs up to 0.40 m left inside the current lane when left road-edge & lane-line clearance
++  are verified, widening the turning arc before turn-in without crossing out of the lane.
++  """
++  if nav_dist is None or v_ego < 2.2 or v_ego > NAV_TURN_MAX_SPEED:
++    return 0.0
++  if 'road_edges' not in model_output:
++    return 0.0
++
++  re_left_y = model_output['road_edges'][0, 0, :, 0]
++  re_right_y = model_output['road_edges'][0, 1, :, 0]
++  left_edge_5m = float(np.interp(5.0, ModelConstants.X_IDXS, re_left_y))
++  right_edge_5m = float(np.interp(5.0, ModelConstants.X_IDXS, re_right_y))
++  if left_edge_5m > -RIGHT_APPROACH_LEFT_EDGE_MIN:
++    return 0.0
++
++  # Determine lane center and safe left boundary inside the current lane
++  lane_center_y = 0.0
++  left_bound_y = -RIGHT_APPROACH_LEFT_LINE_MIN
++  if 'lane_lines' in model_output and 'lane_lines_prob' in model_output:
++    probs = model_output['lane_lines_prob'][0, 1::2]
++    l_prob = float(probs[1]) if len(probs) > 2 else 0.0
++    r_prob = float(probs[2]) if len(probs) > 2 else 0.0
++    lines = model_output['lane_lines'][0, :, :, 0]
++    l_y = float(np.interp(5.0, ModelConstants.X_IDXS, lines[1]))
++    r_y = float(np.interp(5.0, ModelConstants.X_IDXS, lines[2]))
++    if l_prob >= 0.30:
++      if l_y > -RIGHT_APPROACH_LEFT_LINE_MIN:
++        return 0.0
++      left_bound_y = l_y
++    if l_prob >= 0.30 and r_prob >= 0.30:
++      lane_center_y = 0.5 * (l_y + r_y)
++    elif r_prob >= 0.30:
++      lane_center_y = r_y - 1.75
++    elif l_prob >= 0.30:
++      lane_center_y = l_y + 1.75
++    else:
++      lane_center_y = min(0.0, right_edge_5m - 1.85)
++  else:
++    lane_center_y = min(0.0, right_edge_5m - 1.85)
++
++  # Ramp smoothly in over 55..35m, hold 35..20m, fade out over 20..15m as turnRight takes over
++  if nav_dist > 35.0:
++    dist_scale = float(np.clip((55.0 - nav_dist) / 20.0, 0.0, 1.0))
++  elif nav_dist < 20.0:
++    dist_scale = float(np.clip((nav_dist - 15.0) / 5.0, 0.0, 1.0))
++  else:
++    dist_scale = 1.0
++
++  target_y = max(lane_center_y - RIGHT_APPROACH_OFFSET_M * dist_scale, left_bound_y + 1.15)
++  # Only nudge left (target_y < 0); if already left of target, hold neutrally (0.0)
++  if target_y >= -0.04:
++    return 0.0
++
++  lookahead_m = max(10.0, v_ego * 1.5)
++  dk = (2.0 * target_y) / (lookahead_m ** 2)
++  return float(np.clip(dk, -RIGHT_APPROACH_MAX_CURV, 0.0))
+ 
+ 
+ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
+-                          lat_action_t: float, long_action_t: float, v_ego: float) -> log.ModelDataV2.Action:
++                          lat_action_t: float, long_action_t: float, v_ego: float,
++                          turn_plan_weight: float = 0.0,
++                          approach_curvature_bias: float = 0.0) -> log.ModelDataV2.Action:
+   if 'action' not in model_output:
+     plan = model_output['plan'][0]
+     desired_accel = get_accel_from_plan(plan[:,Plan.VELOCITY][:,0],
+@@ -69,6 +188,16 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
+   else:
+     desired_accel = model_output['action'][0,1]
+     desired_curvature = model_output['action'][0,0] / (max(2.5, v_ego))**2
++    if turn_plan_weight > 0.0 and 'plan' in model_output:
++      plan = model_output['plan'][0]
++      plan_curvature = get_curvature_from_plan(plan[:,Plan.T_FROM_CURRENT_EULER][:,2],
++                                               plan[:,Plan.ORIENTATION_RATE][:,2],
++                                               ModelConstants.T_IDXS,
++                                               v_ego,
++                                               lat_action_t)
++      desired_curvature = (1.0 - turn_plan_weight) * desired_curvature + turn_plan_weight * plan_curvature
++  if abs(approach_curvature_bias) > 1e-6:
++    desired_curvature += approach_curvature_bias
+   stop = should_stop(v_ego, desired_accel)
+   desired_accel = smooth_value(desired_accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)
+   if v_ego > MIN_LAT_CONTROL_SPEED:
+@@ -321,7 +450,7 @@ def main(demo=False):
+   pub_socks = ["modelV2", "drivingModelData", "cameraOdometry"] + (["chestnutGpuState"] if CHESTNUT else [])
+   pm = PubMaster(pub_socks)
+   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
+-                  "carControl", "controlsState", "lateralDelay"])
++                  "carControl", "controlsState", "lateralDelay", "navInstruction"])
+ 
+   publish_state = PublishState()
+   params = Params()
+@@ -351,7 +480,8 @@ def main(demo=False):
+   long_delay = CP.longitudinalActuatorDelay + LONG_SMOOTH_SECONDS
+   prev_action = log.ModelDataV2.Action()
+ 
+-  DH = DesireHelper()
++  DH = DesireHelper(early_e2e_nav=params.get_bool("EarlyE2ENavEnabled"),
++                    confirm_nav_turns=params.get_bool("EarlyE2EConfirmTurns"))
+ 
+   while True:
+     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
+@@ -458,7 +588,20 @@ def main(demo=False):
+ 
+       if not sm['carControl'].latActive:
+         prev_action.desiredCurvature = sm['controlsState'].curvature
+-      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego)
++      raw_desire_state = model_output['desire_state'][0].reshape(-1)
++      turn_prob_raw = float(
++        raw_desire_state[log.Desire.turnLeft]
++        + raw_desire_state[log.Desire.turnRight]
++      )
++      nav_instruction = sm['navInstruction'] if (sm.valid['navInstruction'] and sm.alive['navInstruction']) else None
++      turn_plan_weight = compute_turn_plan_weight(model_output, desire, v_ego, DH.early_e2e_nav)
++      approach_dist = right_turn_approach_distance(
++        nav_instruction, sm['carState'], desire, DH.lane_change_state, sm['carControl'].latActive, DH.early_e2e_nav
++      )
++      approach_curvature_bias = compute_right_turn_approach_curvature(model_output, approach_dist, v_ego)
++      action = get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
++                                     turn_plan_weight=turn_plan_weight,
++                                     approach_curvature_bias=approach_curvature_bias)
+       prev_action = action
+       fill_model_msg(modelv2_send, model_output, action,
+                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
+@@ -469,7 +612,9 @@ def main(demo=False):
+       l_lane_change_prob = desire_state[log.Desire.laneChangeLeft]
+       r_lane_change_prob = desire_state[log.Desire.laneChangeRight]
+       lane_change_prob = l_lane_change_prob + r_lane_change_prob
+-      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob)
++      turn_prob = desire_state[log.Desire.turnLeft] + desire_state[log.Desire.turnRight]
++      keep_prob = desire_state[log.Desire.keepLeft] + desire_state[log.Desire.keepRight]
++      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, turn_prob, keep_prob, nav_instruction, desire_state)
+       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
+       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
+ 

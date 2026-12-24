@@ -4,8 +4,8 @@
 #   - AGNOS 4.9 (`nixpilot.kernel = "agnos"`): uses downstream `/dev/adsprpc-smd` + `/dev/ion`
 #     initialized by AGNOS `boot.sh` (`start_cdsp`) and StarPilot's SNPE 1.61 runtime.
 #   - Mainline Linux 7.3 (`nixpilot.kernel = "agnos-mainline"` or `"vamos"`):
-#     1. Un-blacklists `fastrpc` on the kernel cmdline and enables `/remoteproc-cdsp` in the DTB
-#        (`os/default.nix` + `os/image/boot-img.nix`),
+#     1. Un-blacklists `fastrpc` in `boot.blacklistedKernelModules` (`agnos-mainline.nix`) and
+#        enables `/remoteproc-cdsp` in the DTB (`os/image/boot-img.nix`),
 #     2. Installs Qualcomm's open-source `quic/fastrpc` (`pkgs.qcom-fastrpc`) providing upstream
 #        `libcdsprpc.so`, `libcdsp_default_listener.so`, `cdsprpcd`, and `fastrpc-healthcheck`,
 #     3. Adds udev rules for `/dev/fastrpc-cdsp*` (group `gpu`, mode `0660`), boots the CDSP
@@ -21,7 +21,8 @@
 let
   cfg = config.nixpilot.dsp;
   np = config.nixpilot;
-  isMainline = np.isMainline;
+  inherit (np) isMainline;
+  inherit (import ./lib/sandbox.nix { inherit lib; }) mkMainlineSandbox;
   resolvedMode =
     if cfg.fastrpcMode != "auto" then
       cfg.fastrpcMode
@@ -66,8 +67,9 @@ let
             # `$out/${sitePackages}`. Upstream's `postInstall` tries to invoke target `python -m pip`
             # solely for dist-info metadata, which fails with Exec format error on x86_64 -> aarch64.
             ''
-              sed -i "s|{exec_prefix}/$out|{exec_prefix}|;s|{prefix}/$out|{prefix}|" \
-                "$out/lib/pkgconfig/opencv4.pc"
+              substituteInPlace "$out/lib/pkgconfig/opencv4.pc" \
+                --replace-fail "{exec_prefix}/$out" "{exec_prefix}" \
+                --replace-warn "{prefix}/$out" "{prefix}"
               mkdir -p "$cxxdev/nix-support"
               echo "''${!outputDev}" >> "$cxxdev/nix-support/propagated-build-inputs"
               for so in "$out/${pkgs.python312.sitePackages}/cv2/python-3.12/"*.so; do
@@ -172,6 +174,7 @@ in
           bindsTo = [ "dev-fastrpc\\x2dcdsp.device" ];
           after = [
             "dev-fastrpc\\x2dcdsp.device"
+            "nixpilot-slot-mounts.service"
             "dsp.mount"
           ];
           wantedBy = [ "dev-fastrpc\\x2dcdsp.device" ];
@@ -192,24 +195,10 @@ in
             ExecStart = "${config.nixpilot.pkgs.qcom-fastrpc}/bin/cdsprpcd";
             Restart = "on-failure";
             RestartSec = "3s";
-            NoNewPrivileges = true;
-            CapabilityBoundingSet = "";
-            ProtectSystem = "strict";
-            ProtectHome = true;
-            PrivateTmp = true;
-            PrivateNetwork = true;
-            ProtectClock = true;
-            ProtectHostname = true;
-            ProtectKernelLogs = true;
-            ProtectKernelTunables = true;
-            ProtectKernelModules = true;
-            ProtectControlGroups = true;
-            RestrictNamespaces = true;
-            RestrictRealtime = true;
-            RestrictSUIDSGID = true;
-            LockPersonality = true;
-            SystemCallArchitectures = "native";
-            RestrictAddressFamilies = [ "AF_UNIX" ];
+          }
+          // mkMainlineSandbox {
+            privateNetwork = true;
+            addressFamilies = [ "AF_UNIX" ];
           };
         };
       })

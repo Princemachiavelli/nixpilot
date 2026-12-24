@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measure standardized camera pipeline metrics on a comma device over SSH and print a Markdown row for GOAL.md.
+# Measure standardized camera pipeline metrics on a comma device over SSH and print a Markdown row for docs/architecture.md.
 #
 # Usage: [SSH_OPTS="-i ~/.ssh/id_ed25519"] scripts/device-camera-bench comma@<ip> [duration-seconds]
 #
@@ -14,27 +14,35 @@ fi
 
 target=$1
 duration=${2:-30}
+if ! [[ "$duration" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: duration must be a positive integer (got: '$duration')" >&2
+  exit 2
+fi
 
 # shellcheck disable=SC2086
 ssh ${SSH_OPTS:-} -o ConnectTimeout=10 "$target" "DURATION=$duration bash -s" <<'REMOTE'
 set -euo pipefail
 
-# Discover PYTHONPATH from a running openpilot process (works on both Native NixOS and stock AGNOS).
-OP_PYTHONPATH=""
-for pat in "openpilot\.selfdrive\.ui\.ui" "openpilot\.system\.manager" "openpilot\.selfdrive\.selfdrived"; do
-  pid=$(pgrep -f "$pat" | head -n 1 || true)
-  if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
-    OP_PYTHONPATH=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^PYTHONPATH=//p' | head -n 1 || true)
-    [ -n "$OP_PYTHONPATH" ] && break
+# Prefer nixpilot-python on Native NixOS (exact active openpilot python + PYTHONPATH);
+# otherwise discover PYTHONPATH from a running openpilot process (stock AGNOS fallback).
+if command -v nixpilot-python >/dev/null 2>&1; then
+  PYBIN=$(command -v nixpilot-python)
+else
+  OP_PYTHONPATH=""
+  for pat in "openpilot\.selfdrive\.ui\.ui" "openpilot\.system\.manager" "openpilot\.selfdrive\.selfdrived"; do
+    pid=$(pgrep -f "$pat" | head -n 1 || true)
+    if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
+      OP_PYTHONPATH=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^PYTHONPATH=//p' | head -n 1 || true)
+      [ -n "$OP_PYTHONPATH" ] && break
+    fi
+  done
+  if [ -z "$OP_PYTHONPATH" ] && [ -d /data/openpilot ]; then
+    OP_PYTHONPATH="/data/openpilot:/data/openpilot/msgq_repo:/data/openpilot/opendbc_repo:/data/openpilot/rednose_repo:/data/openpilot/teleoprtc_repo:/data/openpilot/tinygrad_repo"
   fi
-done
-if [ -z "$OP_PYTHONPATH" ] && [ -d /data/openpilot ]; then
-  OP_PYTHONPATH="/data/openpilot:/data/openpilot/msgq_repo:/data/openpilot/opendbc_repo:/data/openpilot/rednose_repo:/data/openpilot/teleoprtc_repo:/data/openpilot/tinygrad_repo"
+  export PYTHONPATH="${OP_PYTHONPATH}${PYTHONPATH:+:$PYTHONPATH}"
+  PYBIN=$(command -v python3 || true)
+  [ -x "$PYBIN" ] || PYBIN=/usr/local/venv/bin/python3
 fi
-export PYTHONPATH="${OP_PYTHONPATH}${PYTHONPATH:+:$PYTHONPATH}"
-
-PYBIN=$(command -v python3 || true)
-[ -x "$PYBIN" ] || PYBIN=/usr/local/venv/bin/python3
 
 exec "$PYBIN" - <<'PY'
 import os, subprocess, time
@@ -112,7 +120,7 @@ while time.monotonic() - t0 < duration:
     if ds.powerDrawW > 0:
       power_w.append(ds.powerDrawW)
 
-elapsed = time.monotonic() - t0
+elapsed = max(time.monotonic() - t0, 1e-6)
 c1 = proc_cpu_ticks(pid)
 camerad_cpu = f"{100.0 * (c1 - c0) / (clk_tck * elapsed):.1f}%" if (c0 is not None and c1 is not None) else "n/a"
 

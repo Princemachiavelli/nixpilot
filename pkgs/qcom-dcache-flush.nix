@@ -86,4 +86,9 @@ stdenv.mkDerivation {
     EOF
     python3 -m compileall -q -f -s "$out" --invalidation-mode checked-hash "$out"
   '';
+
+  meta = {
+    description = "Ahead-of-time compiled ARM64 dcache_flush helper for tinygrad KGSL";
+    platforms = [ "aarch64-linux" ];
+  };
 }

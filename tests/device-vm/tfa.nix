@@ -1,4 +1,4 @@
-# TF-A for QEMU's virt machine with secure=on (vm.nix, stock-vm.nix): the EL3 that the Qualcomm SCM driver of the
+# TF-A for QEMU's virt machine with secure=on (boot.nix, stock-install.nix): the EL3 that the Qualcomm SCM driver of the
 # AGNOS kernel calls early (smc; on the device: Qualcomm's TrustZone). BL31 answers its calls with "not
 # supported", the driver falls back. BL31 jumps to the kernel (ARM_LINUX_KERNEL_AS_BL33) at kernelBase, with
 # QEMU's DTB at the base of RAM (the -append command line is in it). GICv3 as on the SDM845.
@@ -34,7 +34,7 @@ in
         # QEMU's device tree of this machine with the model of a comma device: openpilot reads the device type from
         # /sys/firmware/devicetree/base/model ("comma mici": the comma 4). smp, memory: as in the run (QEMU puts them
         # in the tree). QEMU still writes the -append command line into /chosen. Dumped with the firmware loaded: QEMU
-        # makes another tree without it (the secure GPIO, the phandles). Also for the NixOS VM (vm.nix): QEMU's own
+        # makes another tree without it (the secure GPIO, the phandles). Also for the NixOS VM (boot.nix): QEMU's own
         # tree has the secure RAM node.
         deviceDtb =
           {

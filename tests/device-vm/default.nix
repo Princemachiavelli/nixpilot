@@ -56,6 +56,16 @@ let
       inherit (system.config.nixpilot) version;
       systemdVersion = system.config.systemd.package.version;
     };
+  uiMockupArgs = system: {
+    kernel = npPkgsDevice.agnosMainlineVmKernel;
+    systemImg = os.system-img system;
+    gitBranch =
+      if system.config.nixpilot.profile != "base" then
+        system.config.nixpilot.profile
+      else
+        pkgs.lib.removePrefix "openpilot-device-" (system.config.nixpilot.openpilot.name or "nixpilot-vm");
+    inherit (system.config.nixpilot) version;
+  };
 in
 {
   inherit tfa;
@@ -64,12 +74,13 @@ in
     boot = bootTcg;
     ui-mockup =
       system:
-      pkgs.callPackage ./ui-mockup {
-        inherit tfa;
-        kernel = npPkgsDevice.agnosMainlineVmKernel;
-        systemImg = os.system-img system;
-        accel = "tcg";
-      };
+      pkgs.callPackage ./ui-mockup (
+        uiMockupArgs system
+        // {
+          inherit tfa;
+          accel = "tcg";
+        }
+      );
     stock-install =
       { branch, kernel }:
       pkgs.callPackage ./stock-install.nix {
@@ -91,12 +102,13 @@ in
       );
     ui-mockup =
       system:
-      pkgsKvm.callPackage ./ui-mockup {
-        tfa = null;
-        kernel = npPkgsDevice.agnosMainlineVmKernel;
-        systemImg = os.system-img system;
-        accel = "kvm";
-      };
+      pkgsKvm.callPackage ./ui-mockup (
+        uiMockupArgs system
+        // {
+          tfa = null;
+          accel = "kvm";
+        }
+      );
     stock-install =
       { branch, kernel }:
       pkgsKvm.callPackage ./stock-install.nix (

@@ -106,7 +106,14 @@ fn encode_wpa_ssid_hex(ssid: &str) -> String {
 }
 
 fn escape_wpa_quoted(s: &str) -> String {
-  s.replace('\\', "\\\\").replace('"', "\\\"")
+  s.chars()
+    .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+    .flat_map(|c| match c {
+      '\\' => ['\\', '\\'].into_iter().take(2),
+      '"' => ['\\', '"'].into_iter().take(2),
+      other => [other, '\0'].into_iter().take(1),
+    })
+    .collect()
 }
 
 struct WpaSocket {
@@ -520,8 +527,10 @@ pub fn signal_updater(sig: i32) {
       continue;
     };
     if let Ok(cmd) = fs::read(ent.path().join("cmdline")) {
-      let s = String::from_utf8_lossy(&cmd);
-      if s.contains("openpilot.system.updated.updated") {
+      let is_updater = cmd
+        .split(|&b| b == 0)
+        .any(|arg| arg == b"openpilot.system.updated.updated");
+      if is_updater {
         unsafe {
           libc::kill(pid, sig);
         }
@@ -650,6 +659,11 @@ impl NetworkController {
           return;
         }
         if let Some(ref pw) = password {
+          if pw.contains(['\r', '\n', '\0']) {
+            let _ = wpa_cmd(&format!("REMOVE_NETWORK {}", nid));
+            set_err("invalid password");
+            return;
+          }
           let escaped = escape_wpa_quoted(pw);
           let ok_psk = wpa_cmd(&format!("SET_NETWORK {} psk \"{}\"", nid, escaped))
             .map(|r| r.trim() == "OK")
@@ -919,6 +933,14 @@ impl NetworkController {
   }
 }
 
+fn is_valid_github_username(username: &str) -> bool {
+  !username.is_empty()
+    && username.len() <= 39
+    && !username.starts_with('-')
+    && !username.ends_with('-')
+    && username.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
 /// Fetch SSH public keys from GitHub (`https://github.com/{user}.keys`) asynchronously
 /// and persist `GithubUsername` + `GithubSshKeys` on success (matches `ssh_key.py`).
 pub fn fetch_github_ssh_keys_async(
@@ -926,6 +948,12 @@ pub fn fetch_github_ssh_keys_async(
   status_out: Arc<Mutex<Option<Result<String, String>>>>,
 ) {
   std::thread::spawn(move || {
+    if !is_valid_github_username(&username) {
+      if let Ok(mut g) = status_out.lock() {
+        *g = Some(Err(format!("Invalid GitHub username '{}'.", username)));
+      }
+      return;
+    }
     let url = format!("https://github.com/{}.keys", username);
     let out = std::process::Command::new("curl")
       .args(["-fsSL", "--max-time", "15", &url])

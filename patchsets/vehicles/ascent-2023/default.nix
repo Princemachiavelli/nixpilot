@@ -1,14 +1,7 @@
 # Typed vehicle submodule for Subaru Ascent 2023 (Global Gen2, 3-camera EyeSight, angle LKAS).
 # Personal regional/infrastructure settings (OSM region, subarulink, remote QCOM builder) live in
 # examples/ascent-2023/default.nix rather than the generic vehicle module.
-{ lib, ... }:
-let
-  patchesIn =
-    dir:
-    map (n: dir + "/${n}") (
-      lib.sort lib.lessThan (lib.filter (lib.hasSuffix ".patch") (lib.attrNames (builtins.readDir dir)))
-    );
-in
+{ patchesIn, ... }:
 {
   vehicle = {
     name = "ascent-2023";

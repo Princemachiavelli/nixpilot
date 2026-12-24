@@ -15,7 +15,7 @@
 
 The sources: AGNOS 20.8 (agnos-builder 65b6cbf5, the release in openpilot's `agnos.json`), its images unpacked by
 `nix build .#agnos-reference`, the GPT images in agnos-builder `firmware/`, and the static proof of concept in
-`nix/agnos` (comparison: `nix build .#agnos-compare-<patchset>`).
+`os/` (comparison: `nix build .#reports.os-compare`).
 
 ### How the comma device boots
 
@@ -80,7 +80,7 @@ programmer (from commaai/flash).
 
 #### The Qualcomm drivers: "link like CUDA, load at run time"
 
-Yes, and the PoC does it (`nix/agnos/vendor.nix`):
+Yes, and the PoC does it (`os/agnos/vendor.nix`):
 
 - The closed userspace comes from the AGNOS system image (one fixed-output fetch, the exact shipped files),
   patched with autoPatchelf for the Nix glibc. Origin and license: next section.
@@ -190,7 +190,7 @@ the same work.
 | `vamos` 7.3 | `spectra` | - | `mainline` | pass (`camera-backend-mainline`) | wired (`os-matrix.vamos-spectra`) | open |
 | `vamos` 7.3 | `camss` | - | `mainline-camss` | pass (`camera-backend-mainline-camss`) | wired (`os-matrix.vamos-camss`) | open |
 | `agnos-mainline` 7.3 | `none` | - | `upstream` (`os-matrix`) | pass (`boot-img-check-agnos-mainline-mici`) | pass (`os-matrix.agnos-mainline-none`) | - |
-| `agnos-mainline` 7.3 | `camss-pix` | `pix` | `mainline-pix` | pass (`camera-backend-mainline-pix`, `gpu-isp-math-test`) | pass (`os-matrix.agnos-mainline-camss-pix`) | open |
+| `agnos-mainline` 7.3 | `camss-pix` | `pix` | `mainline-pix` | pass (`camera-backend-mainline-pix`, `gpu-isp-math-test`) | pass (`os-matrix.agnos-mainline-camss-pix`) | verified (comma four / `mici`) |
 | `agnos-mainline` 7.3 | `camss-pix` | `gpu` | `mainline-pix` | same build | - | open |
 | `agnos-mainline` 7.3 | `camss-pix` | `cpu` | `mainline-pix` | same build | - | open |
 
@@ -207,7 +207,7 @@ the same work.
   with it), `-Wno-error=override-init` (the current kernel headers alias EFSBADCRC and EFSCORRUPTED), no man
   pages (current lxml), the `with*` feature flags of the current package in passthru (the modules read them),
   empty user units and `factory-reset.target.wants` for the fixed unit lists of the modules.
-- The module (`nix/agnos/systemd257.nix`, in the device NixOS): `systemd.package` and `suppressedSystemUnits` for
+- The module (`os/modules/systemd-legacy.nix`, in the device NixOS): `systemd.package` and `suppressedSystemUnits` for
   the upstream units that only 258 and newer have.
 - Initrd: the device has none (ABL boots the kernel, the kernel mounts `system_<slot>` and starts `/sbin/init`;
   `boot.initrd.enable = false`). So the removal of the scripted initrd does not matter for the device. Only the VM
@@ -215,7 +215,7 @@ the same work.
   initrd needs more work (missing binaries such as systemd-factory-reset), not needed now.
 - cgroups as in AGNOS (`/usr/comma/init`): unified cgroup2 on `/sys/fs/cgroup` (Ubuntu's 255 runs so on 4.9;
   systemd uses v2 only for memory there), the CPU policy in a v1 cpuset hierarchy on `/dev/cpusets`.
-  `nix/agnos/isolation.nix` does this in stage 2. Fixed 2026-12-14: cgroup2 is now mounted first (else systemd
+  `os/modules/isolation.nix` does this in stage 2. Fixed 2026-12-14: cgroup2 is now mounted first (else systemd
   falls back to hybrid mode), and PID 1 is moved into the background group (stage 2 runs the commands in a
   child shell, `$$` moved only that shell: systemd and all units were outside the group).
 - `agnos.version` now also hashes `systemd.package` and `/etc`: an image that differs only in the OS layer got
@@ -224,9 +224,9 @@ the same work.
   `RT_GROUP_SCHED` as the AGNOS kernel): multi-user.target, `systemd 257`, cgroup2 (not hybrid), the v1 cpusets
   with PID 1 in the background group (CPUs 0-1), the comma user and paths, comma's units load, no failed units
   except the ones that need the hardware. Passes. Not tested: the 4.9 kernel (needs the device).
-- **4.9 VM (`nix/agnos/vm.nix`, `agnos-vm-test-<patchset>`):** the device kernel itself in QEMU's virt machine
+- **4.9 VM (`tests/device-vm/boot.nix`, `agnos-vm-test-<patchset>`):** the device kernel itself in QEMU's virt machine
   (aarch64, TCG). `agnosKernel` also has virtio-mmio, virtio-blk, virtio-scsi, PL011 and PL031 (one kernel for
-  the device and the VM; the drivers bind only to their device tree nodes). Firmware: TF-A (`nix/agnos/tfa.nix`,
+  the device and the VM; the drivers bind only to their device tree nodes). Firmware: TF-A (`tests/device-vm/tfa.nix`,
   `virt,secure=on`, `ARM_LINUX_KERNEL_AS_BL33`, GICv3, kernel at 0x40280000 after QEMU's DTB): the Qualcomm SCM
   driver calls the secure monitor early, BL31 answers "not supported", the driver falls back ("scm_call failed
   with error code -1"). Result (2026-12-14): **the NixOS image boots on 4.9.103 with systemd 257 to the login
@@ -242,7 +242,7 @@ the same work.
   without `pidfd_open()` (5.4); 260 removed the code for kernels below 5.10. Not build flags: a 258 port would
   revert these upstream cleanups (`overlays/systemd258-pidfd-fallback.patch` is the first). 258 is the default since 2026-12-15 (its VM tests pass with the same failed units as 257);
   current systemd comes with a mainline kernel (vamOS).
-- **Stock AGNOS in the VM (`nix/agnos/stock-vm.nix`, `agnos-stock-vm-test-<patchset>`), install method (1):**
+- **Stock AGNOS in the VM (`tests/device-vm/stock-install.nix`, `agnos-stock-vm-test-<patchset>`), install method (1):**
   comma's system image (the reference) as `sda`, a GPT data disk as `sdb` with the AGNOS partition names
   (stock `boot.sh` finds partitions by PARTNAME on `sd*`), the aarch64 nix branch (`nix-branch-vm`: the cache is
   `file:///data/nix-cache` on userdata) and the installer's `continue.sh`. Stock units start the branch. Under
@@ -253,7 +253,7 @@ the same work.
 
 ### Recommended path
 
-1. **Done: static proof of concept** (`nix/agnos`). The AGNOS kernel (Nix, gcc 16), a boot.img with the AGNOS
+1. **Done: static proof of concept** (`os/`). The AGNOS kernel (Nix, gcc 16), a boot.img with the AGNOS
    header and command line, the vendor blobs from the AGNOS image, comma's scripts and units, NixOS for the
    device (cross-compiled), its ext4 image, and the comparison report.
 2. **First boot on 4.9, slot B** (needs the device): the image with the systemd 257 overlay (option 2 above), flash
@@ -342,13 +342,13 @@ Work for option b:
      component is its directory of the one tree; `vendored = true`: no forks, the committed `.so` files are
      removed except the bundles `vision_models` and `soloist`). `openpilot-host-starpilot` builds (17 native
      objects, StarPilot's `flm` and `ui/native` too). `openpilot-device-starpilot` (cross) is in progress: the
-     build-platform substitutions of `nix/openpilot.nix` assume upstream's SConstruct and SConscripts
+     build-platform substitutions of `openpilot/build.nix` (`openpilot/patch-scons-nix.sh`) assume upstream's SConstruct and SConscripts
      (`submodule_python_paths` fixed; the nanobind stubgen lines of rednose next).
    - Import check (each process in its own interpreter): 47 of 50 import; `ui` (no display) and the webcam
      `camerad` fail the same way upstream; `galaxy.managed` needed `pillow` (now in `pythonPackages`).
      `nix-branch-test-starpilot` passes: the launcher on the Ubuntu root starts manager.py with the Nix Python
      and StarPilot's processes. `maps/operation_owner` calls `git` (AGNOS has it, the Ubuntu base does not).
-   - **AGNOS for each fork** (2026-12-14): `nix/agnos` is one set for each patchset, from its own `agnos.json`
+   - **AGNOS for each fork** (2026-12-14): `os/` is one set for each patchset, from its own `agnos.json`
      (patchset option `agnosManifest` swaps the release). `nix build .#agnos-reference-diff` compares comma's
      20.8 with StarPilot's 20.8.3: own `abl`, `xbl`, `boot` and `system` (aop, devcfg, xbl_config are comma's);
      own kernel build (4.9.103, gcc 9.4); BlueZ and bluealsa (units `bluealsa`, `starpilot-bluetooth-radio`);
@@ -373,7 +373,7 @@ Requirements of the NixOS image for method a (so that the next update and the wa
 - comma's start path: `comma.service` -> `comma.sh` -> `/data/openpilot/launch_openpilot.sh`, so the installed
   branch starts as on AGNOS.
 - Images: `system` as a sparse image (`img2simg`), both `.xz`; `hash` of the decompressed download, `hash_raw`
-  of the raw image (`nix/agnos/reference.nix` reads the same fields). Hosting: GitHub release of the fork, or any
+  of the raw image (`os/agnos/reference.nix` reads the same fields). Hosting: GitHub release of the fork, or any
   HTTPS URL.
 - Nix: `agnos-manifest-<patchset>` (the images and `agnos.json`), `deploy-<patchset> --os` adds them to the branch.
 
@@ -480,7 +480,7 @@ Tests that exist now (`README.md`):
 - `model-runner process-test`: openpilot's process replay against upstream CI references (all brands, no diffs).
 - `model-runner replay`: the driving and DM models on the demo route, CPU and CUDA, patchset comparison.
 - `ui-replay --live`: this build's decisions in the UI on a recorded drive.
-- `sim-test-<patchset>`: the comma system (`nix/agnos/system.nix`) in a NixOS container with the openpilot
+- `sim-test-<patchset>`: the comma system (`os/modules/comma-system.nix`) in a NixOS container with the openpilot
   processes as systemd units, CUDA models, check against the recorded drive. Container, so the PC kernel: it does
   not test the device boot.
 - Next test step: the same module in an aarch64 VM (Mac, HVF, CPU models) to cover the aarch64 closure.

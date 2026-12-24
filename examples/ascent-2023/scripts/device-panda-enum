@@ -2,16 +2,16 @@
 # Run panda-enum-control on a comma 4 over SSH and optionally pull the JSON/Markdown reports.
 #
 # Usage:
-#   scripts/device-panda-enum comma@<ip> [--stop-openpilot] [--pull <dir>] <subcommand> [args...]
+#   examples/ascent-2023/scripts/device-panda-enum comma@<ip> [--stop-openpilot] [--pull <dir>] <subcommand> [args...]
 #
 # Examples (do NOT run until parked with ignition ON):
 #   # While openpilot is running (passive cereal diff):
-#   scripts/device-panda-enum comma@<ip> diff-live --label hvac --window 10
+#   examples/ascent-2023/scripts/device-panda-enum comma@<ip> diff-live --label hvac --window 10
 #
 #   # With openpilot temporarily stopped (automatically restarted on exit):
-#   scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results scan-buses
-#   scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results scan-ecus --buses obd,main,alt
-#   scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results scan-io --bus obd --addr 0x752
+#   examples/ascent-2023/scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results scan-buses
+#   examples/ascent-2023/scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results scan-ecus --buses obd,main,alt
+#   examples/ascent-2023/scripts/device-panda-enum comma@<ip> --stop-openpilot --pull ./panda-enum-results scan-io --bus obd --addr 0x752
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -63,11 +63,19 @@ if [ ! -f "$local_tool" ]; then
   exit 1
 fi
 
+SSH_OPT_ARR=(-o ConnectTimeout=10)
+if [ -n "${SSH_OPTS:-}" ]; then
+  read -r -a _extra_ssh <<< "${SSH_OPTS/#-i ~\//-i $HOME\/}"
+  SSH_OPT_ARR+=("${_extra_ssh[@]}")
+elif [ -n "${NIXPILOT_SSH_KEY:-}" ]; then
+  SSH_OPT_ARR+=(-i "$NIXPILOT_SSH_KEY")
+fi
+
 remote_tool="/tmp/panda-enum-control"
 remote_out="/data/panda-enum"
 
 # Copy the latest tool script to the comma device.
-scp -q -o ConnectTimeout=10 "$local_tool" "$target:$remote_tool"
+scp -q "${SSH_OPT_ARR[@]}" "$local_tool" "$target:$remote_tool"
 
 # Build a shell-escaped argument string for the remote command.
 remote_args=""
@@ -78,28 +86,34 @@ done
 cleanup_remote() {
   if [ "$stop_openpilot" -eq 1 ]; then
     echo "Restarting comma.service on $target ..." >&2
-    ssh -o ConnectTimeout=10 "$target" "sudo systemctl start comma" || true
+    ssh "${SSH_OPT_ARR[@]}" "$target" "sudo systemctl start comma" || true
   fi
 }
 trap cleanup_remote EXIT
 
 if [ "$stop_openpilot" -eq 1 ]; then
   echo "Stopping openpilot (comma.service / tmux) on $target ..." >&2
-  ssh -o ConnectTimeout=10 "$target" \
+  ssh "${SSH_OPT_ARR[@]}" "$target" \
     "sudo systemctl stop comma 2>/dev/null || true; tmux kill-session -t comma 2>/dev/null || true; sleep 1"
 fi
 
-# Run with openpilot's Python and PYTHONPATH (works on NixOS and stock AGNOS).
-ssh -t -o ConnectTimeout=10 "$target" \
+# Run with openpilot's Python and PYTHONPATH (prefer nixpilot-python on Native NixOS).
+ssh -t "${SSH_OPT_ARR[@]}" "$target" \
   "chmod +x $remote_tool && \
-   OP_DIR=\$(readlink -f /data/pythonpath 2>/dev/null || echo /data/openpilot) && \
-   PYBIN=\$(command -v python3 || echo /usr/local/venv/bin/python3) && \
-   PYTHONPATH=\"\$OP_DIR:\$OP_DIR/opendbc_repo:\$OP_DIR/msgq_repo\" \
-   PANDA_ENUM_OUT_DIR=$remote_out \
-   \"\$PYBIN\" $remote_tool$remote_args"
+   if command -v nixpilot-python >/dev/null 2>&1; then \
+     PANDA_ENUM_OUT_DIR=$remote_out nixpilot-python $remote_tool$remote_args; \
+   elif [ -x /run/current-system/sw/bin/nixpilot-python ]; then \
+     PANDA_ENUM_OUT_DIR=$remote_out /run/current-system/sw/bin/nixpilot-python $remote_tool$remote_args; \
+   else \
+     OP_DIR=\$(readlink -f /data/pythonpath 2>/dev/null || echo /data/openpilot); \
+     PYBIN=\$(command -v python3 || echo /usr/local/venv/bin/python3); \
+     PYTHONPATH=\"\$OP_DIR:\$OP_DIR/opendbc_repo:\$OP_DIR/msgq_repo\" \
+     PANDA_ENUM_OUT_DIR=$remote_out \
+     \"\$PYBIN\" $remote_tool$remote_args; \
+   fi"
 
 if [ -n "$pull_dir" ]; then
   mkdir -p "$pull_dir"
   echo "Pulling reports from $target:$remote_out -> $pull_dir ..." >&2
-  scp -q -o ConnectTimeout=10 "$target:$remote_out/*" "$pull_dir/" || true
+  scp -q "${SSH_OPT_ARR[@]}" "$target:$remote_out/*" "$pull_dir/" || true
 fi

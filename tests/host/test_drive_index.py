@@ -6,6 +6,8 @@ import json
 import os
 import sys
 import threading
+import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -275,3 +277,86 @@ def test_drive_explorer_http_server(tmp_path: Path) -> None:
     finally:
         srv.shutdown()
         srv.server_close()
+        handler.close_state()
+
+
+def test_drive_explorer_security_and_reload(tmp_path: Path) -> None:
+    """Regression tests: DuckDB external file access blocked, video path traversal blocked, POST /api/reload works."""
+    media_dir = tmp_path / "media"
+    media_dir.mkdir()
+    # Place a file outside media_dir that path traversal would attempt to read
+    outside_dir = tmp_path / "secret"
+    outside_dir.mkdir()
+    (outside_dir / "qcamera.ts").write_bytes(b"SECRET_OUTSIDE_MEDIA")
+
+    catalog = _sample_catalog()
+    # Also include a malicious catalog segment_id attempting '../secret' traversal
+    traversal_rec = dict(catalog["segments"]["00000056--de8ca1a696--20"])
+    traversal_rec["segment_id"] = "../secret"
+    catalog["segments"]["../secret"] = traversal_rec
+
+    pq_path = tmp_path / "segments.parquet"
+    storage.write_parquet(catalog, pq_path)
+    index_html = (DRIVE_INDEX_DIR / "index.html").read_bytes()
+    handler = drive_index.make_explorer_handler(
+        index_path=pq_path,
+        r2_store=None,
+        media_dir=media_dir,
+        index_html=index_html,
+    )
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        # 1. DuckDB external file access via /api/query?where=... must be blocked with HTTP 400
+        for bad_where in (
+            "read_text('/etc/passwd') IS NOT NULL",
+            "1=1; SELECT 1",
+        ):
+            qs = urllib.parse.urlencode({"where": bad_where})
+            with pytest.raises(urllib.error.HTTPError) as exc_info:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/api/query?{qs}", timeout=5
+                )
+            assert exc_info.value.code == 400
+            err_body = json.loads(exc_info.value.read().decode("utf-8"))
+            assert err_body.get("error")
+
+        # 2. /api/video/..%2F... must never escape media_dir (neither unknown IDs nor poisoned segment_id)
+        for bad_video in (
+            "..%2Fsecret",
+            "..%2F..%2Fetc%2Fpasswd",
+        ):
+            with pytest.raises(urllib.error.HTTPError) as exc_info:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/api/video/{bad_video}", timeout=5
+                )
+            assert exc_info.value.code == 404
+
+        # 3. POST /api/reload safely reloads updated Parquet catalog without leaking old state
+        clean_catalog = _sample_catalog()
+        new_seg = dict(clean_catalog["segments"]["00000056--de8ca1a696--20"])
+        new_seg["segment_id"] = "00000056--de8ca1a696--30"
+        new_seg["segment"] = 30
+        clean_catalog["segments"]["00000056--de8ca1a696--30"] = new_seg
+        storage.write_parquet(clean_catalog, pq_path)
+
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/reload", data=b"", method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=5) as r:
+            assert r.status == 200
+            reloaded = json.loads(r.read().decode("utf-8"))
+            assert reloaded["ok"] is True
+            assert reloaded["meta"]["total_segments"] == 3
+
+        with urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/api/meta", timeout=5
+        ) as r:
+            meta = json.loads(r.read().decode("utf-8"))
+            assert meta["total_segments"] == 3
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        handler.close_state()

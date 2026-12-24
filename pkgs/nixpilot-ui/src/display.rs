@@ -10,8 +10,6 @@ use std::ptr;
 
 pub const LOGICAL_W: usize = 536;
 pub const LOGICAL_H: usize = 240;
-pub const PANEL_W: usize = 240;
-pub const PANEL_H: usize = 536;
 
 // DRM fourcc 'AB24' = DRM_FORMAT_ABGR8888 (R,G,B,A bytes in little-endian memory — matches tiny-skia Pixmap!)
 const DRM_FORMAT_ABGR8888: u32 =
@@ -24,9 +22,6 @@ const DRM_FORMAT_XRGB8888: u32 =
 const DRM_IOCTL_BASE: u32 = b'd' as u32;
 const fn iowr(nr: u32, size: usize) -> libc::c_ulong {
   ((3u32 << 30) | ((size as u32) << 16) | (DRM_IOCTL_BASE << 8) | nr) as libc::c_ulong
-}
-const fn iow(nr: u32, size: usize) -> libc::c_ulong {
-  ((1u32 << 30) | ((size as u32) << 16) | (DRM_IOCTL_BASE << 8) | nr) as libc::c_ulong
 }
 
 const DRM_MODE_CONNECTED: u32 = 1;
@@ -288,99 +283,131 @@ pub struct DrmDisplay {
 }
 
 impl DrmDisplay {
+  fn destroy_dumb(drm_fd: RawFd, b: &DumbBuffer) {
+    if !b.map.is_null() {
+      unsafe { libc::munmap(b.map as *mut libc::c_void, b.size as usize) };
+    }
+    if b.fb_id != 0 {
+      let mut id = b.fb_id;
+      let _ = drm_ioctl(drm_fd, iowr(0xAF, 4), &mut id);
+    }
+    if b.handle != 0 {
+      let mut dreq = DrmModeDestroyDumb { handle: b.handle };
+      let _ = drm_ioctl(drm_fd, iowr(0xB4, std::mem::size_of::<DrmModeDestroyDumb>()), &mut dreq);
+    }
+  }
+
+  fn close_fds(drm_fd: RawFd, magic_sock: RawFd) {
+    if drm_fd >= 0 {
+      unsafe { libc::close(drm_fd) };
+    }
+    if magic_sock >= 0 {
+      unsafe { libc::close(magic_sock) };
+    }
+  }
+
   pub fn open() -> io::Result<Self> {
     let (drm_fd, magic_sock) = match receive_drm_fd_from_magic() {
       Some((fd, sock)) => (fd, sock),
       None => (open_drm_direct()?, -1),
     };
 
-    let model = fs::read_to_string("/sys/firmware/devicetree/base/model").unwrap_or_default();
-    let canonical_zero = model.contains("mici")
-      || fs::read_to_string("/sys/class/drm/card0-DSI-1/status").is_ok();
+    let init_res: io::Result<Self> = (|| {
+      let model = fs::read_to_string("/sys/firmware/devicetree/base/model").unwrap_or_default();
+      let canonical_zero = model.contains("mici")
+        || fs::read_to_string("/sys/class/drm/card0-DSI-1/status").is_ok();
 
-    // Query DRM resources
-    let mut res = DrmModeCardRes::default();
-    drm_ioctl(drm_fd, iowr(0xA0, std::mem::size_of::<DrmModeCardRes>()), &mut res)?;
+      // Query DRM resources
+      let mut res = DrmModeCardRes::default();
+      drm_ioctl(drm_fd, iowr(0xA0, std::mem::size_of::<DrmModeCardRes>()), &mut res)?;
 
-    let mut crtcs = vec![0u32; res.count_crtcs as usize];
-    let mut conns = vec![0u32; res.count_connectors as usize];
-    let mut encs = vec![0u32; res.count_encoders as usize];
-    let mut fbs = vec![0u32; res.count_fbs as usize];
-    res.crtc_id_ptr = crtcs.as_mut_ptr() as u64;
-    res.connector_id_ptr = conns.as_mut_ptr() as u64;
-    res.encoder_id_ptr = encs.as_mut_ptr() as u64;
-    res.fb_id_ptr = fbs.as_mut_ptr() as u64;
-    drm_ioctl(drm_fd, iowr(0xA0, std::mem::size_of::<DrmModeCardRes>()), &mut res)?;
+      let mut crtcs = vec![0u32; res.count_crtcs as usize];
+      let mut conns = vec![0u32; res.count_connectors as usize];
+      let mut encs = vec![0u32; res.count_encoders as usize];
+      let mut fbs = vec![0u32; res.count_fbs as usize];
+      res.crtc_id_ptr = crtcs.as_mut_ptr() as u64;
+      res.connector_id_ptr = conns.as_mut_ptr() as u64;
+      res.encoder_id_ptr = encs.as_mut_ptr() as u64;
+      res.fb_id_ptr = fbs.as_mut_ptr() as u64;
+      drm_ioctl(drm_fd, iowr(0xA0, std::mem::size_of::<DrmModeCardRes>()), &mut res)?;
 
-    let mut found_conn = 0u32;
-    let mut found_crtc = 0u32;
-    let mut found_mode = DrmModeInfo::default();
+      let mut found_conn = 0u32;
+      let mut found_crtc = 0u32;
+      let mut found_mode = DrmModeInfo::default();
 
-    for &cid in &conns {
-      let mut conn = DrmModeGetConnector {
-        connector_id: cid,
-        ..Default::default()
-      };
-      if drm_ioctl(drm_fd, iowr(0xA7, std::mem::size_of::<DrmModeGetConnector>()), &mut conn).is_err() {
-        continue;
-      }
-      if conn.connection != DRM_MODE_CONNECTED || conn.count_modes == 0 {
-        continue;
-      }
-      let mut modes = vec![DrmModeInfo::default(); conn.count_modes as usize];
-      let mut c_encs = vec![0u32; conn.count_encoders as usize];
-      let mut props = vec![0u32; conn.count_props as usize];
-      let mut prop_vals = vec![0u64; conn.count_props as usize];
-      conn.modes_ptr = modes.as_mut_ptr() as u64;
-      conn.encoders_ptr = c_encs.as_mut_ptr() as u64;
-      conn.props_ptr = props.as_mut_ptr() as u64;
-      conn.prop_values_ptr = prop_vals.as_mut_ptr() as u64;
-      if drm_ioctl(drm_fd, iowr(0xA7, std::mem::size_of::<DrmModeGetConnector>()), &mut conn).is_err() {
-        continue;
-      }
-      found_conn = cid;
-      found_mode = modes[0];
-      if conn.encoder_id != 0 {
-        let mut enc = DrmModeGetEncoder {
-          encoder_id: conn.encoder_id,
+      for &cid in &conns {
+        let mut conn = DrmModeGetConnector {
+          connector_id: cid,
           ..Default::default()
         };
-        if drm_ioctl(drm_fd, iowr(0xA6, std::mem::size_of::<DrmModeGetEncoder>()), &mut enc).is_ok()
-          && enc.crtc_id != 0
-        {
-          found_crtc = enc.crtc_id;
+        if drm_ioctl(drm_fd, iowr(0xA7, std::mem::size_of::<DrmModeGetConnector>()), &mut conn).is_err() {
+          continue;
         }
+        if conn.connection != DRM_MODE_CONNECTED || conn.count_modes == 0 {
+          continue;
+        }
+        let mut modes = vec![DrmModeInfo::default(); conn.count_modes as usize];
+        let mut c_encs = vec![0u32; conn.count_encoders as usize];
+        let mut props = vec![0u32; conn.count_props as usize];
+        let mut prop_vals = vec![0u64; conn.count_props as usize];
+        conn.modes_ptr = modes.as_mut_ptr() as u64;
+        conn.encoders_ptr = c_encs.as_mut_ptr() as u64;
+        conn.props_ptr = props.as_mut_ptr() as u64;
+        conn.prop_values_ptr = prop_vals.as_mut_ptr() as u64;
+        if drm_ioctl(drm_fd, iowr(0xA7, std::mem::size_of::<DrmModeGetConnector>()), &mut conn).is_err() {
+          continue;
+        }
+        found_conn = cid;
+        found_mode = modes[0];
+        if conn.encoder_id != 0 {
+          let mut enc = DrmModeGetEncoder {
+            encoder_id: conn.encoder_id,
+            ..Default::default()
+          };
+          if drm_ioctl(drm_fd, iowr(0xA6, std::mem::size_of::<DrmModeGetEncoder>()), &mut enc).is_ok()
+            && enc.crtc_id != 0
+          {
+            found_crtc = enc.crtc_id;
+          }
+        }
+        if found_crtc == 0 && !crtcs.is_empty() {
+          found_crtc = crtcs[0];
+        }
+        break;
       }
-      if found_crtc == 0 && !crtcs.is_empty() {
-        found_crtc = crtcs[0];
+
+      if found_conn == 0 || found_crtc == 0 {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "no connected DRM display"));
       }
-      break;
+
+      let pw = found_mode.hdisplay as u32;
+      let ph = found_mode.vdisplay as u32;
+      let b0 = Self::alloc_dumb(drm_fd, pw, ph)?;
+      let b1 = match Self::alloc_dumb(drm_fd, pw, ph) {
+        Ok(b) => b,
+        Err(e) => {
+          Self::destroy_dumb(drm_fd, &b0);
+          return Err(e);
+        }
+      };
+
+      Ok(Self {
+        drm_fd,
+        magic_sock,
+        crtc_id: found_crtc,
+        connector_id: found_conn,
+        mode: found_mode,
+        bufs: [b0, b1],
+        back: 0,
+        needs_modeset: magic_sock < 0,
+        canonical_zero,
+      })
+    })();
+
+    if init_res.is_err() {
+      Self::close_fds(drm_fd, magic_sock);
     }
-
-    if found_conn == 0 || found_crtc == 0 {
-      if magic_sock >= 0 {
-        unsafe { libc::close(magic_sock) };
-      }
-      unsafe { libc::close(drm_fd) };
-      return Err(io::Error::new(io::ErrorKind::NotFound, "no connected DRM display"));
-    }
-
-    let pw = found_mode.hdisplay as u32;
-    let ph = found_mode.vdisplay as u32;
-    let b0 = Self::alloc_dumb(drm_fd, pw, ph)?;
-    let b1 = Self::alloc_dumb(drm_fd, pw, ph)?;
-
-    Ok(Self {
-      drm_fd,
-      magic_sock,
-      crtc_id: found_crtc,
-      connector_id: found_conn,
-      mode: found_mode,
-      bufs: [b0, b1],
-      back: 0,
-      needs_modeset: magic_sock < 0,
-      canonical_zero,
-    })
+    init_res
   }
 
   fn alloc_dumb(drm_fd: RawFd, width: u32, height: u32) -> io::Result<DumbBuffer> {
@@ -392,11 +419,19 @@ impl DrmDisplay {
     };
     drm_ioctl(drm_fd, iowr(0xB2, std::mem::size_of::<DrmModeCreateDumb>()), &mut creq)?;
 
+    let cleanup_handle = |handle: u32| {
+      let mut dreq = DrmModeDestroyDumb { handle };
+      let _ = drm_ioctl(drm_fd, iowr(0xB4, std::mem::size_of::<DrmModeDestroyDumb>()), &mut dreq);
+    };
+
     let mut mreq = DrmModeMapDumb {
       handle: creq.handle,
       ..Default::default()
     };
-    drm_ioctl(drm_fd, iowr(0xB3, std::mem::size_of::<DrmModeMapDumb>()), &mut mreq)?;
+    if let Err(e) = drm_ioctl(drm_fd, iowr(0xB3, std::mem::size_of::<DrmModeMapDumb>()), &mut mreq) {
+      cleanup_handle(creq.handle);
+      return Err(e);
+    }
 
     let map = unsafe {
       libc::mmap(
@@ -409,7 +444,9 @@ impl DrmDisplay {
       )
     };
     if map == libc::MAP_FAILED {
-      return Err(io::Error::last_os_error());
+      let err = io::Error::last_os_error();
+      cleanup_handle(creq.handle);
+      return Err(err);
     }
     unsafe { ptr::write_bytes(map as *mut u8, 0, creq.size as usize) };
 
@@ -426,7 +463,11 @@ impl DrmDisplay {
     if drm_ioctl(drm_fd, iowr(0xB8, std::mem::size_of::<DrmModeFbCmd2>()), &mut fb).is_err() {
       fb.pixel_format = DRM_FORMAT_XRGB8888;
       fb.fb_id = 0;
-      drm_ioctl(drm_fd, iowr(0xB8, std::mem::size_of::<DrmModeFbCmd2>()), &mut fb)?;
+      if let Err(e) = drm_ioctl(drm_fd, iowr(0xB8, std::mem::size_of::<DrmModeFbCmd2>()), &mut fb) {
+        unsafe { libc::munmap(map, creq.size as usize) };
+        cleanup_handle(creq.handle);
+        return Err(e);
+      }
       swap_rb = true;
     }
 
@@ -438,6 +479,12 @@ impl DrmDisplay {
       map: map as *mut u8,
       swap_rb,
     })
+  }
+
+  #[inline]
+  fn read_px(rgba: &[u8], idx: usize) -> u32 {
+    let off = idx * 4;
+    u32::from_ne_bytes([rgba[off], rgba[off + 1], rgba[off + 2], rgba[off + 3]])
   }
 
   #[inline]
@@ -454,7 +501,7 @@ impl DrmDisplay {
   }
 
   /// Blit 536x240 RGBA8888 logical buffer into either:
-  /// - 240x536 portrait panel (`mici` DSI) via 16x16 tiled 90° transpose, OR
+  /// - portrait panel (`mici` 240x536 DSI or any portrait panel, centered) via 16x16 tiled 90° transpose, OR
   /// - landscape panel (e.g. QEMU `virtio-gpu` 536x240) via direct centered copy,
   /// and page-flip.
   pub fn present(&mut self, logical_rgba: &[u8]) {
@@ -463,12 +510,14 @@ impl DrmDisplay {
     }
 
     let buf = &self.bufs[self.back];
-    let src = logical_rgba.as_ptr() as *const u32;
-    let dst = buf.map as *mut u32;
-    let dst_stride = (buf.pitch / 4) as usize;
+    let dst_bytes = buf.map;
+    let dst_pitch = buf.pitch as usize;
     let swap_rb = buf.swap_rb;
     let mode_w = self.mode.hdisplay as usize;
     let mode_h = self.mode.vdisplay as usize;
+    if dst_pitch < mode_w * 4 || (buf.size as usize) < dst_pitch.saturating_mul(mode_h) {
+      return;
+    }
 
     if mode_w >= mode_h {
       // Landscape display (e.g. QEMU virtio-gpu 536x240): direct centered copy
@@ -477,41 +526,41 @@ impl DrmDisplay {
       let ox = (mode_w - cw) / 2;
       let oy = (mode_h - ch) / 2;
       for y in 0..ch {
-        let srow = unsafe { src.add(y * LOGICAL_W) };
-        let drow = unsafe { dst.add((oy + y) * dst_stride + ox) };
+        let drow = unsafe { dst_bytes.add((oy + y) * dst_pitch + ox * 4) };
         if !swap_rb {
-          unsafe { ptr::copy_nonoverlapping(srow, drow, cw) };
+          let srow = &logical_rgba[y * LOGICAL_W * 4..];
+          unsafe { ptr::copy_nonoverlapping(srow.as_ptr(), drow, cw * 4) };
         } else {
+          let row_base = y * LOGICAL_W;
           for x in 0..cw {
-            unsafe { *drow.add(x) = Self::maybe_swap_rb(*srow.add(x), true) };
+            let v = Self::maybe_swap_rb(Self::read_px(logical_rgba, row_base + x), true);
+            unsafe { ptr::write_unaligned(drow.add(x * 4) as *mut u32, v) };
           }
         }
       }
     } else {
-      // Portrait 240x536 comma four (`mici`) DSI panel: 16x16 tiled 90° transpose
-      let w = mode_h; // 536
-      let h = mode_w; // 240
-      if logical_rgba.len() < w * h * 4 {
-        return;
-      }
+      // Portrait panel (e.g. 240x536 comma four `mici` DSI): 16x16 tiled 90° transpose, centered safely
+      let cw = LOGICAL_W.min(mode_h);
+      let ch = LOGICAL_H.min(mode_w);
+      let ox = (mode_w - ch) / 2;
+      let oy = (mode_h - cw) / 2;
       const TILE: usize = 16;
 
       if self.canonical_zero {
-        // Pure 270° CW (90° CCW) rotation for mici (top-down tiny-skia -> 240x536 portrait):
-        // lx = (W - 1) - py, ly = px  (matches rcore_comma.c OpenGL Y-up flipped to Y-down)
+        // Pure 270° CW (90° CCW) rotation for mici (top-down tiny-skia -> portrait):
+        // lx = (cw - 1) - py, ly = px  (matches rcore_comma.c OpenGL Y-up flipped to Y-down)
         let mut py0 = 0;
-        while py0 < w {
-          let py1 = (py0 + TILE).min(w);
+        while py0 < cw {
+          let py1 = (py0 + TILE).min(cw);
           let mut px0 = 0;
-          while px0 < h {
-            let px1 = (px0 + TILE).min(h);
+          while px0 < ch {
+            let px1 = (px0 + TILE).min(ch);
             for py in py0..py1 {
-              let drow = unsafe { dst.add(py * dst_stride) };
-              let sx = (w - 1) - py;
+              let drow = unsafe { dst_bytes.add((oy + py) * dst_pitch + ox * 4) };
+              let sx = (cw - 1) - py;
               for px in px0..px1 {
-                unsafe {
-                  *drow.add(px) = Self::maybe_swap_rb(*src.add(px * w + sx), swap_rb);
-                }
+                let v = Self::maybe_swap_rb(Self::read_px(logical_rgba, px * LOGICAL_W + sx), swap_rb);
+                unsafe { ptr::write_unaligned(drow.add(px * 4) as *mut u32, v) };
               }
             }
             px0 += TILE;
@@ -520,19 +569,21 @@ impl DrmDisplay {
         }
       } else {
         // Pure 90° CW rotation for tizi (top-down tiny-skia -> portrait):
-        // lx = py, ly = (H - 1) - px
+        // lx = py, ly = (ch - 1) - px
         let mut py0 = 0;
-        while py0 < w {
-          let py1 = (py0 + TILE).min(w);
+        while py0 < cw {
+          let py1 = (py0 + TILE).min(cw);
           let mut px0 = 0;
-          while px0 < h {
-            let px1 = (px0 + TILE).min(h);
+          while px0 < ch {
+            let px1 = (px0 + TILE).min(ch);
             for py in py0..py1 {
-              let drow = unsafe { dst.add(py * dst_stride) };
+              let drow = unsafe { dst_bytes.add((oy + py) * dst_pitch + ox * 4) };
               for px in px0..px1 {
-                unsafe {
-                  *drow.add(px) = Self::maybe_swap_rb(*src.add(((h - 1) - px) * w + py), swap_rb);
-                }
+                let v = Self::maybe_swap_rb(
+                  Self::read_px(logical_rgba, ((ch - 1) - px) * LOGICAL_W + py),
+                  swap_rb,
+                );
+                unsafe { ptr::write_unaligned(drow.add(px * 4) as *mut u32, v) };
               }
             }
             px0 += TILE;
@@ -604,24 +655,9 @@ impl DrmDisplay {
 impl Drop for DrmDisplay {
   fn drop(&mut self) {
     for b in &self.bufs {
-      if !b.map.is_null() {
-        unsafe { libc::munmap(b.map as *mut libc::c_void, b.size as usize) };
-      }
-      if b.fb_id != 0 {
-        let mut id = b.fb_id;
-        let _ = drm_ioctl(self.drm_fd, iowr(0xAF, 4), &mut id);
-      }
-      if b.handle != 0 {
-        let mut dreq = DrmModeDestroyDumb { handle: b.handle };
-        let _ = drm_ioctl(self.drm_fd, iowr(0xB4, std::mem::size_of::<DrmModeDestroyDumb>()), &mut dreq);
-      }
+      Self::destroy_dumb(self.drm_fd, b);
     }
-    if self.drm_fd >= 0 {
-      unsafe { libc::close(self.drm_fd) };
-    }
-    if self.magic_sock >= 0 {
-      unsafe { libc::close(self.magic_sock) };
-    }
+    Self::close_fds(self.drm_fd, self.magic_sock);
   }
 }
 

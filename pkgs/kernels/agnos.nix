@@ -85,17 +85,27 @@ in
         # nixpkgs joins the per-module certificates of its newer module signing (kmodigest), 4.9 makes none;
         # also drop the /lib/modules/4.9.103/{source,build} symlinks that drag -dev + host gcc (~860 MiB) into device closures.
         postInstall =
-          (lib.replaceStrings
-            [
-              "cat > modules.cer\n"
-              "xargs -d'\\n' rm\n"
-            ]
-            [
-              "cat > /dev/null || true\n"
-              "xargs -d'\\n' rm -f\n"
-            ]
-            old.postInstall
-          )
+          let
+            patched =
+              lib.replaceStrings
+                [
+                  "cat > modules.cer\n"
+                  "xargs -d'\\n' rm\n"
+                ]
+                [
+                  "cat > /dev/null || true\n"
+                  "xargs -d'\\n' rm -f\n"
+                ]
+                old.postInstall;
+          in
+          assert lib.assertMsg
+            (
+              lib.hasInfix "cat > modules.cer\n" old.postInstall
+              && lib.hasInfix "xargs -d'\\n' rm\n" old.postInstall
+              && patched != old.postInstall
+            )
+            "pkgs/kernels/agnos.nix: nixpkgs kernel postInstall drifted; expected kmodigest certificate lines not found";
+          patched
           + ''
             rm -f $modules/lib/modules/*/source $modules/lib/modules/*/build
           '';

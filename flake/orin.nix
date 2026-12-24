@@ -50,18 +50,16 @@ in
       example-orin-nx-aa = exampleOrinNxAa;
       example-orin-nx-aa-installer = exampleOrinNxAaInstaller;
     };
+
+    # Native aarch64-linux offline installer ISO (built on an aarch64 builder, matching qcom-models).
+    packages.aarch64-linux = {
+      example-orin-nx-aa-installer-iso = exampleOrinNxAaInstaller.config.system.build.isoImage;
+    };
   };
 
-  perSystem =
-    { system, ... }:
-    {
-      packages =
-        if system == "x86_64-linux" then
-          {
-            example-flash-orin-nx-aa = exampleOrinNxAa.config.system.build.flashScript;
-            example-orin-nx-aa-installer-iso = exampleOrinNxAaInstaller.config.system.build.isoImage;
-          }
-        else
-          { };
+  perSystem = {
+    packages = {
+      example-flash-orin-nx-aa = exampleOrinNxAa.config.system.build.flashScript;
     };
+  };
 }

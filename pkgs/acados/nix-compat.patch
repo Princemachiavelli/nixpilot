@@ -1,0 +1,211 @@
+--- a/external/blasfeo/kernel/armv8a/kernel_dgetrf_pivot_lib4.c
++++ b/external/blasfeo/kernel/armv8a/kernel_dgetrf_pivot_lib4.c
+@@ -37,7 +37,7 @@
+ #include <stdio.h>
+ 
+ 
+-#include "../../include/blasfeo_target.h"
++#include <blasfeo_target.h>
+ #include "../../include/blasfeo_common.h"
+ #include "../../include/blasfeo_d_aux.h"
+ #include "../../include/blasfeo_d_kernel.h"
+--- a/interfaces/acados_template/acados_template/acados_casadi_ocp_solver.py
++++ b/interfaces/acados_template/acados_template/acados_casadi_ocp_solver.py
+@@ -6,7 +6,7 @@
+ # Licensed under the 2-Clause BSD License.
+ 
+ from typing import Union, Optional, List
+-from deprecated.sphinx import deprecated
++from ._compat import deprecated
+ import casadi as ca
+ import numpy as np
+ 
+--- a/interfaces/acados_template/acados_template/acados_dims.py
++++ b/interfaces/acados_template/acados_template/acados_dims.py
+@@ -5,7 +5,7 @@
+ #
+ # Licensed under the 2-Clause BSD License.
+ 
+-from deprecated.sphinx import deprecated
++from ._compat import deprecated
+ import warnings, inspect
+ 
+ def check_int_value(name, value, *, positive=False, nonnegative=False):
+--- a/interfaces/acados_template/acados_template/acados_multiphase_ocp.py
++++ b/interfaces/acados_template/acados_template/acados_multiphase_ocp.py
+@@ -9,7 +9,7 @@
+ import numpy as np
+ import casadi as ca
+ from copy import deepcopy
+-from deprecated.sphinx import deprecated
++from ._compat import deprecated
+ 
+ import os, json, warnings, inspect, hashlib
+ 
+--- a/interfaces/acados_template/acados_template/acados_ocp_batch_solver.py
++++ b/interfaces/acados_template/acados_template/acados_ocp_batch_solver.py
+@@ -13,7 +13,7 @@
+ import numpy as np
+ import time
+ import warnings
+-from deprecated.sphinx import deprecated
++from ._compat import deprecated
+ 
+ 
+ class AcadosOcpBatchSolver():
+--- a/interfaces/acados_template/acados_template/acados_ocp_options.py
++++ b/interfaces/acados_template/acados_template/acados_ocp_options.py
+@@ -8,7 +8,7 @@
+ import os
+ import warnings, inspect
+ 
+-from deprecated.sphinx import deprecated
++from ._compat import deprecated
+ from .utils import check_if_nparray_and_flatten, use_int_or_cast_to_1d_nparray
+ 
+ INTEGRATOR_TYPES = ('ERK', 'ERK_WITH_COST', 'IRK', 'GNSF', 'DISCRETE', 'LIFTED_IRK')
+--- a/interfaces/acados_template/acados_template/acados_ocp.py
++++ b/interfaces/acados_template/acados_template/acados_ocp.py
+@@ -8,12 +8,12 @@
+ from typing import Optional, Union
+ import numpy as np
+ 
+-from scipy.linalg import block_diag
++from ._compat import block_diag
+ from copy import deepcopy
+ 
+ import casadi as ca
+ import os, shutil, hashlib, json, warnings
+-from deprecated.sphinx import deprecated
++from ._compat import deprecated
+ 
+ from .acados_model import AcadosModel
+ from .acados_ocp_cost import AcadosOcpCost
+--- a/interfaces/acados_template/acados_template/acados_ocp_qp.py
++++ b/interfaces/acados_template/acados_template/acados_ocp_qp.py
+@@ -1,7 +1,7 @@
+ import json
+ import numpy as np
+ 
+-from acados_template.acados_ocp_iterate import AcadosOcpIterate
++from .acados_ocp_iterate import AcadosOcpIterate
+ from .utils import cast_to_2d_nparray, check_if_nparray_and_flatten, is_empty
+ 
+ class AcadosOcpQpDims:
+--- a/interfaces/acados_template/acados_template/acados_ocp_solver.py
++++ b/interfaces/acados_template/acados_template/acados_ocp_solver.py
+@@ -24,8 +24,8 @@
+ from typing import Union, Optional, List, Tuple, Sequence, Dict
+ 
+ import numpy as np
+-import scipy.linalg
+-from deprecated.sphinx import deprecated
++from . import _compat as _scipy_linalg
++from ._compat import deprecated
+ from .builders import CMakeBuilder
+ from .acados_ocp import AcadosOcp
+ from .acados_multiphase_ocp import AcadosMultiphaseOcp
+@@ -2271,7 +2271,7 @@
+         Q_mat = self.get_from_qp_in(stage, 'Q')
+         R_mat = self.get_from_qp_in(stage, 'R')
+         S_mat = self.get_from_qp_in(stage, 'S')
+-        hess_block = scipy.linalg.block_diag(R_mat, Q_mat)
++        hess_block = _scipy_linalg.block_diag(R_mat, Q_mat)
+         nu = R_mat.shape[0]
+         hess_block[nu:, :nu] = S_mat.T
+         hess_block[:nu, nu:] = S_mat
+--- a/interfaces/acados_template/acados_template/acados_ocp_solver_pyx.pyx
++++ b/interfaces/acados_template/acados_template/acados_ocp_solver_pyx.pyx
+@@ -22,7 +22,6 @@
+ import time
+ from datetime import datetime
+ import numpy as np
+-from acados_template.acados_ocp_iterate import AcadosOcpIterate
+ 
+ 
+ cdef class AcadosOcpSolverCython:
+@@ -607,7 +606,8 @@
+             raise NotImplementedError("TODO!")
+ 
+ 
+-    def get_iterate(self, int iteration=-1) -> AcadosOcpIterate:
++    def get_iterate(self, int iteration=-1):
++        from acados.acados_template.acados_ocp_iterate import AcadosOcpIterate
+         """
+         Returns the solver iterate from a given iteration (use -1 for the final one).
+         If iterates other than the final one are requested, the ``store_iterates`` option must be set to True.
+--- a/interfaces/acados_template/acados_template/acados_sim.py
++++ b/interfaces/acados_template/acados_template/acados_sim.py
+@@ -10,7 +10,7 @@
+ import numpy as np
+ from typing import Optional, TYPE_CHECKING
+ from copy import deepcopy
+-from deprecated.sphinx import deprecated
++from ._compat import deprecated
+ import casadi as ca
+ from .acados_model import AcadosModel
+ from .acados_dims import AcadosSimDims
+--- a/interfaces/acados_template/acados_template/acados_sim_solver.py
++++ b/interfaces/acados_template/acados_template/acados_sim_solver.py
+@@ -11,7 +11,7 @@
+ import sys
+ import warnings
+ import time
+-from deprecated.sphinx import deprecated
++from ._compat import deprecated
+ from ctypes import (POINTER, byref, c_bool, c_char_p, c_double, c_int,
+                     c_void_p, cast)
+ if os.name == 'nt':
+--- a/interfaces/acados_template/acados_template/_compat.py
++++ b/interfaces/acados_template/acados_template/_compat.py
+@@ -0,0 +1,25 @@
++import numpy as np
++
++try:
++    from scipy.linalg import block_diag
++except ImportError:
++    def block_diag(*arrs):
++        if not arrs:
++            return np.empty((0, 0))
++        mats = [np.atleast_2d(np.asarray(a)) for a in arrs]
++        rows = sum(m.shape[0] for m in mats)
++        cols = sum(m.shape[1] for m in mats)
++        out = np.zeros((rows, cols), dtype=np.result_type(*mats))
++        r = c = 0
++        for m in mats:
++            rr, cc = m.shape
++            out[r:r + rr, c:c + cc] = m
++            r += rr
++            c += cc
++        return out
++
++try:
++    from deprecated.sphinx import deprecated
++except ImportError:
++    def deprecated(*args, **kwargs):
++        return lambda f: f
+--- a/interfaces/acados_template/acados_template/gnsf.py
++++ b/interfaces/acados_template/acados_template/gnsf.py
+@@ -6,7 +6,7 @@
+ # Licensed under the 2-Clause BSD License.
+ 
+ 
+-from acados_template import AcadosModel, AcadosOcpDims, AcadosSimDims
++from . import AcadosModel, AcadosOcpDims, AcadosSimDims
+ import numpy as np
+ import casadi as ca
+ from typing import Tuple, Union, List
+--- a/interfaces/acados_template/acados_template/__init__.py
++++ b/interfaces/acados_template/acados_template/__init__.py
+@@ -40,7 +40,10 @@
+ 
+ from .builders import ocp_get_default_cmake_builder, sim_get_default_cmake_builder
+ 
+-from .plot_utils import latexify_plot, plot_convergence, plot_contraction_rates, plot_trajectories, get_acados_colors, create_acados_cmap
++try:
++    from .plot_utils import latexify_plot, plot_convergence, plot_contraction_rates, plot_trajectories, get_acados_colors, create_acados_cmap
++except ImportError:
++    pass
+ 
+ from .penalty_utils import symmetric_huber_penalty, one_sided_huber_penalty, huber_loss, get_quadratic_penalty_expression
+ 

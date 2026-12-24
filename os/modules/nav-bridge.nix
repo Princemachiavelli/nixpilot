@@ -11,7 +11,7 @@
 let
   cfg = config.nixpilot.navBridge;
   np = config.nixpilot;
-  openpilotPythonPath = "${np.openpilot}:${np.openpilot}/msgq_repo:${np.openpilot}/opendbc_repo:${np.openpilot}/rednose_repo:${np.openpilot}/teleoprtc_repo:${np.openpilot}/tinygrad_repo";
+  inherit (import ./lib/sandbox.nix { inherit lib; }) mkMainlineSandbox;
   navBridgeScript = pkgs.writeScript "nixpilot-nav-bridge" ''
     #!${np.python}/bin/python3
     ${builtins.readFile ../../pkgs/nixpilot-nav-bridge/nav_bridge.py}
@@ -46,13 +46,13 @@ in
       };
     };
 
-    # Linux 4.9 + Linux 7.3 compatible unit (no systemd 5.x sandboxing directives like ProtectProc/PrivateTmp)
+    # Mainline systemd sandboxing is applied conditionally via mkMainlineSandbox (omitted on AGNOS 4.9).
     systemd.services.nixpilot-nav-bridge = {
       description = "Local HTTP bridge for openpilot NavDestination (Tailscale / LAN)";
       after = [ "boot.service" ];
       environment = {
         PYTHONDONTWRITEBYTECODE = "1";
-        PYTHONPATH = openpilotPythonPath;
+        PYTHONPATH = np.openpilotPythonPath;
       };
       serviceConfig = {
         User = "comma";
@@ -65,28 +65,15 @@ in
       // lib.optionalAttrs (config.nixpilot.isMainline or false) {
         Type = "notify";
         WatchdogSec = "60s";
-        NoNewPrivileges = true;
-        CapabilityBoundingSet = "";
-        ProtectSystem = "strict";
-        ReadWritePaths = [
+      }
+      // mkMainlineSandbox {
+        enable = config.nixpilot.isMainline or false;
+        rwPaths = [
           "/data"
           "/dev/shm"
         ];
-        ProtectHome = true;
-        PrivateTmp = true;
-        PrivateDevices = true;
-        ProtectClock = true;
-        ProtectHostname = true;
-        ProtectKernelLogs = true;
-        ProtectKernelTunables = true;
-        ProtectKernelModules = true;
-        ProtectControlGroups = true;
-        RestrictNamespaces = true;
-        RestrictRealtime = true;
-        RestrictSUIDSGID = true;
-        LockPersonality = true;
-        SystemCallArchitectures = "native";
-        RestrictAddressFamilies = [
+        privateDevices = true;
+        addressFamilies = [
           "AF_UNIX"
           "AF_INET"
           "AF_INET6"
