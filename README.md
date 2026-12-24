@@ -7,7 +7,7 @@
 > [!WARNING]
 > **Experimental ADAS Software — Use at Your Own Risk.** `nixpilot` is an independent, community project unaffiliated with comma.ai. Modified `opendbc/safety/` code, debug-signed STM32H7 Panda firmware (`-DALLOW_DEBUG`), MADS, Early-E2E maneuvers, and experimental longitudinal control (including `subaru-gen2-long`, which has no hydraulic braking) can cause unexpected vehicle behavior, crashes, injury, or death. Always keep your hands ready to take over immediately and verify every safety/MISRA/Renode gate before touching a vehicle.
 
-[Quickstart](#quickstart) · [Hardware & Kernel Matrix](#hardware--kernel-support-matrix) · [Live Demos](#live-verification-demos) · [Architecture](#architecture) · [Examples](examples/README.md) · [Full Reference](docs/reference.md)
+[Install Guide](INSTALL.md) · [Quickstart](#quickstart) · [Hardware & Kernel Matrix](#hardware--kernel-support-matrix) · [Live Demos](#live-verification-demos) · [Architecture](#architecture) · [Examples](examples/README.md) · [Full Reference](docs/reference.md)
 
 ---
 
