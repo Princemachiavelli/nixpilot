@@ -1,0 +1,412 @@
+diff -ruN a/openpilot/common/hardware/base.py b/openpilot/common/hardware/base.py
+--- a/openpilot/common/hardware/base.py	2026-12-24 12:01:29.462602457 -0800
++++ b/openpilot/common/hardware/base.py	2026-12-24 12:02:16.606305090 -0800
+@@ -1,6 +1,6 @@
+ import os
+ from abc import abstractmethod, ABC
+-from dataclasses import dataclass, fields
++from dataclasses import dataclass, field, fields
+ 
+ from openpilot.cereal import log
+ from openpilot.common.esim.base import LPABase
+@@ -13,9 +13,24 @@
+   # a zone from /sys/class/thermal/thermal_zone*
+   name: str             # a.k.a type
+   scale: float = 1000.  # scale to get degrees in C
+-  zone_number = -1
++  zone_number: int = field(default=-1, init=False, repr=False)
++  _fd: int = field(default=-1, init=False, repr=False)
++  _missing: bool = field(default=False, init=False, repr=False)
++
++  def _close_fd(self) -> None:
++    if self._fd >= 0:
++      try:
++        os.close(self._fd)
++      except OSError:
++        pass
++      self._fd = -1
++
++  def __del__(self) -> None:
++    self._close_fd()
+ 
+   def read(self) -> float:
++    if self._missing:
++      return 0
+     if self.zone_number < 0:
+       for n in os.listdir("/sys/devices/virtual/thermal"):
+         if not n.startswith("thermal_zone"):
+@@ -24,12 +39,22 @@
+           if f.read().strip() == self.name:
+             self.zone_number = int(n.removeprefix("thermal_zone"))
+             break
+-
+-    try:
+-      with open(f"/sys/devices/virtual/thermal/thermal_zone{self.zone_number}/temp") as f:
+-        return int(f.read()) / self.scale
+-    except FileNotFoundError:
+-      return 0
++      if self.zone_number < 0:
++        self._missing = True
++        return 0
++
++    path = f"/sys/devices/virtual/thermal/thermal_zone{self.zone_number}/temp"
++    for _ in range(2):
++      try:
++        if self._fd < 0:
++          self._fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
++        return int(os.pread(self._fd, 32, 0)) / self.scale
++      except FileNotFoundError:
++        self._close_fd()
++        return 0
++      except OSError:
++        self._close_fd()
++    return 0
+ 
+ @dataclass
+ class ThermalConfig:
+diff -ruN a/openpilot/common/hardware/comma/hardware.py b/openpilot/common/hardware/comma/hardware.py
+--- a/openpilot/common/hardware/comma/hardware.py	2026-12-24 12:01:29.469602562 -0800
++++ b/openpilot/common/hardware/comma/hardware.py	2026-12-24 12:03:20.548256881 -0800
+@@ -59,15 +59,21 @@
+ 
+ 
+ class _DrmGpuUsageTracker:
+-  def __init__(self, proc_root: str = "/proc", full_rescan_s: float = 10.0):
++  def __init__(self, proc_root: str = "/proc", full_rescan_s: float = 15.0,
++               pid_scan_s: float = 2.0, min_interval_s: float = 0.9):
+     self.proc_root = proc_root
+     self.full_rescan_s = full_rescan_s
++    self.pid_scan_s = pid_scan_s
++    self.min_interval_ns = int(min_interval_s * 1e9)
+     self._drm_fds: set[tuple[str, str]] = set()
+     self._seen_fds: dict[str, set[str]] = {}
++    self._known_pids: set[str] = set()
+     self._unreadable_pids: set[str] = set()
+     self._last_full_scan: float = -full_rescan_s
++    self._last_pid_scan: float = -pid_scan_s
+     self._prev_clients: dict[str, int] = {}
+     self._prev_ns: int | None = None
++    self._last_pct: float = 0.0
+ 
+   def _scan_pid_fds(self, pid: str, force: bool = False) -> None:
+     fd_dir = f"{self.proc_root}/{pid}/fd"
+@@ -93,18 +99,16 @@
+     self._seen_fds[pid] = cur_fds
+ 
+   def _read_clients(self, now_s: float) -> dict[str, int]:
+-    try:
+-      cur_pids = {p for p in os.listdir(self.proc_root) if p.isdigit()}
+-    except OSError:
+-      return {}
+-
+     force = (now_s - self._last_full_scan) >= self.full_rescan_s
+-    if force:
+-      self._drm_fds.clear()
+-      self._seen_fds.clear()
+-      self._unreadable_pids.clear()
+-      self._last_full_scan = now_s
+-    else:
++    do_pid_scan = force or (now_s - self._last_pid_scan) >= self.pid_scan_s
++    if do_pid_scan:
++      try:
++        cur_pids = {p for p in os.listdir(self.proc_root) if p.isdigit()}
++      except OSError:
++        return {}
++
++      self._last_pid_scan = now_s
++      # Never clear _unreadable_pids on rescan: root/system processes stay unreadable to non-root.
+       self._unreadable_pids.intersection_update(cur_pids)
+       dead_pids = [pid for pid in self._seen_fds if pid not in cur_pids]
+       for pid in dead_pids:
+@@ -112,10 +116,17 @@
+       if dead_pids:
+         self._drm_fds = {(pid, fd) for pid, fd in self._drm_fds if pid in cur_pids}
+ 
+-    for pid in cur_pids:
+-      if pid in self._unreadable_pids:
+-        continue
+-      self._scan_pid_fds(pid, force=force)
++      if force:
++        self._drm_fds.clear()
++        self._seen_fds.clear()
++        self._last_full_scan = now_s
++        scan_pids = cur_pids - self._unreadable_pids
++      else:
++        scan_pids = (cur_pids - self._known_pids) - self._unreadable_pids
++
++      for pid in scan_pids:
++        self._scan_pid_fds(pid, force=force)
++      self._known_pids = cur_pids
+ 
+     clients: dict[str, int] = {}
+     stale: list[tuple[str, str]] = []
+@@ -141,6 +152,8 @@
+ 
+   def sample(self) -> float:
+     now_ns = time.monotonic_ns()
++    if self._prev_ns is not None and (now_ns - self._prev_ns) < self.min_interval_ns:
++      return self._last_pct
+     clients = self._read_clients(now_ns * 1e-9)
+     if self._prev_ns is None:
+       self._prev_ns = now_ns
+@@ -148,7 +161,7 @@
+       return 0.0
+     dt_ns = now_ns - self._prev_ns
+     if dt_ns <= 0:
+-      return 0.0
++      return self._last_pct
+     busy_ns = 0
+     for cid, ns in clients.items():
+       prev = self._prev_clients.get(cid)
+@@ -159,7 +172,8 @@
+         busy_ns += ns - prev
+     self._prev_ns = now_ns
+     self._prev_clients = clients
+-    return min(100.0, max(0.0, 100.0 * busy_ns / dt_ns))
++    self._last_pct = min(100.0, max(0.0, 100.0 * busy_ns / dt_ns))
++    return self._last_pct
+ 
+ 
+ def affine_irq(val, action, quiet: bool = False):
+@@ -404,8 +418,38 @@
+   def get_current_power_draw(self):
+     return (self.read_param_file(f"{hwmon('ina231')}/power1_input", int) / 1e6)
+ 
++  def _pread_sysfs(self, path: str, parser, default=0):
++    fds = getattr(self, "_sysfs_fds", None)
++    if fds is None:
++      fds = {}
++      self._sysfs_fds = fds
++    for _ in range(2):
++      fd = fds.get(path, -1)
++      try:
++        if fd < 0:
++          fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
++          fds[path] = fd
++        return parser(os.pread(fd, 32, 0).strip())
++      except FileNotFoundError:
++        if fd >= 0:
++          try:
++            os.close(fd)
++          except OSError:
++            pass
++          fds.pop(path, None)
++        return default
++      except Exception:
++        if fd >= 0:
++          try:
++            os.close(fd)
++          except OSError:
++            pass
++          fds.pop(path, None)
++    return default
++
+   def get_som_power_draw(self):
+-    return (self.read_param_file("/sys/class/power_supply/bms/voltage_now", int) * self.read_param_file("/sys/class/power_supply/bms/current_now", int) / 1e12)
++    return (self._pread_sysfs("/sys/class/power_supply/bms/voltage_now", int) *
++            self._pread_sysfs("/sys/class/power_supply/bms/current_now", int) / 1e12)
+ 
+   def shutdown(self):
+     subprocess.run("sudo poweroff", shell=True)
+@@ -470,11 +514,15 @@
+ 
+   def get_screen_brightness(self):
+     try:
+-      with open("/sys/class/backlight/panel0-backlight/max_brightness") as f:
+-        max_brightness = float(f.read().strip())
+-
+-      with open("/sys/class/backlight/panel0-backlight/brightness") as f:
+-        return int(float(f.read()) / (max_brightness / 100.))
++      max_brightness = getattr(self, "_max_brightness", None)
++      if max_brightness is None:
++        with open("/sys/class/backlight/panel0-backlight/max_brightness") as f:
++          max_brightness = float(f.read().strip())
++        if max_brightness > 0:
++          self._max_brightness = max_brightness
++      if not max_brightness:
++        return 0
++      return int(self._pread_sysfs("/sys/class/backlight/panel0-backlight/brightness", float, 0.0) / (max_brightness / 100.))
+     except Exception:
+       return 0
+ 
+diff -ruN a/openpilot/common/linux.py b/openpilot/common/linux.py
+--- a/openpilot/common/linux.py	2026-12-24 12:01:29.476602666 -0800
++++ b/openpilot/common/linux.py	2026-12-24 12:02:16.629305432 -0800
+@@ -1,3 +1,27 @@
++import os
++
++_PROC_FDS: dict[str, int] = {}
++
++
++def _pread_proc(path: str, bufsize: int) -> str:
++  for _ in range(2):
++    fd = _PROC_FDS.get(path, -1)
++    try:
++      if fd < 0:
++        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
++        _PROC_FDS[path] = fd
++      return os.pread(fd, bufsize, 0).decode()
++    except OSError:
++      if fd >= 0:
++        try:
++          os.close(fd)
++        except OSError:
++          pass
++        _PROC_FDS.pop(path, None)
++  with open(path) as f:
++    return f.read()
++
++
+ class LinuxSystemStats:
+   def __init__(self) -> None:
+     self._last_cpu_times = self._read_cpu_times()
+@@ -5,16 +29,22 @@
+   @staticmethod
+   def _read_cpu_times() -> dict[int, tuple[int, int]]:
+     cpu_times = {}
+-    with open('/proc/stat') as f:
+-      for line in f:
+-        name, *values = line.split()
+-        if not name.startswith('cpu') or not name[3:].isdigit():
+-          continue
+-
+-        times = [int(value) for value in values]
+-        idle = sum(times[3:5])
+-        total = sum(times[:8])
+-        cpu_times[int(name[3:])] = (idle, total)
++    raw = _pread_proc('/proc/stat', 2048)
++    lines = raw.splitlines()
++    if len(raw) >= 2048 and lines and lines[-1].startswith('cpu'):
++      with open('/proc/stat') as f:
++        lines = list(f)
++    for line in lines:
++      if not line.startswith('cpu'):
++        break
++      name, *values = line.split()
++      if not name[3:].isdigit():
++        continue
++
++      times = [int(value) for value in values]
++      idle = sum(times[3:5])
++      total = sum(times[:8])
++      cpu_times[int(name[3:])] = (idle, total)
+     return cpu_times
+ 
+   def cpu_usage_percent(self) -> list[float]:
+@@ -40,11 +70,20 @@
+   @staticmethod
+   def memory_usage_percent() -> float:
+     memory = {}
+-    with open('/proc/meminfo') as f:
+-      for line in f:
+-        key, value, *_ = line.split()
+-        if key in ('MemTotal:', 'MemAvailable:'):
+-          memory[key] = int(value)
++    for line in _pread_proc('/proc/meminfo', 512).splitlines():
++      key, value, *_ = line.split()
++      if key in ('MemTotal:', 'MemAvailable:'):
++        memory[key] = int(value)
++        if len(memory) == 2:
++          break
++    if len(memory) < 2:
++      with open('/proc/meminfo') as f:
++        for line in f:
++          key, value, *_ = line.split()
++          if key in ('MemTotal:', 'MemAvailable:'):
++            memory[key] = int(value)
++            if len(memory) == 2:
++              break
+ 
+     total = memory['MemTotal:']
+     return max(0., min(100., 100. * (total - memory['MemAvailable:']) / total))
+diff -ruN a/openpilot/system/hardware/chestnut/monitoring.py b/openpilot/system/hardware/chestnut/monitoring.py
+--- a/openpilot/system/hardware/chestnut/monitoring.py	2026-12-24 12:01:29.483602771 -0800
++++ b/openpilot/system/hardware/chestnut/monitoring.py	2026-12-24 12:02:16.640305597 -0800
+@@ -4,7 +4,7 @@
+ 
+ import openpilot.cereal.messaging as messaging
+ from openpilot.cereal.services import SERVICE_LIST
+-from openpilot.common.hardware.usb import CHESTNUT_USB_PRODUCT, get_usb_state, is_chestnut_usb_id
++from openpilot.common.hardware.usb import CHESTNUT_USB_PRODUCT, get_usb_state, get_usb_topology, is_chestnut_usb_id
+ 
+ 
+ def read_chestnut_state(handle, gpu_state=None):
+@@ -28,16 +28,20 @@
+   sm = messaging.SubMaster(['chestnutGpuState'])
+   with usb1.USBContext() as context:
+     handle = None
++    prev_topology: set[str] | None = None
+     try:
+       while not end_event.is_set():
+         if handle is None:
+-          devices = [d for d in get_usb_state() if is_chestnut_usb_id(d['vendorId'], d['productId']) and
+-                     d['product'] == CHESTNUT_USB_PRODUCT]
+-          if len(devices) == 1:
+-            try:
+-              handle = context.openByVendorIDAndProductID(devices[0]['vendorId'], devices[0]['productId'], skip_on_error=True)
+-            except usb1.USBError:
+-              pass
++          topology = get_usb_topology()
++          if topology != prev_topology:
++            prev_topology = topology
++            devices = [d for d in get_usb_state() if is_chestnut_usb_id(d['vendorId'], d['productId']) and
++                       d['product'] == CHESTNUT_USB_PRODUCT]
++            if len(devices) == 1:
++              try:
++                handle = context.openByVendorIDAndProductID(devices[0]['vendorId'], devices[0]['productId'], skip_on_error=True)
++              except usb1.USBError:
++                prev_topology = None
+         if handle is not None:
+           sm.update(0)
+           gpu_valid = sm.alive['chestnutGpuState'] and sm.valid['chestnutGpuState']
+@@ -45,6 +49,7 @@
+           if not msg.valid:
+             handle.close()
+             handle = None
++            prev_topology = None
+           msg.valid &= not sm.seen['chestnutGpuState'] or gpu_valid
+           pm.send('chestnutState', msg)
+         end_event.wait(1 / SERVICE_LIST['chestnutState'].frequency if handle is not None else 1.)
+diff -ruN a/openpilot/system/hardware/hardwared.py b/openpilot/system/hardware/hardwared.py
+--- a/openpilot/system/hardware/hardwared.py	2026-12-24 12:01:29.490602875 -0800
++++ b/openpilot/system/hardware/hardwared.py	2026-12-24 12:02:16.651305760 -0800
+@@ -257,14 +257,16 @@
+   jetlink_hooks = jetlink_adapter.hooks()
+   shutdown_since: float | None = None
+ 
++  hw_div = max(1, round(SERVICE_LIST['pandaStates'].frequency * DT_HW))
++
+   while not end_event.is_set():
+     sm.update(PANDA_STATES_TIMEOUT)
+ 
+     pandaStates = sm['pandaStates']
+     peripheralState = sm['peripheralState']
+ 
+-    # handle requests to cycle system started state
+-    if params.get_bool("OnroadCycleRequested"):
++    # handle requests to cycle system started state (check at 2Hz rather than 10Hz pandaStates rate)
++    if (sm.frame % hw_div) == 0 and params.get_bool("OnroadCycleRequested"):
+       params.put_bool("OnroadCycleRequested", False, block=True)
+       offroad_cycle_count = sm.frame
+     onroad_conditions["not_onroad_cycle"] = (sm.frame - offroad_cycle_count) >= ONROAD_CYCLE_TIME * SERVICE_LIST['pandaStates'].frequency
+@@ -285,7 +287,7 @@
+ 
+     # Run at 2Hz, plus either edge of ignition
+     ign_edge = (started_ts is not None) != all(onroad_conditions.values())
+-    if (sm.frame % round(SERVICE_LIST['pandaStates'].frequency * DT_HW) != 0) and not ign_edge:
++    if (sm.frame % hw_div != 0) and not ign_edge:
+       continue
+ 
+     msg = messaging.new_message('deviceState', valid=True)
+@@ -377,8 +379,9 @@
+     show_alert = (not onroad_conditions["device_temp_good"] or not startup_conditions["device_temp_engageable"]) and onroad_conditions["ignition"]
+     set_offroad_alert_if_changed("Offroad_TemperatureTooHigh", show_alert, extra_text=extra_text)
+ 
+-    jetlink_reason = jetlink_hooks.reason()
+-    set_offroad_alert_if_changed("Offroad_JetlinkUnavailable", jetlink_reason is not None, extra_text=jetlink_reason)
++    if (count % int(2. / DT_HW)) == 0:
++      jetlink_reason = jetlink_hooks.reason()
++      set_offroad_alert_if_changed("Offroad_JetlinkUnavailable", jetlink_reason is not None, extra_text=jetlink_reason)
+ 
+     if show_alert:
+       msg.deviceState.fanSpeedPercentDesired = 100
