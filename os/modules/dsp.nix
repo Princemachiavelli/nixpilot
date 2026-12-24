@@ -160,8 +160,13 @@ in
           SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp*", GROUP="gpu", MODE="0660"
         '';
 
-        # Mirror ADSP/MPSS RFS layout for CDSP on mainline
+        # Mirror ADSP/MPSS RFS layout for CDSP on mainline, expose fastrpc_shell_3 where
+        # quic/fastrpc's open_shell() searches (/usr/lib/dsp), and provide a tmpfs staging
+        # dir (/run/nixpilot/dsp) for dynamic DSP kernels (e.g. tinygrad DEV=DSP).
         systemd.tmpfiles.rules = [
+          "d /run/nixpilot/dsp 0755 comma gpu -"
+          "d /usr/lib/dsp 0755 root root -"
+          "L+ /usr/lib/dsp/fastrpc_shell_3 - - - - /dsp/cdsp/fastrpc_shell_3"
           "d /system/rfs/msm/cdsp/readonly 0755 root root -"
           "L+ /system/rfs/msm/cdsp/readonly/firmware - - - - /firmware"
           "L+ /system/rfs/msm/cdsp/hlos - - - - /data/persist/hlos_rfs/shared"
@@ -181,8 +186,8 @@ in
           environment = {
             # cdsprpcd loads libcdsp_default_listener.so.1 dynamically via dlopen()
             LD_LIBRARY_PATH = "${config.nixpilot.pkgs.qcom-fastrpc}/lib";
-            ADSP_LIBRARY_PATH = "${cfg.package}/starpilot/assets/vision_models;${cfg.package}/starpilot/assets/vision_models/vasm;/dsp/cdsp;/usr/lib/dsp";
-            DSP_LIBRARY_PATH = "${cfg.package}/starpilot/assets/vision_models;${cfg.package}/starpilot/assets/vision_models/vasm;/dsp/cdsp;/usr/lib/dsp";
+            ADSP_LIBRARY_PATH = "/run/nixpilot/dsp;${cfg.package}/starpilot/assets/vision_models;${cfg.package}/starpilot/assets/vision_models/vasm;/dsp/cdsp;/usr/lib/dsp";
+            DSP_LIBRARY_PATH = "/run/nixpilot/dsp;${cfg.package}/starpilot/assets/vision_models;${cfg.package}/starpilot/assets/vision_models/vasm;/dsp/cdsp;/usr/lib/dsp";
           };
           serviceConfig = {
             DynamicUser = true;
