@@ -157,6 +157,12 @@ in
       ./patches/tqftpserv-sd-notify.patch
       ./patches/tqftpserv-vendor-firmware-paths.patch
     ];
+    postInstall = (o.postInstall or "") + ''
+      grep -qF '/lib/firmware/ath10k/WCN3990/hw1.0/wlanmdsp.mbn' "$out/bin/tqftpserv" || {
+        echo "ERROR: tqftpserv missing intact /lib/firmware/ath10k/WCN3990/hw1.0/wlanmdsp.mbn path" >&2
+        exit 1
+      }
+    '';
   });
 
   # Headless fastfetch for comma device terminals: disables X11, Wayland, Vulkan, ImageMagick,

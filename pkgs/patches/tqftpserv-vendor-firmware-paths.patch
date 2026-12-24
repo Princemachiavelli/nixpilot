@@ -9,12 +9,17 @@
  #define READWRITE_PATH	"/readwrite/"
  
  #ifndef ANDROID
-@@ -205,8 +207,14 @@
+@@ -205,8 +207,19 @@
   */
  int translate_open(const char *path, int flags)
  {
-+	if (strstr(path, "wlanmdsp.mbn") && access("/lib/firmware/ath10k/WCN3990/hw1.0/wlanmdsp.mbn", F_OK) == 0)
-+		return open("/lib/firmware/ath10k/WCN3990/hw1.0/wlanmdsp.mbn", O_RDONLY);
++	/* Split string literal so nixpkgs postPatch's substituteInPlace of
++	 * '/lib/firmware/' -> '/run/current-system/sw/share/uncompressed-firmware'
++	 * (missing trailing slash) does not mangle the WCN3990 wlanmdsp.mbn path.
++	 */
++	static const char wlanmdsp_path[] = "/lib/firmware" "/ath10k/WCN3990/hw1.0/wlanmdsp.mbn";
++	if (strstr(path, "wlanmdsp.mbn") && access(wlanmdsp_path, F_OK) == 0)
++		return open(wlanmdsp_path, O_RDONLY);
  	if (!strncmp(path, READONLY_PATH, strlen(READONLY_PATH)))
  		return translate_readonly(path + strlen(READONLY_PATH));
 +	else if (!strncmp(path, READONLY_VENDOR_MNT_PATH, strlen(READONLY_VENDOR_MNT_PATH)))

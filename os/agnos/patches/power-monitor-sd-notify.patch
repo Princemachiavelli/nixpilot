@@ -9,13 +9,17 @@
  FN = "/var/tmp/power_watchdog"
  PARAM_FILE = "/data/params/d/LastAgnosPowerMonitorShutdown"
  TOUCH_EVENT_PATH = "/dev/input/by-path/platform-894000.i2c-event"
-@@ -30,7 +32,9 @@
-   event_format = "llHHi"
-   event_size = struct.calcsize(event_format)
+@@ -81,6 +83,7 @@
+   threading.Thread(target=check_touches, daemon=True).start()
  
+   timestamps['startup'] = time.monotonic()
 +  sd_notify(b'READY=1')
    while True:
+     timestamps['watchdog'] = read(FN, True)
+     if ssh_active():
+@@ -98,4 +101,5 @@
+       os.system("sudo poweroff")
+ 
+     print((THRESHOLD - dt), "until shutdown", f"/ {timestamps=}")
 +    sd_notify(b'WATCHDOG=1')
-     try:
-       with open(TOUCH_EVENT_PATH, "rb") as event_file:
-         fcntl.fcntl(event_file, fcntl.F_SETFL, os.O_NONBLOCK)
+     time.sleep(60)
