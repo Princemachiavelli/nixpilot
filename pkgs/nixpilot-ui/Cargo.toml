@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "crates/nixpilot-cereal"]
+resolver = "2"
+
 [package]
 name = "nixpilot-ui"
 version = "0.1.0"
@@ -7,14 +11,12 @@ edition = "2021"
 capnp = "0.20"
 fontdue = "0.9"
 libc = "0.2"
+nixpilot-cereal = { path = "crates/nixpilot-cereal" }
 png = "0.17"
 qrcode = { version = "0.14", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tiny-skia = "0.11"
-
-[build-dependencies]
-capnpc = "0.20"
 
 [profile.release]
 opt-level = 3

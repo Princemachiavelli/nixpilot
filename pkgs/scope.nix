@@ -4,6 +4,7 @@
 {
   agnos-kernel,
   agnos-builder-mainline,
+  crane,
   nixpkgs-systemd257,
   nixpkgs-systemd258,
   starpilot,
@@ -76,5 +77,6 @@ lib.makeScope pkgs.newScope (
     subarulink = self.callPackage ./subarulink.nix { };
     qcom-dcache-flush = self.callPackage ./qcom-dcache-flush.nix { };
     nixpilot-powersave = self.callPackage ./nixpilot-powersave { };
+    inherit crane;
   }
 )

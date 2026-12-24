@@ -109,8 +109,118 @@ in
         )}
       '';
 
+      # Minimal 4-file Cap'n Proto schema tree for Rust consumers (`nixpilot-ui` / `nixpilot-cereal`).
+      # Keyed solely on the 4 base `.capnp` files + any patches touching those files so editing
+      # Python/C++/tinygrad/car-port code or recompiling QCOM models never invalidates `nixpilot-ui`.
+      patchTouchesCapnp =
+        targets: p:
+        let
+          text = builtins.readFile p;
+        in
+        lib.any (t: builtins.replaceStrings [ t ] [ "" ] text != text) targets;
+
+      capnpOpenpilotTargets = [
+        "openpilot/cereal/log.capnp"
+        "openpilot/cereal/custom.capnp"
+        "openpilot/cereal/deprecated.capnp"
+      ];
+      capnpOpendbcTargets = [
+        "opendbc/car/car.capnp"
+      ];
+      capnpOpenpilotPatches = lib.filter (patchTouchesCapnp (
+        capnpOpenpilotTargets ++ lib.optionals (!(comps ? opendbc)) [ "opendbc_repo/opendbc/car/car.capnp" ]
+      )) comps.openpilot.patches;
+      capnpOpendbcPatches = lib.optionals (comps ? opendbc) (
+        lib.filter (patchTouchesCapnp capnpOpendbcTargets) comps.opendbc.patches
+      );
+
+      capnp-schemas =
+        pkgs.runCommand "nixpilot-capnp-schemas"
+          {
+            nativeBuildInputs = [
+              pkgs.buildPackages.python3
+              pkgs.buildPackages.patch
+            ];
+          }
+          ''
+            mkdir -p $out/openpilot/cereal/include $out/opendbc_repo/opendbc/car
+            cp ${
+              builtins.path {
+                path = "${comps.openpilot.src}/openpilot/cereal/include/c++.capnp";
+                name = "cpp.capnp";
+              }
+            } $out/openpilot/cereal/include/c++.capnp
+            cp ${
+              builtins.path {
+                path = "${comps.openpilot.src}/openpilot/cereal/log.capnp";
+                name = "log.capnp";
+              }
+            } $out/openpilot/cereal/log.capnp
+            cp ${
+              builtins.path {
+                path = "${comps.openpilot.src}/openpilot/cereal/custom.capnp";
+                name = "custom.capnp";
+              }
+            } $out/openpilot/cereal/custom.capnp
+            cp ${
+              builtins.path {
+                path = "${comps.openpilot.src}/openpilot/cereal/deprecated.capnp";
+                name = "deprecated.capnp";
+              }
+            } $out/openpilot/cereal/deprecated.capnp
+            cp ${
+              builtins.path {
+                path =
+                  if comps ? opendbc then
+                    "${comps.opendbc.src}/opendbc/car/car.capnp"
+                  else
+                    "${comps.openpilot.src}/opendbc_repo/opendbc/car/car.capnp";
+                name = "car.capnp";
+              }
+            } $out/opendbc_repo/opendbc/car/car.capnp
+            chmod -R u+w $out
+
+            apply_capnp_patches() {
+              local root="$1" targets="$2"
+              shift 2
+              [ "$#" -eq 0 ] && return 0
+              python3 - "$root" "$targets" "$@" <<'PY'
+            import pathlib, subprocess, sys
+            root = pathlib.Path(sys.argv[1])
+            targets = set(sys.argv[2].split(","))
+            for patch_path in sys.argv[3:]:
+              lines = pathlib.Path(patch_path).read_text().splitlines(keepends=True)
+              has_git = any(l.startswith("diff --git ") for l in lines[:20])
+              kept, keep = [], False
+              for line in lines:
+                if has_git and line.startswith("diff --git "):
+                  parts = line.split()
+                  keep = any(p[2:] in targets for p in parts[2:4] if p.startswith(("a/", "b/")))
+                elif (not has_git) and line.startswith("--- "):
+                  p = line.split()[1]
+                  p = p[2:] if p.startswith("a/") else p
+                  keep = p in targets
+                if keep:
+                  kept.append(line)
+              if kept:
+                subprocess.run(["patch", "--fuzz=0", "-p1", "-d", str(root)], input="".join(kept), text=True, check=True)
+            PY
+            }
+
+            apply_capnp_patches "$out" "openpilot/cereal/log.capnp,openpilot/cereal/custom.capnp,openpilot/cereal/deprecated.capnp,opendbc_repo/opendbc/car/car.capnp" ${lib.escapeShellArgs capnpOpenpilotPatches}
+            apply_capnp_patches "$out/opendbc_repo" "opendbc/car/car.capnp" ${lib.escapeShellArgs capnpOpendbcPatches}
+          '';
+
       # openpilot with all submodules, the input for builds (passthru.src: unpatched flake input for eval-time reads)
-      openpilot-src = pkgs.runCommand "openpilot-src-${psName}" { passthru.src = comps.openpilot.src; } ''
+      openpilot-src =
+        pkgs.runCommand "openpilot-src-${psName}"
+          {
+            passthru = {
+              src = comps.openpilot.src;
+              capnpSchemas = capnp-schemas;
+            };
+          }
+          ''
         cp -r ${openpilot-tree} $out
         chmod -R u+w $out
         ${lib.concatMapStrings (n: ''
@@ -414,7 +524,12 @@ in
             else
               "opendbc=${shortRev ps.opendbc.src} panda=${shortRev ps.panda.src}";
         in
-        pkgs.runCommand name { nativeBuildInputs = [ pkgs.python312 ]; } ''
+        pkgs.runCommand name
+          {
+            nativeBuildInputs = [ pkgs.python312 ];
+            passthru.capnpSchemas = capnp-schemas;
+          }
+          ''
           set -euo pipefail
           link_dir() {
             local src="$1" dst="$2"
@@ -565,7 +680,12 @@ in
           )).overrideAttrs
             (
               o:
-              lib.optionalAttrs ps.bundles {
+              {
+                passthru = (o.passthru or { }) // {
+                  capnpSchemas = capnp-schemas;
+                };
+              }
+              // lib.optionalAttrs ps.bundles {
                 # StarPilot's runtime programs, built by Nix (bundles.nix); frpc_asset.py starts only the file with its digest
                 postInstall = o.postInstall + ''
                   sp=$out/openpilot/starpilot
@@ -669,6 +789,7 @@ in
         panda-src
         openpilot-tree
         openpilot-src
+        capnp-schemas
         ;
     }
     // lib.optionalAttrs ps.bundles {

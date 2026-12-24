@@ -53,6 +53,21 @@
     },
     "crane": {
       "locked": {
+        "lastModified": 1797626930,
+        "narHash": "sha256-nyuiKlVSUR0uSPxoChkjRiOyr9zib9OAqIDFeCLYntU=",
+        "owner": "ipetkov",
+        "repo": "crane",
+        "rev": "d34be037e76a38deabf3b0e5605781e667f806f0",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ipetkov",
+        "repo": "crane",
+        "type": "github"
+      }
+    },
+    "crane_2": {
+      "locked": {
         "lastModified": 1790899423,
         "narHash": "sha256-THGtz65UGJU+sonZidRboyCMk+9DclpMF7pwL4uDV4M=",
         "owner": "ipetkov",
@@ -347,6 +362,7 @@
         "agnos-builder": "agnos-builder",
         "agnos-builder-mainline": "agnos-builder-mainline",
         "agnos-kernel": "agnos-kernel",
+        "crane": "crane",
         "flake-parts": "flake-parts",
         "jetlink": "jetlink",
         "jetpack-nixos": "jetpack-nixos",
@@ -600,7 +616,7 @@
     },
     "tribuchet": {
       "inputs": {
-        "crane": "crane",
+        "crane": "crane_2",
         "nix-darwin": "nix-darwin",
         "nixpkgs": "nixpkgs_2",
         "treefmt-nix": "treefmt-nix_2"

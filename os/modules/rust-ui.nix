@@ -11,6 +11,12 @@
 }:
 let
   cfg = config.nixpilot;
+  # Expose openpilot's UI assets under `/run/current-system/sw/share/nixpilot-ui/assets`
+  # for ad-hoc CLI invocations without coupling the Rust `nixpilot-ui` build to `cfg.openpilot`.
+  nixpilotUiAssets = pkgs.runCommand "nixpilot-ui-assets" { } ''
+    mkdir -p $out/share/nixpilot-ui
+    ln -s ${cfg.openpilot}/openpilot/selfdrive/assets $out/share/nixpilot-ui/assets
+  '';
 in
 {
   options.nixpilot.rustUi = {
@@ -21,9 +27,9 @@ in
     };
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.callPackage ../../pkgs/nixpilot-ui {
-        openpilotSrc = cfg.openpilot;
-        openpilotAssets = "${cfg.openpilot}/openpilot/selfdrive/assets";
+      default = cfg.pkgs.callPackage ../../pkgs/nixpilot-ui {
+        capnpSchemas = cfg.openpilot.capnpSchemas or null;
+        openpilotSrc = if cfg.openpilot ? capnpSchemas then null else cfg.openpilot;
       };
       description = "The `nixpilot-ui` package compiled against the active openpilot Cereal Cap'n Proto schemas.";
     };
@@ -63,6 +69,9 @@ in
       };
     };
 
-    environment.systemPackages = [ cfg.rustUi.package ];
+    environment.systemPackages = [
+      cfg.rustUi.package
+      nixpilotUiAssets
+    ];
   };
 }

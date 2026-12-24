@@ -18,6 +18,7 @@
         inherit (inputs)
           agnos-kernel
           agnos-builder-mainline
+          crane
           nixpkgs-systemd257
           nixpkgs-systemd258
           starpilot

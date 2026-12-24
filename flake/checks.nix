@@ -676,9 +676,9 @@ in
       # - Cross-checks compiled Rust 3D->2D camera/model projection against upstream Python
       #   `openpilot.common.transformations`, verifies `--dump-png`, and verifies `--render-frame`
       #   on synthetic NV12 road frames, critical alerts, and offroad states.
-      nixpilotUiHost = pkgs.callPackage ../pkgs/nixpilot-ui {
-        openpilotSrc = stacks.example-ascent-2023-mainline-pix-sng.openpilot-src;
-        openpilotAssets = "${stacks.example-ascent-2023-mainline-pix-sng.openpilot-src}/openpilot/selfdrive/assets";
+      nixpilotUiHost = npPkgs.callPackage ../pkgs/nixpilot-ui {
+        capnpSchemas = stacks.example-ascent-2023-mainline-pix-sng.capnp-schemas;
+        openpilotAssets = "${stacks.example-ascent-2023-mainline-pix-sng.openpilot-src.src}/openpilot/selfdrive/assets";
       };
 
       nixpilotUiTest =

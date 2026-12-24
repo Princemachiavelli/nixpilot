@@ -190,13 +190,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "nixpilot-ui"
+name = "nixpilot-cereal"
 version = "0.1.0"
 dependencies = [
  "capnp",
  "capnpc",
+]
+
+[[package]]
+name = "nixpilot-ui"
+version = "0.1.0"
+dependencies = [
+ "capnp",
  "fontdue",
  "libc",
+ "nixpilot-cereal",
  "png",
  "qrcode",
  "serde",

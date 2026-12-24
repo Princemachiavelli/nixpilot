@@ -2,13 +2,24 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
+  println!("cargo:rerun-if-env-changed=NIXPILOT_CAPNP_DIR");
   println!("cargo:rerun-if-env-changed=NIXPILOT_OPENPILOT_SRC");
-  let op_src = PathBuf::from(
-    env::var("NIXPILOT_OPENPILOT_SRC")
-      .expect("NIXPILOT_OPENPILOT_SRC must point to patched openpilot source tree"),
-  );
-  let cereal_dir = op_src.join("openpilot/cereal");
-  let car_dir = op_src.join("opendbc_repo/opendbc/car");
+
+  let root = env::var("NIXPILOT_CAPNP_DIR")
+    .or_else(|_| env::var("NIXPILOT_OPENPILOT_SRC"))
+    .map(PathBuf::from)
+    .expect("NIXPILOT_CAPNP_DIR or NIXPILOT_OPENPILOT_SRC must point to Cap'n Proto schemas");
+
+  let cereal_dir = if root.join("log.capnp").is_file() {
+    root.clone()
+  } else {
+    root.join("openpilot/cereal")
+  };
+  let car_dir = if root.join("car.capnp").is_file() {
+    root.clone()
+  } else {
+    root.join("opendbc_repo/opendbc/car")
+  };
 
   for f in ["log.capnp", "custom.capnp", "deprecated.capnp"] {
     println!("cargo:rerun-if-changed={}", cereal_dir.join(f).display());
