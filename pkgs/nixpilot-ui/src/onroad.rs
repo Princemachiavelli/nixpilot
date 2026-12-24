@@ -1274,18 +1274,24 @@ impl OnroadRenderer {
       canvas.draw_text_box(assets, RectF::new(cx, cy, cw, 28.0), &lbl, FontWeight::Bold, 16.0, Rgba::new(20, 20, 20, 255), AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
     }
 
-    // Stacked bottom-right pills: road name, MADS, Early E2E
-    let mut bottom_y = rect.y + rect.h - 12.0;
+    // Bottom-right stack positioned cleanly above the curved torque bar (top ~rect.h - 36).
+    // Road name sits on the lower row (y = rect.h - 66..rect.h - 40); MADS & Early E2E share
+    // a compact side-by-side row above it so even LIMIT + CRV + MADS + E2E + road name never overlap.
+    let mut bottom_y = rect.y + rect.h - 40.0;
     if st.mapd.tile_loaded && !st.mapd.road_name.is_empty() {
       let lbl: String = st.mapd.road_name.chars().take(22).collect();
-      let (tw, _) = assets.measure_text(FontWeight::SemiBold, 20.0, &lbl, 0.0);
-      let (pw, ph) = (tw + 18.0, 28.0);
+      let (tw, _) = assets.measure_text(FontWeight::SemiBold, 19.0, &lbl, 0.0);
+      let (pw, ph) = (tw + 16.0, 26.0);
       let px = rect.x + rect.w - pw - right_pad;
       let py = bottom_y - ph;
       bottom_y = py - 6.0;
-      canvas.fill_rounded_rect(RectF::new(px, py, pw, ph), 12.0, Rgba::new(0, 0, 0, 150));
-      canvas.draw_text_box(assets, RectF::new(px, py, pw, ph), &lbl, FontWeight::SemiBold, 20.0, Rgba::WHITE.with_alpha(0.9), AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
+      canvas.fill_rounded_rect(RectF::new(px, py, pw, ph), 11.0, Rgba::new(0, 0, 0, 155));
+      canvas.draw_text_box(assets, RectF::new(px, py, pw, ph), &lbl, FontWeight::SemiBold, 19.0, Rgba::WHITE.with_alpha(0.92), AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
     }
+
+    let mut pill_right = rect.x + rect.w - right_pad;
+    let pill_h = 24.0;
+    let pill_y = bottom_y - pill_h;
 
     if (st.cp.alternative_experience & 4) != 0 && st.cc_enabled {
       let lbl = if st.lat_active && st.cruise_enabled {
@@ -1295,14 +1301,13 @@ impl OnroadRenderer {
       } else {
         "MADS PAUSE"
       };
-      let bg = if st.lat_active { Rgba::new(25, 165, 70, 210) } else { Rgba::new(45, 45, 45, 195) };
-      let (tw, _) = assets.measure_text(FontWeight::SemiBold, 16.0, lbl, 0.0);
-      let (pw, ph) = (tw + 16.0, 26.0);
-      let px = rect.x + rect.w - pw - right_pad;
-      let py = bottom_y - ph;
-      bottom_y = py - 6.0;
-      canvas.fill_rounded_rect(RectF::new(px, py, pw, ph), 11.0, bg);
-      canvas.draw_text_box(assets, RectF::new(px, py, pw, ph), lbl, FontWeight::SemiBold, 16.0, Rgba::WHITE, AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
+      let bg = if st.lat_active { Rgba::new(25, 165, 70, 215) } else { Rgba::new(45, 45, 45, 195) };
+      let (tw, _) = assets.measure_text(FontWeight::SemiBold, 15.0, lbl, 0.0);
+      let pw = tw + 14.0;
+      let px = pill_right - pw;
+      pill_right = px - 6.0;
+      canvas.fill_rounded_rect(RectF::new(px, pill_y, pw, pill_h), 10.0, bg);
+      canvas.draw_text_box(assets, RectF::new(px, pill_y, pw, pill_h), lbl, FontWeight::SemiBold, 15.0, Rgba::WHITE, AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
     }
 
     if st.early_e2e_nav {
@@ -1342,12 +1347,11 @@ impl OnroadRenderer {
       } else {
         ("E2E".into(), Rgba::new(30, 85, 130, 200))
       };
-      let (tw, _) = assets.measure_text(FontWeight::SemiBold, 16.0, &lbl, 0.0);
-      let (pw, ph) = (tw + 16.0, 26.0);
-      let px = rect.x + rect.w - pw - right_pad;
-      let py = bottom_y - ph;
-      canvas.fill_rounded_rect(RectF::new(px, py, pw, ph), 11.0, bg);
-      canvas.draw_text_box(assets, RectF::new(px, py, pw, ph), &lbl, FontWeight::SemiBold, 16.0, Rgba::WHITE, AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
+      let (tw, _) = assets.measure_text(FontWeight::SemiBold, 15.0, &lbl, 0.0);
+      let pw = tw + 14.0;
+      let px = pill_right - pw;
+      canvas.fill_rounded_rect(RectF::new(px, pill_y, pw, pill_h), 10.0, bg);
+      canvas.draw_text_box(assets, RectF::new(px, pill_y, pw, pill_h), &lbl, FontWeight::SemiBold, 15.0, Rgba::WHITE, AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
     }
   }
 
@@ -2113,6 +2117,13 @@ mod tests {
     // 4. White LIMIT sign in top-right (left of confidence ball rail: x 418..490, y 10..96)
     let limit_white = count_matching_pixels(&canvas, 418, 10, 490, 96, |r, g, b| r > 200 && g > 200 && b > 200);
     assert!(limit_white > 1000, "expected white LIMIT sign pixels, got {limit_white}");
+
+    // 4b. MADS + E2E pills sit in compact row above road name (y 144..168), cleanly below CRV (y<=128)
+    //     and cleanly above the curved torque bar (y>=204).
+    let mads_green = count_matching_pixels(&canvas, 380, 144, 490, 169, |r, g, b| g > 130 && g > r + 60 && b < 110);
+    assert!(mads_green > 150, "expected MADS green pill in y 144..168, got {mads_green}");
+    let e2e_blue = count_matching_pixels(&canvas, 300, 144, 480, 169, |r, _g, b| b > 90 && b > r + 35);
+    assert!(e2e_blue > 120, "expected E2E blue pill left of MADS in y 144..168, got {e2e_blue}");
 
     // 5. Critical alert draws red alert gradient across top of road viewport
     let mut alert_st = route67_state();
