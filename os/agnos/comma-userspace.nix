@@ -80,8 +80,6 @@ stdenv.mkDerivation {
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/brightnessd-sd-notify.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/power-monitor-sd-notify.patch}
           bash -n "$out/comma/lte/lte.sh"
-          substituteInPlace $out/comma/power_drop_monitor.py \
-            --replace-fail '/usr/sbin/halt' '/run/current-system/sw/bin/halt'
           substituteInPlace $out/comma/power_monitor.py \
             --replace-fail 'sudo poweroff' '/run/current-system/sw/bin/systemctl poweroff'
           # Start DRM splash (magic.service) right after local-fs.target in parallel with boot.service
@@ -111,6 +109,11 @@ stdenv.mkDerivation {
     }
     # Replaced on all kernels by native services.avahi.extraServiceFiles and systemd-pstore.service
     rm -f $out/lib/systemd/system/avahi-ssh-publish.service $out/lib/systemd/system/agnos-debug.service
+    # Brownout halt directly via libc reboot(RB_HALT_SYSTEM) instead of fork/execing halt -f
+    # (from commaai/agnos-builder#786): faster shutdown on capacitor reserve.
+    substituteInPlace $out/comma/power_drop_monitor.py \
+      --replace-fail 'import subprocess' 'import ctypes' \
+      --replace-fail 'subprocess.call(["/usr/sbin/halt", "-f"])' $'os.sync()\n  ctypes.CDLL(None).reboot(0xCDEF0123)  # RB_HALT_SYSTEM'
     # Rewrite Ubuntu, /usr/local/venv, and /usr/comma paths in units to Nix store / system profile paths
     replace_in_units '/usr/local/venv/bin/python' '${python}/bin/python'
     replace_in_units '/usr/comma' "$out/comma"
