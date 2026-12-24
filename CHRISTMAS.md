@@ -2,6 +2,8 @@
 
 A high-level summary of the major OS, kernel, UI, connectivity, and tooling milestones landed on Native NixOS for comma four (`mici`).
 
+- **Commit range:** [`1c3c25f...e58ab9e`](https://github.com/Princemachiavelli/nixpilot/compare/1c3c25f...e58ab9e) (42 commits)
+
 ---
 
 ## Highlights
@@ -35,17 +37,18 @@ A high-level summary of the major OS, kernel, UI, connectivity, and tooling mile
 
 ## Boot Timing: Before vs. After (`boot-final`)
 
-Measured on live comma four (`mici`, `mainline-pix-sng-e2e`) from early Native NixOS bring-up through the latest `boot-metrics` (`nixpilot-boot-confirm`) output:
+Measured on live comma four (`mici`, `mainline-pix-sng-e2e`) from early Native NixOS bring-up through the latest `boot-metrics` (`nixpilot-boot-confirm`) output. Linux timestamps are monotonic from kernel start; Pre-Linux is hardware IMEM (`qcom_boot_stats`):
 
-| Milestone | Before (Early NixOS) | After (Current Mainline) | Improvement |
-| :--- | ---: | ---: | :--- |
-| **Pre-Linux Firmware (PBL + XBL + ABL)** | ~1.88 s *(unmeasured)* | **1.85–1.88 s** warm *(~2.0–2.3 s cold; **0 s** on kexec)* | Measured via `qcom_boot_stats`; bypassed on `kexec` |
-| **Linux Kernel + Stage-2 Init** | ~2.10 s+ | **0.75–0.93 s** *(0.64–0.81 s kernel + 0.09–0.12 s C stage-2)* | **~2.5× faster** |
-| **Boot Splash Ready (`magic.service`)** | ~4.60 s *(after black blink)* | **1.90–2.10 s** *(zero-blink cont-splash from XBL)* | **~2.3× faster**, zero flash |
-| **Interactive UI First Frame (DRM Handoff)** | ~13.80 s *(Python/raylib)* | **2.43–2.83 s** *(Rust `nixpilot-ui`, ~100 ms init)* | **~5.0× faster** (`-11.0 s`) |
-| **`comma.service` (`READY=1`)** | ~5.83 s+ | **3.30–3.73 s** | **~1.7× faster** |
-| **LTE Connected + NITZ Timezone** | 31.23 s | **5.74–6.52 s** *(warm modem)* | **~5.0× faster** (`-25.0 s`) |
-| **Total `systemd-analyze` (Warm Boot)** | 14.30 s | **6.40–7.22 s** | **~2.1× faster** (`-7.5 s`) |
+| Milestone | Before (Early Bring-Up) | After — Warm Reboot | After — Cold 12V Boot | Notes / Improvement |
+| :--- | ---: | ---: | ---: | :--- |
+| **Pre-Linux (PBL + XBL + ABL)** | ~1.88 s *(unmeasured)* | **1.85–1.88 s** | **2.00–2.33 s** | **0.00 s** on `kexec` (bypassed) |
+| **Linux Kernel + Stage-2 Init** | ~2.10 s+ | **0.75–0.81 s** | **0.75–0.81 s** | ~0.98 s on `kexec` (**~2.6× faster**) |
+| **Boot Splash Ready (`magic`)** | ~4.60 s *(after blink)* | **1.90–2.10 s** | **1.91–2.10 s** | Zero-blink cont-splash from XBL |
+| **Interactive UI First Frame** | ~13.80 s *(Python/raylib)* | **2.43–2.83 s** | **2.42–2.64 s** | **~5× faster** (`-11 s`, ~2.9–3.1 s `kexec`) |
+| **`comma.service` (`READY=1`)** | ~5.83 s+ | **3.30–3.73 s** | **3.25–3.54 s** | **~1.7× faster** |
+| **LTE Connected + NITZ TZ** | 31.23 s *(forced reset)* | **6.0–6.8 s** *(NITZ ~5.0 s)* | **20.5–22.1 s** *(NITZ ~19.5 s)* | **~5× faster warm**, **~10 s faster cold** |
+| **Wi-Fi Connected (clean signal)** | ~25.3 s | **~15.9 s** *(wlan0 11.1 s)* | **~15.9 s** *(wlan0 11.1 s)* | `networkd` + `wpa_supplicant` (no NM) |
+| **Total `systemd-analyze`** | 14.30 s | **6.40–7.22 s** | **11.0–11.5 s** *(incl. cold LTE/GNSS)* | **~2.1× faster warm** |
 
 ### Optimization Progression (Warm Boot UI Handoff)
 
