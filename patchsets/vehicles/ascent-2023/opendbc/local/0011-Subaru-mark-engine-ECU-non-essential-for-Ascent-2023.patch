@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Wed, 23 Dec 2026 17:10:00 -0800
+Subject: [PATCH 11/11] Subaru: mark engine ECU non-essential for Ascent 2023
+ cold-start fingerprinting
+
+On cold ignition (route 00000064), Subaru Ascent 2023's Bus-1 engine ECU
+(0x7a2) can still miss both OBD and direct Bus-1 ISO-TP FW queries while
+fwdCamera (0x787), eps (0x746), and abs (0x7b0) all respond immediately
+with exact Ascent 2023 FW versions (each unique across all Subaru models).
+
+Marking Ecu.engine non-essential for SUBARU_ASCENT_2023 allows exact
+matching on fwdCamera + abs (+ eps when present) without falling back to
+dashcam-only MOCK mode, while still requiring Ecu.engine to match whenever
+0x7a2 responds.
+---
+ opendbc/car/subaru/values.py | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/opendbc/car/subaru/values.py b/opendbc/car/subaru/values.py
+index c1d5e2a4..7b41d9e0 100644
+--- a/opendbc/car/subaru/values.py
++++ b/opendbc/car/subaru/values.py
+@@ -228,6 +228,7 @@ class CAR(Platforms):
+ 
+ NON_ESSENTIAL_ECUS = {
+   Ecu.eps: [c for c in CAR if c.config.flags & SubaruFlags.GLOBAL_GEN2],
++  Ecu.engine: [CAR.SUBARU_ASCENT_2023],
+ }
+ 
+ 

@@ -189,9 +189,11 @@ in
           "/data"
           "/dev/shm"
           "/run/nixpilot"
+          "/tmp"
         ];
         ProtectHome = true;
-        PrivateTmp = true;
+        # VisionIPC sockets live at /tmp/visionipc_camerad (msgq/visionipc/visionipc_server.cc).
+        PrivateTmp = false;
         PrivateNetwork = true;
         ProtectClock = true;
         ProtectHostname = true;

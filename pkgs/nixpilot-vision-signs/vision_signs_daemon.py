@@ -392,11 +392,31 @@ def _make_road_client():
     from msgq.visionipc import VisionIpcClient
     from openpilot.cereal.visionipc import VisionStreamType
 
-    stream = getattr(VisionStreamType, "VISION_STREAM_NARROW_ROAD", None)
-    if stream is None:
-        stream = VisionStreamType.VISION_STREAM_ROAD
-    client = VisionIpcClient("camerad", stream, True)
-    return client if client.connect(False) else None
+    # Prefer narrow road stream when available (comma 3X), falling back to wide road
+    # on single-front-camera devices (comma four / mici).
+    candidates = [
+        getattr(VisionStreamType, name, None)
+        for name in (
+            "VISION_STREAM_NARROW_ROAD",
+            "VISION_STREAM_ROAD",
+            "VISION_STREAM_WIDE_ROAD",
+        )
+    ]
+    available = (
+        set(VisionIpcClient.available_streams("camerad", False))
+        if hasattr(VisionIpcClient, "available_streams")
+        else None
+    )
+    if available is not None and not available:
+        return None
+    for stream in candidates:
+        if stream is None or (available is not None and stream not in available):
+            continue
+        client = VisionIpcClient("camerad", stream, True)
+        if client.connect(False):
+            LOG.info("Connected to camerad VisionIPC stream %s", stream)
+            return client
+    return None
 
 
 def _make_sign_core(config: VisionSignsConfig):
