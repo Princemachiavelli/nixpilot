@@ -288,16 +288,16 @@
     "opendbc": {
       "flake": false,
       "locked": {
-        "lastModified": 1795632218,
-        "narHash": "sha256-SsH7xG3q8hbhqOLtOlXyWUWi8B60avmIPTBv+jQFSl4=",
+        "lastModified": 1797902217,
+        "narHash": "sha256-IIs0zLl6vUu42ZtOw3M9BajTVC9aecqqf+448a/mBnQ=",
         "ref": "refs/heads/master",
-        "rev": "66b4002800e30b0ca28f91f73e7dd872da147c76",
+        "rev": "ce427b03595e80012776e4db1b6a8ae69adcf91b",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/commaai/opendbc"
       },
       "original": {
-        "rev": "66b4002800e30b0ca28f91f73e7dd872da147c76",
+        "rev": "ce427b03595e80012776e4db1b6a8ae69adcf91b",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/commaai/opendbc"
@@ -306,16 +306,16 @@
     "openpilot": {
       "flake": false,
       "locked": {
-        "lastModified": 1797967664,
-        "narHash": "sha256-HNH2uV/sU38Gws6UrfDAcXNBYEociaNDgD8ozw3k/YM=",
+        "lastModified": 1798047865,
+        "narHash": "sha256-adngzDabN+RSQo2fIq9NIiAnr9fqTKOxwsWv8xcASDg=",
         "ref": "refs/heads/master",
-        "rev": "9d2c41b2fcc71108cf0bb3d13af06aa900fb3457",
+        "rev": "be1122d0cb537f0831b505df0b3ed4931d1f3dc6",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/commaai/openpilot"
       },
       "original": {
-        "rev": "9d2c41b2fcc71108cf0bb3d13af06aa900fb3457",
+        "rev": "be1122d0cb537f0831b505df0b3ed4931d1f3dc6",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/commaai/openpilot"
@@ -558,16 +558,16 @@
     "tinygrad": {
       "flake": false,
       "locked": {
-        "lastModified": 1797885491,
-        "narHash": "sha256-Pucvowulb2nz9D6hqCsU3PUpQewhwUFpQR9HT7qE4D8=",
+        "lastModified": 1798045852,
+        "narHash": "sha256-98oSpoDRxIpY6k+8fTo5p3Ny5Ti1menaxR0wsnUoF5Y=",
         "ref": "refs/heads/master",
-        "rev": "e63b7b7e353daf37c7532b7f80067b5c1f33bb15",
+        "rev": "de04bef64717e64cbc1eb4cece95312c40bc61fc",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/tinygrad/tinygrad"
       },
       "original": {
-        "rev": "e63b7b7e353daf37c7532b7f80067b5c1f33bb15",
+        "rev": "de04bef64717e64cbc1eb4cece95312c40bc61fc",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/tinygrad/tinygrad"

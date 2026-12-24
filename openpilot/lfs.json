@@ -955,17 +955,17 @@
     "oid": "ce7d58940593e36c43b0963daa95763a1ab9ba6c7bac76013d4f9a48003d3745",
     "size": 824534
   },
-  "openpilot/selfdrive/modeld/models/big_driving_tinygrad.pkl": {
-    "oid": "165e00a350b6361bf8fb06c296fb8e5f1f5b65464b48836bb88080f32d2b1ed0",
-    "size": 764648487
+  "openpilot/selfdrive/modeld/models/big_driving_tinygrad.safetensors": {
+    "oid": "d43c46215a88e4843c9a2ae660487122d1ea8e6f8a9424bd32c44f415fdf5473",
+    "size": 764029688
   },
-  "openpilot/selfdrive/modeld/models/big_driving_warp_1344x760_tinygrad.pkl": {
-    "oid": "03e239d1ab9775c3e329a181199b0f9e5b0e905c0e891c67e86722827308c879",
-    "size": 463324
+  "openpilot/selfdrive/modeld/models/big_driving_warp_1344x760_tinygrad.safetensors": {
+    "oid": "11293141947038df79762b4459f31d0cc878293ea6c6aa8e6c60e2eea15b9117",
+    "size": 546984
   },
-  "openpilot/selfdrive/modeld/models/big_driving_warp_1928x1208_tinygrad.pkl": {
-    "oid": "1e8b4e7be07b2b3040a33c0abdd9798b55514ee9bae2069c9babdec506cdd360",
-    "size": 463325
+  "openpilot/selfdrive/modeld/models/big_driving_warp_1928x1208_tinygrad.safetensors": {
+    "oid": "0e62dbc3872ea510a0cbd7cb55844f8e774ee466c192e47cdb5e2c45f065e6da",
+    "size": 546896
   },
   "openpilot/selfdrive/modeld/models/dmonitoring_model.onnx": {
     "oid": "107163fb8f7846310db4e4b1a2354dd9cd19ef707647463225c8049c3b5c2af0",

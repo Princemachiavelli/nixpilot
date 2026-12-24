@@ -139,8 +139,9 @@ let
     DIR=${cfg.openpilot}
     if { [ -e /dev/kgsl-3d0 ] || [ -e /dev/dri/renderD128 ]; } && \
        [ ! -f "$DIR/openpilot/starpilot/models/catalog.py" ] && \
+       [ ! -f "$DIR/openpilot/selfdrive/modeld/models/driving_tinygrad.safetensors" ] && \
        [ ! -f "$DIR/openpilot/selfdrive/modeld/models/driving_tinygrad.pkl" ]; then
-      echo "nixpilot: WARNING: $DIR does not include pre-compiled QCOM models (driving_tinygrad.pkl); modeld will fail on device hardware. Use *-with-models-* for on-device Native NixOS builds." >&2
+      echo "nixpilot: WARNING: $DIR does not include pre-compiled QCOM models (driving_tinygrad.safetensors); modeld will fail on device hardware. Use *-with-models-* for on-device Native NixOS builds." >&2
     fi
 
     ln -sfn "$DIR" /data/pythonpath

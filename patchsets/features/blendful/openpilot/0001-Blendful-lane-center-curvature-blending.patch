@@ -244,7 +244,7 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
 +from functools import partial
 +from openpilot.selfdrive.modeld.blendful import Blendful, BlendfulConfig, apply_camera_offset, camera_offset_from_env, get_v_horizon
  from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
- from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
+ from openpilot.selfdrive.modeld.helpers import chestnut_present, chestnut_compiled, load_model, wait_for_chestnut
  
 @@ -115,6 +117,7 @@
  

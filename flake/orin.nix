@@ -51,7 +51,7 @@ in
       example-orin-nx-aa-installer = exampleOrinNxAaInstaller;
     };
 
-    # Native aarch64-linux offline installer ISO (built on an aarch64 builder, matching qcom-models).
+    # Native aarch64-linux offline installer ISO (built on an aarch64 builder).
     packages.aarch64-linux = {
       example-orin-nx-aa-installer-iso = exampleOrinNxAaInstaller.config.system.build.isoImage;
     };

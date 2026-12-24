@@ -1,69 +1,60 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: nixpilot <nixpilot@localhost>
-Date: Wed, 23 Dec 2026 22:00:00 -0800
-Subject: [PATCH] modeld: highest MSM GPU priority ring, fused warp+model, zero-copy DMA-BUF, and state_img_q ring buffer
-
-When driving_fused_<cam_w>x<cam_h>_tinygrad.pkl is present on mainline QCOM (non-Chestnut):
-1. Set QCOM_GPU_PRIO=0 before tinygrad initializes the QCOM device so modeld runs on
-   Adreno 630's highest hardware priority ring (preempting dmonitoringmodeld on prio=2).
-2. Load the fused warp+supercombo TinyJit artifact, collapsing two separate GPU HCQ
-   submissions (warp + model) into one single submission.
-3. Bind VisionIPC VisionBuf DMA-BUF file descriptors directly into Adreno's SMMU page table
-   via import_qcom_dmabuf_tensor() (cached per (stream, idx, fd)), eliminating the 3.24 MB/frame
-   CPU memcpy of narrow + wide NV12 frames into WC memory.
-4. Replace the 3.93 MB/frame GPU DRAM shift copy of state_img_q ([2, 5, 6, 128, 256]) with a
-   5-slot zero-copy Python GPU tensor ring buffer (slot idx read as old_img t-4, slot (idx+4)%5
-   written as warped_img t, zero aliasing, bit-exact with ONNX state_img_q).
-
-Falls back transparently to the unfused warp + model path when the fused artifact is absent,
-when MODELD_DISABLE_FUSED=1 is set, or for Chestnut / external big-model runs.
----
-diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/modeld.py
---- a/openpilot/selfdrive/modeld/modeld.py	2026-12-23 22:00:00.000000000 -0800
-+++ b/openpilot/selfdrive/modeld/modeld.py	2026-12-23 22:00:00.000000000 -0800
-@@ -8,6 +8,7 @@
+diff --git a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/modeld.py
+index 948db87..b153eaf 100755
+--- a/openpilot/selfdrive/modeld/modeld.py
++++ b/openpilot/selfdrive/modeld/modeld.py
+@@ -8,6 +8,7 @@ from functools import cached_property
  import os
  os.environ['GMMU'] = '0' # for chestnut fast loading, noop for qcom
  os.environ.setdefault('AM_POWER_LIMIT', '100')
-+os.environ.setdefault('QCOM_GPU_PRIO', '0') # highest Adreno 630 MSM DRM hardware ring
++os.environ.setdefault('QCOM_GPU_PRIO', '0') # highest Adreno 630 priority ring (MSM & KGSL)
  from tinygrad.device import Buffer, Device
  from tinygrad.dtype import DType, dtypes
- from tinygrad.engine.jit import CapturedJit
-@@ -287,34 +288,60 @@
+ from tinygrad.engine.realize import run_linear
+@@ -46,7 +47,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan,
+ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
+ from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
+ from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
+-from openpilot.selfdrive.modeld.helpers import chestnut_present, chestnut_compiled, load_model, wait_for_chestnut
++from openpilot.selfdrive.modeld.helpers import chestnut_present, chestnut_compiled, load_model, model_path, wait_for_chestnut
+ 
+ SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
+ 
+@@ -284,8 +285,14 @@ class ModelState:
    prev_desire: np.ndarray  # for tracking the rising edge of the pulse
  
    def __init__(self, cam_w: int, cam_h: int, chestnut: bool):
--    jits = load_oob(modeld_pkl_path(chestnut), chestnut)
+-    jits = load_model('driving', chestnut)
 -    self.model_device = jits['input_specs']['new_img'][2]
-+    fused_path = MODELS_DIR / f'driving_fused_{cam_w}x{cam_h}_tinygrad.pkl'
-+    self.fused = (not chestnut) and (os.getenv('MODELD_DISABLE_FUSED') != '1') and fused_path.is_file()
++    fused_name = f'driving_fused_{cam_w}x{cam_h}'
++    self.fused = (not chestnut) and (os.getenv('MODELD_DISABLE_FUSED') != '1') and model_path(fused_name, False).is_file()
 +    if self.fused:
-+      jits = load_oob(fused_path, False)
++      jits = load_model(fused_name, False)
 +      self.model_device = jits['input_specs']['img_raw'][2]
 +    else:
-+      jits = load_oob(modeld_pkl_path(chestnut), chestnut)
++      jits = load_model('driving', chestnut)
 +      self.model_device = jits['input_specs']['new_img'][2]
      self.input_shapes = {name: (shape, np.dtype(dtype)) for name, (shape, dtype, _) in jits['input_specs'].items()}
      self.state_pairs = {name: f'next_{name}' for name in self.input_shapes if f'next_{name}' in jits['metadata']['output_shapes']}
      self.vision_input_names = ('img', 'big_img')
-     self.output_slices = pickle.loads(base64.b64decode(jits['metadata']['metadata']['output_slices']))
- 
-     self.prev_desire = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
-     self.chestnut = chestnut
+@@ -296,19 +303,45 @@ class ModelState:
  
      stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
      self.frame_copy_size = stride * (y_height + uv_height)
 +    self._dmabuf_cache: dict[tuple[str, int | None, int], Tensor] = {}
++    self._blob_cache: dict[tuple[str, int], Tensor] = {}
 +    self._supports_dmabuf = False
++    self._supports_from_blob = False
 +    self._import_dmabuf = None
 +    if self.fused:
-+      from openpilot.selfdrive.modeld.dmabuf_qcom import import_qcom_dmabuf_tensor, supports_qcom_dmabuf
-+      self._supports_dmabuf = supports_qcom_dmabuf(self.model_device)
-+      self._import_dmabuf = import_qcom_dmabuf_tensor
++      self._supports_from_blob = hasattr(getattr(Device[self.model_device], 'iface', None), 'map')
++      try:
++        from openpilot.selfdrive.modeld.dmabuf_qcom import import_qcom_dmabuf_tensor, supports_qcom_dmabuf
++        self._supports_dmabuf = supports_qcom_dmabuf(self.model_device)
++        self._import_dmabuf = import_qcom_dmabuf_tensor
++      except ImportError:
++        pass
      self.pack_inputs()
--    with open(MODELS_DIR / f'{"big_" if chestnut else ""}driving_warp_{cam_w}x{cam_h}_tinygrad.pkl', 'rb') as f:
--      self.run_warp = pickle.load(f)['run']
--    self.run_warp.captured._linear = lower_and_compile(self.run_warp.captured._linear)
+-    self.run_warp = load_model(f'driving_warp_{cam_w}x{cam_h}', chestnut)['run']
 +    if self.fused:
 +      self.run_warp = None
 +      old_shape, old_dtype = self.input_shapes['old_img']
@@ -71,20 +62,17 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
 +      self._img_ring = [Tensor(np.zeros(old_shape, dtype=old_dtype), device=self.model_device).realize() for _ in range(5)]
 +      self._img_ring_idx = 0
 +    else:
-+      with open(MODELS_DIR / f'{"big_" if chestnut else ""}driving_warp_{cam_w}x{cam_h}_tinygrad.pkl', 'rb') as f:
-+        self.run_warp = pickle.load(f)['run']
-+      self.run_warp.captured._linear = lower_and_compile(self.run_warp.captured._linear)
++      self.run_warp = load_model(f'driving_warp_{cam_w}x{cam_h}', chestnut)['run']
 +      self._img_ring = []
 +      self._img_ring_idx = 0
      self.run_model = jits['run']
-     self.run_model.captured._linear = lower_and_compile(self.run_model.captured._linear)
 -    self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
 +    self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize()
 +                    for name, (shape, dtype, device) in jits['output_specs'].items() if not (self.fused and name == 'warped_img')}
      self.copy_outputs = compile_copy(self.outputs['outputs'].to('CPU'))
      self.parser = Parser()
 +    if self.fused:
-+      cloudlog.warning(f"modeld using fused warp+model ({fused_path.name}, dmabuf={self._supports_dmabuf})")
++      cloudlog.warning(f"modeld using fused warp+model ({fused_name}, dmabuf={self._supports_dmabuf}, from_blob={self._supports_from_blob})")
  
    def pack_inputs(self) -> None:
      # Pack host inputs into one upload to reduce USB transfer overhead for the eGPU.
@@ -97,7 +85,7 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
      npy_size = sum(round_up(math.prod(shape) * 4, 128) for shape in shapes.values())
      total_size = npy_size + 2 * self.frame_copy_size
      host_mv = None
-@@ -341,17 +369,44 @@
+@@ -335,17 +368,54 @@ class ModelState:
        self.input_queues[name] = input_view(self.input_device._buffer(), shape, dtypes.float32, offset)
        offset += round_up(self.npy[name].nbytes, 128)
      self.frames = self.packed_input[npy_size:].reshape(2, self.frame_copy_size)
@@ -136,6 +124,16 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
 +            frame_tensor = self._import_dmabuf(self.model_device, buf, self.frame_copy_size)
 +            self._dmabuf_cache[cache_key] = frame_tensor
 +          self.input_queues[raw_names[i]] = frame_tensor
++        elif self._supports_from_blob and isinstance(buf, VisionBuf):
++          ptr = np.frombuffer(buf.data, dtype=np.uint8, count=self.frame_copy_size).ctypes.data
++          blob_key = (key, ptr)
++          frame_tensor = self._blob_cache.get(blob_key)
++          if frame_tensor is None:
++            if len(self._blob_cache) >= 64:
++              self._blob_cache.clear()
++            frame_tensor = Tensor.from_blob(ptr, (self.frame_copy_size,), dtype='uint8', device=self.model_device)
++            self._blob_cache[blob_key] = frame_tensor
++          self.input_queues[raw_names[i]] = frame_tensor
 +        else:
 +          np.copyto(self.frames[i], np.frombuffer(buf.data, dtype=np.uint8, count=self.frame_copy_size))
 +          self.input_queues[raw_names[i]] = self._fallback_frame_tensors[i]
@@ -147,7 +145,7 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
  
      # Model decides when action is completed, so desire input is just a pulse triggered on rising edge
      inputs['desire_pulse'][0] = 0
-@@ -361,8 +410,13 @@
+@@ -355,8 +425,13 @@ class ModelState:
      self.npy['action_t'][:] = inputs['action_t']
  
      self.copy_inputs()
@@ -163,7 +161,7 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
      if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
        raise RuntimeError(f"chestnut failed with {err}")
      if after_enqueue is not None:
-@@ -370,6 +424,8 @@
+@@ -364,6 +439,8 @@ class ModelState:
      model_output = self.copy_outputs().numpy()[0]
      if self.chestnut and not np.all(np.isfinite(model_output)):
        raise RuntimeError("model output not finite")
@@ -172,7 +170,7 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
      for name, next_name in self.state_pairs.items():
        self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
      outputs_dict = self.parser.parse_outputs(self.slice_outputs(model_output, self.output_slices))
-@@ -388,6 +444,11 @@
+@@ -382,6 +459,11 @@ class ModelState:
        # assign(0) would compile a kernel
        buf = self.input_queues[key]._buffer()
        buf.copy_from(Tensor(np.zeros(buf.nbytes, dtype=np.uint8), device='NPY')._buffer())

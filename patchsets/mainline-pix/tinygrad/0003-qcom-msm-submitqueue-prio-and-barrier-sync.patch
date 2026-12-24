@@ -1,23 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: nixpilot <nixpilot@localhost>
-Date: Wed, 23 Dec 2026 22:05:00 -0800
-Subject: [PATCH] qcom: MSM submitqueue priority rings (QCOM_GPU_PRIO) and barrier-only WFI/cache-invalidate sync
-
-1. Move per-kernel CP_WAIT_FOR_IDLE and qcom_cache_flush() out of qcom_exec() onto
-   Ops.BARRIER(arg=None) using CP_WAIT_FOR_IDLE + CACHE_INVALIDATE.
-   - Eliminates redundant pipeline stalls between independent wave kernels (WFI 255 -> 172)
-     and eliminates 170 redundant DRAM CACHE_FLUSH_TS dummy writes (FL 255 -> 3) while
-     retaining full UCHE/TPL1 read-cache invalidation on every dependency edge and full
-     CACHE_FLUSH_TS + WAIT_MEM_WRITES on Ops.BARRIER("system") and signal stores.
-   - Verified 0.00e+00 bit-exact on driving_supercombo.onnx (-0.44 to -0.87 ms standalone).
-2. Read QCOM_GPU_PRIO (0 = highest .. MSM_PARAM_PRIORITIES-1 = lowest, default 0) in
-   MSMIface.__init__ and pass prio=prio to DRM_IOCTL_MSM_SUBMITQUEUE_NEW so modeld
-   (prio=0) preempts dmonitoringmodeld (prio=2) on Adreno 630's 3 hardware rings.
----
-diff -ruN a/tinygrad/runtime/ops_qcom.py b/tinygrad/runtime/ops_qcom.py
---- a/tinygrad/runtime/ops_qcom.py	2026-12-23 22:05:00.000000000 -0800
-+++ b/tinygrad/runtime/ops_qcom.py	2026-12-23 22:05:00.000000000 -0800
-@@ -128,7 +128,6 @@
+diff --git a/tinygrad/runtime/ops_qcom.py b/tinygrad/runtime/ops_qcom.py
+index 9364efe..833c5a0 100644
+--- a/tinygrad/runtime/ops_qcom.py
++++ b/tinygrad/runtime/ops_qcom.py
+@@ -128,7 +128,6 @@ def qcom_exec(ctx:tuple[str, ...], call:UOp, prg:UOp) -> list[sint]:
    pkts += pkt4(mesa.REG_A6XX_SP_PERFCTR_SHADER_MASK, qreg.a6xx_sp_perfctr_shader_mask(cs=True))
    pkts += pkt4(mesa.REG_A6XX_TPL1_MODE_CNTL, qreg.a6xx_tpl1_mode_cntl(isammode=mesa.ISAMMODE_GL if data.NIR else mesa.ISAMMODE_CL))
    pkts += pkt4(mesa.REG_A6XX_TPL1_DBG_ECO_CNTL, 0)
@@ -25,7 +10,7 @@ diff -ruN a/tinygrad/runtime/ops_qcom.py b/tinygrad/runtime/ops_qcom.py
  
    pkts += pkt4(mesa.REG_A6XX_SP_CS_NDRANGE_0,
             qreg.a6xx_sp_cs_ndrange_0(kerneldim=3, localsizex=local_size[0] - 1, localsizey=local_size[1] - 1, localsizez=local_size[2] - 1),
-@@ -183,12 +182,13 @@
+@@ -183,12 +182,13 @@ def qcom_exec(ctx:tuple[str, ...], call:UOp, prg:UOp) -> list[sint]:
               qreg.cp_exec_cs_1(ngroups_x=global_size[0]), qreg.cp_exec_cs_2(ngroups_y=global_size[1]), qreg.cp_exec_cs_3(_ngroups_z=global_size[2]))
    else: pkts += pkt7(mesa.CP_RUN_OPENCL, 0)
  
@@ -40,7 +25,20 @@ diff -ruN a/tinygrad/runtime/ops_qcom.py b/tinygrad/runtime/ops_qcom.py
    (UPat.var("sig").after(UPat(Ops.RANGE, name="r")).index(UPat.const(0)).load(name="x").backedge(UPat.var("r"), UPat.var("x") < UPat.var("val")),
     lambda ctx, sig, x, r, val: pkt7(mesa.CP_WAIT_REG_MEM, qreg.cp_wait_reg_mem_0(function=mesa.WRITE_GE, poll=mesa.POLL_MEMORY), sig.getaddr(ctx),
       val.cast(dtypes.uint32), qreg.cp_wait_reg_mem_4(mask=0xFFFFFFFF), qreg.cp_wait_reg_mem_5(delay_loop_cycles=32))),
-@@ -377,7 +377,11 @@
+@@ -314,8 +314,11 @@ class KGSLIface:
+   def __init__(self, dev:QCOMDevice, device_id:int):
+     self.fd = FileIOInterface('/dev/kgsl-3d0', os.O_RDWR)
+ 
++    kgsl_prio = 8
++    if (env_prio := os.getenv("QCOM_GPU_PRIO")) is not None:
++      with contextlib.suppress(ValueError): kgsl_prio = max(1, min(15, 4 + 4 * int(env_prio)))
+     flags = kgsl.KGSL_CONTEXT_PREAMBLE | kgsl.KGSL_CONTEXT_PWR_CONSTRAINT | kgsl.KGSL_CONTEXT_NO_FAULT_TOLERANCE | kgsl.KGSL_CONTEXT_NO_GMEM_ALLOC \
+-      | flag("KGSL_CONTEXT_PRIORITY", 8) | flag("KGSL_CONTEXT_PREEMPT_STYLE", kgsl.KGSL_CONTEXT_PREEMPT_STYLE_FINEGRAIN)
++      | flag("KGSL_CONTEXT_PRIORITY", kgsl_prio) | flag("KGSL_CONTEXT_PREEMPT_STYLE", kgsl.KGSL_CONTEXT_PREEMPT_STYLE_FINEGRAIN)
+     self.ctx = kgsl.IOCTL_KGSL_DRAWCTXT_CREATE(self.fd, flags=flags).drawctxt_id
+ 
+     # Set max power
+@@ -377,7 +380,11 @@ class MSMIface:
      msm_drm.DRM_IOCTL_MSM_SET_PARAM(self.fd, pipe=msm_drm.MSM_PIPE_3D0, param=msm_drm.MSM_PARAM_EN_VM_BIND, value=1)
      self.chip_id = self._param(msm_drm.MSM_PARAM_CHIP_ID) & 0xffffffff # the upper bits can carry the speedbin
      self.va_allocator = TLSFAllocator(self._param(msm_drm.MSM_PARAM_VA_SIZE), base=self._param(msm_drm.MSM_PARAM_VA_START))

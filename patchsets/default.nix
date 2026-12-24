@@ -242,10 +242,8 @@ let
     (githubCommit "commaai/openpilot" "59b2f0d6c842140ffe58005a1433bd3c08c7ab41"
       "sha256-D0GaGlTvAprbZZEH0X9jjFg1TFsejn5S2VlYmq3Ec/g="
     )
-    # [MICI] modeld: add mainline MSM DMABUF ingest
-    (githubCommit "commaai/openpilot" "d54be48030542f79bf715825c8ab88057b030b33"
-      "sha256-GbcT/T+OcKukmEq0hlmXoSV8FMZ3WkCzo9VnpxpiFss="
-    )
+    # [MICI] modeld: add mainline MSM DMABUF ingest (rebased onto openpilot be1122d0c safetensors)
+    ./mainline-pix/d54be480-modeld-mainline-msm-dmabuf-ingest-rebased.patch
     # [MICI] hardware: add Panda 12V power telemetry
     (githubCommit "commaai/openpilot" "fd4e529161a06ff9c79229cb5ac3c0f1adeca09f"
       "sha256-qZ7hHImNRWU+IoFVdvPu1AWMW8k3vWG9GvWQeAhDSf0="
@@ -284,8 +282,28 @@ let
   # commaai/msgq #726 (visionbuf_dmabuf.cc) is merged in pinned msgq 5ec72fdd.
   mainlinePixMsgq = [ ];
 
-  # Keep vendored tinygrad patches unchanged so cached qcom-gpu openpilot-qcom-models-msm hash is preserved.
+  # QCOM tinygrad perf patches (mixed IR3/CL, EINTR retry, KGSL+MSM QCOM_GPU_PRIO + barrier-only sync,
+  # bilinear/ring/fused driving + fused DM compile, offline x86_64 QCOM:IR3 cross-compile) —
+  # shared between AGNOS (KGSL) and mainline (MSM).
+  qcomPerfTinygrad = [
+    ./mainline-pix/tinygrad/0001-qcom-support-mixed-IR3-and-CL-binaries.patch
+    ./mainline-pix/tinygrad/0002-qcom-retry-EINTR-EAGAIN-in-qcom_submit.patch
+    ./mainline-pix/tinygrad/0003-qcom-msm-submitqueue-prio-and-barrier-sync.patch
+    ./mainline-pix/tinygrad/0004-openpilot-bilinear-warp-ring-and-fused-compile.patch
+    ./mainline-pix/tinygrad/0006-qcom-offline-x86-cross-compile.patch
+  ];
+
+  # Mainline MSM tinygrad patches (includes 0005-dsp-mainline-fastrpc alongside qcomPerfTinygrad).
   mainlinePixTinygrad = patchesIn ./mainline-pix/tinygrad;
+
+  # AGNOS KGSL modeld + dmonitoring parity patches (zero-copy from_blob, fused warp+model, ring buffer,
+  # QCOM_GPU_PRIO=0/2, 10 Hz DM, sliced compile_copy, Core 0-3 DM affinity).
+  agnosVisionPerfOpenpilotPatches = [
+    ./mainline-pix/d54be480-modeld-mainline-msm-dmabuf-ingest-rebased.patch
+    ./features/vision-perf/openpilot/0001-services-dmonitoring-10hz.patch
+    ./features/vision-perf/openpilot/0002-modeld-fused-dmabuf-ring-gpu-prio.patch
+    ./features/vision-perf/openpilot/0003-dmonitoring-10hz-low-gpu-priority.patch
+  ];
 
   # Minimal comma-side Jetlink checkout (zoompilot/jetlink v0.11.2, docs/porting.md) patched for Linux 7.3 mainline.
   jetlinkCommaSrc =
@@ -440,8 +458,9 @@ in
     vehicle = vehicles.ascent-2023;
     bootstrapNix = true;
     extraSubmodules = jetlinkSubmodules;
-    openpilot.patches = ascentOpenpilotPatches;
+    openpilot.patches = ascentOpenpilotPatches ++ agnosVisionPerfOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
+    tinygrad.patches = qcomPerfTinygrad;
     opendbc.patches = ascentOpendbcBasePatches;
   };
 
@@ -453,8 +472,9 @@ in
     baseDevicePatchset = "example-ascent-2023";
     bootstrapNix = true;
     extraSubmodules = jetlinkSubmodules;
-    openpilot.patches = ascentOpenpilotPatches;
+    openpilot.patches = ascentOpenpilotPatches ++ agnosVisionPerfOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
+    tinygrad.patches = qcomPerfTinygrad;
     opendbc = {
       patches = ascentOpendbcBasePatches;
       extraPatches =
@@ -470,8 +490,9 @@ in
     baseDevicePatchset = "example-ascent-2023";
     bootstrapNix = true;
     extraSubmodules = jetlinkSubmodules;
-    openpilot.patches = ascentOpenpilotPatches;
+    openpilot.patches = ascentOpenpilotPatches ++ agnosVisionPerfOpenpilotPatches;
     panda.patches = upstreamPandaFixes;
+    tinygrad.patches = qcomPerfTinygrad;
     opendbc = {
       patches = ascentOpendbcBasePatches;
       extraPatches = patchesIn ./features/subaru-gen2-long/opendbc;

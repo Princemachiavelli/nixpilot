@@ -1,0 +1,291 @@
+diff --git a/examples/openpilot/compile_onnx.py b/examples/openpilot/compile_onnx.py
+--- a/examples/openpilot/compile_onnx.py
++++ b/examples/openpilot/compile_onnx.py
+@@ -31,6 +31,8 @@ if __name__ == '__main__':
+   parser.add_argument('output')
+   parser.add_argument('--benchmark-runs', type=int, default=20)
+   parser.add_argument('--retargetable', action='store_true', help='output retargetable jit (requires recompilation when loading)')
++  parser.add_argument('--skip-verify', action='store_true', help='skip runtime execution/verification (for offline cross-compilation)')
++  parser.add_argument('--cross-cpu-arch', help='retarget CPU host programs to target arch before saving (e.g. arm64,cortex-a75)')
+   args = parser.parse_args()
+   path = fetch(args.onnx) if '://' in args.onnx else Path(args.onnx)
+ 
+@@ -56,20 +58,31 @@ if __name__ == '__main__':
+     outputs = runner({k:v.to(Device.DEFAULT) for k,v in inputs.items()})
+     Tensor.realize(*(output_buffers[k].assign(v) for k,v in outputs.items()))
+ 
+-  with Context(DEBUG=max(DEBUG.value, 1)): expected = benchmark(run, **(inputs:=make_inputs(42)))
+-  # capture jit
+-  for _ in range(2): np.testing.assert_equal(benchmark(run, **inputs), expected)
+-  # test jit output actually changes with different inputs
+-  with np.testing.assert_raises(AssertionError): np.testing.assert_equal(benchmark(run, **make_inputs(43)), expected)
+-  # benchmarks
+-  for i in range(args.benchmark_runs):
+-    np.testing.assert_equal(benchmark(run, cb=lambda t: print(f"  [{i}/{args.benchmark_runs}] {t*1e3:.2f} ms"), **inputs), expected)
++  if args.skip_verify:
++    run.cnt = 1
++    with Context(DEBUG=max(DEBUG.value, 1), OPENPILOT_HACKS=1):
++      run(**make_inputs(42))
++    if args.cross_cpu_arch:
++      make_retargetable(run)
++      with Context(DEV=f"{Device.DEFAULT};CPU:CLANG:{args.cross_cpu_arch}"):
++        retarget(run)
++    elif args.retargetable: make_retargetable(run)
++    save_artifact(args.output, run, metadata=metadata, input_specs=specs, output_specs=output_specs)
++  else:
++    with Context(DEBUG=max(DEBUG.value, 1)): expected = benchmark(run, **(inputs:=make_inputs(42)))
++    # capture jit
++    for _ in range(2): np.testing.assert_equal(benchmark(run, **inputs), expected)
++    # test jit output actually changes with different inputs
++    with np.testing.assert_raises(AssertionError): np.testing.assert_equal(benchmark(run, **make_inputs(43)), expected)
++    # benchmarks
++    for i in range(args.benchmark_runs):
++      np.testing.assert_equal(benchmark(run, cb=lambda t: print(f"  [{i}/{args.benchmark_runs}] {t*1e3:.2f} ms"), **inputs), expected)
+ 
+-  if args.retargetable: make_retargetable(run)
++    if args.retargetable: make_retargetable(run)
+ 
+-  save_artifact(args.output, run, metadata=metadata, input_specs=specs, output_specs=output_specs)
++    save_artifact(args.output, run, metadata=metadata, input_specs=specs, output_specs=output_specs)
+ 
+-  # test saved jit
+-  loaded = load_artifact(args.output)
+-  if args.retargetable: retarget(loaded['run'])
+-  np.testing.assert_equal(benchmark(loaded['run'], **make_inputs(42)), expected)
++    # test saved jit
++    loaded = load_artifact(args.output)
++    if args.retargetable: retarget(loaded['run'])
++    np.testing.assert_equal(benchmark(loaded['run'], **make_inputs(42)), expected)
+diff --git a/examples/openpilot/compile_warp.py b/examples/openpilot/compile_warp.py
+--- a/examples/openpilot/compile_warp.py
++++ b/examples/openpilot/compile_warp.py
+@@ -108,6 +108,8 @@ if __name__ == '__main__':
+   parser.add_argument('--output', required=True)
+   parser.add_argument('--benchmark-runs', type=int, default=20)
+   parser.add_argument('--retargetable', action='store_true', help='output retargetable jit (requires recompilation when loading)')
++  parser.add_argument('--skip-verify', action='store_true', help='skip runtime execution/verification (for offline cross-compilation)')
++  parser.add_argument('--cross-cpu-arch', help='retarget CPU host programs to target arch before saving (e.g. arm64,cortex-a75)')
+   args = parser.parse_args()
+ 
+   warp = make_luma_warp(args.frame, *args.warp_to, args.border_fill) if args.layout == 'luma' else make_frame_prepare(args.frame, *args.warp_to)
+@@ -127,20 +129,31 @@ if __name__ == '__main__':
+     if args.frames == 1: return warp(input_frame, M_inv)
+     return Tensor.stack(*(warp(input_frame[i], M_inv[i]) for i in range(args.frames)))
+ 
+-  expected = benchmark(run, **(inputs:=make_inputs(42)))
+-  # capture jit
+-  for _ in range(2): np.testing.assert_array_equal(benchmark(run, **inputs), expected)
+-  # test jit output actually changes with different inputs
+-  with np.testing.assert_raises(AssertionError): np.testing.assert_array_equal(benchmark(run, **make_inputs(43)), expected)
+-  # benchmarks
+-  for i in range(args.benchmark_runs):
+-    np.testing.assert_array_equal(benchmark(run, cb=lambda t: print(f"  [{i}/{args.benchmark_runs}] {t*1e3:.2f} ms"), **inputs), expected)
+-
+-  if args.retargetable: make_retargetable(run)
+-
+-  save_artifact(args.output, run, metadata={}, input_specs=specs)
+-
+-  # test saved jit
+-  loaded = load_artifact(args.output)
+-  if args.retargetable: retarget(loaded['run'])
+-  np.testing.assert_array_equal(benchmark(loaded['run'], **make_inputs(42)), expected)
++  if args.skip_verify:
++    run.cnt = 1
++    with Context(OPENPILOT_HACKS=1):
++      run(**make_inputs(42))
++    if args.cross_cpu_arch:
++      make_retargetable(run)
++      with Context(DEV=f"{Device.DEFAULT};CPU:CLANG:{args.cross_cpu_arch}"):
++        retarget(run)
++    elif args.retargetable: make_retargetable(run)
++    save_artifact(args.output, run, metadata={}, input_specs=specs)
++  else:
++    expected = benchmark(run, **(inputs:=make_inputs(42)))
++    # capture jit
++    for _ in range(2): np.testing.assert_array_equal(benchmark(run, **inputs), expected)
++    # test jit output actually changes with different inputs
++    with np.testing.assert_raises(AssertionError): np.testing.assert_array_equal(benchmark(run, **make_inputs(43)), expected)
++    # benchmarks
++    for i in range(args.benchmark_runs):
++      np.testing.assert_array_equal(benchmark(run, cb=lambda t: print(f"  [{i}/{args.benchmark_runs}] {t*1e3:.2f} ms"), **inputs), expected)
++
++    if args.retargetable: make_retargetable(run)
++
++    save_artifact(args.output, run, metadata={}, input_specs=specs)
++
++    # test saved jit
++    loaded = load_artifact(args.output)
++    if args.retargetable: retarget(loaded['run'])
++    np.testing.assert_array_equal(benchmark(loaded['run'], **make_inputs(42)), expected)
+diff --git a/tinygrad/engine/jit.py b/tinygrad/engine/jit.py
+--- a/tinygrad/engine/jit.py
++++ b/tinygrad/engine/jit.py
+@@ -1,6 +1,6 @@
+ from typing import TypeVar, Generic, Callable, Any, overload
+ from dataclasses import replace
+-import functools
++import functools, os
+ from tinygrad.tensor import Tensor, all_tensors
+ from tinygrad.helpers import flatten, merge_dicts, dedup, DEBUG, Context, BEAM, getenv, JIT, disable_gc, SCACHE, to_tuple, unwrap
+ from tinygrad.uop.ops import UOp, Ops
+@@ -23,7 +23,29 @@ def prune_exports(exports:list[tuple[UOp, dict[UOp, UOp]]], needed:set[UOp], var
+       needed |= si_bufs
+     else: onetime.append(si)
+   if DEBUG >= 1: print(f"pruned from {len(linear.src)} -> {len(kept)} kernels")
+-  run_linear(link_linear(compile_linear(linear.replace(src=tuple(onetime)))), var_vals)
++  if onetime and os.getenv("QCOM_OFFLINE"):
++    # Materialize one-time weight setup kernels on host CPU so cross-compiled QCOM artifacts carry bit-exact weights.
++    ot_lin = linear.replace(src=tuple(onetime))
++    nodes = ot_lin.toposort(enter_calls=True)
++    qbufs = dedup(u for u in nodes if u.op is Ops.BUFFER and u.device == "QCOM")
++    shadows = {b: UOp.new_buffer("CPU", b.max_numel(), b.dtype) for b in qbufs}
++    for b, s in shadows.items():
++      if b.buffer.is_allocated(): s.buffer.ensure_allocated().host[:] = b.buffer.host[:]
++    dev_map = {}
++    for u in nodes:
++      if u.op in {Ops.PARAM, Ops.ALLOC, Ops.EXTERN} and u.arg.device == "QCOM":
++        dev_map[u] = u.replace(arg=replace(u.arg, device="CPU"))
++      elif u.op is Ops.COPY and u.arg == "QCOM":
++        dev_map[u] = u.replace(arg="CPU")
++      elif u.op is Ops.STAGE and u.arg is not None and u.arg.device == "QCOM":
++        dev_map[u] = u.replace(arg=replace(u.arg, device="CPU"))
++    ot_cpu = ot_lin.substitute(shadows | dev_map, walk=True, enter_calls=True)
++    with Context(DEV="CPU:CLANG:x86_64,x86-64", IMAGE=0):
++      run_linear(link_linear(compile_linear(ot_cpu)), var_vals)
++    for b, s in shadows.items():
++      if s.buffer.is_allocated(): b.buffer.ensure_allocated().host[:] = s.buffer.as_memoryview()
++  else:
++    run_linear(link_linear(compile_linear(linear.replace(src=tuple(onetime)))), var_vals)
+   externs = {u.as_extern(i): u for i,u in enumerate(linear.replace(src=tuple(kept)).toposort()) if u.op is Ops.BUFFER or u.is_variable}
+   return [(linear.replace(src=tuple(kept)).substitute({u: e for e,u in externs.items()}, walk=True), externs)]
+ 
+@@ -145,7 +167,7 @@ class _TinyJit(Generic[ReturnType]):
+       linear = UOp(Ops.LINEAR, src=tuple(flatten(l.src for l in linears)))
+       linear = compile_linear(memory_plan_rewrite(linear), beam=getenv("JITBEAM", BEAM.value), cache=SCACHE >= 2)
+       self.captured = UOp.sink(linear, expected, UOp.sink(*held), ret_uop, arg=tuple(capture_var_vals.items()))
+-      ret = self.run(input_buf_uops, var_vals)
++      ret = _uop_to_ret(ret_uop) if os.getenv("QCOM_OFFLINE") else self.run(input_buf_uops, var_vals)
+     elif self.cnt >= 2:
+       # jit exec
+       assert self.captured is not None
+diff --git a/tinygrad/nn/onnx.py b/tinygrad/nn/onnx.py
+--- a/tinygrad/nn/onnx.py
++++ b/tinygrad/nn/onnx.py
+@@ -210,10 +210,17 @@ class OnnxPBParser:
+       obj["parsed_tensor"] = Tensor(data, dtype=dtype).reshape(shape)
+       return obj
+     assert isinstance(data, Tensor) and data.dtype == dtypes.uint8, data
+-    data = data.bitcast(dtype).reshape(shape).to(Device.DEFAULT)
++    data = data.bitcast(dtype).reshape(shape)
+     # const folding
+     if shape == ():
+-      data = Tensor(data.item(), dtype=dtype)
++      if os.getenv("QCOM_OFFLINE"):
++        with Context(DEV="CPU:CLANG:x86_64,x86-64"):
++          val = data.to("CPU").item()
++        data = Tensor(val, dtype=dtype)
++      else:
++        data = Tensor(data.to(Device.DEFAULT).item(), dtype=dtype)
++    else:
++      data = data.to(Device.DEFAULT)
+     obj["parsed_tensor"] = data
+     return obj
+ 
+diff --git a/tinygrad/runtime/ops_qcom.py b/tinygrad/runtime/ops_qcom.py
+--- a/tinygrad/runtime/ops_qcom.py
++++ b/tinygrad/runtime/ops_qcom.py
+@@ -285,6 +285,12 @@ class KGSLIface:
+   count, submit_ioctl = 1, kgsl.IOCTL_KGSL_GPU_COMMAND
+ 
+   def __init__(self, dev:QCOMDevice, device_id:int):
++    if (off:=os.getenv("QCOM_OFFLINE", "").upper()):
++      if off != "KGSL": raise RuntimeError("QCOM_OFFLINE is not KGSL")
++      self.offline, self.fd, self.ctx, self.chip_id = True, type("_Fd", (), {"fd": -1})(), 0, 0x06030002
++      self._offline_va = 0x10000000
++      return
++    self.offline = False
+     self.fd = FileIOInterface('/dev/kgsl-3d0', os.O_RDWR)
+ 
+     flags = kgsl.KGSL_CONTEXT_PREAMBLE | kgsl.KGSL_CONTEXT_PWR_CONSTRAINT | kgsl.KGSL_CONTEXT_NO_FAULT_TOLERANCE | kgsl.KGSL_CONTEXT_NO_GMEM_ALLOC \
+@@ -297,6 +303,12 @@ class KGSLIface:
+     self.chip_id = info.chip_id
+ 
+   def alloc(self, size:int, flags:int=0, uncached=False, fill_zeroes=False) -> BufferStorage:
++    if self.offline:
++      bosz = round_up(max(size, 1), 0x1000)
++      buf = mmap.mmap(-1, bosz, prot=mmap.PROT_READ | mmap.PROT_WRITE)
++      va_addr = self._offline_va
++      self._offline_va += bosz
++      return BufferStorage(va_addr, (buf, True), MMIOInterface(mv_address(memoryview(buf)), size, fmt='B'))
+     flags |= flag("KGSL_MEMALIGN", alignment_hint:=12) | kgsl.KGSL_MEMFLAGS_USE_CPU_MAP
+     if uncached: flags |= flag("KGSL_CACHEMODE", kgsl.KGSL_CACHEMODE_UNCACHED)
+ 
+@@ -313,6 +325,9 @@ class KGSLIface:
+       raise RuntimeError("Failed to map external pointer to GPU memory") from e
+ 
+   def free(self, storage:BufferStorage):
++    if self.offline:
++      storage.meta[0].close()
++      return
+     if storage.meta[0] is None: return # external (gpu) ptr
+     if not storage.meta[1]: kgsl.IOCTL_KGSL_SHAREDMEM_FREE(self.fd, gpuaddr=storage.meta[0].gpuaddr) # external (cpu) ptr
+     else:
+@@ -323,6 +338,7 @@ class KGSLIface:
+     return cstruct(kgsl.struct_kgsl_gpu_command, cmdlist=obj.getaddr(host_of()), cmdsize=obj.nbytes(), numcmds=1, context_id=ctx)
+ 
+   def sleep(self, tm:int): # wait for the last queued command
++    if self.offline: return
+     ts = kgsl.IOCTL_KGSL_CMDSTREAM_READTIMESTAMP_CTXTID(self.fd, context_id=self.ctx, type=kgsl.KGSL_TIMESTAMP_QUEUED).timestamp
+     with contextlib.suppress(OSError, RuntimeError):
+       kgsl.IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID(self.fd, context_id=self.ctx, timestamp=ts, timeout=tm)
+@@ -330,6 +346,12 @@ class MSMIface:
+   count, submit_ioctl = 1, msm_drm.DRM_IOCTL_MSM_GEM_SUBMIT
+ 
+   def __init__(self, dev:QCOMDevice, device_id:int):
++    if (off:=os.getenv("QCOM_OFFLINE", "").upper()):
++      if off != "MSM": raise RuntimeError("QCOM_OFFLINE is not MSM")
++      self.offline, self.dev, self.fd, self.ctx, self.bind_queue, self.chip_id = True, dev, type("_Fd", (), {"fd": -1})(), 0, 0, 0x06030002
++      self.va_allocator = TLSFAllocator(1 << 38, base=0x10000000)
++      return
++    self.offline = False
+     self.dev, self.fd = dev, FileIOInterface('/dev/dri/renderD128', os.O_RDWR)
+     drv = ctypes.create_string_buffer(8)
+     msm_drm.DRM_IOCTL_VERSION(self.fd, name_len=len(drv), name=drv) # the render node can belong to any drm driver
+@@ -344,6 +366,11 @@ class MSMIface:
+   def _param(self, param:int) -> int: return msm_drm.DRM_IOCTL_MSM_GET_PARAM(self.fd, pipe=msm_drm.MSM_PIPE_3D0, param=param).value
+ 
+   def alloc(self, size:int) -> BufferStorage:
++    if self.offline:
++      bosz = round_up(max(size, 1), 0x1000)
++      buf = mmap.mmap(-1, bosz, prot=mmap.PROT_READ | mmap.PROT_WRITE)
++      va_addr = self.va_allocator.alloc(bosz)
++      return BufferStorage(va_addr, (buf, bosz), MMIOInterface(mv_address(memoryview(buf)), size, fmt='B'))
+     gem = msm_drm.DRM_IOCTL_MSM_GEM_NEW(self.fd, size=round_up(size, 0x1000), flags=msm_drm.MSM_BO_WC | msm_drm.MSM_BO_NO_SHARE)
+     va_addr = self.va_allocator.alloc(gem.size)
+     bind_op = msm_drm.struct_drm_msm_vm_bind_op(op=msm_drm.MSM_VM_BIND_OP_MAP, handle=gem.handle, iova=va_addr, range=gem.size)
+@@ -355,6 +382,10 @@ class MSMIface:
+     return BufferStorage(va_addr, gem, MMIOInterface(cpu_addr, size, fmt='B'))
+ 
+   def free(self, storage:BufferStorage):
++    if self.offline:
++      self.va_allocator.free(storage.buf)
++      storage.meta[0].close()
++      return
+     unmap_op = msm_drm.struct_drm_msm_vm_bind_op(op=msm_drm.MSM_VM_BIND_OP_UNMAP, iova=storage.buf, range=storage.meta.size)
+     msm_drm.DRM_IOCTL_MSM_VM_BIND(self.fd, nr_ops=1, queue_id=self.bind_queue, op=unmap_op) # binds run in order: a map of this va waits for it
+     self.va_allocator.free(storage.buf)
+@@ -365,6 +396,7 @@ class MSMIface:
+     return cstruct(msm_drm.struct_drm_msm_gem_submit, flags=msm_drm.MSM_PIPE_3D0, nr_cmds=1, cmds=cmd.getaddr(host_of()), queueid=ctx)
+ 
+   def sleep(self, tm:int): # the timeout is absolute monotonic time
++    if self.offline: return
+     fence = self.dev.timeline.host.view(fmt='Q')[1] # the queue numbers its submits from 1, so does the timeline: a batch is one submit
+     deadline = msm_drm.struct_drm_msm_timespec(*divmod(time.monotonic_ns() + tm * 1000000, 1000000000))
+     with contextlib.suppress(OSError, RuntimeError): msm_drm.DRM_IOCTL_MSM_WAIT_FENCE(self.fd, fence=fence, timeout=deadline, queueid=self.ctx)
+@@ -392,5 +424,6 @@ class QCOMDevice(Compiled):
+                            to_name(self.device, "stack"): lambda b: self._ensure_stack_size(b.max_numel())}
+ 
+   def _wait_signal(self, sig:MMIOInterface|memoryview, value:int, timeout:int|None=None):
++    if getattr(self.iface, "offline", False): return
+     if sig[0] < value: self.iface.sleep(int(timeout or self.wait_timeout_ms))
+     super()._wait_signal(sig, value, timeout)

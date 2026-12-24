@@ -1,8 +1,8 @@
 # Daily midnight (Pacific) input bump + full Ascent 2023 Linux 7.3 / specialisations build & R2 cache push.
 #
 # Dispatches builds through `oci-hub` over Tailscale (`ssh-ng://nixbuild@oci-hub`):
-#   - Normal x86_64-linux / aarch64-linux derivations run on OCI preemptible tribuchet workers.
-#   - `[qcom-gpu]` derivations (`openpilot-qcom-models*`) dispatch from oci-hub to comma4 while parked overnight.
+#   - Normal x86_64-linux / aarch64-linux derivations (including `openpilot-qcom-models*`, which now cross-compile
+#     natively on x86_64-linux via `libtinymesa.so` + `QCOM_OFFLINE`) run on OCI preemptible tribuchet workers.
 #   - Every finished derivation is signed & pushed to Cloudflare R2 (`cache.mentalmolo.ch`) by oci-hub's
 #     `niks3-auto-upload` post-build-hook (and optionally pinned via `niks3 push` if `NIKS3_AUTH_TOKEN` is set).
 #

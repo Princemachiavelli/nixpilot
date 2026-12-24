@@ -35,10 +35,11 @@ TREE = Path(os.environ["OPENPILOT_TREE"])
 PATCHSET = os.environ.get("NIXPILOT_PATCHSET", TREE.name)
 MODELS = TREE / "openpilot/selfdrive/modeld/models"
 COMPILER = TREE / "tinygrad_repo/examples/openpilot/compile_onnx.py"
-# (onnx, reference pkl compiled by the host build)
+# (onnx, reference artifact compiled by the host build)
+_ARTIFACT_EXT = ".safetensors" if (MODELS / "driving_tinygrad.safetensors").exists() or not (MODELS / "driving_tinygrad.pkl").exists() else ".pkl"
 MODEL_FILES = {
-    "driving": ("driving_supercombo.onnx", "driving_tinygrad.pkl"),
-    "dmonitoring": ("dmonitoring_model.onnx", "dmonitoring_model_tinygrad.pkl"),
+    "driving": ("driving_supercombo.onnx", f"driving_tinygrad{_ARTIFACT_EXT}"),
+    "dmonitoring": ("dmonitoring_model.onnx", f"dmonitoring_model_tinygrad{_ARTIFACT_EXT}"),
 }
 # NIXPILOT_DRIVING_ONNX: another driving model with the inputs of the tree's model, e.g. the chestnut model of
 # openpilot 1.0 (Springbok, commaai/openpilot_driving_models on Hugging Face; the tree has it only compiled for
@@ -87,7 +88,9 @@ def compile_tinygrad(
 
 
 def compile_model(onnx: Path, out: Path, dev: str, float16: bool):
-    args = [str(COMPILER), str(onnx), "{out}", "--out-of-band", "--benchmark-runs", "1"]
+    args = [str(COMPILER), str(onnx), "{out}", "--benchmark-runs", "1"]
+    if out.suffix == ".pkl":
+        args.insert(3, "--out-of-band")
     if not is_big(onnx):
         return compile_tinygrad(out, dev, float16, args)
     # a big model (Springbok, 766 MB). This tinygrad hangs, fails or cannot save it otherwise:
@@ -192,7 +195,7 @@ def compile_warps(cache: Path, dev: str, float16: bool):
         frame = f"{c.width},{c.height},{stride},{y_height},{uv_height}"
         # the driving warp gets the frame without the padding at the end, as modeld copies it (frame_copy_size)
         compile_tinygrad(
-            cache / f"driving_warp_{c.width}x{c.height}_tinygrad.pkl",
+            cache / f"driving_warp_{c.width}x{c.height}_tinygrad{_ARTIFACT_EXT}",
             dev,
             float16,
             [
@@ -210,7 +213,7 @@ def compile_warps(cache: Path, dev: str, float16: bool):
             ],
         )
         compile_tinygrad(
-            cache / f"dm_warp_{c.width}x{c.height}_tinygrad.pkl",
+            cache / f"dm_warp_{c.width}x{c.height}_tinygrad{_ARTIFACT_EXT}",
             dev,
             float16,
             [
@@ -231,7 +234,14 @@ def compile_warps(cache: Path, dev: str, float16: bool):
         )
 
 
-def load(pkl: Path, dev: str):
+def load(path: Path, dev: str):
+    if path.suffix == ".safetensors":
+        from tinygrad import Context
+
+        with Context(DEV=dev):
+            from tinygrad_repo.examples.openpilot.helpers import load_artifact
+
+            return load_artifact(str(path))
     # tinygrad_repo/examples/openpilot/helpers.py load_pickle (as openpilot's modeld/helpers.py), with one change:
     # it copies the weights from a DISK tensor of the file to the device. On CUDA that copy is sometimes wrong
     # (some ten thousand bytes differ, also after a synchronize): the models then give NaN or wrong outputs for
@@ -242,6 +252,7 @@ def load(pkl: Path, dev: str):
 
     from tinygrad import Context, Device, Tensor
 
+    pkl = path
     with Context(DEV=dev):
         with open(pkl, "rb") as f:
             opcodes = f.read(struct.unpack("<q", f.read(8))[0])
@@ -356,16 +367,19 @@ def bench(args):
 
 
 def use_models(models_dir: Path, dev: str):
-    # modeld and dmonitoringmodeld load their models with helpers.load_oob and the warps from helpers.MODELS_DIR.
-    # replay_process starts them with multiprocessing (fork) and they import the helpers names after the fork,
-    # so they get these values.
+    # modeld and dmonitoringmodeld load their models with helpers.load_model (or legacy load_oob) and MODELS_DIR.
     from openpilot.selfdrive.modeld import helpers
 
     def load_oob(path, chestnut=False):
         assert not chestnut
         return load(models_dir / Path(path).name, dev)
 
+    def load_model(name, chestnut=False):
+        assert not chestnut
+        return load(models_dir / f"{name}_tinygrad{_ARTIFACT_EXT}", dev)
+
     helpers.load_oob = load_oob
+    helpers.load_model = load_model
     helpers.MODELS_DIR = models_dir
 
 

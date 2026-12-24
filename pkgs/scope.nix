@@ -77,6 +77,7 @@ lib.makeScope pkgs.newScope (
     subarulink = self.callPackage ./subarulink.nix { };
     qcom-dcache-flush = self.callPackage ./qcom-dcache-flush.nix { };
     nixpilot-powersave = self.callPackage ./nixpilot-powersave { };
+    tinymesa = self.callPackage ./tinymesa.nix { };
     inherit crane;
   }
 )

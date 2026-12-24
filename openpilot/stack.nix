@@ -572,7 +572,9 @@ in
             link_dir ${base}/openpilot/selfdrive/modeld $out/openpilot/selfdrive/modeld __pycache__ helpers.py models
             cp ${base}/openpilot/selfdrive/modeld/helpers.py $out/openpilot/selfdrive/modeld/helpers.py
             link_dir ${base}/openpilot/selfdrive/modeld/models $out/openpilot/selfdrive/modeld/models
-            ln -sf ${qcom-models}/*.pkl $out/openpilot/selfdrive/modeld/models/
+            for f in ${qcom-models}/*; do
+              ln -sf "$f" $out/openpilot/selfdrive/modeld/models/
+            done
             touch $out/prebuilt
             printf '%s\n' "nix:${psName} openpilot=${base} models=${qcom-models} ${carCommitTag}" > $out/git_src_commit
           ''}
@@ -699,20 +701,27 @@ in
               }
             );
 
-      # Shared QCOM tinygrad model artifacts (aarch64-linux, requiredSystemFeatures = [ "qcom-gpu" ]).
+      # Shared QCOM:IR3 tinygrad model artifacts (cross-compiled natively on x86_64-linux via QCOM_OFFLINE).
       # Keyed solely on the ONNX files, tinygrad_repo, kernel GPU ioctl ABI (KGSL vs MSM), and the
       # camera/NV12 metadata files so all patchsets sharing those inputs evaluate to one cached store path.
-      # Mainline kernels use MSM DRM (DRM_IOCTL_MSM_GEM_SUBMIT baked into the compiled hcq2 linear by
-      # QCOMComputeQueue.submit) and apply tinygrad patches; KGSL (AGNOS 4.9) stays unchanged.
+      # Requires modern safetensors-based tinygrad (excludes legacy .pkl forks like sunnypilot until they
+      # rebase onto upstream's safetensors modeld).
       hasQcomModels =
         !(ps.vendored or false)
+        && !(builtins.pathExists "${comps.tinygrad.src}/examples/openpilot/load_pickle.py")
         && lfsManifest ? "openpilot/selfdrive/modeld/models/driving_supercombo.onnx"
         && lfsManifest ? "openpilot/selfdrive/modeld/models/dmonitoring_model.onnx";
 
       isMsmModels = ps.deviceKernel != "agnos";
+      # Patchsets with unpatched upstream tinygrad (upstream, mainline, mainline-camss) apply the
+      # build-time-only offline cross-compile patch here without altering runtime openpilot-src.
       qcomTinygradSrc =
         if comps.tinygrad.patches == [ ] then
-          comps.tinygrad.src
+          pkgs.applyPatches {
+            name = "tinygrad-qcom-offline-src";
+            inherit (comps.tinygrad) src;
+            patches = [ ./tinygrad-qcom-offline-cross.patch ];
+          }
         else
           pkgs.applyPatches {
             name = "tinygrad-qcom-src";
@@ -723,8 +732,8 @@ in
         if hasQcomModels then
           import ./qcom-models.nix (
             {
-              inherit pkgs pkgsDevice npPkgsDevice;
-              tinygradSrc = if isMsmModels then qcomTinygradSrc else comps.tinygrad.src;
+              inherit pkgs npPkgs;
+              tinygradSrc = qcomTinygradSrc;
               drivingOnnxOid = lfsManifest."openpilot/selfdrive/modeld/models/driving_supercombo.onnx".oid;
               dmonitoringOnnxOid = lfsManifest."openpilot/selfdrive/modeld/models/dmonitoring_model.onnx".oid;
               cameraPy = builtins.path {
@@ -742,11 +751,6 @@ in
             }
             // lib.optionalAttrs isMsmModels {
               kernelInterface = "MSM";
-              libllvmQcom =
-                assert lib.assertMsg (
-                  agnosVendor != null
-                ) "MSM qcom-models requires agnosVendor for libllvm-qcom.so";
-                "${agnosVendor}/lib/libllvm-qcom.so";
             }
           )
         else

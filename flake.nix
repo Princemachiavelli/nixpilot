@@ -14,11 +14,11 @@
     # The git fetcher (not github: tarballs) keeps the LFS pointer files and export-ignore files unchanged.
     # sync-pins: begin
     openpilot = {
-      url = "git+https://github.com/commaai/openpilot?rev=9d2c41b2fcc71108cf0bb3d13af06aa900fb3457&shallow=1";
+      url = "git+https://github.com/commaai/openpilot?rev=be1122d0cb537f0831b505df0b3ed4931d1f3dc6&shallow=1";
       flake = false;
     };
     opendbc = {
-      url = "git+https://github.com/commaai/opendbc?rev=66b4002800e30b0ca28f91f73e7dd872da147c76&shallow=1";
+      url = "git+https://github.com/commaai/opendbc?rev=ce427b03595e80012776e4db1b6a8ae69adcf91b&shallow=1";
       flake = false;
     };
     panda = {
@@ -38,7 +38,7 @@
       flake = false;
     };
     tinygrad = {
-      url = "git+https://github.com/tinygrad/tinygrad?rev=e63b7b7e353daf37c7532b7f80067b5c1f33bb15&shallow=1";
+      url = "git+https://github.com/tinygrad/tinygrad?rev=de04bef64717e64cbc1eb4cece95312c40bc61fc&shallow=1";
       flake = false;
     };
     # StarPilot (FrogPilot line): one tree, the submodules vendored; `stable` is a prebuilt branch with the sources

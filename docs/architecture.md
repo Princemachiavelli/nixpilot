@@ -175,8 +175,9 @@ the same work.
   open-source QRTR daemons (`rmtfs`, `tqftpserv`, `pd-mapper`, `qrtr`), UFS BSG `abctl`, and Mesa freedreno (zero
   closed `agnos-vendor` blobs in the system closure).
 - tinygrad has an MSM DRM backend (`MSMIface`, Nov 2026) next to KGSL, so the models can run on mainline (`tinygrad#19877`
-  also detects IR3 vs QCOMCL shader binaries from `obj.lib`, allowing precompiled `qcom-models` `.pkl` artifacts to run
-  on mainline without `libllvm-qcom.so`).
+  also detects IR3 vs QCOMCL shader binaries from `obj.lib`, allowing precompiled `qcom-models` `.safetensors`/`.pkl`
+  artifacts to run on mainline without `libllvm-qcom.so`). All `QCOM:IR3` `.safetensors` models cross-compile natively
+  on `x86_64-linux` via `libtinymesa.so` (`QCOM_OFFLINE=KGSL|MSM`).
 - Cameras: vamOS carries two camera paths (`spectra` external module and `camss` with `qcom-camss-vfe.h` ioctls);
   `agnos-mainline` carries `camss-pix` (private V4L2 controls + `cam-comma-sensor`). Valid `(kernel, camera, device)`
   combinations are enforced by `os/modules/compat.nix`.

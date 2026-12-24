@@ -1,5 +1,5 @@
 diff --git a/tinygrad/runtime/ops_qcom.py b/tinygrad/runtime/ops_qcom.py
-index 120b928..3e10d1a 100644
+index c92485a..9364efe 100644
 --- a/tinygrad/runtime/ops_qcom.py
 +++ b/tinygrad/runtime/ops_qcom.py
 @@ -1,5 +1,5 @@
@@ -51,9 +51,7 @@ index 120b928..3e10d1a 100644
  
  def _is_ir3_lib(lib:bytes) -> bool:
    v_sz, cs_sz = ctypes.sizeof(mesa.struct_ir3_shader_variant), ctypes.sizeof(mesa.struct_ir3_const_state)
-@@ -416,14 +436,25 @@ class QCOMDevice(Compiled):
-     # the cache flush target, and zeros: the samplers clamp to a black border
-     dummy = Buffer(self.device, 0x1000, options=BufferSpec(nolru=True), preallocate=True, allocator=self.allocator)
+@@ -418,12 +438,23 @@ class QCOMDevice(Compiled):
      border_color = Buffer(self.device, 0x1000, options=BufferSpec(nolru=True), initial_value=bytes(0x1000), allocator=self.allocator)
      Compiled.link_bufs |= {to_name(self.device, "fd"): self.iface.fd.fd, to_name(self.device, "ctx"): self.iface.ctx,
                             to_name(self.device, "dummy"): dummy, to_name(self.device, "border_color"): border_color,

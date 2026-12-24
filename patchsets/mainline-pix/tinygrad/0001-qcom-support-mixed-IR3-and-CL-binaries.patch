@@ -1,5 +1,5 @@
 diff --git a/tinygrad/runtime/ops_qcom.py b/tinygrad/runtime/ops_qcom.py
-index 281ef77..120b928 100644
+index 281ef77..c92485a 100644
 --- a/tinygrad/runtime/ops_qcom.py
 +++ b/tinygrad/runtime/ops_qcom.py
 @@ -188,9 +188,15 @@ def qcom_compute_submit(s:UOp) -> UOp:
@@ -8,9 +8,9 @@ index 281ef77..120b928 100644
  
 +def _is_ir3_lib(lib:bytes) -> bool:
 +  v_sz, cs_sz = ctypes.sizeof(mesa.struct_ir3_shader_variant), ctypes.sizeof(mesa.struct_ir3_const_state)
-+  if len(lib) < v_sz + cs_sz + 8: return False
-+  imm_sz, bin_sz = struct.unpack_from("<II", lib, v_sz + cs_sz)
-+  return len(lib) == v_sz + cs_sz + 8 + imm_sz + bin_sz
++  if len(lib) < v_sz + cs_sz: return False
++  v = mesa.struct_ir3_shader_variant.from_buffer_copy(lib)
++  return v.type == mesa.MESA_SHADER_COMPUTE and len(lib) == v_sz + cs_sz + v.imm_state.count * 4 + v.info.size
 +
  class QCOMProgramData:
    def __init__(self, dev:str, obj:TinyELF):

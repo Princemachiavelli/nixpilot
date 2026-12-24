@@ -56,15 +56,15 @@ nix build .#panda-fw-<ps>                         # STM32H7 panda firmware (sign
 nix build .#openpilot-host-<ps>                   # PC build: daemons, UI, cabana, replay, jotpluggler, CPU models
 nix build .#openpilot-host-minimal-<ps>           # PC build: runtime only (scons --minimal)
 nix build .#openpilot-device-<ps>                 # comma device (aarch64), cross-compiled
-nix build .#openpilot-device-with-models-<ps>     # comma device + shared pre-compiled QCOM .pkl models
-nix build .#packages.aarch64-linux.qcom-models-<ps> # shared QCOM tinygrad models (needs qcom-gpu / cache)
+nix build .#openpilot-device-with-models-<ps>     # comma device + shared pre-compiled QCOM:IR3 .safetensors models
+nix build .#qcom-models-<ps>                      # shared QCOM:IR3 tinygrad models (cross-compiled on x86_64-linux)
 nix build .#openpilot-device-python               # aarch64 Python 3.12 runtime environment
 
 # Device delivery & native NixOS OS
 nix build .#nix-branch-<ps>                       # Method (1): /data/nix closure branch for stock AGNOS
-nix build .#nix-branch-with-models-<ps>           # Method (1) with pre-compiled QCOM .pkl models bundled
+nix build .#nix-branch-with-models-<ps>           # Method (1) with pre-compiled QCOM:IR3 .safetensors models bundled
 nix build .#os-branch-<ps>                        # Method (2): nix-branch + NixOS agnos.json/AGNOS_VERSION
-nix build .#os-branch-with-models-<ps>            # Method (2) with pre-compiled QCOM .pkl models bundled
+nix build .#os-branch-with-models-<ps>            # Method (2) with pre-compiled QCOM:IR3 .safetensors models bundled
 nix build .#os-toplevel-with-models-<ps>          # Native NixOS system toplevel + pre-compiled QCOM models
 nix build .#os-system-img-<ps>                    # Native NixOS ext4 system partition image
 nix build .#os-system-img-with-models-<ps>        # Native NixOS ext4 system image + QCOM models

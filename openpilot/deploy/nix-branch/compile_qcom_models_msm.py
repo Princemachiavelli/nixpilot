@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Compile missing tinygrad QCOM model artifacts on first boot on a comma device.
+"""Compile missing tinygrad QCOM:IR3 model artifacts (safetensors) on a comma device or offline cross-builder.
 
-Mirrors openpilot/selfdrive/modeld/SConscript for comma_arm64. This is a temporary
-fallback until QCOM models are pre-built and bundled into openpilot-device (TODO.md).
+Mirrors openpilot/selfdrive/modeld/SConscript for comma_arm64, plus optional fused
+driving (`driving_fused_1344x760`) and fused driver monitoring (`dm_fused_1344x760`)
+artifacts when supported by tinygrad's `compile_onnx.py` (both KGSL/AGNOS and MSM).
 """
 
 import argparse
@@ -84,8 +85,6 @@ def load_model_geometry(
 QCOM_ENV = {
     "IMAGE": "1",
     "FLOAT16": "1",
-    "NOLOCALS": "1",
-    "JIT_BATCH_SIZE": "0",
     "OPENPILOT_HACKS": "1",
 }
 
@@ -119,6 +118,20 @@ def main() -> int:
         action="store_true",
         help="print compile commands without running them",
     )
+    parser.add_argument(
+        "--retargetable",
+        action="store_true",
+        help="pass --retargetable to compile_onnx.py / compile_warp.py",
+    )
+    parser.add_argument(
+        "--skip-verify",
+        action="store_true",
+        help="pass --skip-verify for offline cross-compilation without a physical QCOM GPU",
+    )
+    parser.add_argument(
+        "--cross-cpu-arch",
+        help="cross-compile CPU HCQ submitter ELF to target arch (e.g. arm64,cortex-a75)",
+    )
     args = parser.parse_args()
 
     basedir = args.basedir.resolve()
@@ -137,7 +150,7 @@ def main() -> int:
 
     env = os.environ.copy()
     env.update(QCOM_ENV)
-    env.setdefault("DEV", "QCOM")
+    env.setdefault("DEV", "QCOM:IR3")
     py_paths = [str(basedir), str(basedir / "tinygrad_repo")]
     if existing := env.get("PYTHONPATH"):
         py_paths.append(existing)
@@ -150,13 +163,19 @@ def main() -> int:
     compile_onnx_src = (compiler_dir / "compile_onnx.py").read_text()
     has_bilinear = "--bilinear" in compile_warp_src
     has_fused_warp = "--fused-warp" in compile_onnx_src
+    has_fused_dm_warp = "--fused-dm-warp" in compile_onnx_src
+    extra_flags = [
+        *(["--retargetable"] if args.retargetable else []),
+        *(["--skip-verify"] if args.skip_verify else []),
+        *(["--cross-cpu-arch", args.cross_cpu_arch] if args.cross_cpu_arch else []),
+    ]
 
-    for onnx_name, pkl_name in [
-        ("dmonitoring_model.onnx", "dmonitoring_model_tinygrad.pkl"),
-        ("driving_supercombo.onnx", "driving_tinygrad.pkl"),
+    for onnx_name, out_name in [
+        ("dmonitoring_model.onnx", "dmonitoring_model_tinygrad.safetensors"),
+        ("driving_supercombo.onnx", "driving_tinygrad.safetensors"),
     ]:
         onnx_path = models_dir / onnx_name
-        target = models_dir / pkl_name
+        target = models_dir / out_name
         if target.exists() or not onnx_path.exists():
             continue
         tmp = target.with_name(f"{target.name}.tmp")
@@ -166,14 +185,14 @@ def main() -> int:
             compile_onnx,
             str(onnx_path),
             str(tmp),
-            "--out-of-band",
             "--benchmark-runs",
             "1",
+            *extra_flags,
         ]
         run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
 
     for cam_w, cam_h in camera_configs:
-        target = models_dir / f"driving_warp_{cam_w}x{cam_h}_tinygrad.pkl"
+        target = models_dir / f"driving_warp_{cam_w}x{cam_h}_tinygrad.safetensors"
         if target.exists():
             continue
         stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
@@ -193,17 +212,16 @@ def main() -> int:
             *(["--bilinear"] if has_bilinear else []),
             "--output",
             str(tmp),
+            *extra_flags,
         ]
         run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
 
-    # Compile fused bilinear warp + ring-buffer driving model for comma four (1344x760)
-    # when supported by compile_onnx.py (mainline MSM builds).
     driving_onnx = models_dir / "driving_supercombo.onnx"
     if has_fused_warp and driving_onnx.exists():
         for cam_w, cam_h in camera_configs:
             if (cam_w, cam_h) != (1344, 760):
                 continue
-            target = models_dir / f"driving_fused_{cam_w}x{cam_h}_tinygrad.pkl"
+            target = models_dir / f"driving_fused_{cam_w}x{cam_h}_tinygrad.safetensors"
             if target.exists():
                 continue
             stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
@@ -214,7 +232,6 @@ def main() -> int:
                 compile_onnx,
                 str(driving_onnx),
                 str(tmp),
-                "--out-of-band",
                 "--ring-state-img",
                 "--fused-warp",
                 f"{cam_w},{cam_h},{stride},{y_height},{uv_height},{stride * (y_height + uv_height)}",
@@ -223,11 +240,40 @@ def main() -> int:
                 *(["--bilinear"] if has_bilinear else []),
                 "--benchmark-runs",
                 "1",
+                *extra_flags,
+            ]
+            run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
+
+    dm_onnx = models_dir / "dmonitoring_model.onnx"
+    if has_fused_dm_warp and dm_onnx.exists():
+        for cam_w, cam_h in camera_configs:
+            if (cam_w, cam_h) != (1344, 760):
+                continue
+            target = models_dir / f"dm_fused_{cam_w}x{cam_h}_tinygrad.safetensors"
+            if target.exists():
+                continue
+            stride, y_height, uv_height, frame_size = get_nv12_info(cam_w, cam_h)
+            tmp = target.with_name(f"{target.name}.tmp")
+            cmd = [
+                *taskset,
+                sys.executable,
+                compile_onnx,
+                str(dm_onnx),
+                str(tmp),
+                "--fused-dm-warp",
+                f"{cam_w},{cam_h},{stride},{y_height},{uv_height},{frame_size}",
+                "--warp-to",
+                f"{dm_w}x{dm_h}",
+                "--border-fill",
+                "16",
+                "--benchmark-runs",
+                "1",
+                *extra_flags,
             ]
             run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
 
     for cam_w, cam_h in camera_configs:
-        target = models_dir / f"dm_warp_{cam_w}x{cam_h}_tinygrad.pkl"
+        target = models_dir / f"dm_warp_{cam_w}x{cam_h}_tinygrad.safetensors"
         if target.exists():
             continue
         stride, y_height, uv_height, frame_size = get_nv12_info(cam_w, cam_h)
@@ -247,6 +293,7 @@ def main() -> int:
             "NPY",
             "--output",
             str(tmp),
+            *extra_flags,
         ]
         run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
 

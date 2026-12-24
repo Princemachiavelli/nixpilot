@@ -72,7 +72,7 @@ nix build .#checks.x86_64-linux.opendbc-safety-tests-upstream \
 ```
 
 > [!NOTE]
-> **Build times & QCOM GPU models:** Building all toolchains, kernels, and cross-compiled dependencies from scratch without a binary cache takes significant time. Pre-compiled Adreno GPU models (`*-with-models-*`, `openpilot/qcom-models.nix`) require an `aarch64-linux` builder advertising `system-features = qcom-gpu` (a comma device) or a pre-populated binary cache.
+> **Build times & QCOM GPU models:** Building all toolchains, kernels, and cross-compiled dependencies from scratch without a binary cache takes significant time. Pre-compiled Adreno 630 `QCOM:IR3` `.safetensors` models (`*-with-models-*`, [openpilot/qcom-models.nix](openpilot/qcom-models.nix)) cross-compile natively on `x86_64-linux` via Mesa Freedreno (`libtinymesa.so`, `QCOM_OFFLINE`) with zero on-device GPU builder required.
 
 ### 3. Rolling Back to Stock AGNOS
 

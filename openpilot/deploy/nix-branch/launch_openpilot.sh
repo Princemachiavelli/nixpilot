@@ -23,7 +23,7 @@ if [ -e /dev/kgsl-3d0 ] || [ -e /dev/dri/renderD128 ]; then
   has_qcom_gpu=1
 fi
 
-# First-boot fallback for model-free branches (nix-branch-with-models-* already bundles compiled .pkl models).
+# First-boot fallback for model-free branches (nix-branch-with-models-* already bundles compiled .safetensors models).
 # On stock AGNOS, use the OS venv Python so tinygrad loads AGNOS's native libllvm-qcom.so and clang cleanly.
 if [ "$has_qcom_gpu" = 1 ] && [ ! -e /etc/NIXOS ] && [ -x /usr/local/venv/bin/python3 ]; then
   /usr/local/venv/bin/python3 "$DIR/.nixpilot/compile_qcom_models.py" "$DIR" || exit 1
