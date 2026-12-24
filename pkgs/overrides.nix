@@ -150,6 +150,9 @@ in
   # not in nixpkgs: Qualcomm Protection Domain mapper over QRTR (linux-msm/pd-mapper, for mainline kernels)
   pd-mapper = final.callPackage ./pd-mapper.nix { };
 
+  # not in nixpkgs: UFS BSG utility for inspecting UFS health/wear descriptors (SanDisk-Open-Source/ufs-utils)
+  ufs-utils = final.callPackage ./ufs-utils.nix { };
+
   # agnos-builder#779: support /readonly/vendor/firmware_mnt/image/ and /readonly/vendor/firmware/ paths
   # and serve wlanmdsp.mbn from /lib/firmware/ath10k/WCN3990/hw1.0/wlanmdsp.mbn (linux-firmware).
   tqftpserv = prev.tqftpserv.overrideAttrs (o: {

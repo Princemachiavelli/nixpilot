@@ -282,6 +282,7 @@ in
         alsaUtils
         pkgs.e2fsprogs
         pkgs.psmisc
+        npPkgs.ufs-utils
       ]
       ++ lib.optional (cfg.cellularMode == "ppp") pkgs.ppp;
 
