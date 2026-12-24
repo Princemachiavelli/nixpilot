@@ -41,6 +41,13 @@ This guide covers installing Native NixOS **nixpilot** onto a fresh comma four (
 
 ## Understanding QCOM GPU Models (`*-with-models-*`)
 
+> [!IMPORTANT]
+> **ONNX → `.pkl` models must be compiled on a real comma Adreno 630 GPU.**
+> Tinygrad compiles and tunes the ONNX driving/driver-monitoring models directly against the on-device Qualcomm GPU driver, so an `x86_64` workstation cannot build `openpilot-qcom-models*` on its own. Without a pre-populated binary cache, you will need to:
+>
+> 1. **Boot a model-less closure first** (Pass 1 below for mainline Linux 7.3) or run `bootstrap-nix` on stock AGNOS 4.9, **and**
+> 2. **Use the comma device as a `qcom-gpu` Nix remote builder** — either manually via `--builders` from your workstation, or automatically via CI / a build hub using `nixpilot.qcomBuilder.enable = true` (offroad-only `tribuchet` worker).
+
 On-device `modeld` requires Adreno 630 tinygrad `.pkl` models (`driving_tinygrad.pkl`, `dmonitoring_model_tinygrad.pkl`, and camera warps). Those artifacts must either be fetched from a binary cache or compiled on an `aarch64-linux` device advertising the `qcom-gpu` Nix system feature:
 
 - **Mainline Linux 7.3 (`mainline-pix`, comma four `mici`):** compiles against the mainline `drm/msm` GPU (`/dev/dri/renderD128`, without `/dev/kgsl-3d0`).
@@ -48,11 +55,13 @@ On-device `modeld` requires Adreno 630 tinygrad `.pkl` models (`driving_tinygrad
 
 Both Native NixOS (`os/modules/hardware/default.nix`) and `bootstrap-nix` automatically configure `qcom-gpu` and `extra-sandbox-paths` on the comma device.
 
-To route **only** `qcom-gpu` model derivations to the comma device (while cross-compiling everything else on your fast `x86_64` workstation), set `qcom-gpu` as both a **supported** and **mandatory** feature (fields 6 and 7) in `--builders`:
+To route **only** `qcom-gpu` model derivations to the comma device manually (while cross-compiling everything else on your fast `x86_64` workstation), set `qcom-gpu` as both a **supported** and **mandatory** feature (fields 6 and 7) in `--builders`:
 
 ```bash
 QCOM_BUILDER="ssh-ng://${DEVICE} aarch64-linux ${HOME}/.ssh/id_ed25519 4 1 qcom-gpu qcom-gpu"
 ```
+
+For automated workstation/CI builds (so your comma only accepts `qcom-gpu` jobs while parked and stays out of the way while driving), enable `nixpilot.qcomBuilder` (`os/modules/qcom-builder.nix`, backed by `tribuchet`).
 
 ---
 
