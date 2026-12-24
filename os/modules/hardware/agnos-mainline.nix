@@ -378,7 +378,6 @@ in
     boot.blacklistedKernelModules = [
       "qcom_rng"
       "qcom_eud"
-      "qcom_wdt"
       "qcom_pbs"
       "qcom_pd_mapper"
       "pmic_glink"
@@ -395,16 +394,24 @@ in
       blacklist venus_core
     '';
     boot.kernelModules = [
+      "qcom_wdt"
       "qrtr"
       "qrtr_smd"
       "qrtr_tun"
-      "qcom_rmtfs_mem"
       "qcom_q6v5_mss"
       "ath10k_snoc"
       "snd_soc_spdif_tx"
       "snd_soc_spdif_rx"
       "snd_soc_sdm845"
     ];
+
+    # Arm SDM845 APSS hardware watchdog (qcom_wdt @ 17980000.watchdog; 31s max @ 32.768 kHz sleep_clk,
+    # qcom_scm download_mode=off -> clean hard reset on runtime freeze, shutdown/reboot, or kexec hang).
+    systemd.settings.Manager = {
+      RuntimeWatchdogSec = "30s";
+      RebootWatchdogSec = "30s";
+      KExecWatchdogSec = "30s";
+    };
 
     system.activationScripts.agnosHardwareMainline = lib.stringAfter [ "agnosHardware" ] ''
       # Point firmware_class.path directly at /firmware/image so pd-mapper (modemuw.jsn / adspua.jsn),
@@ -1320,6 +1327,38 @@ in
         script = lib.mkForce ''
           exec ${kexecLoadScript}
         '';
+      };
+
+      # Since qcom_wdt is a loadable module (loaded by systemd-modules-load after PID 1 startup),
+      # PID 1's initial RuntimeWatchdogSec check misses /dev/watchdog0. Nudge RuntimeWatchdogUSec
+      # via D-Bus once /dev/watchdog0 exists so PID 1 opens and starts petting it immediately
+      # without a full daemon-reload.
+      nixpilot-arm-watchdog = {
+        description = "Arm systemd hardware watchdog after qcom_wdt module loads";
+        after = [
+          "systemd-modules-load.service"
+          "dbus.socket"
+        ];
+        wants = [ "dbus.socket" ];
+        wantedBy = [ "multi-user.target" ];
+        unitConfig.ConditionPathExists = "/dev/watchdog0";
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = pkgs.writeShellScript "nixpilot-arm-watchdog" ''
+            busctl=${config.systemd.package}/bin/busctl
+            last=$($busctl get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+              org.freedesktop.systemd1.Manager WatchdogLastPingTimestampMonotonic 2>/dev/null || true)
+            case "$last" in
+              *"18446744073709551615"*)
+                $busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+                  org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t 29000000
+                $busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+                  org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t 30000000
+                ;;
+            esac
+          '';
+        };
       };
 
       # Instant NTP burst whenever any interface (wlan0, ECM usb0, eth*, USB tether) installs a default route.

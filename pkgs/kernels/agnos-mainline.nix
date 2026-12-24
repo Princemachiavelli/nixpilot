@@ -26,14 +26,9 @@ let
 
   # Nix-managed DTS fragment (appended via #include to sdm845-comma-mici.dts):
   # - Enables PMI8998 Type-C dual-role switching on the external USB-C port (a600000.usb)
-  # - Drops opp-710000000 (RPMH_REGULATOR_LEVEL_TURBO_L1 = 416), which exceeds comma four's
-  #   RPMh MX voltage table max (384 = TURBO / 675 MHz) and caused a6xx_gmu_init -EINVAL +
-  #   stuck gcc-sdm845/sdm845-gpucc sync_state() pending on 506a000.gmu.
+  # - Preserves Qualcomm's stock 710 MHz Adreno 630 OPP (TURBO_L1 = 416 on gfx.lvl;
+  #   `a6xx-gmu-clamp-mx-dep-votes.patch` clamps secondary mx.lvl to TURBO = 384, matching AGNOS 4.9).
   miciUsbOtgDtsi = final.writeText "sdm845-comma-mici-usb-otg.dtsi" ''
-    &gpu_opp_table {
-      /delete-node/ opp-710000000;
-    };
-
     /* Qualcomm ABL looks up `/reserved-memory/splash_region` (not `framebuffer@9d400000`) to
      * patch continuous-splash FB address/size and preserve display handoff across ExitBootServices. */
     &{/reserved-memory} {
@@ -340,6 +335,8 @@ in
         ./patches/qcom-sdm845-boot-stats.patch
         ./patches/drm-msm-sdm845-cont-splash.patch
         ./patches/qcom-sdm845-kexec.patch
+        ./patches/ath10k-qmi-retry-incompatible-state.patch
+        ./patches/a6xx-gmu-clamp-mx-dep-votes.patch
       ];
     # Board DTS and out-of-tree drivers from agnos-builder#779 (matches build_kernel.sh),
     # plus Nix-managed USB-C dual-role OTG DTS fragment.

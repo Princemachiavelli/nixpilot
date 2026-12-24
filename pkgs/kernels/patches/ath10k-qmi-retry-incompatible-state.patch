@@ -1,0 +1,62 @@
+diff --git a/drivers/net/wireless/ath/ath10k/qmi.c b/drivers/net/wireless/ath/ath10k/qmi.c
+--- a/drivers/net/wireless/ath/ath10k/qmi.c
++++ b/drivers/net/wireless/ath/ath10k/qmi.c
+@@ -152,6 +152,11 @@ static int ath10k_qmi_msa_mem_info_send_sync_msg(struct ath10k_qmi *qmi)
+ 		goto out;
+ 
+ 	if (resp.resp.result != QMI_RESULT_SUCCESS_V01) {
++		if (resp.resp.error == QMI_ERR_INCOMPATIBLE_STATE_V01) {
++			ath10k_warn(ar, "msa info req rejected (incompatible state), retrying\n");
++			ret = -EAGAIN;
++			goto out;
++		}
+ 		ath10k_err(ar, "msa info req rejected: %d\n", resp.resp.error);
+ 		ret = -EINVAL;
+ 		goto out;
+@@ -690,9 +695,13 @@ static int ath10k_qmi_host_cap_send_sync(struct ath10k_qmi *qmi)
+ 	if (ret < 0)
+ 		goto out;
+ 
+-	/* older FW didn't support this request, which is not fatal */
++	/* older FW didn't support this request, which is not fatal;
++	 * QMI_ERR_INCOMPATIBLE_STATE_V01 indicates WLFW already accepted host_cap
++	 * earlier in the same modem lifecycle.
++	 */
+ 	if (resp.resp.result != QMI_RESULT_SUCCESS_V01 &&
+-	    resp.resp.error != QMI_ERR_NOT_SUPPORTED_V01) {
++	    resp.resp.error != QMI_ERR_NOT_SUPPORTED_V01 &&
++	    resp.resp.error != QMI_ERR_INCOMPATIBLE_STATE_V01) {
+ 		ath10k_err(ar, "host capability request rejected: %d\n", resp.resp.error);
+ 		ret = -EINVAL;
+ 		goto out;
+@@ -807,7 +816,7 @@ static void ath10k_qmi_event_server_arrive(struct ath10k_qmi *qmi)
+ {
+ 	struct ath10k *ar = qmi->ar;
+ 	struct ath10k_snoc *ar_snoc = ath10k_snoc_priv(ar);
+-	int ret;
++	int ret, attempt;
+ 
+ 	ret = ath10k_qmi_ind_register_send_sync_msg(qmi);
+ 	if (ret)
+@@ -828,9 +837,19 @@ static void ath10k_qmi_event_server_arrive(struct ath10k_qmi *qmi)
+ 			return;
+ 	}
+ 
+-	ret = ath10k_qmi_msa_mem_info_send_sync_msg(qmi);
+-	if (ret)
++	for (attempt = 0; attempt < 25; attempt++) {
++		if (qmi->state == ATH10K_QMI_STATE_DEINIT)
++			return;
++		ret = ath10k_qmi_msa_mem_info_send_sync_msg(qmi);
++		if (ret != -EAGAIN)
++			break;
++		msleep(200);
++	}
++	if (ret) {
++		ath10k_err(ar, "msa info req failed after %d attempts: %d\n",
++			   attempt, ret);
+ 		return;
++	}
+ 
+ 	/*
+ 	 * HACK: sleep for a while between receiving the msa info response

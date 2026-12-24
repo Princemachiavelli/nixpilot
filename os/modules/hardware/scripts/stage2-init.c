@@ -641,12 +641,15 @@ int main(int argc, char *argv[]) {
     }
   }
 
-  /* Grant early DRM/backlight/touch access before udev coldplug finishes (~300ms win for magic/UI). */
+  /* Grant early DRM/backlight/touch/GPT-disk access before udev coldplug finishes (~300ms win for magic/UI). */
   (void)chmod("/dev/dri/card0", 0666);
   (void)chmod("/sys/class/backlight/panel0-backlight/brightness", 0666);
   (void)chmod("/sys/class/backlight/panel0-backlight/bl_power", 0666);
   (void)chmod("/dev/input/event0", 0666);
   (void)chmod("/dev/input/event1", 0666);
+  if (chown("/dev/sde", 0, 6) == 0) {
+    (void)chmod("/dev/sde", 0660);
+  }
 
   /* 8. Record booted/current system symlinks in /run and exec systemd. */
   if (symlink_atomic_if_changed("/run/booted-system", system_config) != 0 ||
