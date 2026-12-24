@@ -113,21 +113,22 @@ fn calc_camera_and_model_transform(
     (cx_cam, cy_cam)
   };
 
-  // Dynamic zoom matching `augmented_road_view.py`: 1.05 wide; speed-interpolated [0.8..1.0] narrow
-  let zoom = if wide {
+  // Dynamic zoom matching `augmented_road_view.py:392-429`: zoom is in camera-pixel units
+  // (1.05 center crop on wide fisheye so pinhole K_cam stays distortion-free; 0.8..1.0 on narrow).
+  let base_zoom = if wide {
     1.05
   } else {
     let t = ((st.v_ego - 10.0) / 20.0).clamp(0.0, 1.0);
     0.8 + 0.2 * t
   };
-  let base_scale = (rect.w / frame_w.max(1) as f32).max(rect.h / frame_h.max(1) as f32);
-  let scale = base_scale * zoom;
+  let min_scale = (rect.w / frame_w.max(1) as f32).max(rect.h / frame_h.max(1) as f32);
+  let scale = base_zoom.max(min_scale);
   let src_w = rect.w / scale;
   let src_h = rect.h / scale;
 
-  // Map vanishing point to (rect.w * 0.5, rect.h * 0.5 + CAM_Y_OFFSET)
+  // Map vanishing point to (rect.w * 0.5, rect.h * 0.5 - CAM_Y_OFFSET) matching `augmented_road_view.py:424`
   let mut src_x0 = vp_x - src_w * 0.5;
-  let mut src_y0 = vp_y - (rect.h * 0.5 + CAM_Y_OFFSET) / scale;
+  let mut src_y0 = vp_y - (rect.h * 0.5 - CAM_Y_OFFSET) / scale;
   src_x0 = src_x0.clamp(0.0, (frame_w as f32 - src_w).max(0.0));
   src_y0 = src_y0.clamp(0.0, (frame_h as f32 - src_h).max(0.0));
 
@@ -910,7 +911,8 @@ impl OnroadRenderer {
           col = Rgba::lerp(col, Rgba::ORANGE.with_alpha(alpha), blend);
         }
         let hw = (if i == 0 { 0.12 } else { 0.16 }) * prob.clamp(0.3, 1.0);
-        let poly = build_strip_polygon(m, &st.model.lane_lines[i], hw, z_off, rect.x, rect.y, max_x);
+        // modelV2.laneLines are already at road surface height (z ~= calib_height); z_off = 0.0 matches model_renderer.py:155
+        let poly = build_strip_polygon(m, &st.model.lane_lines[i], hw, 0.0, rect.x, rect.y, max_x);
         canvas.fill_polygon(&poly, col);
       }
 
@@ -927,7 +929,8 @@ impl OnroadRenderer {
           let blend = ((t.abs() - 0.6) / 0.2).clamp(0.0, 1.0);
           col = Rgba::lerp(col, Rgba::ORANGE.with_alpha(prob), blend);
         }
-        let poly = build_strip_polygon(m, &st.model.road_edges[i], 0.16, z_off, rect.x, rect.y, max_x);
+        // modelV2.roadEdges are already at road surface height; z_off = 0.0 matches model_renderer.py:160
+        let poly = build_strip_polygon(m, &st.model.road_edges[i], 0.16, 0.0, rect.x, rect.y, max_x);
         canvas.fill_polygon(&poly, col);
       }
 

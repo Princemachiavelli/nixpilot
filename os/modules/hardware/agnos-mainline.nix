@@ -585,7 +585,13 @@ in
       };
     };
 
-    nixpilot.extraEnv = lib.mkIf (cfg.camera == "camss-pix") {
+    nixpilot.extraEnv = {
+      # Keep Adreno 630 at max OPP (675 MHz) while onroad so simple_ondemand downclocking
+      # never spikes modeld past 50 ms (dropping a frame -> cameraOdometry invalid -> locationdTemporaryError);
+      # hardwared still restores simple_ondemand (257 MHz) automatically when powersave_enabled is true.
+      QCOM_GPU_GOV = "performance";
+    }
+    // lib.optionalAttrs (cfg.camera == "camss-pix") {
       CAMSS_MODE = cfg.cameraMode;
     };
 
