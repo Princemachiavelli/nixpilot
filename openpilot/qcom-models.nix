@@ -32,6 +32,9 @@
 }:
 let
   isMsm = kernelInterface == "MSM";
+  compileScript =
+    if isMsm then ./deploy/nix-branch/compile_qcom_models_msm.py else ./deploy/nix-branch/compile_qcom_models.py;
+  extraModelFiles = if isMsm then "      driving_fused_1344x760_tinygrad.pkl \\\n" else "";
   libtcc = pkgsDevice.callPackage ../pkgs/libtcc.nix { };
   python = npPkgsDevice.python312.withPackages (p: [ p.numpy ]);
   fetchLfs =
@@ -104,13 +107,13 @@ let
     ln -s "${libtcc}/lib/libtcc.so" "$TMPDIR/qcom-lib/libtcc.so"
     export LD_LIBRARY_PATH="$TMPDIR/qcom-lib:${pkgsDevice.stdenv.cc.cc.lib}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
-    python3 "${./deploy/nix-branch/compile_qcom_models.py}" "$workdir"
+    python3 "${compileScript}" "$workdir"
 
     mkdir -p "$out"
     for f in \
       dmonitoring_model_tinygrad.pkl \
       driving_tinygrad.pkl \
-      driving_warp_1344x760_tinygrad.pkl \
+${extraModelFiles}      driving_warp_1344x760_tinygrad.pkl \
       driving_warp_1928x1208_tinygrad.pkl \
       dm_warp_1344x760_tinygrad.pkl \
       dm_warp_1928x1208_tinygrad.pkl; do

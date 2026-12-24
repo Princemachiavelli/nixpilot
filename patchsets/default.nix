@@ -327,6 +327,10 @@ let
     ++ patchesIn ./features/driver-ir-cap/openpilot
     ++ patchesIn ./features/jetlink/openpilot;
 
+  # Mainline vision pipeline performance patches (applied after ascentOpenpilotPatches
+  # because services.py and modeld.py stack on top of dsp-vision / early-e2e / blendful / jetlink).
+  visionPerfOpenpilotPatches = patchesIn ./features/vision-perf/openpilot;
+
   ascentOpendbcBasePatches = elkoledAngleLkas ++ upstreamOpendbcSubaruFixes;
 in
 {
@@ -483,7 +487,11 @@ in
     osCamera = "camss-pix";
     osDevice = "mici";
     extraSubmodules = jetlinkSubmodules;
-    openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches ++ modernizeOpenpilotNetworkd;
+    openpilot.patches =
+      mainlinePixOpenpilot
+      ++ ascentOpenpilotPatches
+      ++ visionPerfOpenpilotPatches
+      ++ modernizeOpenpilotNetworkd;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;
     tinygrad.patches = mainlinePixTinygrad;
@@ -500,7 +508,11 @@ in
     osCamera = "camss-pix";
     osDevice = "mici";
     extraSubmodules = jetlinkSubmodules;
-    openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches ++ modernizeOpenpilotNetworkd;
+    openpilot.patches =
+      mainlinePixOpenpilot
+      ++ ascentOpenpilotPatches
+      ++ visionPerfOpenpilotPatches
+      ++ modernizeOpenpilotNetworkd;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;
     tinygrad.patches = mainlinePixTinygrad;
@@ -521,7 +533,11 @@ in
     osCamera = "camss-pix";
     osDevice = "mici";
     extraSubmodules = jetlinkSubmodules;
-    openpilot.patches = mainlinePixOpenpilot ++ ascentOpenpilotPatches ++ modernizeOpenpilotNetworkd;
+    openpilot.patches =
+      mainlinePixOpenpilot
+      ++ ascentOpenpilotPatches
+      ++ visionPerfOpenpilotPatches
+      ++ modernizeOpenpilotNetworkd;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;
     tinygrad.patches = mainlinePixTinygrad;

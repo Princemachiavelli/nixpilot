@@ -12,6 +12,7 @@
       stacks,
       osFor,
       nixosFor,
+      nixosWithModelsFor,
       manifestFor,
       osBranchFor,
       pandaRenodeTest,
@@ -73,13 +74,22 @@
               manifest = m;
             };
           }
-          // lib.optionalAttrs (b ? qcom-models) {
-            inherit (b)
-              qcom-models
-              openpilot-device-with-models
-              nix-branch-with-models
-              ;
-          }
+          // lib.optionalAttrs (b ? qcom-models) (
+            let
+              sysM = nixosWithModelsFor b;
+            in
+            {
+              inherit (b)
+                qcom-models
+                openpilot-device-with-models
+                nix-branch-with-models
+                ;
+              osWithModels = {
+                nixos = sysM;
+                toplevel = sysM.config.system.build.toplevel;
+              };
+            }
+          )
           // lib.optionalAttrs (b ? mapd) {
             inherit (b) mapd mapd-preflight;
           }

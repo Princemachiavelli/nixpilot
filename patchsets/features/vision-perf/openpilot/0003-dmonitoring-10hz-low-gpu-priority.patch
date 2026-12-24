@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Wed, 23 Dec 2026 21:46:00 -0800
+Subject: [PATCH] dmonitoring: decimate dmonitoringmodeld to 10 Hz and use lowest MSM GPU priority ring (prio=2)
+
+On Adreno 630 @ 675 MHz, modeld (~30.5 ms @ 20 Hz) + dmonitoringmodeld (~13.3 ms @ 20 Hz)
++ UI saturated ~85-91% of GPU capacity in the same default MSM Ring 0, causing modelV2
+tail latency spikes past 50 ms (p95 38.5 ms, max 65.6 ms) and driverStateV2 queuing to
+45.8 ms p50.
+
+1. Set QCOM_GPU_PRIO=2 (lowest hardware priority ring on Adreno 630's 3-ring MSM DRM)
+   before tinygrad initializes the QCOM device in dmonitoringmodeld.
+2. Process every 2nd cabin camera frame (10 Hz) in dmonitoringmodeld (configurable via
+   DM_FRAME_DECIMATE, default 2), freeing ~6.7 ms/frame (~13% GPU).
+3. Update DT_DMON = 0.1 (10 Hz) so all DriverMonitoring safety/awareness/lockout timers
+   remain exact in wall-clock seconds, and replace frameId parity modulo checks in
+   dmonitoringd with an iteration counter so even-only frameIds never skip param checks.
+---
+diff -ruN a/openpilot/common/realtime.py b/openpilot/common/realtime.py
+--- a/openpilot/common/realtime.py	2026-12-23 21:46:00.000000000 -0800
++++ b/openpilot/common/realtime.py	2026-12-23 21:46:00.000000000 -0800
+@@ -14,7 +14,7 @@
+ DT_CTRL = 0.01  # controlsd
+ DT_MDL = 0.05  # model
+ DT_HW = 0.5  # hardwared and manager
+-DT_DMON = 0.05  # driver monitoring
++DT_DMON = 0.1  # driver monitoring (10 Hz decimated on mainline Adreno 630)
+ 
+ 
+ class Priority:
+diff -ruN a/openpilot/selfdrive/modeld/dmonitoringmodeld.py b/openpilot/selfdrive/modeld/dmonitoringmodeld.py
+--- a/openpilot/selfdrive/modeld/dmonitoringmodeld.py	2026-12-23 21:46:00.000000000 -0800
++++ b/openpilot/selfdrive/modeld/dmonitoringmodeld.py	2026-12-23 21:46:00.000000000 -0800
+@@ -1,5 +1,7 @@
+ #!/usr/bin/env python3
+ import os
++# Run driver monitoring on the lowest Adreno 630 MSM DRM hardware ring (prio=2) so modeld (prio=0) preempts it.
++os.environ.setdefault('QCOM_GPU_PRIO', '2')
+ import base64
+ from openpilot.selfdrive.modeld.helpers import MODELS_DIR, load_oob
+ from tinygrad.device import Device
+@@ -22,6 +24,7 @@
+ 
+ SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
+ MODEL_PKL_PATH = MODELS_DIR / 'dmonitoring_model_tinygrad.pkl'
++DM_FRAME_DECIMATE = max(1, int(os.getenv('DM_FRAME_DECIMATE', '2')))
+ 
+ 
+ class ModelState:
+@@ -158,11 +161,16 @@
+ 
+   calib = np.zeros(model.numpy_inputs['calib'].size, dtype=np.float32)
+   model_transform = None
++  recv_count = 0
+ 
+   while True:
+     buf = vipc_client.recv()
+     if buf is None:
+       continue
++
++    recv_count += 1
++    if DM_FRAME_DECIMATE > 1 and (recv_count % DM_FRAME_DECIMATE) != 0:
++      continue
+ 
+     if model_transform is None:
+       cam = _os_fisheye if buf.width == _os_fisheye.width else _ar_ox_fisheye
+diff -ruN a/openpilot/selfdrive/monitoring/dmonitoringd.py b/openpilot/selfdrive/monitoring/dmonitoringd.py
+--- a/openpilot/selfdrive/monitoring/dmonitoringd.py	2026-12-23 21:46:00.000000000 -0800
++++ b/openpilot/selfdrive/monitoring/dmonitoringd.py	2026-12-23 21:46:00.000000000 -0800
+@@ -15,12 +15,14 @@
+   DM = DriverMonitoring(rhd_saved=params.get_bool("IsRhdDetected"), always_on=params.get_bool("AlwaysOnDM"))
+   demo_mode=False
+ 
+-  # 20Hz <- dmonitoringmodeld
++  # 10Hz <- dmonitoringmodeld
++  step_count = 0
+   while True:
+     sm.update()
+     if not sm.updated['driverStateV2']:
+       # iterate when model has new output
+       continue
++    step_count += 1
+ 
+     valid = sm.all_checks()
+     if demo_mode and sm.valid['driverStateV2']:
+@@ -33,12 +35,12 @@
+     pm.send('driverMonitoringState', dat)
+ 
+     # load live always-on toggle
+-    if sm['driverStateV2'].frameId % 40 == 1:
++    if step_count % 20 == 1:
+       DM.always_on = params.get_bool("AlwaysOnDM")
+       demo_mode = params.get_bool("IsDriverViewEnabled")
+ 
+     # save rhd virtual toggle every 5 mins
+-    if (sm['driverStateV2'].frameId % 6000 == 0 and not demo_mode and
++    if (step_count % 3000 == 0 and not demo_mode and
+      DM.wheelpos_offsetter.filtered_stat.n > DM.settings._WHEELPOS_FILTER_MIN_COUNT and
+      DM.wheel_on_right == (DM.wheelpos_offsetter.filtered_stat.M > DM.settings._WHEELPOS_THRESHOLD)):
+       params.put_bool("IsRhdDetected", DM.wheel_on_right)

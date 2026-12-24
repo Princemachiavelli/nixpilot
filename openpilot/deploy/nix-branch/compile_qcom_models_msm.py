@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Compile missing tinygrad QCOM model artifacts on first boot on a comma device.
+
+Mirrors openpilot/selfdrive/modeld/SConscript for comma_arm64. This is a temporary
+fallback until QCOM models are pre-built and bundled into openpilot-device (TODO.md).
+"""
+
+import argparse
+import ast
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+
+def _eval_int_expr(node: ast.AST) -> int:
+    if isinstance(node, ast.Constant) and isinstance(node.value, int):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.FloorDiv):
+        return _eval_int_expr(node.left) // _eval_int_expr(node.right)
+    raise ValueError(f"unsupported expression in model geometry: {ast.dump(node)}")
+
+
+def load_model_geometry(
+    basedir: Path,
+) -> tuple[list[tuple[int, int]], tuple[int, int], tuple[int, int], object]:
+    """Load camera dimensions, model input sizes, and get_nv12_info without requiring Cython extensions."""
+    nv12_spec = importlib.util.spec_from_file_location(
+        "nv12_info", basedir / "openpilot/system/camerad/cameras/nv12_info.py"
+    )
+    assert nv12_spec and nv12_spec.loader
+    nv12_mod = importlib.util.module_from_spec(nv12_spec)
+    nv12_spec.loader.exec_module(nv12_mod)
+
+    cam_tree = ast.parse(
+        (basedir / "openpilot/common/transformations/camera.py").read_text()
+    )
+    cams: dict[str, tuple[int, int]] = {}
+    for stmt in cam_tree.body:
+        if (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+        ):
+            name = stmt.targets[0].id
+            if name in ("_ar_ox_fisheye", "_os_fisheye") and isinstance(
+                stmt.value, ast.Call
+            ):
+                cams[name] = (
+                    _eval_int_expr(stmt.value.args[0]),
+                    _eval_int_expr(stmt.value.args[1]),
+                )
+
+    mod_tree = ast.parse(
+        (basedir / "openpilot/common/transformations/model.py").read_text()
+    )
+    sizes: dict[str, tuple[int, int]] = {}
+    for stmt in mod_tree.body:
+        if (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+        ):
+            name = stmt.targets[0].id
+            if name in ("MEDMODEL_INPUT_SIZE", "DM_INPUT_SIZE") and isinstance(
+                stmt.value, ast.Tuple
+            ):
+                sizes[name] = (
+                    _eval_int_expr(stmt.value.elts[0]),
+                    _eval_int_expr(stmt.value.elts[1]),
+                )
+
+    camera_configs = [cams["_ar_ox_fisheye"], cams["_os_fisheye"]]
+    return (
+        camera_configs,
+        sizes["MEDMODEL_INPUT_SIZE"],
+        sizes["DM_INPUT_SIZE"],
+        nv12_mod.get_nv12_info,
+    )
+
+
+QCOM_ENV = {
+    "IMAGE": "1",
+    "FLOAT16": "1",
+    "NOLOCALS": "1",
+    "JIT_BATCH_SIZE": "0",
+    "OPENPILOT_HACKS": "1",
+}
+
+
+def run_compile(
+    cmd: list[str],
+    target: Path,
+    tmp: Path,
+    cwd: Path,
+    env: dict[str, str],
+    dry_run: bool,
+) -> None:
+    print(f"nixpilot: compiling {target.name}", flush=True)
+    if dry_run:
+        print("  " + " ".join(cmd), flush=True)
+        return
+    tmp.unlink(missing_ok=True)
+    try:
+        subprocess.run(cmd, cwd=cwd, env=env, check=True)
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("basedir", type=Path, help="openpilot tree directory")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print compile commands without running them",
+    )
+    args = parser.parse_args()
+
+    basedir = args.basedir.resolve()
+    # StarPilot manages its own QCOM model artifacts (openpilot/starpilot/models/catalog.py).
+    if (basedir / "openpilot/starpilot/models/catalog.py").exists():
+        return 0
+
+    models_dir = basedir / "openpilot/selfdrive/modeld/models"
+    compiler_dir = basedir / "tinygrad_repo/examples/openpilot"
+    if not (models_dir.is_dir() and compiler_dir.is_dir()):
+        return 0
+
+    camera_configs, (model_w, model_h), (dm_w, dm_h), get_nv12_info = (
+        load_model_geometry(basedir)
+    )
+
+    env = os.environ.copy()
+    env.update(QCOM_ENV)
+    env.setdefault("DEV", "QCOM")
+    py_paths = [str(basedir), str(basedir / "tinygrad_repo")]
+    if existing := env.get("PYTHONPATH"):
+        py_paths.append(existing)
+    env["PYTHONPATH"] = os.pathsep.join(py_paths)
+
+    taskset = ["taskset", "-c", "0-7"] if shutil.which("taskset") else []
+    compile_onnx = str(compiler_dir / "compile_onnx.py")
+    compile_warp = str(compiler_dir / "compile_warp.py")
+    compile_warp_src = (compiler_dir / "compile_warp.py").read_text()
+    compile_onnx_src = (compiler_dir / "compile_onnx.py").read_text()
+    has_bilinear = "--bilinear" in compile_warp_src
+    has_fused_warp = "--fused-warp" in compile_onnx_src
+
+    for onnx_name, pkl_name in [
+        ("dmonitoring_model.onnx", "dmonitoring_model_tinygrad.pkl"),
+        ("driving_supercombo.onnx", "driving_tinygrad.pkl"),
+    ]:
+        onnx_path = models_dir / onnx_name
+        target = models_dir / pkl_name
+        if target.exists() or not onnx_path.exists():
+            continue
+        tmp = target.with_name(f"{target.name}.tmp")
+        cmd = [
+            *taskset,
+            sys.executable,
+            compile_onnx,
+            str(onnx_path),
+            str(tmp),
+            "--out-of-band",
+            "--benchmark-runs",
+            "1",
+        ]
+        run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
+
+    for cam_w, cam_h in camera_configs:
+        target = models_dir / f"driving_warp_{cam_w}x{cam_h}_tinygrad.pkl"
+        if target.exists():
+            continue
+        stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
+        tmp = target.with_name(f"{target.name}.tmp")
+        cmd = [
+            *taskset,
+            sys.executable,
+            compile_warp,
+            "--frame",
+            f"{cam_w},{cam_h},{stride},{y_height},{uv_height},{stride * (y_height + uv_height)}",
+            "--warp-to",
+            f"{model_w}x{model_h}",
+            "--layout",
+            "yuv420",
+            "--frames",
+            "2",
+            *(["--bilinear"] if has_bilinear else []),
+            "--output",
+            str(tmp),
+        ]
+        run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
+
+    # Compile fused bilinear warp + ring-buffer driving model for comma four (1344x760)
+    # when supported by compile_onnx.py (mainline MSM builds).
+    driving_onnx = models_dir / "driving_supercombo.onnx"
+    if has_fused_warp and driving_onnx.exists():
+        for cam_w, cam_h in camera_configs:
+            if (cam_w, cam_h) != (1344, 760):
+                continue
+            target = models_dir / f"driving_fused_{cam_w}x{cam_h}_tinygrad.pkl"
+            if target.exists():
+                continue
+            stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
+            tmp = target.with_name(f"{target.name}.tmp")
+            cmd = [
+                *taskset,
+                sys.executable,
+                compile_onnx,
+                str(driving_onnx),
+                str(tmp),
+                "--out-of-band",
+                "--ring-state-img",
+                "--fused-warp",
+                f"{cam_w},{cam_h},{stride},{y_height},{uv_height},{stride * (y_height + uv_height)}",
+                "--warp-to",
+                f"{model_w}x{model_h}",
+                *(["--bilinear"] if has_bilinear else []),
+                "--benchmark-runs",
+                "1",
+            ]
+            run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
+
+    for cam_w, cam_h in camera_configs:
+        target = models_dir / f"dm_warp_{cam_w}x{cam_h}_tinygrad.pkl"
+        if target.exists():
+            continue
+        stride, y_height, uv_height, frame_size = get_nv12_info(cam_w, cam_h)
+        tmp = target.with_name(f"{target.name}.tmp")
+        cmd = [
+            sys.executable,
+            compile_warp,
+            "--frame",
+            f"{cam_w},{cam_h},{stride},{y_height},{uv_height},{frame_size}",
+            "--warp-to",
+            f"{dm_w}x{dm_h}",
+            "--layout",
+            "luma",
+            "--border-fill",
+            "16",
+            "--transform-device",
+            "NPY",
+            "--output",
+            str(tmp),
+        ]
+        run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

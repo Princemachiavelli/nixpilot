@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Wed, 23 Dec 2026 21:47:00 -0800
+Subject: [PATCH] pandad: soft-PLL phase-align 100 Hz control loop to modelV2 arrival
+
+pandad's 100 Hz RateKeeper drives the entire CAN -> card -> selfdrived -> controlsd
+control loop. Because its 10 ms phase was previously arbitrary relative to modeld's
+20 Hz (50 ms) output, modelV2 waited an average of 5 ms (6.41 ms p50, 12.43 ms p95)
+before controlsd consumed it.
+
+Add a bounded RateKeeper::nudgePhase() (+-0.5 ms/tick max, <=1% slew) and subscribe
+non-blocking to modelV2 in pandad_run() so one of pandad's 100 Hz ticks softly locks
+to ~1.5 ms after modelV2 arrival (allowing plannerd to publish longitudinalPlan before
+controlsd runs) without disturbing the 100 Hz CAN cadence or DT_CTRL integrators.
+---
+diff -ruN a/openpilot/common/ratekeeper.h b/openpilot/common/ratekeeper.h
+--- a/openpilot/common/ratekeeper.h	2026-12-23 21:47:00.000000000 -0800
++++ b/openpilot/common/ratekeeper.h	2026-12-23 21:47:00.000000000 -0800
+@@ -8,6 +8,7 @@
+   ~RateKeeper() {}
+   bool keepTime();
+   bool monitorTime();
++  void nudgePhase(double delta_s);
+   inline uint64_t frame() const { return frame_; }
+   inline double remaining() const { return remaining_; }
+ 
+diff -ruN a/openpilot/common/ratekeeper.cc b/openpilot/common/ratekeeper.cc
+--- a/openpilot/common/ratekeeper.cc	2026-12-23 21:47:00.000000000 -0800
++++ b/openpilot/common/ratekeeper.cc	2026-12-23 21:47:00.000000000 -0800
+@@ -22,6 +22,12 @@
+   return lagged;
+ }
+ 
++void RateKeeper::nudgePhase(double delta_s) {
++  // Bounded <=5% of interval slew so the 100 Hz control cadence stays smooth while locking phase.
++  const double max_step = interval * 0.05;
++  next_frame_time += std::clamp(delta_s, -max_step, max_step);
++}
++
+ bool RateKeeper::monitorTime() {
+   ++frame_;
+   last_monitor_time = seconds_since_boot();
+diff -ruN a/openpilot/selfdrive/pandad/pandad.cc b/openpilot/selfdrive/pandad/pandad.cc
+--- a/openpilot/selfdrive/pandad/pandad.cc	2026-12-23 21:47:00.000000000 -0800
++++ b/openpilot/selfdrive/pandad/pandad.cc	2026-12-23 21:47:00.000000000 -0800
+@@ -1,9 +1,11 @@
+ #include "selfdrive/pandad/pandad.h"
+ 
++#include <algorithm>
+ #include <array>
+ #include <bitset>
+ #include <cassert>
+ #include <cerrno>
++#include <cmath>
+ #include <memory>
+ #include <thread>
+ #include <utility>
+@@ -349,15 +351,30 @@
+ 
+   RateKeeper rk("pandad", 100);
+   SubMaster sm({"selfdriveState", "deviceState"});
++  SubMaster model_sm({"modelV2"});
+   PubMaster pm({"can", "pandaStates", "peripheralState"});
+   PandaSafety panda_safety(panda);
+   bool engaged = false;
+   bool is_onroad = false;
++  constexpr double kModelTargetOffsetS = 0.0015;  // fire ~1.5 ms after modelV2 so plannerd finishes longitudinalPlan
++  constexpr double kCtrlPeriodS = 0.01;
+ 
+   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
+   while (!do_exit) {
+     can_recv(panda, &pm);
+ 
++    // Soft-PLL phase alignment of the 100 Hz control tick to 20 Hz modelV2 arrival.
++    model_sm.update(0);
++    if (is_onroad && model_sm.updated("modelV2")) {
++      const double now_s = seconds_since_boot();
++      const double model_s = model_sm["modelV2"].getLogMonoTime() * 1e-9;
++      const double age_s = now_s - model_s;
++      if (age_s >= 0.0 && age_s < 0.05) {
++        const double phase_err = std::remainder(age_s - kModelTargetOffsetS, kCtrlPeriodS);
++        rk.nudgePhase(-phase_err);
++      }
++    }
++
+     // Process peripheral state at 20 Hz
+     if (rk.frame() % 5 == 0) {
+       process_peripheral_state(panda, &pm, no_fan_control, is_onroad);

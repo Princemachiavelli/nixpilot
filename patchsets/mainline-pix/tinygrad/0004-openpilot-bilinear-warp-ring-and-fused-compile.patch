@@ -1,0 +1,292 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Wed, 23 Dec 2026 22:10:00 -0800
+Subject: [PATCH] openpilot: add bilinear warp, state_img_q ring rewrite, and fused warp+model compilation
+
+1. compile_warp.py:
+   - Add warp_bilinear_tinygrad() and --bilinear flag to eliminate nearest-neighbor
+     aliasing on road perspective warps (+0.45 ms on Adreno 630).
+   - Skip redundant M_inv.to(Device.DEFAULT).realize() when M_inv is already on Device.DEFAULT.
+2. compile_onnx.py:
+   - Add --ring-state-img to prune the 3.93 MB/frame state_img_q GPU DRAM shift copy in
+     driving_supercombo.onnx and take old_img (t-4) directly for zero-copy ring buffering.
+   - Add --fused-warp <NV12Frame> (--warp-to WxH, --bilinear) to fuse both narrow and wide
+     camera warps directly into the driving_supercombo TinyJit graph (1 HCQ submission,
+     separate img_raw and big_img_raw DMA-BUF inputs).
+---
+diff -ruN a/examples/openpilot/compile_warp.py b/examples/openpilot/compile_warp.py
+--- a/examples/openpilot/compile_warp.py	2026-12-23 22:10:00.000000000 -0800
++++ b/examples/openpilot/compile_warp.py	2026-12-23 22:10:00.000000000 -0800
+@@ -51,6 +51,48 @@
+   return sampled * in_bounds + Tensor(border_fill_val, dtype=sampled.dtype) * (1 - in_bounds)
+ 
+ 
++def warp_bilinear_tinygrad(src_flat, M_inv, dst_shape, src_shape, stride_pad, border_fill_val=None):
++  w_dst, h_dst = dst_shape
++  h_src, w_src = src_shape
++  stride = w_src + stride_pad
++
++  x = Tensor.arange(w_dst).reshape(1, w_dst).expand(h_dst, w_dst).reshape(-1)
++  y = Tensor.arange(h_dst).reshape(h_dst, 1).expand(h_dst, w_dst).reshape(-1)
++
++  # inline 3x3 matmul as elementwise to avoid reduce op (enables fusion with gather)
++  src_x = M_inv[0, 0] * x + M_inv[0, 1] * y + M_inv[0, 2]
++  src_y = M_inv[1, 0] * x + M_inv[1, 1] * y + M_inv[1, 2]
++  src_w = M_inv[2, 0] * x + M_inv[2, 1] * y + M_inv[2, 2]
++
++  src_x = src_x / src_w
++  src_y = src_y / src_w
++
++  x0 = src_x.floor()
++  y0 = src_y.floor()
++  fx = src_x - x0
++  fy = src_y - y0
++
++  x0i = x0.clip(0, w_src - 1).cast('int')
++  y0i = y0.clip(0, h_src - 1).cast('int')
++  x1i = (x0 + 1).clip(0, w_src - 1).cast('int')
++  y1i = (y0 + 1).clip(0, h_src - 1).cast('int')
++
++  v00 = src_flat[y0i * stride + x0i].cast('float')
++  v10 = src_flat[y0i * stride + x1i].cast('float')
++  v01 = src_flat[y1i * stride + x0i].cast('float')
++  v11 = src_flat[y1i * stride + x1i].cast('float')
++
++  interp = (v00 * (1.0 - fx) + v10 * fx) * (1.0 - fy) + (v01 * (1.0 - fx) + v11 * fx) * fy
++  sampled = (interp + 0.5).clip(0, 255).cast(src_flat.dtype)
++
++  if border_fill_val is None:
++    return sampled
++
++  in_bounds = ((src_x >= 0) & (src_x <= w_src - 1) &
++               (src_y >= 0) & (src_y <= h_src - 1)).cast(sampled.dtype)
++  return sampled * in_bounds + Tensor(border_fill_val, dtype=sampled.dtype) * (1 - in_bounds)
++
++
+ def frames_to_tensor(frames):
+   H = (frames.shape[0] * 2) // 3
+   W = frames.shape[1]
+@@ -63,39 +101,43 @@
+   return in_img1
+ 
+ 
+-def make_frame_prepare(nv12: NV12Frame, model_w, model_h):
++def make_frame_prepare(nv12: NV12Frame, model_w, model_h, bilinear: bool = False):
+   cam_w, cam_h, stride, y_height, uv_height, _ = nv12
+   uv_offset = stride * y_height
+   stride_pad = stride - cam_w
++  warp_fn = warp_bilinear_tinygrad if bilinear else warp_perspective_tinygrad
+ 
+   def frame_prepare_tinygrad(input_frame, M_inv):
+-    M_inv = M_inv.to(Device.DEFAULT).realize()
++    if M_inv.device != Device.DEFAULT:
++      M_inv = M_inv.to(Device.DEFAULT).realize()
+     # UV_SCALE @ M_inv @ UV_SCALE_INV simplifies to elementwise scaling
+     M_inv_uv = M_inv * Tensor([[1.0, 1.0, 0.5], [1.0, 1.0, 0.5], [2.0, 2.0, 1.0]], device=Device.DEFAULT)
+     # deinterleave NV12 UV plane (UVUV... -> separate U, V)
+     uv = input_frame[uv_offset:uv_offset + uv_height * stride].reshape(uv_height, stride)
+     with Context(SPLIT_REDUCEOP=0):
+-      y = warp_perspective_tinygrad(input_frame[:cam_h*stride],
+-                                    M_inv, (model_w, model_h),
+-                                    (cam_h, cam_w), stride_pad).realize()
+-      u = warp_perspective_tinygrad(uv[:cam_h//2, :cam_w:2].flatten(),
+-                                    M_inv_uv, (model_w//2, model_h//2),
+-                                    (cam_h//2, cam_w//2), 0).realize()
+-      v = warp_perspective_tinygrad(uv[:cam_h//2, 1:cam_w:2].flatten(),
+-                                    M_inv_uv, (model_w//2, model_h//2),
+-                                    (cam_h//2, cam_w//2), 0).realize()
++      y = warp_fn(input_frame[:cam_h*stride],
++                  M_inv, (model_w, model_h),
++                  (cam_h, cam_w), stride_pad).realize()
++      u = warp_fn(uv[:cam_h//2, :cam_w:2].flatten(),
++                  M_inv_uv, (model_w//2, model_h//2),
++                  (cam_h//2, cam_w//2), 0).realize()
++      v = warp_fn(uv[:cam_h//2, 1:cam_w:2].flatten(),
++                  M_inv_uv, (model_w//2, model_h//2),
++                  (cam_h//2, cam_w//2), 0).realize()
+     yuv = y.cat(u).cat(v).reshape((model_h * 3 // 2, model_w))
+     tensor = frames_to_tensor(yuv)
+     return tensor
+   return frame_prepare_tinygrad
+ 
+ 
+-def make_luma_warp(nv12:NV12Frame, width, height, border_fill=None):
++def make_luma_warp(nv12:NV12Frame, width, height, border_fill=None, bilinear: bool = False):
++  warp_fn = warp_bilinear_tinygrad if bilinear else warp_perspective_tinygrad
+   def warp(input_frame, M_inv):
+-    M_inv = M_inv.to(Device.DEFAULT).realize()
+-    return warp_perspective_tinygrad(input_frame[:nv12.height*nv12.stride], M_inv,
+-                                    (width, height), (nv12.height, nv12.width), nv12.stride-nv12.width,
+-                                    border_fill_val=border_fill).reshape(-1, height*width)
++    if M_inv.device != Device.DEFAULT:
++      M_inv = M_inv.to(Device.DEFAULT).realize()
++    return warp_fn(input_frame[:nv12.height*nv12.stride], M_inv,
++                   (width, height), (nv12.height, nv12.width), nv12.stride-nv12.width,
++                   border_fill_val=border_fill).reshape(-1, height*width)
+   return warp
+ 
+ if __name__ == '__main__':
+@@ -106,12 +146,13 @@
+   parser.add_argument('--border-fill', type=int, help='luma outside the frame; omit to clamp coordinates')
+   parser.add_argument('--frames', type=int, default=1, help='number of frames to warp together')
+   parser.add_argument('--transform-device', help='device holding the transforms; defaults to DEV')
++  parser.add_argument('--bilinear', action='store_true', help='use bilinear interpolation instead of nearest-neighbor')
+   parser.add_argument('--output', required=True)
+   parser.add_argument('--benchmark-runs', type=int, default=20)
+   parser.add_argument('--retargetable', action='store_true', help='output retargetable jit (requires recompilation when loading)')
+   args = parser.parse_args()
+ 
+-  warp = make_luma_warp(args.frame, *args.warp_to, args.border_fill) if args.layout == 'luma' else make_frame_prepare(args.frame, *args.warp_to)
++  warp = make_luma_warp(args.frame, *args.warp_to, args.border_fill, bilinear=args.bilinear) if args.layout == 'luma' else make_frame_prepare(args.frame, *args.warp_to, bilinear=args.bilinear)
+   prefix = () if args.frames == 1 else (args.frames,)
+   specs = {'input_frame': (prefix + (args.frame.size,), np.dtype(np.uint8).str, Device.DEFAULT),
+            'M_inv': (prefix + (3, 3), np.dtype(np.float32).str, args.transform_device or Device.DEFAULT)}
+@@ -139,7 +180,7 @@
+ 
+   if args.retargetable: make_retargetable(run)
+ 
+-  artifact = {'metadata': {}, 'run': run, 'input_specs': specs}
++  artifact = {'metadata': {'bilinear': args.bilinear}, 'run': run, 'input_specs': specs}
+   with open(args.output, 'wb') as f: pickle.dump(artifact, f)
+ 
+   # test pickled jit
+diff -ruN a/examples/openpilot/compile_onnx.py b/examples/openpilot/compile_onnx.py
+--- a/examples/openpilot/compile_onnx.py	2026-12-23 22:10:00.000000000 -0800
++++ b/examples/openpilot/compile_onnx.py	2026-12-23 22:10:00.000000000 -0800
+@@ -1,13 +1,14 @@
+ """Compile an ONNX model into a TinyJit artifact."""
+-import argparse, pickle
++import argparse, copy, pickle
+ from pathlib import Path
+ import numpy as np
+ from tinygrad import Tensor, Device, TinyJit, Context, dtypes
+ from tinygrad.dtype import _to_np_dtype
+ from tinygrad.helpers import fetch, DEBUG
+-from tinygrad.nn.onnx import OnnxPBParser, OnnxRunner
++from tinygrad.nn.onnx import OnnxPBParser, OnnxRunner, OnnxValue
+ from tinygrad.codegen.compile import lower_and_compile
+ from examples.openpilot.helpers import allocate_inputs, dump_pickle, load_pickle, make_retargetable, benchmark
++from examples.openpilot.compile_warp import make_frame_prepare, parse_frame, parse_size
+ 
+ def onnx_metadata(path):
+   parser = OnnxPBParser(path, load_external_data=False)
+@@ -26,6 +27,21 @@
+     else: parser.reader.skip_field(wire_type)
+   return metadata, output_shapes
+ 
++def rewrite_ring_state_img(runner: OnnxRunner, output_shapes: dict):
++  """Prune state_img_q shift-concat in driving_supercombo.onnx; take old_img (t-4) directly."""
++  skip_outs = {"slice_1", "unsqueeze", "next_state_img_q", "select", "select_1", "slice_3", "slice_4"}
++  present = {o for n in runner.graph_nodes for o in n.outputs}
++  if not ("state_img_q" in runner.graph_inputs and "next_state_img_q" in runner.graph_outputs and {"slice_3", "slice_4"}.issubset(present)):
++    raise RuntimeError("ONNX graph does not match expected driving_supercombo state_img_q structure")
++  r = copy.copy(runner)
++  r.graph_nodes = tuple(n for n in runner.graph_nodes if not any(o in skip_outs for o in n.outputs))
++  r.graph_outputs = tuple(o for o in runner.graph_outputs if o != "next_state_img_q")
++  r.graph_inputs = {k: v for k, v in runner.graph_inputs.items() if k not in ("state_img_q", "new_img")} | {
++    "slice_3": OnnxValue((2, 6, 128, 256), dtypes.uint8, False, False),
++    "slice_4": OnnxValue((2, 6, 128, 256), dtypes.uint8, False, False),
++  }
++  return r, {k: v for k, v in output_shapes.items() if k != "next_state_img_q"}
++
+ if __name__ == '__main__':
+   parser = argparse.ArgumentParser(description=__doc__)
+   parser.add_argument('onnx')
+@@ -33,30 +49,89 @@
+   parser.add_argument('--benchmark-runs', type=int, default=20)
+   parser.add_argument('--out-of-band', action='store_true', help='stream protocol-5 buffers for large models')
+   parser.add_argument('--retargetable', action='store_true', help='output retargetable jit (requires recompilation when loading)')
++  parser.add_argument('--ring-state-img', action='store_true', help='prune state_img_q shift copy and take old_img (t-4) directly')
++  parser.add_argument('--fused-warp', type=parse_frame, help='fuse narrow+wide NV12 perspective warps (width,height,stride,y_height,uv_height,size)')
++  parser.add_argument('--warp-to', type=parse_size, default=(512, 256), help='warped image WxH for --fused-warp (default 512x256)')
++  parser.add_argument('--bilinear', action='store_true', help='use bilinear warp sampling with --fused-warp')
+   args = parser.parse_args()
+   path = fetch(args.onnx) if '://' in args.onnx else Path(args.onnx)
+ 
+   runner = OnnxRunner(path)
+   properties, output_shapes = onnx_metadata(path)
+-  metadata = {'metadata': properties, 'input_shapes': {k:v.shape for k,v in runner.graph_inputs.items()}, 'output_shapes': output_shapes}
++  ring_mode = args.ring_state_img or (args.fused_warp is not None)
++  if ring_mode:
++    runner, output_shapes = rewrite_ring_state_img(runner, output_shapes)
++
++  frame_prepare = make_frame_prepare(args.fused_warp, *args.warp_to, bilinear=args.bilinear) if args.fused_warp is not None else None
+ 
+   def get_specs(d): return {k:(t.shape, np.dtype(_to_np_dtype(t.dtype)).name, Device.DEFAULT) for k,t in d.items()}
+-  output_specs = get_specs(runner(allocate_inputs(specs:=get_specs(runner.graph_inputs))))
++
++  if args.fused_warp is not None:
++    base_inputs = {k: v for k, v in runner.graph_inputs.items() if k not in ('slice_3', 'slice_4')}
++    specs = {
++      'img_raw': ((args.fused_warp.size,), np.dtype(np.uint8).name, Device.DEFAULT),
++      'big_img_raw': ((args.fused_warp.size,), np.dtype(np.uint8).name, Device.DEFAULT),
++      'tfm': ((2, 3, 3), np.dtype(np.float32).name, Device.DEFAULT),
++      'old_img': ((2, 6, 128, 256), np.dtype(np.uint8).name, Device.DEFAULT),
++    } | get_specs(base_inputs)
++  elif ring_mode:
++    base_inputs = {k: v for k, v in runner.graph_inputs.items() if k not in ('slice_3', 'slice_4')}
++    specs = {
++      'old_img': ((2, 6, 128, 256), np.dtype(np.uint8).name, Device.DEFAULT),
++      'new_img': ((2, 6, 128, 256), np.dtype(np.uint8).name, Device.DEFAULT),
++    } | get_specs(base_inputs)
++  else:
++    specs = get_specs(runner.graph_inputs)
++
++  def eval_graph(inputs):
++    if args.fused_warp is not None:
++      w0 = frame_prepare(inputs['img_raw'], inputs['tfm'][0]).realize()
++      w1 = frame_prepare(inputs['big_img_raw'], inputs['tfm'][1]).realize()
++      new_img = Tensor.stack(w0, w1, dim=0)
++      model_in = {k: v.to(Device.DEFAULT) for k, v in inputs.items() if k not in ('img_raw', 'big_img_raw', 'tfm', 'old_img')}
++      model_in['slice_3'] = Tensor.stack(inputs['old_img'][0], w0, dim=0)
++      model_in['slice_4'] = Tensor.stack(inputs['old_img'][1], w1, dim=0)
++      outputs = runner(model_in)
++      outputs['warped_img'] = new_img
++      return outputs
++    if ring_mode:
++      model_in = {k: v.to(Device.DEFAULT) for k, v in inputs.items() if k not in ('old_img', 'new_img')}
++      model_in['slice_3'] = Tensor.stack(inputs['old_img'][0], inputs['new_img'][0], dim=0)
++      model_in['slice_4'] = Tensor.stack(inputs['old_img'][1], inputs['new_img'][1], dim=0)
++      return runner(model_in)
++    return runner({k:v.to(Device.DEFAULT) for k,v in inputs.items()})
++
++  output_specs = get_specs(eval_graph(allocate_inputs(specs)))
++  metadata = {
++    'metadata': properties,
++    'input_shapes': {k: sh for k, (sh, _, _) in specs.items()},
++    'output_shapes': {k: sh for k, (sh, _, _) in output_specs.items()},
++    'ring_state_img': ring_mode,
++    'fused_warp': args.fused_warp is not None,
++    'bilinear': args.bilinear,
++  }
+ 
+   def make_inputs(seed):
+     rng = np.random.default_rng(seed)
+     def initialize(arrays):
+       for name, value in arrays.items():
+-        dtype = runner.graph_inputs[name].dtype
+-        value[...] = (rng.standard_normal(value.shape) if dtypes.is_float(dtype) else
+-                      rng.integers(0, 256, value.shape, dtype=np.uint8) if dtype == dtypes.uint8 else
+-                      rng.integers(0, 2 if dtype == dtypes.bool else 16, value.shape))
++        if name == 'tfm':
++          value[...] = np.broadcast_to(np.eye(3, dtype=np.float32), (2, 3, 3)) + (rng.standard_normal((2, 3, 3)) * 0.05).astype(np.float32)
++          continue
++        if name in runner.graph_inputs:
++          dtype = runner.graph_inputs[name].dtype
++          value[...] = (rng.standard_normal(value.shape) if dtypes.is_float(dtype) else
++                        rng.integers(0, 256, value.shape, dtype=np.uint8) if dtype == dtypes.uint8 else
++                        rng.integers(0, 2 if dtype == dtypes.bool else 16, value.shape))
++        elif value.dtype == np.uint8:
++          value[...] = rng.integers(0, 256, value.shape, dtype=np.uint8)
++        else:
++          value[...] = rng.standard_normal(value.shape).astype(value.dtype)
+     return allocate_inputs(specs, initialize) | {'output_buffers': allocate_inputs(output_specs)}
+ 
+   @TinyJit(prune=True)
+   def run(output_buffers, **inputs):
+-    outputs = runner({k:v.to(Device.DEFAULT) for k,v in inputs.items()})
+-    Tensor.realize(*(output_buffers[k].assign(v) for k,v in outputs.items()))
++    Tensor.realize(*(output_buffers[k].assign(v) for k,v in eval_graph(inputs).items()))
+ 
+   with Context(DEBUG=max(DEBUG.value, 1)): expected = benchmark(run, **(inputs:=make_inputs(42)))
+   # capture jit
