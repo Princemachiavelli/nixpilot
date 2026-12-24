@@ -51,16 +51,21 @@ index 120b928..3e10d1a 100644
  
  def _is_ir3_lib(lib:bytes) -> bool:
    v_sz, cs_sz = ctypes.sizeof(mesa.struct_ir3_shader_variant), ctypes.sizeof(mesa.struct_ir3_const_state)
-@@ -416,14 +436,20 @@ class QCOMDevice(Compiled):
+@@ -416,14 +436,25 @@ class QCOMDevice(Compiled):
      # the cache flush target, and zeros: the samplers clamp to a black border
      dummy = Buffer(self.device, 0x1000, options=BufferSpec(nolru=True), preallocate=True, allocator=self.allocator)
      border_color = Buffer(self.device, 0x1000, options=BufferSpec(nolru=True), initial_value=bytes(0x1000), allocator=self.allocator)
-+    self.error_state.host.view(fmt='q')[0] = 0
      Compiled.link_bufs |= {to_name(self.device, "fd"): self.iface.fd.fd, to_name(self.device, "ctx"): self.iface.ctx,
                             to_name(self.device, "dummy"): dummy, to_name(self.device, "border_color"): border_color,
-+                           to_name(self.device, "error_state"): self.error_state,
++                           to_name(self.device, "error_state"): lambda b: self.error_state,
                             to_name(self.device, "stack"): lambda b: self._ensure_stack_size(b.max_numel())}
  
++  @functools.cached_property
++  def error_state(self) -> Buffer:
++    buf = Compiled.error_state.func(self)
++    buf.host.view(fmt='q')[0] = 0
++    return buf
++
    def _wait_signal(self, sig:MMIOInterface|memoryview, value:int, timeout:int|None=None):
 -    if sig[0] < value: self.iface.sleep(int(timeout or self.wait_timeout_ms))
 +    if sig[0] < value and not self.error_state.host.view(fmt='q')[0]: self.iface.sleep(int(timeout or self.wait_timeout_ms))

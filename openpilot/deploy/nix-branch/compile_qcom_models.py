@@ -82,7 +82,6 @@ def load_model_geometry(
 
 
 QCOM_ENV = {
-    "DEV": "QCOM",
     "IMAGE": "1",
     "FLOAT16": "1",
     "NOLOCALS": "1",
@@ -138,6 +137,7 @@ def main() -> int:
 
     env = os.environ.copy()
     env.update(QCOM_ENV)
+    env.setdefault("DEV", "QCOM")
     py_paths = [str(basedir), str(basedir / "tinygrad_repo")]
     if existing := env.get("PYTHONPATH"):
         py_paths.append(existing)

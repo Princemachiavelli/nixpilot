@@ -594,7 +594,7 @@ in
         if hasQcomModels then
           import ./qcom-models.nix (
             {
-              inherit pkgsArm64;
+              inherit pkgs pkgsDevice npPkgsDevice;
               tinygradSrc = if isMsmModels then qcomTinygradSrc else comps.tinygrad.src;
               drivingOnnxOid = lfsManifest."openpilot/selfdrive/modeld/models/driving_supercombo.onnx".oid;
               dmonitoringOnnxOid = lfsManifest."openpilot/selfdrive/modeld/models/dmonitoring_model.onnx".oid;

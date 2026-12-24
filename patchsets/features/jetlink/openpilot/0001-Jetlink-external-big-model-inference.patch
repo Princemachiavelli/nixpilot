@@ -45,7 +45,7 @@ diff --git a/openpilot/jetlink_adapter.py b/openpilot/jetlink_adapter.py
 new file mode 100644
 --- /dev/null
 +++ b/openpilot/jetlink_adapter.py
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,105 @@
 +import functools
 +import os
 +
@@ -58,6 +58,16 @@ new file mode 100644
 +
 +  class Adapter(Stock):
 +    """Stock openpilot 0.11 adapter with early-warp VisionIPC camera clients."""
++
++    @classmethod
++    def owner_config(cls):
++      from dataclasses import replace
++      cfg = super().owner_config()
++      if pp := os.environ.get('PYTHONPATH'):
++        base = cfg.env.get('PYTHONPATH', '')
++        full = pp if not base or base in pp.split(os.pathsep) else f'{base}{os.pathsep}{pp}'
++        cfg = replace(cfg, env={**cfg.env, 'PYTHONPATH': full})
++      return cfg
 +
 +    def camera_clients(self):
 +      import time
