@@ -244,15 +244,7 @@ in
       nixpilot.cgroupCpus = true;
     })
     {
-      nixpkgs.config.allowUnfreePredicate =
-        p:
-        lib.elem (lib.getName p) [
-          "agnos-vendor"
-          "snpe"
-          "qcom-snpe-mainline"
-          "qcom-snpe-agnos"
-          "qcom-snpe-host"
-        ];
+      nixpkgs.config.allowUnfreePredicate = p: lib.getName p == "agnos-vendor";
 
       # --- boot: ABL -> boot.img (kernel + dtb, no initrd) -> kernel mounts system_<slot> -> /sbin/init
       boot.initrd.enable = false;

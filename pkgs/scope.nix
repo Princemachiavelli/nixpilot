@@ -72,17 +72,6 @@ lib.makeScope pkgs.newScope (
       inherit starpilot-dsp;
       fastrpcMode = "mainline";
     };
-    qcom-snpe-agnos = self.callPackage ./snpe { fastrpcMode = "agnos"; };
-    qcom-snpe-mainline = self.callPackage ./snpe { fastrpcMode = "mainline"; };
-    qcom-snpe-host = self.callPackage ./snpe { fastrpcMode = "mainline"; };
-    nixpilot-dm-dsp = self.callPackage ./dm-dsp { qcom-snpe = null; };
-    nixpilot-dm-dsp-agnos = self.callPackage ./dm-dsp {
-      qcom-snpe = self.qcom-snpe-agnos;
-      qcom-fastrpc = null;
-    };
-    nixpilot-dm-dsp-mainline = self.callPackage ./dm-dsp {
-      qcom-snpe = self.qcom-snpe-mainline;
-    };
     osmData = osmLib.forRegion;
     osmTiles = osmLib.mkOsmTiles;
     subarulink = self.callPackage ./subarulink.nix { };
