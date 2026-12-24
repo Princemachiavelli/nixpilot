@@ -450,6 +450,122 @@ impl UiState {
     st
   }
 
+  /// Hermetic constructor for unit tests and `--render-frame` headless rendering
+  /// (never touches `/dev/shm/msgq_*` or `/data/params`).
+  pub fn new_headless(now: f64) -> Self {
+    Self {
+      params: Params::new(),
+      subs: HashMap::new(),
+      pub_ui_debug: None,
+      pub_bookmark: None,
+      pub_user_bookmark: None,
+      raw_buf: Vec::new(),
+      frame: 1,
+      now,
+      started: false,
+      started_time: 0.0,
+      started_frame: 0,
+      ignition: false,
+      device_type: 7,
+      narrow_sensor: 3,
+      status: UiStatus::Disengaged,
+      engaged: false,
+      engageable: false,
+      panda_known: false,
+      is_body: false,
+      is_metric: false,
+      is_release: false,
+      always_on_dm: false,
+      alpha_long_enabled: false,
+      recording_audio: false,
+      navigation_enabled: false,
+      nav_destination_set: false,
+      show_debug_info: false,
+      personality_param: 1,
+      personality: 1,
+      early_e2e_nav: false,
+      confirm_nav_turns: false,
+      prime_type: PrimeType::Unknown,
+      cached_offroad_alerts: Vec::new(),
+      net_type: NetType::None,
+      net_strength: 0,
+      net_metered: false,
+      chestnut_present: false,
+      chestnut_active: false,
+      chestnut_loading: false,
+      chestnut_state: ChestnutState::Disconnected,
+      gps_has_fix: false,
+      v_ego: 0.0,
+      v_ego_cluster: 0.0,
+      v_ego_cluster_seen: false,
+      v_cruise_cluster: 255.0,
+      steering_angle_deg: 0.0,
+      standstill: true,
+      brake_pressed: false,
+      left_blinker: false,
+      right_blinker: false,
+      cruise_enabled: false,
+      cc_enabled: false,
+      lat_active: false,
+      actuator_torque: 0.0,
+      lat_is_angle_or_curv: false,
+      curvature: 0.0,
+      desired_curvature: 0.0,
+      roll: 0.0,
+      e2e_long_source: false,
+      rpy_calib: [0.0; 3],
+      wide_from_device_euler: [0.0; 3],
+      calib_height: 1.22,
+      calibrated: false,
+      calib_valid: false,
+      wide_exposure_pct: 50.0,
+      wide_cam_valid: false,
+      radar_valid: false,
+      alert: None,
+      alert_hud_visual: 0,
+      model: ModelSnapshot::default(),
+      lead_one: LeadSnap::default(),
+      lead_two: LeadSnap::default(),
+      dm: DmSnapshot::default(),
+      mapd: MapdSnapshot::default(),
+      nav: NavSnapshot::default(),
+      cp: CarParamsSnap {
+        max_lateral_accel: 3.0,
+        ..Default::default()
+      },
+      vasm_left: false,
+      vasm_right: false,
+      cam_speed_limit_mps: 0.0,
+      stop_sign_detected: false,
+      last_rx: HashMap::new(),
+      last_rx_frame: HashMap::new(),
+      last_valid: HashMap::new(),
+      last_params_refresh: now,
+      awake: true,
+      interactive_timed_out: false,
+      last_interaction: now,
+      interactive_timeout_override: None,
+      brightness_filtered: 65.0,
+      screen_dim_alpha: 0.0,
+      backlight: Backlight::new(),
+    }
+  }
+
+  /// Mark a topic as freshly received (used by headless renderer and unit tests).
+  pub(crate) fn mark_topic_rx(&mut self, topic: &'static str, now: f64, frame: u64, valid: bool) {
+    self.last_rx.insert(topic, now);
+    self.last_rx_frame.insert(topic, frame);
+    self.last_valid.insert(topic, valid);
+  }
+
+  /// Decode an injected serialized Cap'n Proto `Event` message directly (no msgq).
+  pub(crate) fn inject_event(&mut self, topic: &'static str, bytes: &[u8]) {
+    self.frame += 1;
+    self.last_rx.insert(topic, self.now);
+    self.last_rx_frame.insert(topic, self.frame);
+    self.decode_event(topic, bytes);
+  }
+
   /// Mirrors `ui_state.py`: honors `AlphaLongitudinalEnabled` when `alphaLongitudinalAvailable` is set.
   pub fn has_longitudinal_control(&self) -> bool {
     if self.cp.alpha_long_available {
@@ -615,6 +731,11 @@ impl UiState {
       self.raw_buf = bytes;
     }
 
+    self.expire_topics_and_brightness(now, dt);
+  }
+
+  pub(crate) fn expire_topics_and_brightness(&mut self, now: f64, dt: f32) {
+    self.now = now;
     // Expire stale sensors/topics
     if now - self.last_rx.get("pandaStates").copied().unwrap_or(-10.0) > 2.5 {
       self.panda_known = false;
@@ -643,7 +764,7 @@ impl UiState {
     self.update_brightness_and_wake(dt);
   }
 
-  fn decode_event(&mut self, topic: &'static str, bytes: &[u8]) {
+  pub(crate) fn decode_event(&mut self, topic: &'static str, bytes: &[u8]) {
     let mut cursor = Cursor::new(bytes);
     let mut opts = ReaderOptions::new();
     opts.traversal_limit_in_words(Some(32 * 1024 * 1024));
@@ -1138,5 +1259,261 @@ impl UiState {
         let _ = sock.send(&out);
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn build_event<F: FnOnce(event::Builder<'_>)>(valid: bool, f: F) -> Vec<u8> {
+    let mut msg = Builder::new_default();
+    {
+      let mut ev = msg.init_root::<event::Builder<'_>>();
+      ev.set_valid(valid);
+      f(ev);
+    }
+    let mut out = Vec::new();
+    serialize::write_message(&mut out, &msg).expect("serialize event");
+    out
+  }
+
+  #[test]
+  fn decode_device_state_and_panda_ignition_gating() {
+    let mut st = UiState::new_headless(10.0);
+
+    // deviceState.started=true without ignition must NOT start onroad
+    let ds_started = build_event(true, |ev| {
+      let mut ds = ev.init_device_state();
+      ds.set_started(true);
+      ds.set_network_type(log_capnp::device_state::NetworkType::Wifi);
+      ds.set_network_strength(log_capnp::device_state::NetworkStrength::Good);
+    });
+    st.inject_event("deviceState", &ds_started);
+    assert!(!st.started, "started must stay false when ignition is false");
+    assert_eq!(st.net_type, NetType::Wifi);
+    assert!(st.net_strength >= 3);
+
+    // Turning on ignition + receiving deviceState.started=true enters onroad
+    let ps_ign = build_event(true, |ev| {
+      let mut ps = ev.init_panda_states(1);
+      let mut p = ps.reborrow().get(0);
+      p.set_panda_type(log_capnp::panda_state::PandaType::Tres);
+      p.set_ignition_line(true);
+    });
+    st.inject_event("pandaStates", &ps_ign);
+    assert!(st.ignition);
+    assert!(st.panda_known);
+
+    st.inject_event("deviceState", &ds_started);
+    assert!(st.started, "started must be true when both deviceState.started and ignition are true");
+    assert_eq!(st.started_time, 10.0);
+
+    // Engage openpilot + set an alert
+    let ss_eng = build_event(true, |ev| {
+      let mut ss = ev.init_selfdrive_state();
+      ss.set_enabled(true);
+      ss.set_engageable(true);
+      ss.set_state(log_capnp::selfdrive_state::OpenpilotState::Enabled);
+      ss.set_alert_size(log_capnp::selfdrive_state::AlertSize::Small);
+      ss.set_alert_text1("Steering Temporarily Unavailable");
+      ss.set_alert_type("steerTempUnavailable/normal");
+    });
+    st.inject_event("selfdriveState", &ss_eng);
+    assert!(st.engaged);
+    assert_eq!(st.status, UiStatus::Engaged);
+    assert!(st.alert.is_some());
+
+    // Dropping ignition immediately transitions offroad and clears engagement + alerts
+    let ps_off = build_event(true, |ev| {
+      let mut ps = ev.init_panda_states(1);
+      let mut p = ps.reborrow().get(0);
+      p.set_panda_type(log_capnp::panda_state::PandaType::Tres);
+      p.set_ignition_line(false);
+      p.set_ignition_can(false);
+    });
+    st.inject_event("pandaStates", &ps_off);
+    assert!(!st.ignition);
+    assert!(!st.started);
+    assert!(!st.engaged);
+    assert_eq!(st.status, UiStatus::Disengaged);
+    assert!(st.alert.is_none());
+  }
+
+  #[test]
+  fn decode_extrinsics_calibration_and_model_v2() {
+    let mut st = UiState::new_headless(20.0);
+
+    let cal_bytes = build_event(true, |ev| {
+      let mut cal = ev.init_extrinsics_calibration();
+      cal.set_cal_status(log_capnp::extrinsics_calibration::Status::Calibrated);
+      let mut rpy = cal.reborrow().init_rpy_calib(3);
+      rpy.set(0, 0.001);
+      rpy.set(1, 0.0866);
+      rpy.set(2, -0.0053);
+      let mut we = cal.reborrow().init_wide_from_device_euler(3);
+      we.set(0, 0.0);
+      we.set(1, -0.0101);
+      we.set(2, -0.0290);
+      let mut h = cal.init_height(1);
+      h.set(0, 1.38);
+    });
+    st.inject_event("extrinsicsCalibration", &cal_bytes);
+    assert!(st.calibrated);
+    assert!((st.rpy_calib[1] - 0.0866).abs() < 1e-6);
+    assert!((st.wide_from_device_euler[2] - (-0.0290)).abs() < 1e-6);
+    assert!((st.calib_height - 1.38).abs() < 1e-6);
+
+    let model_bytes = build_event(true, |ev| {
+      let mut m = ev.init_model_v2();
+      m.set_big(true);
+      {
+        let mut pos = m.reborrow().init_position();
+        let mut xs = pos.reborrow().init_x(3);
+        xs.set(0, 0.0);
+        xs.set(1, 10.0);
+        xs.set(2, 40.0);
+        let mut ys = pos.reborrow().init_y(3);
+        ys.set(0, 0.0);
+        ys.set(1, 0.1);
+        ys.set(2, 0.4);
+        let mut zs = pos.init_z(3);
+        zs.set(0, 0.0);
+        zs.set(1, 0.0);
+        zs.set(2, 0.0);
+      }
+      {
+        let mut lls = m.reborrow().init_lane_lines(4);
+        let mut ll1 = lls.reborrow().get(1);
+        let mut xs = ll1.reborrow().init_x(2);
+        xs.set(0, 5.0);
+        xs.set(1, 30.0);
+        let mut ys = ll1.reborrow().init_y(2);
+        ys.set(0, -1.7);
+        ys.set(1, -1.7);
+        let mut zs = ll1.init_z(2);
+        zs.set(0, 1.38);
+        zs.set(1, 1.38);
+      }
+      {
+        let mut probs = m.reborrow().init_lane_line_probs(4);
+        probs.set(1, 0.92);
+        probs.set(2, 0.88);
+      }
+      {
+        let mut meta = m.init_meta();
+        let mut ds = meta.reborrow().init_desire_state(7);
+        ds.set(1, 0.85); // turnLeft
+        // Leave disengagePredictions lists empty to test 1.0 fallback (0% confidence)
+        let _dp = meta.init_disengage_predictions();
+      }
+    });
+    st.inject_event("modelV2", &model_bytes);
+    assert!(st.model.updated);
+    assert!(st.model.big);
+    assert_eq!(st.model.path_x, vec![0.0, 10.0, 40.0]);
+    assert_eq!(st.model.lane_lines[1].len(), 2);
+    assert!((st.model.lane_lines[1][0].2 - 1.38).abs() < 1e-6);
+    assert!((st.model.lane_line_probs[1] - 0.92).abs() < 1e-6);
+    assert!((st.model.desire_state[1] - 0.85).abs() < 1e-6);
+    assert_eq!(st.model.disengage_brake_max, 1.0, "empty brake probs must fall back to 1.0");
+    assert_eq!(st.model.disengage_steer_max, 1.0, "empty steer probs must fall back to 1.0");
+  }
+
+  #[test]
+  fn decode_mapd_and_dsp_vision_and_expiry() {
+    let mut st = UiState::new_headless(50.0);
+
+    let mapd_bytes = build_event(true, |ev| {
+      let mut mp = ev.init_mapd_out();
+      mp.set_tile_loaded(true);
+      mp.set_speed_limit(29.06); // 65 mph
+      mp.set_next_speed_limit(20.12); // 45 mph
+      mp.set_next_speed_limit_distance(120.0);
+      mp.set_map_curve_speed(18.0);
+      mp.set_road_name("I-280 N");
+    });
+    st.inject_event("mapdOut", &mapd_bytes);
+    assert!(st.mapd.alive && st.mapd.tile_loaded);
+    assert!((st.mapd.speed_limit - 29.06).abs() < 1e-3);
+    assert_eq!(st.mapd.road_name, "I-280 N");
+
+    let signs_bytes = build_event(true, |ev| {
+      let mut vs = ev.init_nixpilot_vision_signs();
+      vs.set_active(true);
+      vs.set_speed_limit_valid(true);
+      vs.set_speed_limit_mps(24.59); // 55 mph
+      vs.set_stop_sign_detected(true);
+    });
+    st.inject_event("nixpilotVisionSigns", &signs_bytes);
+    assert!((st.cam_speed_limit_mps - 24.59).abs() < 1e-3);
+    assert!(st.stop_sign_detected);
+
+    let vasm_bytes = build_event(true, |ev| {
+      let mut va = ev.init_nixpilot_vasm_state();
+      va.set_active(true);
+      va.set_left_warning(true);
+      va.set_right_warning(false);
+    });
+    st.inject_event("nixpilotVasmState", &vasm_bytes);
+    assert!(st.vasm_left && !st.vasm_right);
+
+    // At t = 51.8s (> 1.5s): V-ASM expires while vision signs & mapd stay alive
+    st.expire_topics_and_brightness(51.8, 0.05);
+    assert!(!st.vasm_left, "V-ASM must expire after 1.5s");
+    assert!(st.stop_sign_detected, "vision signs must still be live at 1.8s");
+    assert!(st.mapd.alive, "mapd must still be live at 1.8s");
+
+    // At t = 52.2s (> 2.0s): vision signs expire while mapd stays alive
+    st.expire_topics_and_brightness(52.2, 0.05);
+    assert!(!st.stop_sign_detected && st.cam_speed_limit_mps == 0.0);
+    assert!(st.mapd.alive);
+
+    // At t = 53.0s (> 2.5s): mapd expires
+    st.expire_topics_and_brightness(53.0, 0.05);
+    assert!(!st.mapd.alive && !st.mapd.tile_loaded);
+  }
+
+  #[test]
+  fn brightness_cie1931_curve_and_sleep() {
+    let mut st = UiState::new_headless(0.0);
+    st.started = true;
+    st.ignition = true;
+
+    // Bright outdoor scene (low exposure_val_percent = 5%) -> high brightness (~90-100%)
+    let wc_bright = build_event(true, |ev| {
+      let mut wc = ev.init_wide_road_camera_state();
+      wc.set_exposure_val_percent(5.0);
+    });
+    for i in 1..=200 {
+      st.now = i as f64 * 0.5;
+      st.inject_event("wideRoadCameraState", &wc_bright);
+      st.expire_topics_and_brightness(st.now, 0.5);
+    }
+    let bright_level = st.brightness_filtered;
+    assert!(bright_level > 80.0 && bright_level <= 100.0, "bright={}", bright_level);
+    assert_eq!(st.screen_dim_alpha, 0.0);
+
+    // Dark night scene (high exposure_val_percent = 98%) -> low brightness (~18-22%) + screen dim
+    let wc_dark = build_event(true, |ev| {
+      let mut wc = ev.init_wide_road_camera_state();
+      wc.set_exposure_val_percent(98.0);
+    });
+    for i in 201..=450 {
+      st.now = i as f64 * 0.5;
+      st.inject_event("wideRoadCameraState", &wc_dark);
+      st.expire_topics_and_brightness(st.now, 0.5);
+    }
+    let dark_level = st.brightness_filtered;
+    assert!(dark_level >= 18.0 && dark_level < 25.0, "dark={}", dark_level);
+    assert!(st.screen_dim_alpha > 0.1, "below 30% must engage dim overlay: {}", st.screen_dim_alpha);
+
+    // Ignition stays awake past 30s timeout; turning ignition off lets display sleep after 30s
+    assert!(st.awake);
+    st.ignition = false;
+    st.started = false;
+    st.last_interaction = st.now;
+    st.expire_topics_and_brightness(st.now + 31.0, 0.5);
+    assert!(!st.awake, "offroad display must sleep after 30s inactivity");
   }
 }

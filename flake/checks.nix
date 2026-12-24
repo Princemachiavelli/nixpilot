@@ -661,6 +661,39 @@ in
             echo "OK: AGNOS 4.9 + Mainline /dev/fastrpc-cdsp NixOS evaluation and ELF checks passed" | tee $out
           '';
 
+      # Host unit, projection-parity, and headless rendering tests for `nixpilot-ui` (Rust):
+      # - Builds native x86_64 `nixpilot-ui` (which runs `cargo test` for projection math,
+      #   road-surface Z alignment, Cap'n Proto event decoding, topic expiry, CIE 1931 brightness,
+      #   alert watchdogs, and headless HUD pixel assertions)
+      # - Cross-checks compiled Rust 3D->2D camera/model projection against upstream Python
+      #   `openpilot.common.transformations`, verifies `--dump-png`, and verifies `--render-frame`
+      #   on synthetic NV12 road frames, critical alerts, and offroad states.
+      nixpilotUiHost = pkgs.callPackage ../pkgs/nixpilot-ui {
+        openpilotSrc = stacks.example-ascent-2023-mainline-pix-sng.openpilot-src;
+        openpilotAssets = "${stacks.example-ascent-2023-mainline-pix-sng.openpilot-src}/openpilot/selfdrive/assets";
+      };
+
+      nixpilotUiTest =
+        pkgs.runCommand "nixpilot-ui-test"
+          {
+            nativeBuildInputs = [
+              (pkgs.python312.withPackages (ps: [
+                ps.numpy
+                ps.pillow
+                ps.pytest
+              ]))
+            ];
+          }
+          ''
+            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
+            export NIXPILOT_UI_BIN="${nixpilotUiHost}/bin/nixpilot-ui"
+            export NIXPILOT_UI_ASSETS="$host/openpilot/selfdrive/assets"
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir=/tmp/pytest-cache \
+              "${../tests/host/test_rust_ui.py}" 2>&1 | tee $out
+          '';
+
       # Host unit & conformance tests for Jetlink (adapter, modeld seam, fallback, mainline jetlink-root.sh)
       jetlinkTest =
         pkgs.runCommand "jetlink-test"
@@ -1066,6 +1099,7 @@ in
           dsp-vision-nixos-check = dspVisionNixosCheck;
           jetlink-test = jetlinkTest;
           jetlink-nixos-check = jetlinkNixosCheck;
+          nixpilot-ui-test = nixpilotUiTest;
           openpilot-core-tests = openpilotCoreTests;
           panda-fw-determinism = pandaFwDeterminismCheck;
         };

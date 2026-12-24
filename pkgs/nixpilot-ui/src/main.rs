@@ -15,6 +15,7 @@ pub mod log_capnp {
 
 mod canvas;
 mod display;
+mod headless;
 mod input;
 mod msgq;
 mod network;
@@ -122,6 +123,20 @@ fn main() {
   let args: Vec<String> = std::env::args().collect();
   if args.len() >= 3 && args[1] == "--dump-png" {
     run_headless_dump(&args[2]);
+    return;
+  }
+  if args.len() >= 4 && args[1] == "--render-frame" {
+    if let Err(e) = headless::run_render_frame(&args[2], &args[3]) {
+      eprintln!("nixpilot-ui: {}", e);
+      std::process::exit(1);
+    }
+    return;
+  }
+  if args.len() >= 3 && args[1] == "--project-json" {
+    if let Err(e) = headless::run_project_json(&args[2]) {
+      eprintln!("nixpilot-ui: {}", e);
+      std::process::exit(1);
+    }
     return;
   }
 

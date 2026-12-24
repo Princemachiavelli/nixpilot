@@ -32,8 +32,33 @@ const MAX_DRAW_DISTANCE: f32 = 100.0;
 const CAM_Y_OFFSET: f32 = 20.0;
 const NATURAL_YAW: f32 = 0.075;
 
+/// Raw NV12 frame buffer for headless route rendering and tests.
+pub struct RawNv12Frame {
+  pub width: usize,
+  pub height: usize,
+  pub stride: usize,
+  pub uv_offset: usize,
+  pub data: Vec<u8>,
+}
+
+impl RawNv12Frame {
+  #[inline]
+  pub fn y_plane(&self) -> &[u8] {
+    &self.data[..self.uv_offset.min(self.data.len())]
+  }
+
+  #[inline]
+  pub fn uv_plane(&self) -> &[u8] {
+    if self.uv_offset >= self.data.len() {
+      &[]
+    } else {
+      &self.data[self.uv_offset..]
+    }
+  }
+}
+
 #[derive(Clone, Copy)]
-struct Mat3([[f32; 3]; 3]);
+pub(crate) struct Mat3(pub(crate) [[f32; 3]; 3]);
 
 impl Mat3 {
   fn mul_mat(&self, b: &Mat3) -> Mat3 {
@@ -82,7 +107,7 @@ fn camera_intrinsics(frame_w: usize, frame_h: usize, wide: bool) -> (f32, f32, f
 /// Unified camera-to-screen crop + 3D car-space -> screen pixel transform
 /// matching `mici/onroad/augmented_road_view.py:354-437` and `common/transformations/camera.py:72-77`.
 /// Guarantees 3D model overlays align pixel-for-pixel with the blitted NV12 camera frame.
-fn calc_camera_and_model_transform(
+pub(crate) fn calc_camera_and_model_transform(
   rect: RectF,
   frame_w: usize,
   frame_h: usize,
@@ -142,7 +167,7 @@ fn calc_camera_and_model_transform(
   (src_rect, video_m.mul_mat(&cam_from_car))
 }
 
-fn project_pt(m: &Mat3, x: f32, y: f32, z: f32, ox: f32, oy: f32) -> Option<(f32, f32)> {
+pub(crate) fn project_pt(m: &Mat3, x: f32, y: f32, z: f32, ox: f32, oy: f32) -> Option<(f32, f32)> {
   let p = m.mul_vec([x, y, z]);
   if p[2] < 1.0 {
     return None;
@@ -716,6 +741,20 @@ impl OnroadRenderer {
   }
 
   pub fn render(&mut self, canvas: &mut Canvas, assets: &mut Assets, st: &UiState, rect: RectF, dt: f32) {
+    self.render_with_nv12(canvas, assets, st, rect, dt, None);
+  }
+
+  /// Render the complete onroad screen, optionally using an injected raw NV12 camera frame
+  /// (used by `--render-frame` and automated tests so the exact production pipeline runs).
+  pub fn render_with_nv12(
+    &mut self,
+    canvas: &mut Canvas,
+    assets: &mut Assets,
+    st: &UiState,
+    rect: RectF,
+    dt: f32,
+    injected: Option<(&RawNv12Frame, bool)>,
+  ) {
     canvas.fill_rect(rect, Rgba::BLACK);
 
     if !st.started {
@@ -780,16 +819,21 @@ impl OnroadRenderer {
 
     // 1. Live camera frame (NV12 -> RGBA) + unified 3D model transform
     let sat_256 = if st.status != UiStatus::Disengaged { 51 } else { 256 };
-    let cam = if self.use_wide { &self.wide_cam } else { &self.narrow_cam };
-    let (frame_w, frame_h) = cam.latest().map(|f| (f.width, f.height)).unwrap_or((1344, 760));
-    let (src_rect, model_m) = calc_camera_and_model_transform(content, frame_w, frame_h, st, self.use_wide);
-    if let Some(frame) = cam.latest() {
+    let (frame_w, frame_h, is_wide) = if let Some((raw, wide)) = injected {
+      (raw.width, raw.height, wide)
+    } else {
+      let cam = if self.use_wide { &self.wide_cam } else { &self.narrow_cam };
+      let (w, h) = cam.latest().map(|f| (f.width, f.height)).unwrap_or((1344, 760));
+      (w, h, self.use_wide)
+    };
+    let (src_rect, model_m) = calc_camera_and_model_transform(content, frame_w, frame_h, st, is_wide);
+    if let Some((raw, _)) = injected {
       canvas.blit_nv12_src(
-        frame.y_plane(),
-        frame.uv_plane(),
-        frame.width,
-        frame.height,
-        frame.stride,
+        raw.y_plane(),
+        raw.uv_plane(),
+        raw.width,
+        raw.height,
+        raw.stride,
         src_rect,
         content,
         false,
@@ -797,7 +841,23 @@ impl OnroadRenderer {
         &self.y_lut,
       );
     } else {
-      canvas.fill_rect(content, Rgba::new(14, 16, 20, 255));
+      let cam = if self.use_wide { &self.wide_cam } else { &self.narrow_cam };
+      if let Some(frame) = cam.latest() {
+        canvas.blit_nv12_src(
+          frame.y_plane(),
+          frame.uv_plane(),
+          frame.width,
+          frame.height,
+          frame.stride,
+          src_rect,
+          content,
+          false,
+          sat_256,
+          &self.y_lut,
+        );
+      } else {
+        canvas.fill_rect(content, Rgba::new(14, 16, 20, 255));
+      }
     }
 
     // 2. 3D->2D Model overlays (aligned with blitted frame via shared `model_m`)
@@ -1741,5 +1801,334 @@ impl OnroadRenderer {
       6.0 + 12.0 * phone,
       if phone > 0.4 { Rgba::ORANGE.with_alpha(0.9) } else { Rgba::GREY.with_alpha(0.5) },
     );
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn route67_state() -> UiState {
+    let mut st = UiState::new_headless(100.0);
+    st.started = true;
+    st.ignition = true;
+    st.started_time = 10.0;
+    st.started_frame = 1;
+    st.frame = 50;
+    st.mark_topic_rx("selfdriveState", 100.0, 50, true);
+    st.mark_topic_rx("carState", 100.0, 50, true);
+    st.status = UiStatus::Engaged;
+    st.engaged = true;
+    st.engageable = true;
+    st.lat_active = true;
+    st.cc_enabled = true;
+    st.cruise_enabled = true;
+    st.v_ego = 28.0; // ~62 mph
+    st.v_cruise_cluster = 105.0; // kph
+    st.rpy_calib = [0.0, 0.0866, -0.0053];
+    st.wide_from_device_euler = [0.0, -0.0101, -0.0290];
+    st.calib_height = 1.22;
+    st.calibrated = true;
+    st.calib_valid = true;
+    st.cp.openpilot_long = true;
+    st.cp.alternative_experience = 4; // MADS
+    st.early_e2e_nav = true;
+    st.dm.valid = true;
+    st.dm.active_vision = true;
+    st.dm.awareness_pct = 100.0;
+    st.dm.face_detected = true;
+
+    // Straight highway model: path at z=0, lane lines at z=calib_height (road surface)
+    let xs = [0.0f32, 4.0, 8.0, 15.0, 25.0, 40.0, 65.0, 90.0];
+    st.model.path_x = xs.to_vec();
+    st.model.path_y = vec![0.0; xs.len()];
+    st.model.path_z = vec![0.0; xs.len()];
+    st.model.vel_x = vec![28.0; xs.len()];
+    st.model.accel_x = vec![0.0; xs.len()];
+    st.model.lane_lines[1] = xs.iter().map(|&x| (x, -1.8, st.calib_height)).collect();
+    st.model.lane_lines[2] = xs.iter().map(|&x| (x, 1.8, st.calib_height)).collect();
+    st.model.lane_line_probs = [0.0, 0.95, 0.95, 0.0];
+    st.model.road_edges[0] = xs.iter().map(|&x| (x, -3.6, st.calib_height)).collect();
+    st.model.road_edges[1] = xs.iter().map(|&x| (x, 3.6, st.calib_height)).collect();
+    st.model.road_edge_stds = [0.2, 0.2];
+    st.model.disengage_brake_max = 0.05;
+    st.model.disengage_steer_max = 0.05;
+    st
+  }
+
+  fn count_matching_pixels<F: Fn(u8, u8, u8) -> bool>(
+    canvas: &Canvas,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    pred: F,
+  ) -> usize {
+    let data = canvas.data();
+    let mut count = 0usize;
+    for y in y0..y1.min(LOGICAL_H) {
+      for x in x0..x1.min(LOGICAL_W) {
+        let idx = (y * LOGICAL_W + x) * 4;
+        if pred(data[idx], data[idx + 1], data[idx + 2]) {
+          count += 1;
+        }
+      }
+    }
+    count
+  }
+
+  #[test]
+  fn rot_from_euler_orthogonal_and_convention() {
+    let r = rot_from_euler([0.12, -0.0866, 0.045]);
+    // R^T * R == I
+    for i in 0..3 {
+      for j in 0..3 {
+        let dot = r.0[0][i] * r.0[0][j] + r.0[1][i] * r.0[1][j] + r.0[2][i] * r.0[2][j];
+        let expected = if i == j { 1.0 } else { 0.0 };
+        assert!((dot - expected).abs() < 1e-5, "R^T*R[{i},{j}] = {dot}");
+      }
+    }
+    // Positive pitch tilts +X forward vector downward (+Z in device frame) => rot_y(+p) * [1,0,0] = [cos p, 0, -sin p]
+    let ry = rot_from_euler([0.0, 0.1, 0.0]);
+    let v = ry.mul_vec([1.0, 0.0, 0.0]);
+    assert!((v[0] - 0.1f32.cos()).abs() < 1e-6);
+    assert!(v[1].abs() < 1e-6);
+    assert!((v[2] + 0.1f32.sin()).abs() < 1e-6);
+  }
+
+  #[test]
+  fn camera_intrinsics_matches_device_cameras() {
+    assert_eq!(camera_intrinsics(1344, 760, true), (425.25, 672.0, 380.0));
+    assert_eq!(camera_intrinsics(1344, 760, false), (1141.5, 672.0, 380.0));
+    assert_eq!(camera_intrinsics(1928, 1208, true), (567.0, 964.0, 604.0));
+    assert_eq!(camera_intrinsics(1928, 1208, false), (2648.0, 964.0, 604.0));
+  }
+
+  #[test]
+  fn calc_camera_and_model_transform_vanishing_point_and_zoom() {
+    let st = route67_state();
+    let content = RectF::new(SIDE_PANEL_WIDTH, 0.0, LOGICAL_W as f32 - SIDE_PANEL_WIDTH, LOGICAL_H as f32);
+
+    // 1. Both narrow and wide must center the vanishing point at (w/2, h/2 - CAM_Y_OFFSET)
+    for wide in [false, true] {
+      let (src_rect, model_m) = calc_camera_and_model_transform(content, 1344, 760, &st, wide);
+      let (vx, vy) = project_pt(&model_m, 1000.0, 0.0, 0.0, 0.0, 0.0).expect("vp visible");
+      assert!(
+        (vx - content.w * 0.5).abs() < 0.5,
+        "wide={wide}: vp x={vx} expected {}",
+        content.w * 0.5
+      );
+      assert!(
+        (vy - (content.h * 0.5 - CAM_Y_OFFSET)).abs() < 0.5,
+        "wide={wide}: vp y={vy} expected {} (CAM_Y_OFFSET sign check)",
+        content.h * 0.5 - CAM_Y_OFFSET
+      );
+      if wide {
+        // Wide camera MUST use 1.05x camera-pixel center crop (~442px wide), NOT full-frame 1344px fisheye!
+        assert!(
+          (src_rect.w - content.w / 1.05).abs() < 1.0,
+          "wide src_rect.w={} expected ~{}",
+          src_rect.w,
+          content.w / 1.05
+        );
+      }
+    }
+
+    // 2. Narrow speed-dependent zoom: 0.8x at <= 10 m/s -> 1.0x at >= 30 m/s
+    let mut slow = route67_state();
+    slow.v_ego = 5.0;
+    let (src_slow, _) = calc_camera_and_model_transform(content, 1344, 760, &slow, false);
+    let mut fast = route67_state();
+    fast.v_ego = 32.0;
+    let (src_fast, _) = calc_camera_and_model_transform(content, 1344, 760, &fast, false);
+    assert!((src_slow.w - content.w / 0.8).abs() < 1.0);
+    assert!((src_fast.w - content.w / 1.0).abs() < 1.0);
+    assert!(src_slow.w > src_fast.w, "narrow camera must zoom in as speed increases");
+  }
+
+  #[test]
+  fn road_surface_z_alignment_path_vs_lane_lines() {
+    // Regression test for double-z_off bug:
+    // modelV2.position is at device height (z ~= 0, needs +calib_height),
+    // while modelV2.laneLines / roadEdges are already at road surface (z ~= calib_height, z_off = 0.0).
+    let st = route67_state();
+    let content = RectF::new(SIDE_PANEL_WIDTH, 0.0, LOGICAL_W as f32 - SIDE_PANEL_WIDTH, LOGICAL_H as f32);
+
+    for wide in [false, true] {
+      let (_, m) = calc_camera_and_model_transform(content, 1344, 760, &st, wide);
+      let mut prev_y = f32::MAX;
+      for &x in &[6.0f32, 12.0, 25.0, 50.0, 80.0] {
+        let p_path = project_pt(&m, x, 0.0, 0.0 + st.calib_height, content.x, content.y).unwrap();
+        let p_left = project_pt(&m, x, -1.8, st.calib_height + 0.0, content.x, content.y).unwrap();
+        let p_right = project_pt(&m, x, 1.8, st.calib_height + 0.0, content.x, content.y).unwrap();
+        let p_left_as_path = project_pt(&m, x, -1.8, 0.0 + st.calib_height, content.x, content.y).unwrap();
+
+        // Exact identity: lane line at road surface (z=calib_height, z_off=0) == path at (z=0, z_off=calib_height)
+        assert!((p_left.0 - p_left_as_path.0).abs() < 1e-4 && (p_left.1 - p_left_as_path.1).abs() < 1e-4);
+        // Symmetric midpoint matches centerline even under non-zero camera yaw
+        let mid_y = 0.5 * (p_left.1 + p_right.1);
+        assert!(
+          (p_path.1 - mid_y).abs() < 0.5,
+          "wide={wide} x={x}: path y={} must match lane midpoint y={} (left={}, right={})",
+          p_path.1,
+          mid_y,
+          p_left.1,
+          p_right.1
+        );
+        // Guard against double-z_off regression (would shift road surface downward by > 10px at x<=25m)
+        if x <= 25.0 {
+          let p_double_z = project_pt(&m, x, -1.8, st.calib_height + st.calib_height, content.x, content.y).unwrap();
+          assert!((p_double_z.1 - p_left.1).abs() > 10.0);
+        }
+        assert!(
+          p_left.0 < p_path.0 && p_path.0 < p_right.0,
+          "wide={wide} x={x}: expected left({}) < path({}) < right({})",
+          p_left.0,
+          p_path.0,
+          p_right.0
+        );
+        assert!(p_path.1 < prev_y, "wide={wide} x={x}: farther points must project higher on screen");
+        prev_y = p_path.1;
+      }
+    }
+  }
+
+  #[test]
+  fn build_strip_polygon_hill_crest_guard_and_winding() {
+    let st = route67_state();
+    let content = RectF::new(SIDE_PANEL_WIDTH, 0.0, LOGICAL_W as f32 - SIDE_PANEL_WIDTH, LOGICAL_H as f32);
+    let (_, m) = calc_camera_and_model_transform(content, 1344, 760, &st, false);
+
+    // Flat road: all 4 points kept -> 8 polygon vertices
+    let flat = [(5.0, 0.0, 0.0), (15.0, 0.0, 0.0), (30.0, 0.0, 0.0), (60.0, 0.0, 0.0)];
+    let poly_flat = build_strip_polygon(&m, &flat, 0.9, st.calib_height, content.x, content.y, 100.0);
+    assert_eq!(poly_flat.len(), 8);
+
+    // Steep drop past a hill crest (z increases sharply downward in device frame -> projects lower on screen)
+    let hill = [(5.0, 0.0, 0.0), (15.0, 0.0, -1.0), (30.0, 0.0, -1.5), (60.0, 0.0, 8.0)];
+    let poly_hill = build_strip_polygon(&m, &hill, 0.9, st.calib_height, content.x, content.y, 100.0);
+    assert_eq!(poly_hill.len(), 6, "hill crest guard must drop inverted far point (got {})", poly_hill.len());
+  }
+
+  #[test]
+  fn resolve_onroad_alert_watchdogs_and_priority() {
+    let mut st = UiState::new_headless(15.0);
+    assert!(resolve_onroad_alert(&st).is_none());
+
+    // Started < 10s without selfdriveState -> silent grace period
+    st.started = true;
+    st.started_time = 10.0;
+    st.started_frame = 1;
+    assert!(resolve_onroad_alert(&st).is_none());
+
+    // Started > 10s without selfdriveState -> startupPending
+    st.now = 21.0;
+    let a = resolve_onroad_alert(&st).expect("startupPending");
+    assert_eq!(a.alert_type, "startupPending");
+
+    // Fresh selfdriveState received -> normal (no watchdog alert)
+    st.mark_topic_rx("selfdriveState", 21.0, 2, true);
+    assert!(resolve_onroad_alert(&st).is_none());
+
+    // Stale > 5s while disengaged -> criticalReboot
+    st.now = 27.0;
+    st.engaged = false;
+    let a = resolve_onroad_alert(&st).expect("criticalReboot");
+    assert_eq!(a.alert_type, "criticalReboot");
+    assert_eq!(a.status_enum(), AlertStatus::Critical);
+
+    // Stale > 5s while engaged -> criticalTimeout (take control immediately)
+    st.engaged = true;
+    let a = resolve_onroad_alert(&st).expect("criticalTimeout");
+    assert_eq!(a.alert_type, "criticalTimeout");
+    assert_eq!(a.hud_visual, 2);
+  }
+
+  #[test]
+  fn dm_and_wheel_alert_routing() {
+    let st = route67_state();
+    let dm_alert = ActiveAlert {
+      text1: "Pay Attention".into(),
+      text2: "".into(),
+      alert_type: "driverDistracted2/userPrompt".into(),
+      status: 1,
+      size: 2,
+      hud_visual: 0,
+    };
+    assert!(is_dm_warning_alert(Some(&dm_alert), &st));
+    assert!(!is_wheel_warning_alert(Some(&dm_alert), &st));
+
+    let steer_alert = ActiveAlert {
+      text1: "Take Control".into(),
+      text2: "".into(),
+      alert_type: "steerTempUnavailable/userPrompt".into(),
+      status: 1,
+      size: 2,
+      hud_visual: 2,
+    };
+    assert!(!is_dm_warning_alert(Some(&steer_alert), &st));
+    assert!(is_wheel_warning_alert(Some(&steer_alert), &st));
+  }
+
+  #[test]
+  fn headless_onroad_render_hud_and_non_overlapping_elements() {
+    let mut st = route67_state();
+    st.mapd.alive = true;
+    st.mapd.tile_loaded = true;
+    st.mapd.speed_limit = 29.06; // 65 mph
+    st.mapd.next_speed_limit = 20.12;
+    st.mapd.next_speed_limit_dist = 100.0;
+    st.mapd.curve_speed = 18.0;
+    st.mapd.road_name = "I-280 N".into();
+    st.vasm_left = true;
+    st.vasm_right = true;
+    st.cam_speed_limit_mps = 24.59; // 55 mph
+    st.stop_sign_detected = true;
+
+    let mut assets = Assets::new(Assets::resolve_assets_dir());
+    let mut canvas = Canvas::new();
+    let mut renderer = OnroadRenderer::new();
+    let full = RectF::new(0.0, 0.0, LOGICAL_W as f32, LOGICAL_H as f32);
+
+    // Settle filters across 60 ticks
+    for _ in 0..60 {
+      renderer.update(&st, 1.0 / 60.0);
+    }
+    renderer.render_with_nv12(&mut canvas, &mut assets, &st, full, 1.0 / 60.0, None);
+
+    // 1. Road viewport has green driving path / lane line pixels
+    let green_road = count_matching_pixels(&canvas, 150, 120, 420, 225, |r, g, b| g > 140 && g > r + 40 && g > b + 20);
+    assert!(green_road > 300, "expected green path/lane pixels in road viewport, got {green_road}");
+
+    // 2. V-ASM orange bars present on BOTH left (x 74..86) and right (x 522..536) edges
+    let vasm_l = count_matching_pixels(&canvas, 74, 70, 86, 175, |r, g, b| r > 200 && g > 90 && g < 180 && b < 60);
+    let vasm_r = count_matching_pixels(&canvas, 522, 70, 536, 175, |r, g, b| r > 200 && g > 90 && g < 180 && b < 60);
+    assert!(vasm_l > 200, "expected left V-ASM orange bar, got {vasm_l}");
+    assert!(vasm_r > 200, "expected right V-ASM orange bar, got {vasm_r}");
+
+    // 3. Red STOP badge in bottom-left of road viewport (right of CAM badge: x 154..226, y 182..228)
+    let stop_red = count_matching_pixels(&canvas, 152, 182, 230, 228, |r, g, b| r > 170 && g < 60 && b < 60);
+    assert!(stop_red > 300, "expected red STOP badge pixels, got {stop_red}");
+
+    // 4. White LIMIT sign in top-right (left of confidence ball rail: x 418..490, y 10..96)
+    let limit_white = count_matching_pixels(&canvas, 418, 10, 490, 96, |r, g, b| r > 200 && g > 200 && b > 200);
+    assert!(limit_white > 1000, "expected white LIMIT sign pixels, got {limit_white}");
+
+    // 5. Critical alert draws red alert gradient across top of road viewport
+    let mut alert_st = route67_state();
+    alert_st.alert = Some(ActiveAlert {
+      text1: "TAKE CONTROL IMMEDIATELY".into(),
+      text2: "System Unresponsive".into(),
+      alert_type: "criticalTimeout".into(),
+      status: 2,
+      size: 3,
+      hud_visual: 2,
+    });
+    for _ in 0..30 {
+      renderer.update(&alert_st, 1.0 / 60.0);
+      renderer.render_with_nv12(&mut canvas, &mut assets, &alert_st, full, 1.0 / 60.0, None);
+    }
+    let alert_red = count_matching_pixels(&canvas, 100, 2, 480, 50, |r, g, b| r > 160 && g < 50 && b < 50);
+    assert!(alert_red > 2000, "expected red critical alert banner at top, got {alert_red}");
   }
 }
