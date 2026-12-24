@@ -475,7 +475,7 @@ in
       SUBSYSTEM=="sound", KERNEL=="controlC0", ACTION=="add", RUN+="${pkgs.runtimeShell} -c 'PATH=${alsaUtils}/bin:${pkgs.coreutils}/bin ${fwPkgs.commaUserspace}/comma/sound/init_audio.sh'"
     ''
     + lib.optionalString (!config.networking.networkmanager.enable) ''
-      SUBSYSTEM=="net", ACTION=="add", DEVTYPE=="wlan", SUBSYSTEMS=="usb", TAG+="systemd", ENV{SYSTEMD_WANTS}+="wpa_supplicant-usb@$name.service"
+      SUBSYSTEM=="net", ACTION=="add", ENV{DEVTYPE}=="wlan", SUBSYSTEMS=="usb", TAG+="systemd", ENV{SYSTEMD_WANTS}+="wpa_supplicant-usb@$name.service"
     '';
 
     services.udev.packages = [
@@ -1270,7 +1270,7 @@ in
       };
 
       # Event-driven wpa_supplicant for external USB Wi-Fi adapters (triggered by udev on
-      # SUBSYSTEM=="net", DEVTYPE=="wlan", SUBSYSTEMS=="usb"). Reuses saved SSIDs/PSKs from
+      # SUBSYSTEM=="net", ENV{DEVTYPE}=="wlan", SUBSYSTEMS=="usb"). Reuses saved SSIDs/PSKs from
       # wpa_supplicant-wlan0.conf read-only so wlan0 stays the single writer for UI config saves.
       "wpa_supplicant-usb@" = lib.mkIf (!config.networking.networkmanager.enable) {
         description = "WPA supplicant for external USB Wi-Fi %i";
