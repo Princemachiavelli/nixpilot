@@ -75,6 +75,7 @@ stdenv.mkDerivation {
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/magic-slot-label.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/magic-sd-notify.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/modem-ecm-watchdog-nitz.patch}
+          patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/modem-low-cpu.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/lte-fast-warm-boot.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/brightnessd-sd-notify.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/power-monitor-sd-notify.patch}

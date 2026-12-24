@@ -705,6 +705,7 @@ impl UiState {
     if !self.awake {
       self.awake = true;
       self.backlight.set_power(true);
+      self.refresh_params();
     }
   }
 
@@ -714,8 +715,13 @@ impl UiState {
     self.model.updated = false;
     self.interactive_timed_out = false;
 
-    if now - self.last_params_refresh >= 1.0 {
-      self.refresh_params();
+    let refresh_interval = if self.awake { 1.0 } else { 5.0 };
+    if now - self.last_params_refresh >= refresh_interval {
+      if self.awake {
+        self.refresh_params();
+      } else {
+        self.last_params_refresh = now;
+      }
       // Detect `/dev/shm/msgq_*` unlink+recreate if `comma.service` restarted underneath us.
       for (&topic, sub) in self.subs.iter_mut() {
         let stale = now - self.last_rx.get(topic).copied().unwrap_or(-10.0) > 0.9;
@@ -1199,6 +1205,7 @@ impl UiState {
         self.backlight.set_brightness_percent(0.0);
         return;
       }
+      self.refresh_params();
     }
     if !self.awake {
       return;

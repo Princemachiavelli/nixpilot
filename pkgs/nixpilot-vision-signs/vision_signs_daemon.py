@@ -32,9 +32,11 @@ LOG = logging.getLogger("nixpilot.vision_signs")
 MPH_TO_MS = 0.44704
 SOURCE_TTL_NS = 1_500_000_000
 TICK_SECONDS = 0.05
+OFFROAD_TICK_SECONDS = 0.5
 MODEL_RETRY_SECONDS = 5.0
 MAX_CONSECUTIVE_INFER_ERRORS = 5
 STATUS_HEARTBEAT_SECONDS = 1.0
+OFFROAD_HEARTBEAT_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -242,7 +244,12 @@ class VisionSignsService:
         )
         if self._publish_cereal is not None:
             self._publish_cereal(payload)
-        if changed or now - self._last_status_write >= STATUS_HEARTBEAT_SECONDS:
+        heartbeat = (
+            OFFROAD_HEARTBEAT_SECONDS
+            if payload["status"] in ("offroad", "disabled")
+            else STATUS_HEARTBEAT_SECONDS
+        )
+        if changed or now - self._last_status_write >= heartbeat:
             write_status_json(self._status_path, payload)
             self._last_status_write = now
         self.last_status = payload
@@ -546,9 +553,14 @@ def main(argv: list[str] | None = None) -> int:
             if t0 - last_wd >= 10.0:
                 _sd_notify(b"WATCHDOG=1")
                 last_wd = t0
-            service.tick()
+            res = service.tick()
             elapsed = time.monotonic() - t0
-            stop.wait(max(0.005, TICK_SECONDS - elapsed))
+            tick = (
+                OFFROAD_TICK_SECONDS
+                if res.get("status") in ("offroad", "disabled")
+                else TICK_SECONDS
+            )
+            stop.wait(max(0.005, tick - elapsed))
     finally:
         service.close()
     return 0

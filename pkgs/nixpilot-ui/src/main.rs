@@ -194,7 +194,7 @@ fn main() {
         app.render(&mut canvas, &mut assets, &st, dt);
         let _ = canvas.save_png_atomic_nofollow(std::path::Path::new("/tmp/nixpilot-ui-snapshot.png"));
       }
-      std::thread::sleep(Duration::from_millis(33));
+      std::thread::sleep(Duration::from_millis(100));
     }
   }
 }

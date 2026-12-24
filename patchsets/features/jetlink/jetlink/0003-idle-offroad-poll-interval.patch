@@ -1,0 +1,34 @@
+diff -ruN a/jetlink/comma/owner.py b/jetlink/comma/owner.py
+--- a/jetlink/comma/owner.py
++++ b/jetlink/comma/owner.py
+@@ -54,6 +54,8 @@
+ from jetlink.comma import gadget, lending, network, port, root
+ 
+ POLL = 0.5
++# slower cadence while parked and idle (well inside gadget.HEARTBEAT_TIMEOUT = 3.0 s)
++IDLE_POLL = 1.0
+ # how long the gadget is held after the last thing that wanted it. The server
+ # sleeps 120 s after the gadget goes; a stop inside the hold rejoins at once,
+ # one outside it costs the ~8 s wake. It also covers a jetson that is still
+@@ -745,6 +747,7 @@
+     # each read is a file; take them once and pass them down
+     mode = self.mode = self.settings.mode()
+     offroad = self.settings.offroad()
++    self._last_offroad = offroad
+     self.fetch_step(mode, offroad)
+     # over Wi-Fi modeld dials the phone itself and the USB port is not ours:
+     # no gadget, no run, no tuning, as with the link off. The owner stays up
+@@ -1140,7 +1143,12 @@
+           self.close_link()
+           self.next_attempt = time.monotonic() + RECONNECT_BACKOFF
+         self.publish_status()
+-        time.sleep(max(0.0, POLL - (time.monotonic() - started)))
++        idle = (getattr(self, '_last_offroad', False)
++                and not self.attached and not self.dialed
++                and not self.lender.lent and not self.worker_running()
++                and self.fetcher is None)
++        poll = IDLE_POLL if idle else POLL
++        time.sleep(max(0.0, poll - (time.monotonic() - started)))
+     finally:
+       # first, inside manager's 5 s: it stops this when a chestnut turns up,
+       # and the comma has to host that. The tuning and the draw go with the

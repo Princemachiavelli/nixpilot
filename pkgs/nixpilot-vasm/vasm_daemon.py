@@ -37,9 +37,11 @@ LOG = logging.getLogger("nixpilot.vasm")
 SOURCE_TTL_NS = 500_000_000
 BASE_INTERVAL_NS = 100_000_000  # 10 Hz nominal
 TICK_SECONDS = 0.05
+OFFROAD_TICK_SECONDS = 0.5
 MODEL_RETRY_SECONDS = 5.0
 CONFIG_REFRESH_SECONDS = 2.0
 STATUS_HEARTBEAT_SECONDS = 1.0
+OFFROAD_HEARTBEAT_SECONDS = 10.0
 PARAM_KEY = "NixpilotVasmConfig"
 
 
@@ -269,7 +271,12 @@ class VasmService:
         )
         if self._publish_cereal is not None:
             self._publish_cereal(payload)
-        if changed or now - self._last_status_write >= STATUS_HEARTBEAT_SECONDS:
+        heartbeat = (
+            OFFROAD_HEARTBEAT_SECONDS
+            if payload["status"] in ("offroad", "unconfigured")
+            else STATUS_HEARTBEAT_SECONDS
+        )
+        if changed or now - self._last_status_write >= heartbeat:
             write_status_json(self._status_path, payload)
             self._last_status_write = now
         self.last_status = payload
@@ -534,13 +541,14 @@ def main(argv: list[str] | None = None) -> int:
 
     service: VasmService | None = None
     last_wd = time.monotonic()
-    last_offroad_write = 0.0
+    last_offroad_write = -OFFROAD_HEARTBEAT_SECONDS
     try:
         while not stop.is_set():
             t0 = time.monotonic()
             if t0 - last_wd >= 10.0:
                 _sd_notify(b"WATCHDOG=1")
                 last_wd = t0
+            idle_offroad = False
             if service is None:
                 sm.update(0)
                 onroad = bool(
@@ -557,8 +565,10 @@ def main(argv: list[str] | None = None) -> int:
                         publish_cereal=publish_cereal,
                         status_path=args.status_file,
                     )
-                    service.tick()
+                    res = service.tick()
+                    idle_offroad = res.get("status") in ("offroad", "unconfigured")
                 else:
+                    idle_offroad = True
                     payload = {
                         "status": "offroad",
                         "backend": "snpe_dsp",
@@ -573,13 +583,15 @@ def main(argv: list[str] | None = None) -> int:
                     }
                     if publish_cereal is not None:
                         publish_cereal(payload)
-                    if t0 - last_offroad_write >= STATUS_HEARTBEAT_SECONDS:
+                    if t0 - last_offroad_write >= OFFROAD_HEARTBEAT_SECONDS:
                         write_status_json(args.status_file, payload)
                         last_offroad_write = t0
             else:
-                service.tick()
+                res = service.tick()
+                idle_offroad = res.get("status") in ("offroad", "unconfigured")
             elapsed = time.monotonic() - t0
-            stop.wait(max(0.005, TICK_SECONDS - elapsed))
+            tick = OFFROAD_TICK_SECONDS if idle_offroad else TICK_SECONDS
+            stop.wait(max(0.005, tick - elapsed))
     finally:
         if service is not None:
             service.close()

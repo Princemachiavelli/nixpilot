@@ -1,0 +1,141 @@
+diff -ruN op_a/openpilot/selfdrive/pandad/pandad.cc op_b/openpilot/selfdrive/pandad/pandad.cc
+--- a/openpilot/selfdrive/pandad/pandad.cc	2026-12-24 12:12:47.074430787 -0800
++++ b/openpilot/selfdrive/pandad/pandad.cc	2026-12-24 12:13:07.838778633 -0800
+@@ -372,17 +372,22 @@
+ 
+   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
+   while (!do_exit) {
+-    can_recv(panda, &pm);
++    // Poll CAN at 100 Hz onroad, 20 Hz offroad (still 50 ms CAN ignition wake latency)
++    if (is_onroad || rk.frame() % 5 == 0) {
++      can_recv(panda, &pm);
++    }
+ 
+     // Soft-PLL phase alignment of the 100 Hz control tick to 20 Hz modelV2 arrival.
+-    model_sm.update(0);
+-    if (is_onroad && model_sm.updated("modelV2")) {
+-      const double now_s = seconds_since_boot();
+-      const double model_s = model_sm["modelV2"].getLogMonoTime() * 1e-9;
+-      const double age_s = now_s - model_s;
+-      if (age_s >= 0.0 && age_s < 0.05) {
+-        const double phase_err = std::remainder(age_s - kModelTargetOffsetS, kCtrlPeriodS);
+-        rk.nudgePhase(-phase_err);
++    if (is_onroad) {
++      model_sm.update(0);
++      if (model_sm.updated("modelV2")) {
++        const double now_s = seconds_since_boot();
++        const double model_s = model_sm["modelV2"].getLogMonoTime() * 1e-9;
++        const double age_s = now_s - model_s;
++        if (age_s >= 0.0 && age_s < 0.05) {
++          const double phase_err = std::remainder(age_s - kModelTargetOffsetS, kCtrlPeriodS);
++          rk.nudgePhase(-phase_err);
++        }
+       }
+     }
+ 
+@@ -407,14 +412,16 @@
+       send_peripheral_state(panda, &pm);
+     }
+ 
+-    // Forward logs from panda to cloudlog if available
+-    std::string log = panda->serial_read();
+-    if (!log.empty()) {
+-      if (log.find("Register 0x") != std::string::npos) {
+-        // Log register divergent faults as errors
+-        LOGE("%s", log.c_str());
+-      } else {
+-        LOGD("%s", log.c_str());
++    // Forward logs from panda to cloudlog at 10 Hz (debug printfs only; avoids 100 Hz SPI overhead)
++    if (rk.frame() % 10 == 0) {
++      std::string log = panda->serial_read();
++      if (!log.empty()) {
++        if (log.find("Register 0x") != std::string::npos) {
++          // Log register divergent faults as errors
++          LOGE("%s", log.c_str());
++        } else {
++          LOGD("%s", log.c_str());
++        }
+       }
+     }
+ 
+diff -ruN op_a/openpilot/system/manager/manager.py op_b/openpilot/system/manager/manager.py
+--- a/openpilot/system/manager/manager.py	2026-12-24 12:12:47.072430754 -0800
++++ b/openpilot/system/manager/manager.py	2026-12-24 12:13:07.823778381 -0800
+@@ -139,6 +139,9 @@
+ 
+   started_prev = False
+   ignition_prev = False
++  running_prev: str | None = None
++  last_watchdog_kick = -60.0
++  tick = 0
+ 
+   while True:
+     sm.update(1000)
+@@ -156,29 +159,38 @@
+       params.clear_all(ParamKeyFlag.CLEAR_ON_IGNITION_ON)
+ 
+     # update offroad state for services that don't subscribe to deviceState
++    transition = (started != started_prev) or (ignition != ignition_prev)
+     if started != started_prev:
+       params.put_bool("IsOffroad", not started, block=True)
+ 
+     started_prev = started
+     ignition_prev = ignition
+ 
+-    ensure_running(managed_processes.values(), started, params=params, CP=sm['carParams'], not_run=ignore)
++    # Reconcile managed processes at 1 Hz (or immediately on onroad/ignition transitions)
++    if transition or (tick % 2 == 0):
++      ensure_running(managed_processes.values(), started, params=params, CP=sm['carParams'], not_run=ignore)
++    tick += 1
+ 
+     running = ' '.join("{}{}\u001b[0m".format("\u001b[32m" if p.proc.is_alive() else "\u001b[31m", p.name)
+-                       for p in managed_processes.values() if p.proc)
+-    print(running)
+-    cloudlog.debug(running)
++                       for p in sorted(managed_processes.values(), key=lambda p: p.name) if p.proc)
++    if running != running_prev:
++      print(running)
++      cloudlog.debug(running)
++      running_prev = running
+ 
+     # send managerState
+     msg = messaging.new_message('managerState', valid=True)
+     msg.managerState.processes = [p.get_process_state_msg() for p in managed_processes.values()]
+     pm.send('managerState', msg)
+ 
+-    # kick AGNOS power monitoring watchdog
++    # kick AGNOS power monitoring watchdog (power_monitor polls every 60s with a 1h threshold;
++    # /var/tmp lives on UFS root, so avoid fsyncing twice per second)
+     try:
+-      if sm.all_checks(['deviceState']):
++      now_m = time.monotonic()
++      if sm.all_checks(['deviceState']) and (now_m - last_watchdog_kick) >= 30.0:
+         with atomic_write("/var/tmp/power_watchdog", "w", overwrite=True) as f:
+-          f.write(str(time.monotonic()))
++          f.write(str(now_m))
++        last_watchdog_kick = now_m
+     except Exception:
+       pass
+ 
+diff -ruN op_a/openpilot/system/athena/athenad.py op_b/openpilot/system/athena/athenad.py
+--- a/openpilot/system/athena/athenad.py
++++ b/openpilot/system/athena/athenad.py
+@@ -539,7 +539,7 @@
+           os.unlink(entry.path)  # left over from a killed encode, including encoderd's lock that blocks the deleter
+     while True:
+       if not self._offroad() or not (queued := self._requests()):
+-        time.sleep(1)
++        time.sleep(5)
+         continue
+       clip = queued[0]
+       temporary_path = os.path.join(self.clip_path, f".{clip.filename}")
+@@ -1100,7 +1100,7 @@
+       session, started = fork(run_session, ws_uri, dongle_id, conn_retries), time.monotonic()
+       retry_at = math.inf
+       # back off once the session ends, but reconnect right away when the network changes
+-      while time.monotonic() < retry_at and get_route_source() == route_source and not exit_event.wait(0.1):
++      while time.monotonic() < retry_at and get_route_source() == route_source and not exit_event.wait(1.0):
+         if not clip_worker.is_alive():
+           clip_worker = fork(video_clips.worker)
+         if retry_at == math.inf and not session.is_alive():
+ 

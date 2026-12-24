@@ -1,0 +1,238 @@
+diff -ruN modem_a/modem.py modem_b/modem.py
+--- a/modem.py	2026-12-24 12:12:47.198010474 -0800
++++ b/modem.py	2026-12-24 12:13:47.522439662 -0800
+@@ -15,6 +15,7 @@
+ import os
+ import select
+ import signal
++import socket
+ import string
+ import struct
+ import subprocess
+@@ -98,6 +99,35 @@
+     os.close(fd)
+ 
+ 
++def _read_at_lines(fd: int, timeout: float) -> list[str]:
++  """Read chunked AT response until OK / ERROR / +CME ERROR (avoids 1-byte-at-a-time syscalls)."""
++  buf = bytearray()
++  lines: list[str] = []
++  deadline = time.monotonic() + timeout
++  while True:
++    while (nl := buf.find(b"\n")) != -1:
++      raw = bytes(buf[:nl + 1])
++      del buf[:nl + 1]
++      line = raw.decode(errors="ignore").strip()
++      if not line:
++        continue
++      if line == "OK":
++        return lines
++      if line == "ERROR" or line.startswith("+CME ERROR"):
++        raise RuntimeError(line)
++      lines.append(line)
++    remaining = deadline - time.monotonic()
++    if remaining <= 0:
++      raise TimeoutError("AT timeout")
++    readable, _, _ = select.select([fd], [], [], remaining)
++    if not readable:
++      raise TimeoutError("AT timeout")
++    chunk = os.read(fd, 256)
++    if not chunk:
++      raise TimeoutError("AT timeout")
++    buf.extend(chunk)
++
++
+ def _read_line(fd: int, timeout: float) -> bytes:
+   data = bytearray()
+   deadline = time.monotonic() + timeout
+@@ -136,6 +166,29 @@
+ 
+ 
+ STATE_WAIT = 1.0  # seconds to wait after each state handler returns
++CONNECTED_POLL_INTERVAL = 5.0  # hardwared polls /dev/shm/modem every 10s
++_SIOCGIFADDR = 0x8915
++_SIOCGIFDSTADDR = 0x8917
++
++
++def _get_iface_ipv4(iface: str) -> tuple[str, str]:
++  """Read IPv4 address (and P2P peer if present) via ioctl without spawning `ip`."""
++  ifreq = struct.pack("256s", iface.encode("ascii", "ignore")[:15])
++  with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
++    try:
++      res = fcntl.ioctl(s.fileno(), _SIOCGIFADDR, ifreq)
++      ip = socket.inet_ntoa(res[20:24])
++    except OSError:
++      return "", ""
++    peer = ""
++    try:
++      res = fcntl.ioctl(s.fileno(), _SIOCGIFDSTADDR, ifreq)
++      cand = socket.inet_ntoa(res[20:24])
++      if cand and cand != ip:
++        peer = cand
++    except OSError:
++      pass
++    return ip, peer
+ 
+ 
+ class PPPSession:
+@@ -304,6 +357,9 @@
+     self._apn = ""  # blank = network-provided via PCO
+     self._roaming_allowed = True
+     self._initializing = False  # see _at
++    self._session_fd: int | None = None
++    self._cached_ecm_iface: str | None = None
++    self._last_connected_poll: float = -CONNECTED_POLL_INTERVAL
+     self.running = True
+     self.S = INITIAL_STATE.copy()
+ 
+@@ -339,9 +395,54 @@
+     os.chmod(f.name, 0o644)
+     os.replace(f.name, STATE_PATH)
+ 
++  def _get_data_iface(self) -> str | None:
++    if not self._ecm:
++      return "ppp0"
++    if self._cached_ecm_iface and os.path.isdir(f"/sys/class/net/{self._cached_ecm_iface}"):
++      return self._cached_ecm_iface
++    self._cached_ecm_iface = _find_ecm_iface()
++    return self._cached_ecm_iface
++
++  @contextmanager
++  def _at_session(self):
++    """Hold AT_LOCK and a single open AT serial fd across a batch of AT commands."""
++    fd = os.open(AT_LOCK, os.O_CREAT | os.O_RDWR, 0o666)
++    try:
++      fcntl.flock(fd, fcntl.LOCK_EX if self._initializing else fcntl.LOCK_EX | fcntl.LOCK_NB)
++    except OSError:
++      os.close(fd)
++      yield False
++      return
++    try:
++      with _serial_port(AT_PORT, 9600) as serial_fd:
++        self._session_fd = serial_fd
++        try:
++          yield True
++        finally:
++          self._session_fd = None
++    except OSError as e:
++      logging.info(f"AT session open failed: {e}")
++      yield False
++    finally:
++      fcntl.flock(fd, fcntl.LOCK_UN)
++      os.close(fd)
++
++  def _at_on_fd(self, serial_fd: int, cmd: str) -> list[str]:
++    termios.tcflush(serial_fd, termios.TCIFLUSH)
++    command = (cmd + "\r").encode()
++    while command:
++      command = command[os.write(serial_fd, command):]
++    return _read_at_lines(serial_fd, 5)
++
+   def _at(self, cmd):
+     """Send AT command, return response lines. [] on error, or if another process (LPA, qcomgpsd) holds the port
+     outside of initializing: there every command has to take effect, so it waits for the port."""
++    if self._session_fd is not None:
++      try:
++        return self._at_on_fd(self._session_fd, cmd)
++      except (RuntimeError, TimeoutError, OSError) as e:
++        logging.info(f"AT {cmd} failed: {e}")
++        return []
+     fd = os.open(AT_LOCK, os.O_CREAT | os.O_RDWR, 0o666)
+     try:
+       fcntl.flock(fd, fcntl.LOCK_EX if self._initializing else fcntl.LOCK_EX | fcntl.LOCK_NB)
+@@ -350,24 +451,7 @@
+       return []
+     try:
+       with _serial_port(AT_PORT, 9600) as serial_fd:
+-        termios.tcflush(serial_fd, termios.TCIFLUSH)
+-        command = (cmd + "\r").encode()
+-        while command:
+-          command = command[os.write(serial_fd, command):]
+-        lines = []
+-        while True:
+-          raw = _read_line(serial_fd, 5)
+-          if not raw:
+-            raise TimeoutError("AT timeout")
+-          line = raw.decode(errors="ignore").strip()
+-          if not line:
+-            continue
+-          if line == "OK":
+-            break
+-          if line == "ERROR" or line.startswith("+CME ERROR"):
+-            raise RuntimeError(line)
+-          lines.append(line)
+-        return lines
++        return self._at_on_fd(serial_fd, cmd)
+     except (RuntimeError, TimeoutError, OSError) as e:
+       logging.info(f"AT {cmd} failed: {e}")
+       return []
+@@ -627,8 +711,20 @@
+     if self._sim_change or not os.path.exists(AT_PORT) or self._params_changed():
+       return State.DISCONNECTING
+ 
+-    self._poll()
+-    self._feed_chrony_nitz()
++    now_m = time.monotonic()
++    if (now_m - self._last_connected_poll) >= CONNECTED_POLL_INTERVAL or not self.S["connected"]:
++      self._last_connected_poll = now_m
++      with self._at_session() as ok:
++        if ok:
++          self._check_iccid(State.CONNECTED)
++          self._poll()
++          self._feed_chrony_nitz()
++        else:
++          s = {}
++          s.update(self._poll_iface())
++          s.update(self._poll_byte_counters())
++          if s:
++            self._publish_state(**s)
+     return State.CONNECTED
+ 
+   _FRAC_TZ = {
+@@ -780,20 +876,10 @@
+ 
+   def _poll_iface(self) -> dict:
+     try:
+-      iface = _find_ecm_iface() if self._ecm else "ppp0"
++      iface = self._get_data_iface()
+       if not iface:
+         return {"connected": False, "ip_address": ""} if self.S["connected"] else {}
+-      r = subprocess.run(["ip", "-4", "addr", "show", iface], capture_output=True, text=True, timeout=2)
+-      ip, peer = "", ""
+-      for line in r.stdout.splitlines():
+-        # `inet 10.x.x.x peer 10.64.64.64/32 ...`
+-        parts = line.strip().split()
+-        if "inet" in parts:
+-          i = parts.index("inet")
+-          ip = parts[i + 1].split("/")[0]
+-          if "peer" in parts:
+-            peer = parts[parts.index("peer") + 1].split("/")[0]
+-          break
++      ip, peer = _get_iface_ipv4(iface)
+       if ip:
+         if self._ppp.maybe_install_routes(ip, peer):
+           self._ppp.maybe_install_dns(self._read_cellular_dns())
+@@ -830,7 +916,7 @@
+ 
+   def _poll_byte_counters(self) -> dict:
+     try:
+-      iface = _find_ecm_iface() if self._ecm else "ppp0"
++      iface = self._get_data_iface()
+       if not iface:
+         return {}
+       with open(f"/sys/class/net/{iface}/statistics/tx_bytes") as f:
+@@ -872,10 +958,13 @@
+     while self.running:
+       sd_notify(b"WATCHDOG=1")
+       try:
+-        self._check_iccid(state)
++        if state != State.CONNECTED:
++          self._check_iccid(state)
+         prev = state
+         state = handlers[state]()
+         if state != prev:
++          if state == State.CONNECTED:
++            self._last_connected_poll = -CONNECTED_POLL_INTERVAL
+           self._publish_state(state=state.value)
+           logging.info(f"{prev.value} -> {state.value}")
+       except Exception:
