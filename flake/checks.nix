@@ -456,7 +456,7 @@ in
           }
           ''
             host="${stack.openpilot-host { }}"
-            export PYTHONPATH="${extraPythonPath}$host:$host/opendbc_repo:$host/msgq_repo"
+            export PYTHONPATH="${extraPythonPath}$host:$host/opendbc_repo:$host/msgq_repo:$host/rednose_repo"
             export HOME="$TMPDIR"
             ${extraEnv}
             pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${testFile}" 2>&1 | tee $out
@@ -552,7 +552,19 @@ in
         testFile = ../tests/host/test_driving_stack_smt.py;
       };
 
-      # 3) Parallel Nix-native AST mutation testing across FirstOrderFilter, drive_helpers, Blendful, LongControl, CarController
+      # 3) Tier 1 stateful & property tests (controlsd MADS, LatControlAngle, LongitudinalPlanner, selfdrived StateMachine)
+      drivingStackTier1Test = mkHostPytestCheck {
+        name = "driving-stack-tier1-test";
+        testFile = ../tests/host/test_driving_stack_tier1.py;
+      };
+
+      # 4) Tier 2 stateful & property tests (DesireHelper, Subaru CarState CAN fuzzing, paramsd, opendbc FirstOrderFilter)
+      drivingStackTier2Test = mkHostPytestCheck {
+        name = "driving-stack-tier2-test";
+        testFile = ../tests/host/test_driving_stack_tier2.py;
+      };
+
+      # 5) Parallel Nix-native AST mutation testing across all 13 post-model Python safety-chain modules
       drivingStackMutationTest =
         pkgs.runCommand "driving-stack-mutation-test"
           {
@@ -565,12 +577,34 @@ in
           ''
             host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
             cp -r --no-preserve=mode "$host/opendbc_repo" "$TMPDIR/opendbc_repo"
-            export PYTHONPATH="$TMPDIR/opendbc_repo:$host:$host/msgq_repo"
+            export PYTHONPATH="$TMPDIR/opendbc_repo:$host:$host/msgq_repo:$host/rednose_repo"
             export HOME="$TMPDIR"
             python3 "${../tests/host/mutate_driving_stack.py}" \
               --host-root "$host" \
               --opendbc-root "$TMPDIR/opendbc_repo" \
               --tests-dir "${../tests/host}" 2>&1 | tee $out
+          '';
+
+      # 6) CBMC formal C bounded model checking on Ascent 2023 Subaru Panda safety C code (subaru.h)
+      subaruSafetyCbmcCheck =
+        pkgs.runCommand "subaru-safety-cbmc-check"
+          {
+            nativeBuildInputs = [
+              pkgs.cbmc
+              pkgs.stdenv.cc
+            ];
+          }
+          ''
+            opendbc="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-src}/opendbc_repo"
+            cbmc "${../tests/host/cbmc_subaru_safety.c}" \
+              -I "$opendbc" \
+              --bounds-check \
+              --pointer-check \
+              --signed-overflow-check \
+              --undefined-shift-check \
+              --div-by-zero-check \
+              --unwind 10 \
+              --unwinding-assertions 2>&1 | tee $out
           '';
 
       # Closed-loop Ascent 2023 longitudinal & subaru-gen2-long CAN/UDS DID 0x1530 protocol tests
@@ -1159,7 +1193,10 @@ in
           modeld-turn-blend-test = modeldTurnBlendTest;
           driving-stack-properties-test = drivingStackPropertiesTest;
           driving-stack-smt-test = drivingStackSmtTest;
+          driving-stack-tier1-test = drivingStackTier1Test;
+          driving-stack-tier2-test = drivingStackTier2Test;
           driving-stack-mutation-test = drivingStackMutationTest;
+          subaru-safety-cbmc-check = subaruSafetyCbmcCheck;
           ascent-longitudinal-test = ascentLongitudinalTest;
           ascent-route-replay-test = ascentRouteReplayTest;
           aa-sender-test = aaSenderTest;

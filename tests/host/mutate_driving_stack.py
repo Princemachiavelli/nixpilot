@@ -149,37 +149,43 @@ def _run_mutant(
         env["HOME"] = tmp
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["HYPOTHESIS_PROFILE"] = "mutation"
-        res = subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pytest",
-                "-q",
-                "-x",
-                "--tb=no",
-                "-o",
-                f"cache_dir={tmp}/pytest-cache",
-                *test_files,
-            ],
-            env=env,
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=60,
-        )
-        killed = res.returncode != 0
-        return (
-            mutant,
-            killed,
-            res.stdout.strip().splitlines()[-1] if res.stdout.strip() else "",
-        )
+        try:
+            res = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    "-q",
+                    "-x",
+                    "--tb=no",
+                    "-o",
+                    f"cache_dir={tmp}/pytest-cache",
+                    *test_files,
+                ],
+                env=env,
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=60,
+            )
+            killed = res.returncode != 0
+            tail = res.stdout.strip().splitlines()[-1] if res.stdout.strip() else ""
+            return mutant, killed, tail
+        except subprocess.TimeoutExpired:
+            return mutant, True, "timeout (killed)"
 
 
 TARGETS: list[tuple[str, list[str], float, int]] = [
     (
         "openpilot/common/filter_simple.py",
         ["test_driving_stack_properties.py"],
+        0.75,
+        14,
+    ),
+    (
+        "opendbc_repo/opendbc/car/common/filter_simple.py",
+        ["test_driving_stack_tier2.py"],
         0.75,
         14,
     ),
@@ -196,14 +202,60 @@ TARGETS: list[tuple[str, list[str], float, int]] = [
         18,
     ),
     (
+        "openpilot/selfdrive/controls/lib/latcontrol_angle.py",
+        ["test_driving_stack_tier1.py"],
+        0.75,
+        12,
+    ),
+    (
+        "openpilot/selfdrive/controls/controlsd.py",
+        [
+            "test_driving_stack_tier1.py",
+            "test_controlsd_mads_and_card.py",
+            "test_driving_stack_properties.py",
+        ],
+        0.70,
+        18,
+    ),
+    (
         "openpilot/selfdrive/controls/lib/longcontrol.py",
         ["test_driving_stack_properties.py"],
         0.75,
         14,
     ),
     (
+        "openpilot/selfdrive/controls/lib/longitudinal_planner.py",
+        ["test_driving_stack_tier1.py"],
+        0.70,
+        16,
+    ),
+    (
+        "openpilot/selfdrive/selfdrived/state.py",
+        ["test_driving_stack_tier1.py"],
+        0.75,
+        14,
+    ),
+    (
+        "openpilot/selfdrive/controls/lib/desire_helper.py",
+        ["test_driving_stack_tier2.py"],
+        0.70,
+        16,
+    ),
+    (
         "opendbc_repo/opendbc/car/subaru/carcontroller.py",
         ["test_driving_stack_properties.py"],
+        0.70,
+        14,
+    ),
+    (
+        "opendbc_repo/opendbc/car/subaru/carstate.py",
+        ["test_driving_stack_tier2.py"],
+        0.70,
+        14,
+    ),
+    (
+        "openpilot/selfdrive/locationd/paramsd.py",
+        ["test_driving_stack_tier2.py"],
         0.70,
         14,
     ),
@@ -225,7 +277,7 @@ def main() -> int:
         else (host_root / "opendbc_repo")
     )
     tests_dir = Path(args.tests_dir).resolve()
-    base_pp = f"{opendbc_root}:{host_root}:{host_root / 'msgq_repo'}"
+    base_pp = f"{opendbc_root}:{host_root}:{host_root / 'msgq_repo'}:{host_root / 'rednose_repo'}"
 
     # Baseline sanity check: unmutated tests must pass first
     all_tests = sorted({str(tests_dir / tf) for _, tfs, _, _ in TARGETS for tf in tfs})
@@ -281,6 +333,16 @@ def main() -> int:
             tl = host_root / "openpilot/selfdrive/controls/tests/test_longcontrol.py"
             if tl.is_file():
                 tfiles.append(str(tl))
+        elif rel_path.endswith("state.py"):
+            tsm = (
+                host_root / "openpilot/selfdrive/selfdrived/tests/test_state_machine.py"
+            )
+            if tsm.is_file():
+                tfiles.append(str(tsm))
+        elif rel_path.endswith("desire_helper.py"):
+            tdh = host_root / "openpilot/selfdrive/controls/tests/test_desire_helper.py"
+            if tdh.is_file():
+                tfiles.append(str(tdh))
         elif rel_path.endswith("carcontroller.py"):
             ts = host_root / "opendbc_repo/opendbc/car/subaru/tests/test_subaru.py"
             if ts.is_file():
