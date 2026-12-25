@@ -455,7 +455,9 @@ def test_jetlink_safetensors_warp_support(
     out_raw = bytearray(2 * 6 * 128 * 256)
 
     class FakeBuf:
-        def __init__(self, buf: bytearray, device: str = "QCOM", allocated: bool = False):
+        def __init__(
+            self, buf: bytearray, device: str = "QCOM", allocated: bool = False
+        ):
             self._buf = buf
             self.device = device
             self.nbytes = len(buf)
@@ -479,7 +481,9 @@ def test_jetlink_safetensors_warp_support(
         shape=(2, 6, 128, 256), base=types.SimpleNamespace(buffer=out_buf)
     )
     expected_uop = types.SimpleNamespace(arg=("M_inv", "input_frame"))
-    captured_uop = types.SimpleNamespace(src=(object(), expected_uop, object(), ret_uop))
+    captured_uop = types.SimpleNamespace(
+        src=(object(), expected_uop, object(), ret_uop)
+    )
 
     replays: list[tuple] = []
 
@@ -506,8 +510,12 @@ def test_jetlink_safetensors_warp_support(
     class FakeTensor:
         def __init__(self, arr, device="QCOM"):
             self._arr = np.array(arr, copy=True)
-            self._buf = FakeBuf(bytearray(self._arr.tobytes()), device=device, allocated=True)
-            self.uop = types.SimpleNamespace(base=types.SimpleNamespace(buffer=self._buf))
+            self._buf = FakeBuf(
+                bytearray(self._arr.tobytes()), device=device, allocated=True
+            )
+            self.uop = types.SimpleNamespace(
+                base=types.SimpleNamespace(buffer=self._buf)
+            )
 
         def realize(self):
             return self
@@ -544,15 +552,27 @@ def test_jetlink_safetensors_warp_support(
     fake_tg_ten = types.ModuleType("tinygrad.tensor")
     fake_tg_ten.Tensor = FakeTensor
     fake_helpers = types.ModuleType("tinygrad_repo.examples.openpilot.helpers")
-    fake_helpers.load_artifact = lambda p: fake_artifact if str(p) == str(st_file) else None
+    fake_helpers.load_artifact = lambda p: (
+        fake_artifact if str(p) == str(st_file) else None
+    )
 
     monkeypatch.setitem(sys.modules, "tinygrad", fake_tg)
     monkeypatch.setitem(sys.modules, "tinygrad.device", fake_tg_dev)
     monkeypatch.setitem(sys.modules, "tinygrad.tensor", fake_tg_ten)
     monkeypatch.setitem(sys.modules, "tinygrad_repo", types.ModuleType("tinygrad_repo"))
-    monkeypatch.setitem(sys.modules, "tinygrad_repo.examples", types.ModuleType("tinygrad_repo.examples"))
-    monkeypatch.setitem(sys.modules, "tinygrad_repo.examples.openpilot", types.ModuleType("tinygrad_repo.examples.openpilot"))
-    monkeypatch.setitem(sys.modules, "tinygrad_repo.examples.openpilot.helpers", fake_helpers)
+    monkeypatch.setitem(
+        sys.modules,
+        "tinygrad_repo.examples",
+        types.ModuleType("tinygrad_repo.examples"),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "tinygrad_repo.examples.openpilot",
+        types.ModuleType("tinygrad_repo.examples.openpilot"),
+    )
+    monkeypatch.setitem(
+        sys.modules, "tinygrad_repo.examples.openpilot.helpers", fake_helpers
+    )
 
     loaded = warps.load(1344, 760, 512, 256)
     assert loaded is fake_artifact
@@ -571,7 +591,9 @@ def test_jetlink_safetensors_warp_support(
     # 3. make_coherent on KGSL must not assert on an unallocated buffer
     class FakeKGSLIface:
         def alloc(self, nbytes, flags=0):
-            return types.SimpleNamespace(meta=(types.SimpleNamespace(flags=flags), True))
+            return types.SimpleNamespace(
+                meta=(types.SimpleNamespace(flags=flags), True)
+            )
 
         def free(self, _mem):
             pass

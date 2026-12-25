@@ -7,7 +7,6 @@
   python,
   components,
   opPackages,
-  agnosVendor ? null,
   nixpilotRev ? "unknown",
 }:
 let
@@ -221,23 +220,23 @@ in
             };
           }
           ''
-        cp -r ${openpilot-tree} $out
-        chmod -R u+w $out
-        ${lib.concatMapStrings (n: ''
-          rm -rf $out/${components.${n}.path}
-          cp -r ${srcs.${n}} $out/${components.${n}.path}
-          chmod -R u+w $out/${components.${n}.path}
-        '') (lib.attrNames submodules)}
-        ${lib.concatMapStrings (s: ''
-          rm -rf $out/${s.path}
-          mkdir -p "$(dirname "$out/${s.path}")"
-          cp -r ${s.src} $out/${s.path}
-          chmod -R u+w $out/${s.path}
-        '') (lib.attrValues ps.extraSubmodules)}
-        if [ -d "$out/jetlink_repo/jetlink" ]; then
-          ln -sfn jetlink_repo/jetlink "$out/jetlink"
-        fi
-      '';
+            cp -r ${openpilot-tree} $out
+            chmod -R u+w $out
+            ${lib.concatMapStrings (n: ''
+              rm -rf $out/${components.${n}.path}
+              cp -r ${srcs.${n}} $out/${components.${n}.path}
+              chmod -R u+w $out/${components.${n}.path}
+            '') (lib.attrNames submodules)}
+            ${lib.concatMapStrings (s: ''
+              rm -rf $out/${s.path}
+              mkdir -p "$(dirname "$out/${s.path}")"
+              cp -r ${s.src} $out/${s.path}
+              chmod -R u+w $out/${s.path}
+            '') (lib.attrValues ps.extraSubmodules)}
+            if [ -d "$out/jetlink_repo/jetlink" ]; then
+              ln -sfn jetlink_repo/jetlink "$out/jetlink"
+            fi
+          '';
 
       # Method (0) source tree for deploy.sh: bundles static aarch64 tailscaled + boot hook on all
       # patchsets (and static aarch64 nix when bootstrapNix = true), without polluting openpilot-src.
@@ -530,94 +529,94 @@ in
             passthru.capnpSchemas = capnp-schemas;
           }
           ''
-          set -euo pipefail
-          link_dir() {
-            local src="$1" dst="$2"
-            shift 2
-            mkdir -p "$dst"
-            shopt -s dotglob nullglob
-            for p in "$src"/*; do
-              local b
-              b=$(basename "$p")
-              local skip=0
-              for ex in "$@"; do
-                if [ "$b" = "$ex" ]; then
-                  skip=1
-                  break
+            set -euo pipefail
+            link_dir() {
+              local src="$1" dst="$2"
+              shift 2
+              mkdir -p "$dst"
+              shopt -s dotglob nullglob
+              for p in "$src"/*; do
+                local b
+                b=$(basename "$p")
+                local skip=0
+                for ex in "$@"; do
+                  if [ "$b" = "$ex" ]; then
+                    skip=1
+                    break
+                  fi
+                done
+                if [ "$skip" -eq 0 ]; then
+                  ln -s "$p" "$dst/$b"
                 fi
               done
-              if [ "$skip" -eq 0 ]; then
-                ln -s "$p" "$dst/$b"
-              fi
-            done
-          }
+            }
 
-          # Top-level tree
-          link_dir ${base} $out openpilot build.json prebuilt git_src_commit \
-            ${lib.optionalString overrideCar "opendbc_repo panda"}
+            # Top-level tree
+            link_dir ${base} $out openpilot build.json prebuilt git_src_commit \
+              ${lib.optionalString overrideCar "opendbc_repo panda"}
 
-          # Materialize real directories along BASEDIR, loggerd, pandad, and modeld paths
-          link_dir ${base}/openpilot $out/openpilot __pycache__ common selfdrive system
-          link_dir ${base}/openpilot/common $out/openpilot/common __pycache__ basedir.py
-          cp ${base}/openpilot/common/basedir.py $out/openpilot/common/basedir.py
+            # Materialize real directories along BASEDIR, loggerd, pandad, and modeld paths
+            link_dir ${base}/openpilot $out/openpilot __pycache__ common selfdrive system
+            link_dir ${base}/openpilot/common $out/openpilot/common __pycache__ basedir.py
+            cp ${base}/openpilot/common/basedir.py $out/openpilot/common/basedir.py
 
-          link_dir ${base}/openpilot/system $out/openpilot/system __pycache__ loggerd
-          link_dir ${base}/openpilot/system/loggerd $out/openpilot/system/loggerd __pycache__
+            link_dir ${base}/openpilot/system $out/openpilot/system __pycache__ loggerd
+            link_dir ${base}/openpilot/system/loggerd $out/openpilot/system/loggerd __pycache__
 
-          link_dir ${base}/openpilot/selfdrive $out/openpilot/selfdrive __pycache__ pandad \
-            ${lib.optionalString withModels "modeld"}
-          link_dir ${base}/openpilot/selfdrive/pandad $out/openpilot/selfdrive/pandad __pycache__
+            link_dir ${base}/openpilot/selfdrive $out/openpilot/selfdrive __pycache__ pandad \
+              ${lib.optionalString withModels "modeld"}
+            link_dir ${base}/openpilot/selfdrive/pandad $out/openpilot/selfdrive/pandad __pycache__
 
-          ${lib.optionalString withModels ''
-            link_dir ${base}/openpilot/selfdrive/modeld $out/openpilot/selfdrive/modeld __pycache__ helpers.py models
-            cp ${base}/openpilot/selfdrive/modeld/helpers.py $out/openpilot/selfdrive/modeld/helpers.py
-            link_dir ${base}/openpilot/selfdrive/modeld/models $out/openpilot/selfdrive/modeld/models
-            for f in ${qcom-models}/*; do
-              ln -sf "$f" $out/openpilot/selfdrive/modeld/models/
-            done
-            touch $out/prebuilt
-            printf '%s\n' "nix:${psName} openpilot=${base} models=${qcom-models} ${carCommitTag}" > $out/git_src_commit
-          ''}
-
-          ${lib.optionalString overrideCar ''
-            # Guard compile-time ABI headers shared between openpilot C++ and opendbc/panda
-            cmp -s ${base}/opendbc_repo/opendbc/car/car.capnp ${opendbc-src}/opendbc/car/car.capnp \
-              || { echo "ERROR: car.capnp differs from baseDevice; cannot share compiled openpilot-device"; exit 1; }
-            cmp -s ${base}/panda/board/health.h ${panda-src}/board/health.h \
-              || { echo "ERROR: panda/board/health.h differs from baseDevice; cannot share compiled openpilot-device"; exit 1; }
-            cmp -s ${base}/panda/board/can.h ${panda-src}/board/can.h \
-              || { echo "ERROR: panda/board/can.h differs from baseDevice; cannot share compiled openpilot-device"; exit 1; }
-
-            # Pure-Python opendbc source tree (~7.3 MB) with pre-compiled Python 3.12 bytecode
-            cp -r ${opendbc-src} $out/opendbc_repo
-            chmod -R u+w $out/opendbc_repo
-            python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' $out/opendbc_repo
-
-            # Panda tree with variant's compiled STM32H7 firmware (~1.5 MB) and real constants.py
-            link_dir ${panda-src} $out/panda board python
-            link_dir ${panda-src}/board $out/panda/board obj
-            ln -s ${panda-fw} $out/panda/board/obj
-            link_dir ${panda-src}/python $out/panda/python __pycache__ constants.py
-            cp ${panda-src}/python/constants.py $out/panda/python/constants.py
-            python3 -m compileall -q -f -r 0 --invalidation-mode checked-hash $out/panda/python
-
-            # Refresh build.json channel metadata for this variant
-            python3 ${./build_metadata.py} $out ${lib.escapeShellArg (builtins.toJSON openpilotArgs.buildMetadata)}
-            ${lib.optionalString (!withModels) ''
-              printf '%s\n' "nix:${psName} openpilot=${base} ${carCommitTag}" > $out/git_src_commit
+            ${lib.optionalString withModels ''
+              link_dir ${base}/openpilot/selfdrive/modeld $out/openpilot/selfdrive/modeld __pycache__ helpers.py models
+              cp ${base}/openpilot/selfdrive/modeld/helpers.py $out/openpilot/selfdrive/modeld/helpers.py
+              link_dir ${base}/openpilot/selfdrive/modeld/models $out/openpilot/selfdrive/modeld/models
+              for f in ${qcom-models}/*; do
+                ln -sf "$f" $out/openpilot/selfdrive/modeld/models/
+              done
+              touch $out/prebuilt
+              printf '%s\n' "nix:${psName} openpilot=${base} models=${qcom-models} ${carCommitTag}" > $out/git_src_commit
             ''}
-          ''}
 
-          # Pre-compile Python 3.12 bytecode (.pyc) for materialized overlay directories whose
-          # __pycache__ was excluded above (e.g. openpilot/common/params.py, basedir.py).
-          for d in $out/openpilot $out/openpilot/common $out/openpilot/system $out/openpilot/system/loggerd $out/openpilot/selfdrive $out/openpilot/selfdrive/pandad ${lib.optionalString withModels "$out/openpilot/selfdrive/modeld"}; do
-            python3 -m compileall -q -f -r 0 --invalidation-mode checked-hash "$d"
-          done
+            ${lib.optionalString overrideCar ''
+              # Guard compile-time ABI headers shared between openpilot C++ and opendbc/panda
+              cmp -s ${base}/opendbc_repo/opendbc/car/car.capnp ${opendbc-src}/opendbc/car/car.capnp \
+                || { echo "ERROR: car.capnp differs from baseDevice; cannot share compiled openpilot-device"; exit 1; }
+              cmp -s ${base}/panda/board/health.h ${panda-src}/board/health.h \
+                || { echo "ERROR: panda/board/health.h differs from baseDevice; cannot share compiled openpilot-device"; exit 1; }
+              cmp -s ${base}/panda/board/can.h ${panda-src}/board/can.h \
+                || { echo "ERROR: panda/board/can.h differs from baseDevice; cannot share compiled openpilot-device"; exit 1; }
 
-          ${lib.optionalString (!overrideCar) ''
-            ln -s ${base}/build.json $out/build.json
-          ''}
-        '';
+              # Pure-Python opendbc source tree (~7.3 MB) with pre-compiled Python 3.12 bytecode
+              cp -r ${opendbc-src} $out/opendbc_repo
+              chmod -R u+w $out/opendbc_repo
+              python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' $out/opendbc_repo
+
+              # Panda tree with variant's compiled STM32H7 firmware (~1.5 MB) and real constants.py
+              link_dir ${panda-src} $out/panda board python
+              link_dir ${panda-src}/board $out/panda/board obj
+              ln -s ${panda-fw} $out/panda/board/obj
+              link_dir ${panda-src}/python $out/panda/python __pycache__ constants.py
+              cp ${panda-src}/python/constants.py $out/panda/python/constants.py
+              python3 -m compileall -q -f -r 0 --invalidation-mode checked-hash $out/panda/python
+
+              # Refresh build.json channel metadata for this variant
+              python3 ${./build_metadata.py} $out ${lib.escapeShellArg (builtins.toJSON openpilotArgs.buildMetadata)}
+              ${lib.optionalString (!withModels) ''
+                printf '%s\n' "nix:${psName} openpilot=${base} ${carCommitTag}" > $out/git_src_commit
+              ''}
+            ''}
+
+            # Pre-compile Python 3.12 bytecode (.pyc) for materialized overlay directories whose
+            # __pycache__ was excluded above (e.g. openpilot/common/params.py, basedir.py).
+            for d in $out/openpilot $out/openpilot/common $out/openpilot/system $out/openpilot/system/loggerd $out/openpilot/selfdrive $out/openpilot/selfdrive/pandad ${lib.optionalString withModels "$out/openpilot/selfdrive/modeld"}; do
+              python3 -m compileall -q -f -r 0 --invalidation-mode checked-hash "$d"
+            done
+
+            ${lib.optionalString (!overrideCar) ''
+              ln -s ${base}/build.json $out/build.json
+            ''}
+          '';
 
       # Verify that a car-variant patchset reusing baseDevice matches on all non-opendbc/panda components
       sharedCoreComps = [

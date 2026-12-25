@@ -17,6 +17,11 @@ let
       "\\b[0-9a-f]{7,40}\\b"
       "sha256-[A-Za-z0-9+/]{40,}={0,2}"
     ];
+    default.extend-identifiers = {
+      # keep-sorted start
+      FoV = "FoV"; # Field of View
+      # keep-sorted end
+    };
     default.extend-words = {
       # keep-sorted start
       ABL = "ABL"; # Qualcomm Android Boot Loader

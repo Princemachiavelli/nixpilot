@@ -25,8 +25,11 @@
 let
   isMsm = kernelInterface == "MSM";
   compileScript =
-    if isMsm then ./deploy/nix-branch/compile_qcom_models_msm.py else ./deploy/nix-branch/compile_qcom_models.py;
-  tinymesa = npPkgs.tinymesa;
+    if isMsm then
+      ./deploy/nix-branch/compile_qcom_models_msm.py
+    else
+      ./deploy/nix-branch/compile_qcom_models.py;
+  inherit (npPkgs) tinymesa;
   python = pkgs.python312.withPackages (p: [ p.numpy ]);
   clangUnwrapped = pkgs.llvmPackages.clang-unwrapped;
   fetchLfs =

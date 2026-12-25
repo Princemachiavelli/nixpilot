@@ -101,7 +101,6 @@
               opPackages
               nixpilotRev
               ;
-            agnosVendor = osFor.upstream.vendor;
           };
           vehicles = import ../patchsets/vehicles { inherit lib; };
           patchsets = import ../patchsets {

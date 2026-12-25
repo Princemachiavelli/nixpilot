@@ -51,10 +51,16 @@ if "tinygrad" not in sys.modules and importlib.util.find_spec("tinygrad") is Non
                 },
             ),
             ("tinygrad.engine", {}),
-            ("tinygrad.engine.jit", {"CapturedJit": object, "jit_load": lambda *a, **kw: None}),
+            (
+                "tinygrad.engine.jit",
+                {"CapturedJit": object, "jit_load": lambda *a, **kw: None},
+            ),
             ("tinygrad.engine.realize", {"run_linear": lambda *a, **kw: None}),
             ("tinygrad.nn", {}),
-            ("tinygrad.nn.state", {"safe_load_metadata": lambda *a, **kw: (None, None, {})}),
+            (
+                "tinygrad.nn.state",
+                {"safe_load_metadata": lambda *a, **kw: (None, None, {})},
+            ),
             ("tinygrad.codegen", {}),
             ("tinygrad.codegen.compile", {"lower_and_compile": lambda *a, **kw: None}),
             ("tinygrad.tensor", {"Tensor": object}),
@@ -503,12 +509,16 @@ class TestDriveHelpersLatAccelTaper:
         req = -0.0254  # 4.03 m/s^2
         curv, limited = clip_curvature(v, req, req, roll=0.0)
         assert bool(limited) is True
-        assert abs(curv) * (v**2) == pytest.approx(MAX_LATERAL_ACCEL_LOW_SPEED, abs=1e-4)
+        assert abs(curv) * (v**2) == pytest.approx(
+            MAX_LATERAL_ACCEL_LOW_SPEED, abs=1e-4
+        )
 
         # Banked left ramp (roll=-0.02 -> -0.196 m/s^2): capped at 3.55 m/s^2 (< 3.59 Panda limit)
         curv_roll, limited_roll = clip_curvature(v, req, req, roll=-0.02)
         assert bool(limited_roll) is True
-        assert abs(curv_roll) * (v**2) == pytest.approx(MAX_LATERAL_ACCEL_PANDA_SAFE, abs=1e-4)
+        assert abs(curv_roll) * (v**2) == pytest.approx(
+            MAX_LATERAL_ACCEL_PANDA_SAFE, abs=1e-4
+        )
 
     def test_highway_speed_preserves_exact_iso_3_0_limit(self):
         from openpilot.selfdrive.controls.lib.drive_helpers import (

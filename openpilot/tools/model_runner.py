@@ -36,10 +36,18 @@ PATCHSET = os.environ.get("NIXPILOT_PATCHSET", TREE.name)
 MODELS = TREE / "openpilot/selfdrive/modeld/models"
 COMPILER = TREE / "tinygrad_repo/examples/openpilot/compile_onnx.py"
 # (onnx, reference artifact compiled by the host build)
-_ARTIFACT_EXT = ".safetensors" if (MODELS / "driving_tinygrad.safetensors").exists() or not (MODELS / "driving_tinygrad.pkl").exists() else ".pkl"
+_ARTIFACT_EXT = (
+    ".safetensors"
+    if (MODELS / "driving_tinygrad.safetensors").exists()
+    or not (MODELS / "driving_tinygrad.pkl").exists()
+    else ".pkl"
+)
 MODEL_FILES = {
     "driving": ("driving_supercombo.onnx", f"driving_tinygrad{_ARTIFACT_EXT}"),
-    "dmonitoring": ("dmonitoring_model.onnx", f"dmonitoring_model_tinygrad{_ARTIFACT_EXT}"),
+    "dmonitoring": (
+        "dmonitoring_model.onnx",
+        f"dmonitoring_model_tinygrad{_ARTIFACT_EXT}",
+    ),
 }
 # NIXPILOT_DRIVING_ONNX: another driving model with the inputs of the tree's model, e.g. the chestnut model of
 # openpilot 1.0 (Springbok, commaai/openpilot_driving_models on Hugging Face; the tree has it only compiled for

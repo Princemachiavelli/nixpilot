@@ -58,6 +58,7 @@
 | **675 MHz** | **2.63×** | **28.89 ms** | **2.09×** | **19.50 M** ↓ | **7,216,000 kB/s** *(+16%)* |
 
 **Hybrid Compute + Memory-Bandwidth + Serialization Bottleneck:**
+
 - Jumping `520 → 596 MHz` adds **+14.6% GPU clock** with **0% DDR bandwidth increase** (`opp-peak-kBps` stays `6,220,000`), giving only **−8.4%** latency (`Time × Freq` worsens).
 - Jumping `596 → 675 MHz` adds **+13.3% GPU clock** AND **+16.0% DDR bandwidth** (`6.22 → 7.22 GB/s`), giving a **superlinear −14.1%** latency drop (`Time × Freq` improves).
 - Kernel breakdown of the 253 kernels in `driving_tinygrad.pkl` (`2.033 GFLOPs`, `111.03 MB` DRAM, `2.304 GB` LDS):
@@ -80,6 +81,7 @@
 ### C. Onroad 4-Way GPU Contention vs Idle CPU Core 6
 
 Onroad GPU demand per 50 ms frame (20 Hz):
+
 - `modeld` (`driving_warp` + `driving_tinygrad`): **~30.5 ms** (61%)
 - `dmonitoringmodeld` (`dm_warp` + `dmonitoring_model` @ 19.85 Hz): **~13.3 ms** standalone (27%), spiking to **p50 = 45.82 ms, p95 = 51.85 ms, max = 76.09 ms** due to Ring 0 queuing behind `modeld`.
 - `camerad` **Cam 2 (cabin camera `GPU_ISP`)**: `IFE_LITE` has no HW PIX, so Cam 2 runs a GLES 3.1 compute shader — **~4.14 ms** standalone (8%), spiking to **p50 = 21.99 ms, p95 = 27.74 ms, max = 52.57 ms** onroad.
@@ -87,6 +89,7 @@ Onroad GPU demand per 50 ms frame (20 Hz):
 - **Total ≈ 49.4 ms / 50 ms (~90–99% peak saturation)**, causing `modelV2` tail spikes past the 50 ms frame budget.
 
 Meanwhile, onroad per-core CPU utilization (mean / p95):
+
 - Silver cores 0–3: `45.8% / 44.9% / 41.6% / 42.7%` (p95 ~51–54%)
 - Gold core 4 (`controlsd`/`selfdrived`): `59.6%` (p95 `66%`)
 - Gold core 5 (UI/display): `51.2%` (p95 `60%`)
@@ -138,6 +141,7 @@ Computed from `common/transformations/camera.py`, `common/transformations/model.
 ## 6. Model & Stack Summary
 
 ### Driving Model (`driving_supercombo.onnx`, Springbok Lineage)
+
 - **Specs**: PyTorch `2.14.1+cu130`, `440` ONNX nodes, **34.30M FP16 parameters (68.60 MB)**, **2.033 GFLOPs** @ 20 Hz.
 - **Ops**: `61 Conv`, `42 Gemm`, `42 MatMul`, `37 Gelu`, `33 LayerNormalization`, `67 Add`, `29 Mul`, `5 Softmax`.
 - **Architecture**:
@@ -152,6 +156,7 @@ Computed from `common/transformations/camera.py`, `common/transformations/model.
   - `meta` (55), `desire_pred` (32), `desire_state` (8), `hidden_state` (512): Engagement/driver-action/hard-brake probs, maneuver state, latent feature vector.
 
 ### How the Comma Stack Consumes It
+
 1. **`modeld`** (20 Hz, Core 7): Runs warp + model, parses MDN/softmax outputs, updates `DesireHelper` (including Early E2E nav turn injection, plan-vs-action turn curvature blending, right-turn approach bias), publishes `modelV2`, `drivingModelData`, and `cameraOdometry`.
 2. **`controlsd`** (100 Hz): Tracks `modelV2.action.desiredCurvature` (or `lateralManeuverPlan`) for steering control and checks `desireState` for MADS resume gating.
 3. **`plannerd` / `longitudinal_planner` + `long_mpc`** (20 Hz): Uses `modelV2.action.desiredAcceleration`, `shouldStop`, and `modelV2.plan` alongside `radarState` for longitudinal control.
@@ -176,7 +181,7 @@ Computed from `common/transformations/camera.py`, `common/transformations/model.
 | `camerad`: Cam 2 (cabin) `GPU_ISP` → NEON CPU on Gold Core 6 | `patchsets/mainline-pix/openpilot/0002-camerad-camss-cabin-neon-cpu-core6.patch` | Reclaims ~4.1 ms/frame (~8% GPU) & removes GLES context switches (`CAMSS_CABIN_GPU=1` override) |
 | `dmonitoring`: 10 Hz decimation + `QCOM_GPU_PRIO=2` | `patchsets/features/vision-perf/openpilot/0001-services-dmonitoring-10hz.patch`, `0003-dmonitoring-10hz-low-gpu-priority.patch` | Reclaims ~6.7 ms/frame (~13% GPU); `DT_DMON=0.1` keeps safety/sleep timers exact |
 | `pandad`: Soft-PLL phase-locking 100 Hz tick to `modelV2 + 1.5 ms` | `patchsets/mainline-pix/openpilot/0003-pandad-phase-lock-100hz-to-modelv2.patch` | `RateKeeper::nudgePhase` (±0.5 ms max slew/tick) trims ~4–5 ms off `modelV2 → carControl` |
-| *Deferred / Excluded* | Gold CPU 2.4 GHz cap (excluded by user), OS04C10 native wide crop (conflicts with V-ASM — see Section 8E), **W8A16 quantization (tested & rejected — see D below)**, **`BEAM=2` compiler search (tested & rejected — see Section 8C)** |
+| *Deferred / Excluded* | Gold CPU 2.4 GHz cap (excluded by user), OS04C10 native wide crop (conflicts with V-ASM — see Section 8E), **W8A16 quantization (tested & rejected — see D below)**, **`BEAM=2` compiler search (tested & rejected — see Section 8C)** |  |
 
 ### B. Standalone & Full `ModelState.run()` Before vs. After (675 MHz GPU, Core 7 @ 1.69 GHz)
 
