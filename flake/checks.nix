@@ -437,6 +437,8 @@ in
         ++ [
           ps.pytest
           ps.parameterized
+          ps.hypothesis
+          ps.z3-solver
         ]
       );
 
@@ -523,6 +525,53 @@ in
         name = "modeld-turn-blend-test";
         testFile = ../tests/host/test_modeld_turn_blend_and_blendful.py;
       };
+
+      # Post-model Python driving stack verification:
+      # 1) Hypothesis property-based & stateful tests + route 0000006e fid=39903 full-chain replay into C libsafety
+      drivingStackPropertiesTest =
+        pkgs.runCommand "driving-stack-properties-test"
+          {
+            nativeBuildInputs = [
+              pkgs.stdenv.cc
+              hostTestPython
+            ];
+            hardeningDisable = [ "fortify" ];
+          }
+          ''
+            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            cp -r --no-preserve=mode "$host/opendbc_repo" "$TMPDIR/opendbc_repo"
+            export PYTHONPATH="$TMPDIR/opendbc_repo:$host:$host/msgq_repo"
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir="$TMPDIR/pytest-cache" \
+              "${../tests/host/test_driving_stack_properties.py}" 2>&1 | tee $out
+          '';
+
+      # 2) Z3 SMT exhaustive symbolic safety-envelope proofs (clip_curvature ⊂ Panda, EPS ±198° < 200°, MADS hysteresis)
+      drivingStackSmtTest = mkHostPytestCheck {
+        name = "driving-stack-smt-test";
+        testFile = ../tests/host/test_driving_stack_smt.py;
+      };
+
+      # 3) Parallel Nix-native AST mutation testing across FirstOrderFilter, drive_helpers, Blendful, LongControl, CarController
+      drivingStackMutationTest =
+        pkgs.runCommand "driving-stack-mutation-test"
+          {
+            nativeBuildInputs = [
+              pkgs.stdenv.cc
+              hostTestPython
+            ];
+            hardeningDisable = [ "fortify" ];
+          }
+          ''
+            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            cp -r --no-preserve=mode "$host/opendbc_repo" "$TMPDIR/opendbc_repo"
+            export PYTHONPATH="$TMPDIR/opendbc_repo:$host:$host/msgq_repo"
+            export HOME="$TMPDIR"
+            python3 "${../tests/host/mutate_driving_stack.py}" \
+              --host-root "$host" \
+              --opendbc-root "$TMPDIR/opendbc_repo" \
+              --tests-dir "${../tests/host}" 2>&1 | tee $out
+          '';
 
       # Closed-loop Ascent 2023 longitudinal & subaru-gen2-long CAN/UDS DID 0x1530 protocol tests
       ascentLongitudinalTest = mkHostPytestCheck {
@@ -1108,6 +1157,9 @@ in
           drive-index-test = driveIndexTest;
           controlsd-mads-card-test = controlsdMadsCardTest;
           modeld-turn-blend-test = modeldTurnBlendTest;
+          driving-stack-properties-test = drivingStackPropertiesTest;
+          driving-stack-smt-test = drivingStackSmtTest;
+          driving-stack-mutation-test = drivingStackMutationTest;
           ascent-longitudinal-test = ascentLongitudinalTest;
           ascent-route-replay-test = ascentRouteReplayTest;
           aa-sender-test = aaSenderTest;

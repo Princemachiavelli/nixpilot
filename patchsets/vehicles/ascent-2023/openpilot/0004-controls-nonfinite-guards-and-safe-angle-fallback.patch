@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Fri, 25 Dec 2026 07:35:00 -0800
+Subject: [PATCH 4/4] controls: guard FirstOrderFilter, clip_curvature, controlsd, planner, and LongControl against NaN latches
+
+Hardens the post-model Python control stack against transient non-finite inputs:
+- FirstOrderFilter.update() refuses to ingest non-finite samples and self-heals
+  if internal state was ever non-finite (protects Blendful, radard filters, and
+  LongitudinalPlanner v_desired_filter).
+- drive_helpers.clip_curvature() sanitizes non-finite v_ego, roll, prev_curvature,
+  and new_curvature so controlsd.desired_curvature can never permanently latch NaN.
+- controlsd.py falls back to CS.steeringAngleDeg (and drops CC.latActive) instead
+  of clamping raw steeringAngleDeg to 0.0 deg (which steered -2 deg right on Ascent
+  with +2 deg angleOffsetDeg).
+- LongitudinalPlanner and LongControl reject non-finite candidate accelerations
+  and reset PID/filter state instead of poisoning v_desired_filter or pid.i.
+---
+ openpilot/common/filter_simple.py                 | 13 +++++++++++--
+ openpilot/selfdrive/controls/controlsd.py         | 18 ++++++++++++++++--
+ openpilot/selfdrive/controls/lib/drive_helpers.py |  9 +++++++++
+ openpilot/selfdrive/controls/lib/longcontrol.py   |  9 +++++++++
+ .../controls/lib/longitudinal_planner.py          | 14 ++++++++++++--
+ 5 files changed, 57 insertions(+), 6 deletions(-)
+
+diff --git a/openpilot/common/filter_simple.py b/openpilot/common/filter_simple.py
+--- a/openpilot/common/filter_simple.py
++++ b/openpilot/common/filter_simple.py
+@@ -1,3 +1,6 @@
++import numpy as np
++
++
+ class FirstOrderFilter:
+   def __init__(self, x0, rc, dt, initialized=True):
+     self.x = x0
+@@ -9,9 +12,14 @@ class FirstOrderFilter:
+     self.alpha = self.dt / (rc + self.dt)
+ 
+   def update(self, x):
+-    if self.initialized:
++    if not np.all(np.isfinite(x)):
++      if not np.all(np.isfinite(self.x)):
++        self.x = np.zeros_like(self.x) if isinstance(self.x, np.ndarray) else 0.0
++        self.initialized = False
++      return self.x
++    if self.initialized and np.all(np.isfinite(self.x)):
+       self.x = (1. - self.alpha) * self.x + self.alpha * x
+     else:
+       self.initialized = True
+-      self.x = x
++      self.x = x.copy() if isinstance(x, np.ndarray) else x
+     return self.x
+diff --git a/openpilot/selfdrive/controls/controlsd.py b/openpilot/selfdrive/controls/controlsd.py
+--- a/openpilot/selfdrive/controls/controlsd.py
++++ b/openpilot/selfdrive/controls/controlsd.py
+@@ -238,8 +238,14 @@ class Controls:
+     # Steering PID loop and lateral MPC
+     # Reset desired curvature to current to avoid violating the limits on engage
++    if not math.isfinite(self.curvature):
++      self.curvature = 0.0
++    if not math.isfinite(self.desired_curvature):
++      self.desired_curvature = self.curvature
+     if self.sm.valid['lateralManeuverPlan']:
+       new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
+     else:
+       new_desired_curvature = model_v2.action.desiredCurvature if CC.latActive else self.curvature
++    if not math.isfinite(new_desired_curvature):
++      new_desired_curvature = self.desired_curvature
+     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
+     lat_delay = self.sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
+@@ -260,5 +266,14 @@ class Controls:
+       if not math.isfinite(attr):
+         cloudlog.error(f"actuators.{p} not finite {actuators.to_dict()}")
+-        setattr(actuators, p, 0.0)
++        if p == 'steeringAngleDeg' and self.CP.steerControlType == car.CarParams.SteerControlType.angle:
++          fallback_deg = float(CS.steeringAngleDeg) if math.isfinite(CS.steeringAngleDeg) else 0.0
++          setattr(actuators, p, fallback_deg)
++          CC.latActive = False
++        else:
++          setattr(actuators, p, 0.0)
++          if p in ('curvature', 'torque'):
++            CC.latActive = False
++          elif p in ('accel', 'gas', 'brake'):
++            CC.longActive = False
+ 
+     return CC, lac_log
+diff --git a/openpilot/selfdrive/controls/lib/drive_helpers.py b/openpilot/selfdrive/controls/lib/drive_helpers.py
+--- a/openpilot/selfdrive/controls/lib/drive_helpers.py
++++ b/openpilot/selfdrive/controls/lib/drive_helpers.py
+@@ -32,5 +32,14 @@ def smooth_value(val, prev_val, tau, dt=DT_MDL):
+ def clip_curvature(v_ego, prev_curvature, new_curvature, roll) -> tuple[float, bool]:
+   # This function respects ISO lateral jerk and acceleration limits + a max curvature
++  if not np.isfinite(v_ego):
++    v_ego = MIN_SPEED
++  if not np.isfinite(roll):
++    roll = 0.0
++  if not np.isfinite(prev_curvature):
++    prev_curvature = 0.0
++  if not np.isfinite(new_curvature):
++    new_curvature = prev_curvature
++
+   v_ego = max(v_ego, MIN_SPEED)
+   max_curvature_rate = MAX_LATERAL_JERK / (v_ego ** 2)  # inexact calculation, check https://github.com/commaai/openpilot/pull/24755
+   new_curvature = np.clip(new_curvature,
+diff --git a/openpilot/selfdrive/controls/lib/longcontrol.py b/openpilot/selfdrive/controls/lib/longcontrol.py
+--- a/openpilot/selfdrive/controls/lib/longcontrol.py
++++ b/openpilot/selfdrive/controls/lib/longcontrol.py
+@@ -50,6 +50,12 @@ class LongControl:
+     """Update longitudinal control. This updates the state machine and runs a PID loop"""
+     self.pid.neg_limit = accel_limits[0]
+     self.pid.pos_limit = accel_limits[1]
+ 
++    if not (np.isfinite(a_target) and np.isfinite(CS.aEgo) and np.isfinite(CS.vEgo)):
++      self.reset()
++      self.last_output_accel = 0.0
++      return 0.0
++    if not np.isfinite(self.last_output_accel):
++      self.last_output_accel = 0.0
+     self.long_control_state = long_control_state_trans(active, self.long_control_state, should_stop,
+                                                        CS.brakePressed, CS.cruiseState.standstill)
+@@ -70,5 +76,8 @@ class LongControl:
+       output_accel = self.pid.update(error, speed=CS.vEgo,
+                                      feedforward=a_target)
+ 
++    if not np.isfinite(output_accel):
++      self.reset()
++      output_accel = 0.0
+     self.last_output_accel = np.clip(output_accel, accel_limits[0], accel_limits[1])
+     return self.last_output_accel
+diff --git a/openpilot/selfdrive/controls/lib/longitudinal_planner.py b/openpilot/selfdrive/controls/lib/longitudinal_planner.py
+--- a/openpilot/selfdrive/controls/lib/longitudinal_planner.py
++++ b/openpilot/selfdrive/controls/lib/longitudinal_planner.py
+@@ -125,4 +125,9 @@ class LongitudinalPlanner:
+     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
+     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
++    if not np.isfinite(curve_offset):
++      self.curve_speed.reset()
++      curve_offset = 0.0
+     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
++    if not np.isfinite(output_a_target_e2e):
++      output_a_target_e2e = self.a_cruise if np.isfinite(self.a_cruise) else 0.0
+     output_should_stop_e2e = sm['modelV2'].action.shouldStop
+@@ -137,11 +142,16 @@ class LongitudinalPlanner:
+     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
+                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
+                   (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
++    finite_candidates = [c for c in candidates if np.isfinite(c[0])]
++    if not finite_candidates:
++      finite_candidates = [(0.0, LongitudinalPlanSource.cruise, False)]
+ 
+-    output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
+-    self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
++    output_a_target, self.mpc.source, _ = min(finite_candidates, key=lambda c: c[0])
++    self.output_should_stop = any(should_stop for _, _, should_stop in finite_candidates)
+     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
+ 
+-    self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
++    a_prev_safe = a_prev if np.isfinite(a_prev) else self.output_a_target
++    v_next = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev_safe) / 2.0
++    self.v_desired_filter.x = v_next if np.isfinite(v_next) else max(0.0, float(v_ego) if np.isfinite(v_ego) else 0.0)
+ 
+   def publish(self, sm, pm):

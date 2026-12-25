@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Fri, 25 Dec 2026 07:36:00 -0800
+Subject: [PATCH 5/5] Subaru: guard CarController angle steering and FirstOrderFilter against non-finite inputs
+
+Prevents any non-finite steeringAngleDeg, vEgo, angle_filter state, or
+apply_angle_last from corrupting ES_LKAS_ANGLE (0x124) or latching angle_filter.x.
+---
+ opendbc/car/common/filter_simple.py | 12 ++++++++++--
+ opendbc/car/subaru/carcontroller.py | 27 +++++++++++++++++++++------
+ 2 files changed, 31 insertions(+), 8 deletions(-)
+
+diff --git a/opendbc/car/common/filter_simple.py b/opendbc/car/common/filter_simple.py
+--- a/opendbc/car/common/filter_simple.py
++++ b/opendbc/car/common/filter_simple.py
+@@ -1,3 +1,6 @@
++import numpy as np
++
++
+ class FirstOrderFilter:
+   # first order filter
+   def __init__(self, x0, rc, dt, initialized=True):
+@@ -15,9 +18,14 @@ class FirstOrderFilter:
+     self._alpha = self._dt / (self._rc + self._dt)
+ 
+   def update(self, x):
+-    if self.initialized:
++    if not np.all(np.isfinite(x)):
++      if not np.all(np.isfinite(self.x)):
++        self.x = np.zeros_like(self.x) if isinstance(self.x, np.ndarray) else 0.0
++        self.initialized = False
++      return self.x
++    if self.initialized and np.all(np.isfinite(self.x)):
+       self.x = (1. - self._alpha) * self.x + self._alpha * x
+     else:
+       self.initialized = True
+-      self.x = x
++      self.x = x.copy() if isinstance(x, np.ndarray) else x
+     return self.x
+diff --git a/opendbc/car/subaru/carcontroller.py b/opendbc/car/subaru/carcontroller.py
+--- a/opendbc/car/subaru/carcontroller.py
++++ b/opendbc/car/subaru/carcontroller.py
+@@ -43,43 +43,54 @@ class CarController(CarControllerBase):
+       self.angle_filter = FirstOrderFilter(0.0, 0.3, DT_CTRL)
+ 
+   def update_angle_steering(self, CC, CS):
++    actual_deg = float(CS.out.steeringAngleDeg) if np.isfinite(CS.out.steeringAngleDeg) else 0.0
++    cmd_deg = float(CC.actuators.steeringAngleDeg)
++    inputs_finite = bool(np.isfinite(cmd_deg) and np.isfinite(CS.out.steeringAngleDeg))
++    if not np.isfinite(self.angle_filter.x):
++      self.angle_filter.x = actual_deg
++    if not np.isfinite(self.apply_angle_last):
++      self.apply_angle_last = actual_deg
++
+     # filter at the control loop rate, including frames without a steering message
+-    if CC.latActive:
++    if CC.latActive and inputs_finite:
+       # Keep moderate low-speed smoothing so crawl-speed plan noise cannot reverse 0x124
+       # mid-turn and dump EPS torque, while cutting stock 0.30s lag ~2-3x during 90-deg turns.
+       base_rc = float(np.interp(CS.out.vEgo, [5.0, 10.0, 20.0], [0.16, 0.08, 0.0]))
+       turn_demand = max(
+         abs(CC.actuators.steeringAngleDeg),
+         abs(CC.actuators.steeringAngleDeg - CS.out.steeringAngleDeg) * 2.5,
+       )
+       turn_scale = float(np.interp(turn_demand, [15.0, 40.0], [1.0, 0.65]))
+       self.angle_filter.update_alpha(base_rc * turn_scale)
+       self.angle_filter.update(CC.actuators.steeringAngleDeg)
+     else:
+-      self.angle_filter.x = CS.out.steeringAngleDeg
++      self.angle_filter.x = actual_deg
+ 
+     if (self.frame % self.p.STEER_STEP) != 0:
+       return []
+ 
+     # engaging while the driver steers or past the Ascent EPS 200 deg ceiling can start beyond
+     # panda or EPS bounds; wait until released and both actual and last sent angle are inside +/-MAX_ACTIVE_ANGLE_DEG
+-    lat_active = CC.latActive and (
++    lat_active = CC.latActive and inputs_finite and (
+       self.lat_active_last or (
+         not CS.out.steeringPressed
+-        and abs(CS.out.steeringAngleDeg) <= MAX_ACTIVE_ANGLE_DEG
++        and abs(actual_deg) <= MAX_ACTIVE_ANGLE_DEG
+         and abs(self.apply_angle_last) <= MAX_ACTIVE_ANGLE_DEG
+       )
+     )
+     self.lat_active_last = lat_active
+ 
+     if lat_active:
+       angle_target = float(np.clip(self.angle_filter.x, -MAX_ACTIVE_ANGLE_DEG, MAX_ACTIVE_ANGLE_DEG))
+     else:
+-      self.angle_filter.x = CS.out.steeringAngleDeg
+-      angle_target = CS.out.steeringAngleDeg
++      self.angle_filter.x = actual_deg
++      angle_target = actual_deg
+ 
+-    apply_angle = apply_steer_angle_limits_vm(angle_target, self.apply_angle_last, CS.out.vEgo,
+-                                              CS.out.steeringAngleDeg, lat_active, self.p, self.VM)
++    v_ego = float(CS.out.vEgo) if np.isfinite(CS.out.vEgo) else 0.0
++    apply_angle = apply_steer_angle_limits_vm(angle_target, self.apply_angle_last, v_ego,
++                                              actual_deg, lat_active, self.p, self.VM)
++    if not np.isfinite(apply_angle):
++      apply_angle = actual_deg
+ 
+     self.apply_angle_last = apply_angle
+     return [subarucan.create_steering_control_angle(self.packer, apply_angle, lat_active)]
