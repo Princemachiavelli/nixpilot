@@ -2,7 +2,7 @@
 # Example personal deploy wrapper for the Ascent 2023 comma four.
 # Populates personal hosts, SSH key, and R2 cache defaults and delegates to scripts/deploy-device.
 #
-# Usage: examples/ascent-2023/scripts/deploy-ascent [--copy-only] <toplevel-store-path> [profile=mainline-pix-sng]
+# Usage: examples/ascent-2023/scripts/deploy-ascent [--copy-only] [--wait-disengaged [secs]] <toplevel-store-path> [profile=mainline-pix-sng]
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -12,16 +12,33 @@ export NIXPILOT_SSH_KEY=${NIXPILOT_SSH_KEY:-$HOME/.ssh/personal}
 export NIXPILOT_HOSTS=${NIXPILOT_HOSTS:-"192.168.4.26 100.102.238.81"}
 export NIXPILOT_CACHE_URL=${NIXPILOT_CACHE_URL:-http://oci-hub:5751}
 
-COPY_ARGS=()
-if [ "${1:-}" = "--copy-only" ]; then
-  COPY_ARGS=(--copy-only)
-  shift
-fi
+EXTRA_ARGS=()
+COPY_ONLY=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --copy-only)
+      COPY_ONLY=1
+      EXTRA_ARGS+=("$1")
+      shift
+      ;;
+    --wait-disengaged)
+      EXTRA_ARGS+=("$1")
+      shift
+      if [ $# -gt 0 ] && [[ "$1" =~ ^[0-9]+$ ]]; then
+        EXTRA_ARGS+=("$1")
+        shift
+      fi
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
 
-TOPLEVEL=${1:?usage: examples/ascent-2023/scripts/deploy-ascent [--copy-only] <toplevel-store-path> [profile=mainline-pix-sng]}
+TOPLEVEL=${1:?usage: examples/ascent-2023/scripts/deploy-ascent [--copy-only] [--wait-disengaged [secs]] <toplevel-store-path> [profile=mainline-pix-sng]}
 PROFILE=${2:-mainline-pix-sng}
 
-"$REPO_ROOT/scripts/deploy-device" "${COPY_ARGS[@]}" "$TOPLEVEL" "$PROFILE"
-if [ "${#COPY_ARGS[@]}" -eq 0 ]; then
+"$REPO_ROOT/scripts/deploy-device" "${EXTRA_ARGS[@]}" "$TOPLEVEL" "$PROFILE"
+if [ "$COPY_ONLY" -eq 0 ]; then
   "$SCRIPT_DIR/check-ig-on"
 fi

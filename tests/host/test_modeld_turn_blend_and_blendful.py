@@ -630,3 +630,61 @@ class TestRightTurnWideApproachAndLookahead:
             right_road_edge_y=2.8,
         )
         assert compute_right_turn_approach_curvature(out_already_left, 30.0, 6.0) == 0.0
+
+
+class TestNonFiniteModelRecovery:
+    def test_single_nan_frame_does_not_latch_blendful_or_desired_curvature(self):
+        """Regression for route 0000006e seg 33 fid=39903: one NaN frame must never poison Blendful."""
+        bf = Blendful(BlendfulConfig())
+        prev = log.ModelDataV2.Action()
+        v = 31.0  # ~70 mph
+
+        # Warm up Blendful on steady highway lane centering
+        for _ in range(40):
+            out = _make_model_output(
+                v_ego=v, action_curv=-0.0003, plan_curv=-0.0003, lane_offset=0.35
+            )
+            prev = get_action_from_model(
+                out,
+                prev,
+                0.3,
+                0.3,
+                v,
+                partial(bf.update, out, v, True, enabled=True),
+            )
+        assert np.isfinite(prev.desiredCurvature)
+        assert bf.curvature > 0.0
+        good_curv = prev.desiredCurvature
+
+        # Inject single corrupted frame (action curvature = NaN, accel = 2.96, corrupted lane lines)
+        bad_out = _make_model_output(
+            v_ego=v, action_curv=float("nan"), plan_curv=0.0, lane_offset=0.0
+        )
+        bad_out["action"][0, 1] = 2.96
+        bad_out["lane_lines"][0, 1, :, 0] = float("nan")
+        prev = get_action_from_model(
+            bad_out,
+            prev,
+            0.3,
+            0.3,
+            v,
+            partial(bf.update, bad_out, v, True, enabled=True),
+        )
+        assert np.isfinite(prev.desiredCurvature)
+        assert prev.desiredCurvature == pytest.approx(good_curv, abs=1e-9)
+
+        # Next valid frame immediately returns finite steering and Blendful keeps working
+        for _ in range(40):
+            out = _make_model_output(
+                v_ego=v, action_curv=-0.0003, plan_curv=-0.0003, lane_offset=0.35
+            )
+            prev = get_action_from_model(
+                out,
+                prev,
+                0.3,
+                0.3,
+                v,
+                partial(bf.update, out, v, True, enabled=True),
+            )
+            assert np.isfinite(prev.desiredCurvature)
+        assert bf.curvature > 0.0

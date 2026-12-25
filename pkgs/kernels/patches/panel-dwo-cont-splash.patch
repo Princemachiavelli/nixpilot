@@ -11,11 +11,13 @@ index b40f012..61fb3b6 100644
  #include <linux/fs.h>
  #include <linux/gpio/consumer.h>
  #include <linux/mod_devicetable.h>
-@@ -43,6 +45,12 @@ struct dwo_240x536 {
+@@ -43,6 +45,14 @@ struct dwo_240x536 {
  	u8 max_brightness_percent;
  	bool prepared;
  	bool display_off;
 +	bool boot_on;
++	bool boot_display_on_pending;
++	u16 last_brightness;
 +	u16 gamma_curves[3][25];
 +	bool gamma_loaded;
 +	bool gamma_pending;
@@ -24,7 +26,7 @@ index b40f012..61fb3b6 100644
  };
  
  static inline struct dwo_240x536 *to_dwo_240x536(struct drm_panel *panel)
-@@ -113,6 +121,71 @@ static int dwo_240x536_off(struct dwo_240x536 *ctx)
+@@ -113,6 +123,77 @@ static int dwo_240x536_off(struct dwo_240x536 *ctx)
  	return dsi_ctx.accum_err;
  }
  
@@ -88,15 +90,21 @@ index b40f012..61fb3b6 100644
 +	struct dwo_240x536 *ctx = container_of(work, struct dwo_240x536, gamma_work);
 +
 +	mutex_lock(&ctx->lock);
-+	if (ctx->prepared && ctx->gamma_loaded)
++	if (ctx->prepared && ctx->gamma_loaded) {
 +		dwo_240x536_apply_gamma_locked(ctx);
++		if (!ctx->display_off) {
++			mipi_dsi_dcs_set_display_on(ctx->dsi);
++			if (ctx->last_brightness > 0)
++				mipi_dsi_dcs_set_display_brightness(ctx->dsi, ctx->last_brightness);
++		}
++	}
 +	mutex_unlock(&ctx->lock);
 +}
 +
  static int dwo_240x536_prepare(struct drm_panel *panel)
  {
  	struct dwo_240x536 *ctx = to_dwo_240x536(panel);
-@@ -120,6 +193,16 @@ static int dwo_240x536_prepare(struct drm_panel *panel)
+@@ -120,6 +201,17 @@ static int dwo_240x536_prepare(struct drm_panel *panel)
  
  	mutex_lock(&ctx->lock);
  
@@ -105,6 +113,7 @@ index b40f012..61fb3b6 100644
 +		ctx->boot_on = false;
 +		ctx->prepared = true;
 +		ctx->display_off = false;
++		ctx->boot_display_on_pending = true;
 +		ctx->gamma_pending = ctx->gamma_loaded;
 +		ctx->boot_bl_seen = false;
 +		goto out_unlock;
@@ -113,22 +122,24 @@ index b40f012..61fb3b6 100644
  	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
  	if (ret < 0)
  		goto out_unlock;
-@@ -139,6 +222,8 @@ static int dwo_240x536_prepare(struct drm_panel *panel)
+@@ -139,6 +231,9 @@ static int dwo_240x536_prepare(struct drm_panel *panel)
  
  	ctx->prepared = true;
  	ctx->display_off = false;
++	ctx->boot_display_on_pending = false;
 +	ctx->gamma_pending = false;
 +	dwo_240x536_apply_gamma_locked(ctx);
  
  out_unlock:
  	mutex_unlock(&ctx->lock);
-@@ -165,13 +250,16 @@ static int dwo_240x536_unprepare(struct drm_panel *panel)
+@@ -165,13 +260,17 @@ static int dwo_240x536_unprepare(struct drm_panel *panel)
  	struct dwo_240x536 *ctx = to_dwo_240x536(panel);
  
  	mutex_lock(&ctx->lock);
 -
  	ctx->prepared = false;
  	ctx->display_off = true;
++	ctx->boot_display_on_pending = false;
 +	ctx->gamma_pending = false;
 +	mutex_unlock(&ctx->lock);
  
@@ -141,7 +152,7 @@ index b40f012..61fb3b6 100644
  	mutex_unlock(&ctx->lock);
  	return 0;
  }
-@@ -217,6 +305,16 @@ static int dwo_240x536_bl_update_status(struct backlight_device *bl)
+@@ -217,28 +316,51 @@ static int dwo_240x536_bl_update_status(struct backlight_device *bl)
  	if (!ctx->prepared)
  		goto out_unlock;
  
@@ -158,7 +169,30 @@ index b40f012..61fb3b6 100644
  	max_brightness = (bl->props.max_brightness * ctx->max_brightness_percent) / 100;
  	brightness = min(brightness, max_brightness);
  
-@@ -238,6 +336,11 @@ static int dwo_240x536_bl_update_status(struct backlight_device *bl)
+-	if (ctx->display_off && brightness > 0) {
++	if ((ctx->display_off || ctx->boot_display_on_pending) && brightness > 0) {
++		/*
++		 * Always assert DISPLAY_ON (0x29) once after cont_splash handoff: idempotent
++		 * when already on, and recovers an OLED left dark across a live power cycle.
++		 */
+ 		ret = mipi_dsi_dcs_set_display_on(ctx->dsi);
+ 		if (ret < 0)
+ 			goto out_unlock;
+ 		ctx->display_off = false;
++		ctx->boot_display_on_pending = false;
+ 	}
+ 
++	if (brightness > 0)
++		ctx->last_brightness = brightness;
++
+ 	ret = mipi_dsi_dcs_set_display_brightness(ctx->dsi, brightness);
+ 	if (ret < 0)
+ 		goto out_unlock;
+ 
+ 	if (!ctx->display_off && brightness == 0) {
+ 		ret = mipi_dsi_dcs_set_display_off(ctx->dsi);
+ 		if (ret < 0)
+ 			goto out_unlock;
  		ctx->display_off = true;
  	}
  
@@ -170,6 +204,7 @@ index b40f012..61fb3b6 100644
  out_unlock:
  	mutex_unlock(&ctx->lock);
  	return ret;
+ }
 @@ -287,8 +390,70 @@ static ssize_t max_brightness_percent_store(struct device *dev,
  }
  static DEVICE_ATTR_RW(max_brightness_percent);

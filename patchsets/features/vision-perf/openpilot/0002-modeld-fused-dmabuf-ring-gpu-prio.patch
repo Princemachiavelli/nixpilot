@@ -36,7 +36,7 @@ index 948db87..b153eaf 100755
      self.input_shapes = {name: (shape, np.dtype(dtype)) for name, (shape, dtype, _) in jits['input_specs'].items()}
      self.state_pairs = {name: f'next_{name}' for name in self.input_shapes if f'next_{name}' in jits['metadata']['output_shapes']}
      self.vision_input_names = ('img', 'big_img')
-@@ -296,19 +303,45 @@ class ModelState:
+@@ -296,19 +303,47 @@ class ModelState:
  
      stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
      self.frame_copy_size = stride * (y_height + uv_height)
@@ -45,6 +45,8 @@ index 948db87..b153eaf 100755
 +    self._supports_dmabuf = False
 +    self._supports_from_blob = False
 +    self._import_dmabuf = None
++    self._last_valid_outputs: dict[str, np.ndarray] | None = None
++    self._nonfinite_count = 0
 +    if self.fused:
 +      self._supports_from_blob = hasattr(getattr(Device[self.model_device], 'iface', None), 'map')
 +      try:
@@ -161,16 +163,27 @@ index 948db87..b153eaf 100755
      if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
        raise RuntimeError(f"chestnut failed with {err}")
      if after_enqueue is not None:
-@@ -364,6 +439,8 @@ class ModelState:
+@@ -364,6 +441,17 @@ class ModelState:
      model_output = self.copy_outputs().numpy()[0]
-     if self.chestnut and not np.all(np.isfinite(model_output)):
-       raise RuntimeError("model output not finite")
+-    if self.chestnut and not np.all(np.isfinite(model_output)):
+-      raise RuntimeError("model output not finite")
++    if not np.all(np.isfinite(model_output)):
++      if self.chestnut:
++        raise RuntimeError("model output not finite")
++      self._nonfinite_count += 1
++      cloudlog.error(f"modeld: non-finite QCOM model output ({self._nonfinite_count} consecutive), skipping state swap")
++      if self._nonfinite_count >= 3 or self._last_valid_outputs is None:
++        self.reset()
++        raise RuntimeError("model output not finite")
++      return self._last_valid_outputs
++    self._nonfinite_count = 0
 +    if self.fused:
 +      self._img_ring_idx = (self._img_ring_idx + 1) % 5
      for name, next_name in self.state_pairs.items():
        self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
      outputs_dict = self.parser.parse_outputs(self.slice_outputs(model_output, self.output_slices))
-@@ -382,6 +459,11 @@ class ModelState:
++    self._last_valid_outputs = outputs_dict
+@@ -382,6 +471,13 @@ class ModelState:
        # assign(0) would compile a kernel
        buf = self.input_queues[key]._buffer()
        buf.copy_from(Tensor(np.zeros(buf.nbytes, dtype=np.uint8), device='NPY')._buffer())
@@ -179,6 +192,8 @@ index 948db87..b153eaf 100755
 +        buf = t._buffer()
 +        buf.copy_from(Tensor(np.zeros(buf.nbytes, dtype=np.uint8), device='NPY')._buffer())
 +      self._img_ring_idx = 0
++    self._last_valid_outputs = None
++    self._nonfinite_count = 0
      self.prev_desire[:] = 0
  
  

@@ -26,160 +26,252 @@ let
   '';
 
   profileScript = pkgs.writeShellScriptBin "nixpilot-profile" ''
-    set -euo pipefail
-    base=""
-    if [ -L /nix/var/nix/profiles/system ] && [ -d /nix/var/nix/profiles/system ]; then
-      base=$(readlink -f /nix/var/nix/profiles/system)
-    elif [ -f /etc/nixpilot-base-system ]; then
-      base=$(cat /etc/nixpilot-base-system)
-    elif [ -L /sbin/init ]; then
-      base=$(dirname "$(readlink -f /sbin/init)")
-    else
-      base=$(readlink -f /run/current-system)
-    fi
-
-    meta_val() {
-      local f="$1" key="$2"
-      [ -f "$f" ] || return 0
-      sed -n "s/^''${key}=//p" "$f" | head -n 1
-    }
-
-    current=$(readlink -f /run/current-system)
-    cur_kernel=$(meta_val "$current/nixpilot-meta" kernel)
-    [ -n "$cur_kernel" ] || cur_kernel=$(meta_val /BUILD kernel)
-    cur_boot_img=$(meta_val "$current/nixpilot-meta" boot_img)
-
-    cmd=''${1:-status}
-    shift || true
-
-    case "$cmd" in
-      status|list)
-        echo "=== active (/BUILD) ==="
-        cat /BUILD 2>/dev/null || true
-        echo "=== boot counter / GPT ==="
-        ${bootctlPkg}/bin/nixpilot-bootctl status || true
-        echo "=== last-working GC root ==="
-        ${lastWorkingPkg}/bin/nixpilot-last-working status || true
-        echo "=== available profiles (root: $base) ==="
-        bk=$(meta_val "$base/nixpilot-meta" kernel)
-        bc=$(meta_val "$base/nixpilot-meta" camera)
-        btag=""
-        if [ -n "$bk" ] && [ -n "$cur_kernel" ] && [ "$bk" != "$cur_kernel" ]; then
-          btag=" [reboot: $bk/$bc]"
-        elif [ -n "$bk" ]; then
-          btag=" [$bk/$bc]"
+        set -euo pipefail
+        base=""
+        if [ -L /nix/var/nix/profiles/system ] && [ -d /nix/var/nix/profiles/system ]; then
+          base=$(readlink -f /nix/var/nix/profiles/system)
+        elif [ -f /etc/nixpilot-base-system ]; then
+          base=$(cat /etc/nixpilot-base-system)
+        elif [ -L /sbin/init ]; then
+          base=$(dirname "$(readlink -f /sbin/init)")
+        else
+          base=$(readlink -f /run/current-system)
         fi
-        echo "  base$btag"
-        if [ -d "$base/specialisation" ]; then
-          for p in "$base"/specialisation/*; do
-            [ -e "$p" ] || continue
-            pname=$(basename "$p")
-            pk=$(meta_val "$p/nixpilot-meta" kernel)
-            pc=$(meta_val "$p/nixpilot-meta" camera)
-            ptag=""
-            if [ -n "$pk" ] && [ -n "$cur_kernel" ] && [ "$pk" != "$cur_kernel" ]; then
-              ptag=" [reboot: $pk/$pc]"
-            elif [ -n "$pk" ]; then
-              ptag=" [$pk/$pc]"
+
+        meta_val() {
+          local f="$1" key="$2"
+          [ -f "$f" ] || return 0
+          sed -n "s/^''${key}=//p" "$f" | head -n 1
+        }
+
+        current=$(readlink -f /run/current-system)
+        cur_kernel=$(meta_val "$current/nixpilot-meta" kernel)
+        [ -n "$cur_kernel" ] || cur_kernel=$(meta_val /BUILD kernel)
+        cur_boot_img=$(meta_val "$current/nixpilot-meta" boot_img)
+
+        cmd=''${1:-status}
+        shift || true
+
+        case "$cmd" in
+          status|list)
+            echo "=== active (/BUILD) ==="
+            cat /BUILD 2>/dev/null || true
+            echo "=== boot counter / GPT ==="
+            ${bootctlPkg}/bin/nixpilot-bootctl status || true
+            echo "=== last-working GC root ==="
+            ${lastWorkingPkg}/bin/nixpilot-last-working status || true
+            echo "=== available profiles (root: $base) ==="
+            bk=$(meta_val "$base/nixpilot-meta" kernel)
+            bc=$(meta_val "$base/nixpilot-meta" camera)
+            btag=""
+            if [ -n "$bk" ] && [ -n "$cur_kernel" ] && [ "$bk" != "$cur_kernel" ]; then
+              btag=" [reboot: $bk/$bc]"
+            elif [ -n "$bk" ]; then
+              btag=" [$bk/$bc]"
             fi
-            echo "  $pname$ptag"
-          done
-        fi
-        exit 0
-        ;;
-      confirm)
-        exec ${bootctlPkg}/bin/nixpilot-bootctl confirm
-        ;;
-      rollback)
-        exec ${bootctlPkg}/bin/nixpilot-bootctl rollback "$@"
-        ;;
-      mark-working)
-        exec ${lastWorkingPkg}/bin/nixpilot-last-working mark "$@"
-        ;;
-    esac
+            echo "  base$btag"
+            if [ -d "$base/specialisation" ]; then
+              for p in "$base"/specialisation/*; do
+                [ -e "$p" ] || continue
+                pname=$(basename "$p")
+                pk=$(meta_val "$p/nixpilot-meta" kernel)
+                pc=$(meta_val "$p/nixpilot-meta" camera)
+                ptag=""
+                if [ -n "$pk" ] && [ -n "$cur_kernel" ] && [ "$pk" != "$cur_kernel" ]; then
+                  ptag=" [reboot: $pk/$pc]"
+                elif [ -n "$pk" ]; then
+                  ptag=" [$pk/$pc]"
+                fi
+                echo "  $pname$ptag"
+              done
+            fi
+            exit 0
+            ;;
+          confirm)
+            exec ${bootctlPkg}/bin/nixpilot-bootctl confirm
+            ;;
+          rollback)
+            exec ${bootctlPkg}/bin/nixpilot-bootctl rollback "$@"
+            ;;
+          mark-working)
+            exec ${lastWorkingPkg}/bin/nixpilot-last-working mark "$@"
+            ;;
+        esac
 
-    if [ "$cmd" = "last-working" ]; then
-      if [ ! -L /nix/var/nix/gcroots/nixpilot-last-working ]; then
-        echo "error: no last-working GC root recorded yet (complete a clean drive or run 'nixpilot-profile mark-working')" >&2
-        exit 1
-      fi
-      target=$(readlink -f /nix/var/nix/gcroots/nixpilot-last-working)
-      if [ ! -x "$target/bin/switch-to-configuration" ]; then
-        echo "error: last-working target '$target' is missing from /nix/store" >&2
-        exit 1
-      fi
-    elif [ "$cmd" = "base" ]; then
-      target="$base"
-    elif [ -d "$base/specialisation/$cmd" ]; then
-      target="$base/specialisation/$cmd"
-    else
-      echo "error: unknown profile '$cmd' (run 'nixpilot-profile list')" >&2
-      exit 1
-    fi
-
-    target=$(readlink -f "$target")
-    target_kernel=$(meta_val "$target/nixpilot-meta" kernel)
-    target_boot_img=$(meta_val "$target/nixpilot-meta" boot_img)
-
-    boot_flag=0
-    once_flag=0
-    no_reboot_flag=0
-    no_params_flag=0
-    for arg in "$@"; do
-      case "$arg" in
-        --boot) boot_flag=1 ;;
-        --once) once_flag=1 ;;
-        --no-reboot) no_reboot_flag=1 ;;
-        --no-params) no_params_flag=1 ;;
-        *)
-          echo "error: unknown flag '$arg' (allowed: --boot, --once, --no-reboot, --no-params)" >&2
+        if [ "$cmd" = "last-working" ]; then
+          if [ ! -L /nix/var/nix/gcroots/nixpilot-last-working ]; then
+            echo "error: no last-working GC root recorded yet (complete a clean drive or run 'nixpilot-profile mark-working')" >&2
+            exit 1
+          fi
+          target=$(readlink -f /nix/var/nix/gcroots/nixpilot-last-working)
+          if [ ! -x "$target/bin/switch-to-configuration" ]; then
+            echo "error: last-working target '$target' is missing from /nix/store" >&2
+            exit 1
+          fi
+        elif [ "$cmd" = "base" ]; then
+          target="$base"
+        elif [ -d "$base/specialisation/$cmd" ]; then
+          target="$base/specialisation/$cmd"
+        else
+          echo "error: unknown profile '$cmd' (run 'nixpilot-profile list')" >&2
           exit 1
-          ;;
-      esac
-    done
+        fi
 
-    if [ "$cmd" = "last-working" ] && [ "$no_params_flag" -eq 0 ]; then
-      ${lastWorkingPkg}/bin/nixpilot-last-working restore-params || true
-    fi
+        target=$(readlink -f "$target")
+        target_kernel=$(meta_val "$target/nixpilot-meta" kernel)
+        target_boot_img=$(meta_val "$target/nixpilot-meta" boot_img)
 
-    # Sync dual-slot XBL splash + EnvDxe/brightness patch (read-first, writes only when changed).
-    if [ -x "$target/sw/bin/nixpilot-sync-splash" ]; then
-      "$target/sw/bin/nixpilot-sync-splash" || true
-    fi
+        boot_flag=0
+        once_flag=0
+        no_reboot_flag=0
+        no_params_flag=0
+        for arg in "$@"; do
+          case "$arg" in
+            --boot) boot_flag=1 ;;
+            --once) once_flag=1 ;;
+            --no-reboot) no_reboot_flag=1 ;;
+            --no-params) no_params_flag=1 ;;
+            *)
+              echo "error: unknown flag '$arg' (allowed: --boot, --once, --no-reboot, --no-params)" >&2
+              exit 1
+              ;;
+          esac
+        done
 
-    # Cross-kernel or updated boot.img switch: flash boot_<slot>, arm NixOS 2-try boot counter + ABL retries, and reboot
-    if { [ -n "$cur_kernel" ] && [ -n "$target_kernel" ] && [ "$cur_kernel" != "$target_kernel" ]; } || \
-       { [ -n "$cur_boot_img" ] && [ -n "$target_boot_img" ] && [ "$cur_boot_img" != "$target_boot_img" ]; }; then
-      arm_args=()
-      [ "$once_flag" -eq 1 ] && arm_args+=(--once)
-      [ "$no_reboot_flag" -eq 1 ] && arm_args+=(--no-reboot)
-      echo "kernel/boot.img switch ($cur_kernel -> $target_kernel) to profile '$cmd'..."
-      exec ${bootctlPkg}/bin/nixpilot-bootctl arm "$target" "$current" "''${arm_args[@]}"
-    fi
+        if [ "$cmd" = "last-working" ] && [ "$no_params_flag" -eq 0 ]; then
+          ${lastWorkingPkg}/bin/nixpilot-last-working restore-params || true
+        fi
 
-    if [ "$once_flag" -eq 1 ]; then
-      echo "note: --once applies to cross-kernel switches; performing live non-persistent switch"
-    fi
+        # Safety gate: allow switching offroad/parked, or onroad while moving IFF openpilot
+        # and cruise (including Cruise Main / MADS) are confirmed disabled across ~0.5 s.
+        onroad_moving=0
+        if [ -x /run/current-system/sw/bin/nixpilot-python ]; then
+          safety_out=$(/run/current-system/sw/bin/nixpilot-python - <<'PY'
+    import subprocess, sys
+    from openpilot.cereal import messaging
 
-    if [ "$boot_flag" -eq 1 ]; then
-      tmp_init="/sbin/.init.tmp.$$"
-      rm -f "$tmp_init"
-      ln -s "$target/init" "$tmp_init"
-      mv -Tf "$tmp_init" /sbin/init
-      sync
-      echo "set default boot profile -> $cmd ($target)"
-    fi
+    sm = messaging.SubMaster(["carState", "deviceState", "selfdriveState", "carControl", "pandaStates"])
+    for _ in range(15):
+      sm.update(100)
+      if sm.updated["carState"]:
+        break
 
-    echo "switching live to profile '$cmd' ($target)..."
-    systemctl reset-failed nixpilot-profile-switch.service 2>/dev/null || true
-    # Never attach --pipe to the caller: when invoked from the touchscreen UI (inside comma.service),
-    # switch-to-configuration stops comma.service, closing the pipe and aborting switch-to-configuration
-    # with SIGPIPE before comma.service is restarted. Always log to journald, and detach immediately
-    # when invoked from inside comma.service.
-    if grep -q "comma\.service" /proc/self/cgroup 2>/dev/null; then
-      exec systemd-run --collect --unit=nixpilot-profile-switch --no-block "$target/bin/switch-to-configuration" switch
-    fi
-    exec systemd-run --collect --unit=nixpilot-profile-switch --wait "$target/bin/switch-to-configuration" switch
+    if not sm.updated["carState"]:
+      onroad_state = bool(sm.updated["deviceState"] and sm["deviceState"].started)
+      card_running = subprocess.run(
+        ["pgrep", "-f", r"selfdrive\.(car\.card|controls\.controlsd)"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+      ).returncode == 0
+      if onroad_state or card_running:
+        sys.exit("error: onroad/card active but carState did not update; refusing profile switch")
+      print("STATE=offroad")
+      sys.exit(0)
+
+    stable = 0
+    for _ in range(15):
+      v = float(sm["carState"].vEgo)
+      if v < 0.1:
+        print(f"STATE=parked vEgo={v:.2f}")
+        sys.exit(0)
+      required = ("carState", "selfdriveState", "carControl", "pandaStates")
+      missing = [s for s in required if not sm.seen[s] or not sm.alive[s]]
+      if missing:
+        stable = 0
+        reason = f"missing/stale topics {missing}"
+      else:
+        cs = sm["carState"]
+        sd = sm["selfdriveState"]
+        cc = sm["carControl"]
+        ps_list = list(sm["pandaStates"])
+        blockers = []
+        if cs.cruiseState.available:
+          blockers.append("cruiseMain=ON")
+        if cs.cruiseState.enabled:
+          blockers.append("cruiseActive=ON")
+        if sd.enabled or sd.active:
+          blockers.append(f"selfdrive=(en={sd.enabled},act={sd.active})")
+        if cc.enabled or cc.latActive or cc.longActive:
+          blockers.append(f"carControl=(en={cc.enabled},lat={cc.latActive},long={cc.longActive})")
+        if not ps_list:
+          blockers.append("pandaStates=empty")
+        elif any(ps.controlsAllowed for ps in ps_list):
+          blockers.append("panda.controlsAllowed=True")
+        if not blockers:
+          stable += 1
+          if stable >= 5:
+            print(f"STATE=onroad_disengaged vEgo={v:.2f}")
+            sys.exit(0)
+        else:
+          stable = 0
+          reason = ", ".join(blockers)
+      sm.update(100)
+
+    sys.exit(f"error: refusing onroad switch while moving (vEgo={v:.2f} m/s): {reason} — disable Cruise Main / openpilot first")
+    PY
+          )
+          echo "$safety_out"
+          case "$safety_out" in
+            STATE=onroad_disengaged*) onroad_moving=1 ;;
+          esac
+        fi
+
+        # Sync dual-slot XBL splash + EnvDxe/brightness patch (read-first, writes only when changed).
+        if [ -x "$target/sw/bin/nixpilot-sync-splash" ]; then
+          "$target/sw/bin/nixpilot-sync-splash" || true
+        fi
+
+        # Cross-kernel or updated boot.img switch
+        defer_boot_arm=0
+        if { [ -n "$cur_kernel" ] && [ -n "$target_kernel" ] && [ "$cur_kernel" != "$target_kernel" ]; } || \
+           { [ -n "$cur_boot_img" ] && [ -n "$target_boot_img" ] && [ "$cur_boot_img" != "$target_boot_img" ]; }; then
+          if [ "$onroad_moving" -eq 1 ]; then
+            if [ -n "$cur_kernel" ] && [ -n "$target_kernel" ] && [ "$cur_kernel" != "$target_kernel" ]; then
+              echo "error: cross-kernel switch ($cur_kernel -> $target_kernel) requires vehicle parked" >&2
+              exit 1
+            fi
+            echo "onroad disengaged + same kernel ($cur_kernel): switching userspace live and arming boot.img with --no-reboot afterward..."
+            defer_boot_arm=1
+          else
+            arm_args=()
+            [ "$once_flag" -eq 1 ] && arm_args+=(--once)
+            [ "$no_reboot_flag" -eq 1 ] && arm_args+=(--no-reboot)
+            echo "kernel/boot.img switch ($cur_kernel -> $target_kernel) to profile '$cmd'..."
+            exec ${bootctlPkg}/bin/nixpilot-bootctl arm "$target" "$current" "''${arm_args[@]}"
+          fi
+        fi
+
+        if [ "$once_flag" -eq 1 ]; then
+          echo "note: --once applies to cross-kernel switches; performing live non-persistent switch"
+        fi
+
+        if [ "$boot_flag" -eq 1 ]; then
+          tmp_init="/sbin/.init.tmp.$$"
+          rm -f "$tmp_init"
+          ln -s "$target/init" "$tmp_init"
+          mv -Tf "$tmp_init" /sbin/init
+          sync
+          echo "set default boot profile -> $cmd ($target)"
+        fi
+
+        echo "switching live to profile '$cmd' ($target)..."
+        systemctl reset-failed nixpilot-profile-switch.service 2>/dev/null || true
+        # Never attach --pipe to the caller: when invoked from the touchscreen UI (inside comma.service),
+        # switch-to-configuration stops comma.service, closing the pipe and aborting switch-to-configuration
+        # with SIGPIPE before comma.service is restarted. Always log to journald, and detach immediately
+        # when invoked from inside comma.service.
+        if [ "$defer_boot_arm" -eq 1 ]; then
+          arm_cmd="${bootctlPkg}/bin/nixpilot-bootctl arm '$target' '$current' --no-reboot"
+          [ "$once_flag" -eq 1 ] && arm_cmd="$arm_cmd --once"
+          if grep -q "comma\.service" /proc/self/cgroup 2>/dev/null; then
+            exec systemd-run --collect --unit=nixpilot-profile-switch --no-block /bin/sh -c "'$target/bin/switch-to-configuration' switch && $arm_cmd"
+          fi
+          exec systemd-run --collect --unit=nixpilot-profile-switch --wait /bin/sh -c "'$target/bin/switch-to-configuration' switch && $arm_cmd"
+        fi
+        if grep -q "comma\.service" /proc/self/cgroup 2>/dev/null; then
+          exec systemd-run --collect --unit=nixpilot-profile-switch --no-block "$target/bin/switch-to-configuration" switch
+        fi
+        exec systemd-run --collect --unit=nixpilot-profile-switch --wait "$target/bin/switch-to-configuration" switch
   '';
 in
 {
