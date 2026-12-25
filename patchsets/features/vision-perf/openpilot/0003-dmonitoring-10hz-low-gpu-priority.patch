@@ -186,7 +186,8 @@ index e686266..90f8a3d 100755
 +  # 10Hz <- dmonitoringmodeld
 +  step_count = 0
    while True:
-     sm.update()
+-    sm.update()
++    sm.update(250)
      if not sm.updated['driverStateV2']:
        # iterate when model has new output
        continue
