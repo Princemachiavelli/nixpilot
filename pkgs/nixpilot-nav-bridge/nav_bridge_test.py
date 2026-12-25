@@ -340,12 +340,16 @@ class TestNavBridgeHttp(unittest.TestCase):
                 home_html = resp.read()
             self.assertIn(b"Recent Destinations", home_html)
             self.assertIn(b"attachSwipe", home_html)
+            self.assertIn(b"Open in Google Maps", home_html)
+            self.assertIn(b"google.com/maps/dir/?api=1&destination=", home_html)
             with urllib.request.urlopen(
                 f"http://127.0.0.1:{port}/hud", timeout=3
             ) as resp:
                 hud_html = resp.read()
             self.assertIn(b"Recent Destinations", hud_html)
             self.assertIn(b"attachSwipe", hud_html)
+            self.assertIn(b"Open in Google Maps", hud_html)
+            self.assertIn(b"google.com/maps/dir/?api=1&destination=", hud_html)
         finally:
             srv.shutdown()
             srv.server_close()

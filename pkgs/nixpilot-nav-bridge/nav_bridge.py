@@ -818,21 +818,65 @@ button.clear{{background:#334155}}pre{{background:#141b24;border:1px solid #2430
 .hist-sub{{font-size:.8rem;color:#94a3b8;margin-top:2px;display:flex;justify-content:space-between;gap:8px}}
 .hist-addr{{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}}
 .hist-age{{flex-shrink:0;color:#64748b}}
+.gmaps-prompt{{position:fixed;left:12px;right:12px;bottom:max(14px,env(safe-area-inset-bottom));max-width:480px;margin:0 auto;background:#141b24;border:1px solid #2563eb;border-radius:14px;padding:12px 14px;box-shadow:0 10px 30px rgba(0,0,0,.55);display:none;flex-direction:column;gap:8px;z-index:30}}
+.gmaps-prompt.open{{display:flex}}
+.gmaps-msg{{font-size:.92rem;font-weight:600;color:#f1f5f9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.gmaps-btns{{display:flex;gap:8px}}
+.gmaps-btns a,.gmaps-btns button{{margin:0;padding:.6rem .75rem;border-radius:9px;font-size:.92rem;font-weight:700;flex:1;text-align:center;text-decoration:none}}
+.gmaps-btns a{{background:#2563eb;color:#fff;border:none}}
+.gmaps-btns button{{background:#334155;color:#e2e8f0;border:none;flex:0 0 auto;width:auto;padding:.6rem 1rem}}
 </style></head>
 <body><h2>nixpilot nav bridge</h2>
 <a class="btn" href="/hud">Open Live Companion HUD →</a>
 <p>NavigationEnabled: <b>{nav_on}</b> · EarlyE2E: <b>{e2e_on}</b></p>
 <pre id="destPre">Destination: {dest_str}</pre>
-<form method="post" action="/nav">
-<input name="url" placeholder="Apple/Google Maps URL or lat, lon" required>
-<input name="name" placeholder="Optional place name (auto-looked up if blank)">
+<form id="navForm" method="post" action="/nav">
+<input id="formUrl" name="url" placeholder="Apple/Google Maps URL or lat, lon" required>
+<input id="formName" name="name" placeholder="Optional place name (auto-looked up if blank)">
 <button type="submit">Set Destination</button>
 </form>
 <form method="post" action="/nav/clear"><button class="clear" type="submit">Clear Destination</button></form>
 <div class="hist-head"><h3>Recent Destinations</h3><span class="hist-hint">Tap to route · slide left to delete</span></div>
 <div class="hist-list" id="histList"></div>
+<div class="gmaps-prompt" id="gmapsPrompt">
+  <div class="gmaps-msg" id="gmapsMsg">Destination set</div>
+  <div class="gmaps-btns">
+    <a id="gmapsLink" href="#" target="_blank" rel="noopener">Open in Google Maps →</a>
+    <button type="button" id="gmapsDismiss">Dismiss</button>
+  </div>
+</div>
 <script>
 let openRow = null;
+function googleMapsUrl(lat, lon){{
+  return `https://www.google.com/maps/dir/?api=1&destination=${{encodeURIComponent(lat + ',' + lon)}}&travelmode=driving`;
+}}
+function showGoogleMapsPrompt(dest){{
+  if(!dest || dest.latitude == null || dest.longitude == null) return;
+  const label = dest.place_name || `${{dest.latitude.toFixed(4)}}, ${{dest.longitude.toFixed(4)}}`;
+  document.getElementById('gmapsMsg').textContent = `Open "${{label}}" in Google Maps?`;
+  document.getElementById('gmapsLink').href = googleMapsUrl(dest.latitude, dest.longitude);
+  document.getElementById('gmapsPrompt').classList.add('open');
+}}
+document.getElementById('gmapsDismiss').onclick = () => document.getElementById('gmapsPrompt').classList.remove('open');
+document.getElementById('gmapsLink').onclick = () => document.getElementById('gmapsPrompt').classList.remove('open');
+document.getElementById('navForm').addEventListener('submit', async e => {{
+  e.preventDefault();
+  const url = document.getElementById('formUrl').value.trim();
+  const name = document.getElementById('formName').value.trim();
+  if(!url) return;
+  const r = await fetch('/nav', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify({{url, name}})}});
+  if(r.ok){{
+    const d = await r.json();
+    document.getElementById('formUrl').value = '';
+    document.getElementById('formName').value = '';
+    document.getElementById('destPre').textContent = 'Destination: ' + JSON.stringify(d.destination);
+    showGoogleMapsPrompt(d.destination);
+    const hr = await fetch('/history');
+    if(hr.ok){{ renderHistory((await hr.json()).history); }}
+  }} else {{
+    alert('Could not parse coordinates from input');
+  }}
+}});
 function fmtAge(ts){{
   if(!ts) return '';
   const s = Math.max(0, Math.round(Date.now()/1000 - ts));
@@ -925,6 +969,7 @@ function renderHistory(items){{
       if(r.ok){{
         const d = await r.json();
         document.getElementById('destPre').textContent = 'Destination: ' + JSON.stringify(d.destination);
+        showGoogleMapsPrompt(d.destination);
         const hr = await fetch('/history');
         if(hr.ok){{ renderHistory((await hr.json()).history); }}
       }}
@@ -1003,6 +1048,13 @@ canvas{width:100%;height:100%;display:block}
 .hist-sub{font-size:12px;color:#94a3b8;margin-top:2px;display:flex;justify-content:space-between;gap:8px}
 .hist-addr{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .hist-age{flex-shrink:0;color:#64748b}
+.gmaps-prompt{position:fixed;left:12px;right:12px;bottom:max(14px,env(safe-area-inset-bottom));max-width:480px;margin:0 auto;background:var(--card);border:1px solid #2563eb;border-radius:16px;padding:12px 14px;box-shadow:0 10px 30px rgba(0,0,0,.6);display:none;flex-direction:column;gap:8px;z-index:30}
+.gmaps-prompt.open{display:flex}
+.gmaps-msg{font-size:15px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gmaps-btns{display:flex;gap:8px}
+.gmaps-btns a,.gmaps-btns button{padding:11px 12px;border-radius:10px;font-size:15px;font-weight:700;text-align:center;text-decoration:none;border:none;cursor:pointer}
+.gmaps-btns a{flex:1;background:#2563eb;color:#fff}
+.gmaps-btns button{background:#334155;color:#e2e8f0;padding:11px 14px}
 .conn{font-size:12px;color:var(--muted);text-align:center}
 @media (orientation:landscape){
   .app{display:grid;grid-template-columns:340px 1fr;grid-template-rows:1fr auto}
@@ -1055,6 +1107,14 @@ canvas{width:100%;height:100%;display:block}
     </div>
     <div class="hist-head"><span>Recent Destinations</span><small>Slide left to delete</small></div>
     <div class="hist-list" id="hudHist"></div>
+  </div>
+</div>
+
+<div class="gmaps-prompt" id="gmapsPrompt">
+  <div class="gmaps-msg" id="gmapsMsg">Destination set</div>
+  <div class="gmaps-btns">
+    <a id="gmapsLink" href="#" target="_blank" rel="noopener">Open in Google Maps →</a>
+    <button type="button" id="gmapsDismiss">Dismiss</button>
   </div>
 </div>
 
@@ -1208,6 +1268,19 @@ function connect(){
 }
 connect();
 
+function googleMapsUrl(lat, lon){
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(lat + ',' + lon)}&travelmode=driving`;
+}
+function showGoogleMapsPrompt(dest){
+  if(!dest || dest.latitude == null || dest.longitude == null) return;
+  const label = dest.place_name || `${dest.latitude.toFixed(4)}, ${dest.longitude.toFixed(4)}`;
+  $('gmapsMsg').textContent = `Open "${label}" in Google Maps?`;
+  $('gmapsLink').href = googleMapsUrl(dest.latitude, dest.longitude);
+  $('gmapsPrompt').classList.add('open');
+}
+$('gmapsDismiss').onclick = () => $('gmapsPrompt').classList.remove('open');
+$('gmapsLink').onclick = () => $('gmapsPrompt').classList.remove('open');
+
 let openHudRow = null;
 function fmtAge(ts){
   if(!ts) return '';
@@ -1298,7 +1371,11 @@ function renderHudHistory(items){
       if(item.place_name) body.place_name = item.place_name;
       if(item.place_details) body.place_details = item.place_details;
       const r = await fetch('/nav', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
-      if(r.ok){ $('modal').classList.remove('open'); }
+      if(r.ok){
+        const d = await r.json();
+        $('modal').classList.remove('open');
+        showGoogleMapsPrompt(d.destination);
+      }
     };
     del.onclick = doDelete;
     attachSwipe(card, doGo, doDelete);
@@ -1315,12 +1392,16 @@ async function loadHudHistory(){
 
 $('btnSet').onclick = () => { $('modal').classList.add('open'); loadHudHistory(); $('inUrl').focus(); };
 $('btnCancel').onclick = () => $('modal').classList.remove('open');
-$('btnClear').onclick = async () => { await fetch('/nav/clear', {method:'POST'}); };
+$('btnClear').onclick = async () => { $('gmapsPrompt').classList.remove('open'); await fetch('/nav/clear', {method:'POST'}); };
 $('btnSubmit').onclick = async () => {
   const url = $('inUrl').value.trim(), name = $('inName').value.trim();
   if(!url) return;
   const r = await fetch('/nav', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url, name})});
-  if(r.ok){ $('inUrl').value=''; $('inName').value=''; $('modal').classList.remove('open'); }
+  if(r.ok){
+    const d = await r.json();
+    $('inUrl').value=''; $('inName').value=''; $('modal').classList.remove('open');
+    showGoogleMapsPrompt(d.destination);
+  }
   else { alert('Could not parse coordinates from input'); }
 };
 </script>
