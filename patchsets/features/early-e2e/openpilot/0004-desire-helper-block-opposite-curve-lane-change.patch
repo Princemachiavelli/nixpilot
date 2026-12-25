@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Thu, 24 Dec 2026 18:16:00 -0800
+Subject: [PATCH 4/4] desire_helper: block/abort opposite-direction lane change in sharp curves
+
+Route 0000006a seg 11 (Exit 3B Willow St West): right blinker remained on
+after exiting I-710 through the off-ramp S-curve. Entering the sharp left
+bend (+25 deg left steer), light hand resistance (-117 torque) triggered
+preLaneChange -> laneChangeStarting/right (lcR:1.00 for 3.5 s), biasing the
+model rightward toward the outside lane line while steering hard left.
+
+Block preLaneChange -> laneChangeStarting when steering angle is already
+>= 18 deg opposite to the blinker direction, and abort an active
+laneChangeStarting back to preLaneChange/off if steering reaches >= 25 deg
+opposite to lane_change_direction.
+---
+ .../selfdrive/controls/lib/desire_helper.py   | 32 ++++++++--
+ .../controls/tests/test_desire_helper.py      | 60 +++++++++++++++++++
+ 2 files changed, 87 insertions(+), 5 deletions(-)
+
+diff --git a/openpilot/selfdrive/controls/lib/desire_helper.py b/openpilot/selfdrive/controls/lib/desire_helper.py
+index 9f7a8b1..c2d3e4f 100644
+--- a/openpilot/selfdrive/controls/lib/desire_helper.py
++++ b/openpilot/selfdrive/controls/lib/desire_helper.py
+@@ -19,6 +19,8 @@ TURN_EXECUTED_STEER_DEG = 45.0
+ STOP_PAUSE_MAX_SPEED = 0.8
+ OPPOSING_STEER_TIME = 0.25
+ OPPOSING_STEER_TORQUE_MIN = 80.0
++OPPOSITE_CURVE_STEER_DEG = 18.0
++OPPOSITE_CURVE_ABORT_STEER_DEG = 25.0
+ 
+ NAV_TURN_MAX_SPEED = 25 * CV.MPH_TO_MS
+ NAV_KEEP_MAX_SPEED = 75 * CV.MPH_TO_MS
+@@ -663,17 +665,28 @@ class DesireHelper:
+         blindspot_detected = ((carstate.leftBlindspot and self.lane_change_direction == LaneChangeDirection.left) or
+                               (carstate.rightBlindspot and self.lane_change_direction == LaneChangeDirection.right))
+ 
++        steer_deg = float(getattr(carstate, "steeringAngleDeg", 0.0))
++        opposite_curve = (
++          (self.lane_change_direction == LaneChangeDirection.right and steer_deg >= OPPOSITE_CURVE_STEER_DEG) or
++          (self.lane_change_direction == LaneChangeDirection.left and steer_deg <= -OPPOSITE_CURVE_STEER_DEG)
++        )
++
+         if not one_blinker or below_lane_change_speed or same_dir_nav_turn:
+           self.lane_change_state = LaneChangeState.off
+           self.lane_change_direction = LaneChangeDirection.none
+           self.lane_change_timer = 0.0
+-        elif torque_applied and not blindspot_detected:
++        elif torque_applied and not blindspot_detected and not opposite_curve:
+           self.lane_change_state = LaneChangeState.laneChangeStarting
+           self.lane_change_timer = 0.0
+ 
+       elif self.lane_change_state == LaneChangeState.laneChangeStarting:
+         self.lane_change_timer += DT_MDL
+ 
++        steer_deg = float(getattr(carstate, "steeringAngleDeg", 0.0))
++        opposite_curve_abort = (
++          (self.lane_change_direction == LaneChangeDirection.right and steer_deg >= OPPOSITE_CURVE_ABORT_STEER_DEG) or
++          (self.lane_change_direction == LaneChangeDirection.left and steer_deg <= -OPPOSITE_CURVE_ABORT_STEER_DEG)
++        )
+         nav_turn_handoff = False
+         if nav_step is not None and nav_is_turn:
+           est_dist = nav_step[2]
+@@ -690,7 +703,7 @@ class DesireHelper:
+           self.lane_change_state = LaneChangeState.off
+           self.lane_change_direction = LaneChangeDirection.none
+           self.lane_change_timer = 0.0
+-        elif lane_change_prob < 0.02 and self.lane_change_timer >= LANE_CHANGE_START_TIME:
++        elif opposite_curve_abort or (lane_change_prob < 0.02 and self.lane_change_timer >= LANE_CHANGE_START_TIME):
+           self.lane_change_timer = 0.0
+           if one_blinker and not same_dir_nav_turn:
+             self.lane_change_state = LaneChangeState.preLaneChange
+diff --git a/openpilot/selfdrive/controls/tests/test_desire_helper.py b/openpilot/selfdrive/controls/tests/test_desire_helper.py
+index 9fd9ed1..a4b5c6d 100644
+--- a/openpilot/selfdrive/controls/tests/test_desire_helper.py
++++ b/openpilot/selfdrive/controls/tests/test_desire_helper.py
+@@ -668,4 +668,56 @@ class TestEarlyE2ENav:
+     assert classify_nav_maneuver("turn", "right", 19.0, 5.0 * CV.MPH_TO_MS, right_blinker=True) == (log.Desire.turnRight, True)
+     dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
+     dh.update(_cs(v_mph=5.0, right=True), True, 0.0, nav_instruction=_nav("turn", "right", 19.0, "South Coast Drive"))
+     assert dh.desire == log.Desire.turnRight
++
++  def test_willow_ramp_left_curve_blocks_spurious_right_lane_change(self):
++    """Route 0000006a seg 11 (Exit 3B Willow): stale right blinker must NOT fire lcR inside sharp left curve."""
++    dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
++    # Right blinker armed at highway exit -> preLaneChange/right
++    dh.update(_cs(v_mph=48.0, right=True, steer_deg=-1.0), True, 0.0)
++    assert dh.lane_change_state == log.LaneChangeState.preLaneChange
++
++    # S-curve transitions hard left (+25 deg) while right blinker stays on; light hand resistance (-117 tq)
++    dh.update(_cs(v_mph=31.5, right=True, steer_deg=25.0, pressed=True, torque=-117.0), True, 0.0)
++    assert dh.lane_change_state == log.LaneChangeState.preLaneChange
++    assert dh.desire == log.Desire.none
++
++    # Mirror: left blinker during sharp right curve (-22 deg) must NOT fire lcL
++    dh_l = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
++    dh_l.update(_cs(v_mph=35.0, left=True, steer_deg=0.0), True, 0.0)
++    assert dh_l.lane_change_state == log.LaneChangeState.preLaneChange
++    dh_l.update(_cs(v_mph=30.0, left=True, steer_deg=-22.0, pressed=True, torque=120.0), True, 0.0)
++    assert dh_l.lane_change_state == log.LaneChangeState.preLaneChange
++    assert dh_l.desire == log.Desire.none
++
++  def test_mild_highway_curve_still_allows_opposite_lane_change(self):
++    """Normal highway curves (<= 10 deg) must still allow intentional lane changes."""
++    dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
++    dh.update(_cs(v_mph=65.0, right=True, steer_deg=10.0), True, 0.0)
++    assert dh.lane_change_state == log.LaneChangeState.preLaneChange
++    dh.update(_cs(v_mph=65.0, right=True, steer_deg=10.0, pressed=True, torque=-120.0), True, 0.0)
++    assert dh.lane_change_state == log.LaneChangeState.laneChangeStarting
++    assert dh.desire == log.Desire.laneChangeRight
++
++  def test_active_lane_change_aborts_on_sharp_opposite_curve(self):
++    """If laneChangeStarting began right before an S-curve reversal, abort cleanly past 25 deg opposite."""
++    dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
++    dh.update(_cs(v_mph=32.0, right=True, steer_deg=5.0), True, 0.0)
++    dh.update(_cs(v_mph=32.0, right=True, steer_deg=5.0, pressed=True, torque=-120.0), True, 0.0)
++    assert dh.lane_change_state == log.LaneChangeState.laneChangeStarting
++    assert dh.desire == log.Desire.laneChangeRight
++
++    # Ramp bends hard left (+26 deg): aborts back to preLaneChange and stops emitting laneChangeRight
++    dh.update(_cs(v_mph=30.0, right=True, steer_deg=26.0), True, 0.9)
++    assert dh.lane_change_state == log.LaneChangeState.preLaneChange
++    assert dh.desire == log.Desire.none
++
++    # Even with continued opposite torque while still curved left, stays parked in preLaneChange
++    dh.update(_cs(v_mph=29.0, right=True, steer_deg=30.0, pressed=True, torque=-120.0), True, 0.0)
++    assert dh.lane_change_state == log.LaneChangeState.preLaneChange
++    assert dh.desire == log.Desire.none
++
++    # Once curve unwinds (< 18 deg), an intentional nudge works again
++    dh.update(_cs(v_mph=35.0, right=True, steer_deg=5.0, pressed=False, torque=0.0), True, 0.0)
++    dh.update(_cs(v_mph=35.0, right=True, steer_deg=5.0, pressed=True, torque=-120.0), True, 0.0)
++    assert dh.lane_change_state == log.LaneChangeState.laneChangeStarting
++    assert dh.desire == log.Desire.laneChangeRight
+-- 
+2.47.0

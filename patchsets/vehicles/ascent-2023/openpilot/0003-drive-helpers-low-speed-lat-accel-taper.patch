@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Thu, 24 Dec 2026 18:15:00 -0800
+Subject: [PATCH 3/3] drive_helpers: low-speed lateral acceleration taper inside Panda ISO+0.06g cap
+
+On tight off-ramps (20-35 mph), stock MAX_LATERAL_ACCEL_NO_ROLL (3.0 m/s^2)
+clamps desiredCurvature well below Panda's Subaru angle safety ceiling
+(ISO_LATERAL_ACCEL + 0.06g = 3.59 m/s^2), causing understeer toward the
+outside lane line.
+
+Taper the base lateral acceleration limit linearly from 3.45 m/s^2 at <= 35 mph
+back to stock 3.0 m/s^2 at >= 45 mph, while capping the low-speed boost at
+3.55 m/s^2 (strictly inside Panda's 3.59 m/s^2 safety limit) without ever
+tightening stock roll-compensated bounds.
+---
+ openpilot/selfdrive/controls/lib/drive_helpers.py | 17 +++++++++++++++--
+ 1 file changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/openpilot/selfdrive/controls/lib/drive_helpers.py b/openpilot/selfdrive/controls/lib/drive_helpers.py
+index 6a9b1b1..f1e72c8 100644
+--- a/openpilot/selfdrive/controls/lib/drive_helpers.py
++++ b/openpilot/selfdrive/controls/lib/drive_helpers.py
+@@ -11,6 +11,11 @@ MIN_STABLE_DELAY = 0.3
+ # EU guidelines
+ MAX_LATERAL_JERK = 5.0  # m/s^3
+ MAX_LATERAL_ACCEL_NO_ROLL = 3.0  # m/s^2
++# Low-speed ramp/curve taper staying strictly inside Panda's ISO+0.06g (~3.59 m/s^2) safety cap
++MAX_LATERAL_ACCEL_LOW_SPEED = 3.45  # m/s^2 (<= 35 mph)
++MAX_LATERAL_ACCEL_PANDA_SAFE = 3.55  # m/s^2
++LAT_ACCEL_TAPER_V_LOW = 15.65  # m/s (~35 mph)
++LAT_ACCEL_TAPER_V_HIGH = 20.12  # m/s (~45 mph)
+ 
+ 
+ def should_stop(v_ego: float, a_target: float) -> bool:
+@@ -32,9 +37,16 @@ def clip_curvature(v_ego, prev_curvature, new_curvature, roll) -> tuple[float, b
+                           prev_curvature - max_curvature_rate * DT_CTRL,
+                           prev_curvature + max_curvature_rate * DT_CTRL)
+ 
++  base_lat_accel = float(np.interp(
++    v_ego,
++    [LAT_ACCEL_TAPER_V_LOW, LAT_ACCEL_TAPER_V_HIGH],
++    [MAX_LATERAL_ACCEL_LOW_SPEED, MAX_LATERAL_ACCEL_NO_ROLL],
++  ))
+   roll_compensation = roll * ACCELERATION_DUE_TO_GRAVITY
+-  max_lat_accel = MAX_LATERAL_ACCEL_NO_ROLL + roll_compensation
+-  min_lat_accel = -MAX_LATERAL_ACCEL_NO_ROLL + roll_compensation
++  max_lat_accel = max(MAX_LATERAL_ACCEL_NO_ROLL + roll_compensation,
++                      min(base_lat_accel + roll_compensation, MAX_LATERAL_ACCEL_PANDA_SAFE))
++  min_lat_accel = min(-MAX_LATERAL_ACCEL_NO_ROLL + roll_compensation,
++                      max(-base_lat_accel + roll_compensation, -MAX_LATERAL_ACCEL_PANDA_SAFE))
+   new_curvature, limited_accel = clamp(new_curvature, min_lat_accel / v_ego ** 2, max_lat_accel / v_ego ** 2)
+ 
+   new_curvature, limited_max_curv = clamp(new_curvature, -MAX_CURVATURE, MAX_CURVATURE)
+-- 
+2.47.0

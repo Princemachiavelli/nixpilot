@@ -51,7 +51,10 @@ if "tinygrad" not in sys.modules and importlib.util.find_spec("tinygrad") is Non
                 },
             ),
             ("tinygrad.engine", {}),
-            ("tinygrad.engine.jit", {"CapturedJit": object}),
+            ("tinygrad.engine.jit", {"CapturedJit": object, "jit_load": lambda *a, **kw: None}),
+            ("tinygrad.engine.realize", {"run_linear": lambda *a, **kw: None}),
+            ("tinygrad.nn", {}),
+            ("tinygrad.nn.state", {"safe_load_metadata": lambda *a, **kw: (None, None, {})}),
             ("tinygrad.codegen", {}),
             ("tinygrad.codegen.compile", {"lower_and_compile": lambda *a, **kw: None}),
             ("tinygrad.tensor", {"Tensor": object}),
@@ -483,3 +486,71 @@ class TestCardColdBootPostWait:
         waited_s, drains = self._run_card_init(has_cached_cp=False, replay=True)
         assert waited_s == pytest.approx(0.0)
         assert drains == 0
+
+
+class TestDriveHelpersLatAccelTaper:
+    """Verify low-speed lateral acceleration taper in drive_helpers.clip_curvature."""
+
+    def test_low_speed_ramp_allows_up_to_3_45_flat_and_3_55_with_roll(self):
+        from openpilot.selfdrive.controls.lib.drive_helpers import (
+            MAX_LATERAL_ACCEL_LOW_SPEED,
+            MAX_LATERAL_ACCEL_PANDA_SAFE,
+            clip_curvature,
+        )
+
+        # Willow ramp speed (~28 mph = 12.6 m/s), flat: allows 3.45 m/s^2 (vs stock 3.0)
+        v = 12.6
+        req = -0.0254  # 4.03 m/s^2
+        curv, limited = clip_curvature(v, req, req, roll=0.0)
+        assert bool(limited) is True
+        assert abs(curv) * (v**2) == pytest.approx(MAX_LATERAL_ACCEL_LOW_SPEED, abs=1e-4)
+
+        # Banked left ramp (roll=-0.02 -> -0.196 m/s^2): capped at 3.55 m/s^2 (< 3.59 Panda limit)
+        curv_roll, limited_roll = clip_curvature(v, req, req, roll=-0.02)
+        assert bool(limited_roll) is True
+        assert abs(curv_roll) * (v**2) == pytest.approx(MAX_LATERAL_ACCEL_PANDA_SAFE, abs=1e-4)
+
+    def test_highway_speed_preserves_exact_iso_3_0_limit(self):
+        from openpilot.selfdrive.controls.lib.drive_helpers import (
+            MAX_LATERAL_ACCEL_NO_ROLL,
+            clip_curvature,
+        )
+
+        # >= 45 mph (25 m/s): exact stock ISO 3.0 m/s^2
+        v = 25.0
+        req = 0.01  # 6.25 m/s^2
+        curv, limited = clip_curvature(v, req, req, roll=0.0)
+        assert bool(limited) is True
+        assert curv * (v**2) == pytest.approx(MAX_LATERAL_ACCEL_NO_ROLL, abs=1e-4)
+
+    def test_taper_midpoint_at_40_mph(self):
+        from openpilot.selfdrive.controls.lib.drive_helpers import (
+            LAT_ACCEL_TAPER_V_HIGH,
+            LAT_ACCEL_TAPER_V_LOW,
+            MAX_LATERAL_ACCEL_LOW_SPEED,
+            MAX_LATERAL_ACCEL_NO_ROLL,
+            clip_curvature,
+        )
+
+        v_mid = 0.5 * (LAT_ACCEL_TAPER_V_LOW + LAT_ACCEL_TAPER_V_HIGH)
+        req = 0.02
+        curv, limited = clip_curvature(v_mid, req, req, roll=0.0)
+        assert bool(limited) is True
+        expected = 0.5 * (MAX_LATERAL_ACCEL_LOW_SPEED + MAX_LATERAL_ACCEL_NO_ROLL)
+        assert curv * (v_mid**2) == pytest.approx(expected, abs=1e-4)
+
+    def test_steep_bank_never_tighter_than_stock(self):
+        from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
+        from openpilot.selfdrive.controls.lib.drive_helpers import (
+            MAX_LATERAL_ACCEL_NO_ROLL,
+            clip_curvature,
+        )
+
+        v = 12.6
+        roll = 0.08  # +0.785 m/s^2 -> stock allows 3.785 m/s^2
+        req = 0.03
+        curv, limited = clip_curvature(v, req, req, roll=roll)
+        assert bool(limited) is True
+        assert curv * (v**2) == pytest.approx(
+            MAX_LATERAL_ACCEL_NO_ROLL + roll * ACCELERATION_DUE_TO_GRAVITY, abs=1e-4
+        )
