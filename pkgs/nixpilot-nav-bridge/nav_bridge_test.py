@@ -25,8 +25,11 @@ assert _spec is not None and _spec.loader is not None
 _mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mod)
 
+HistoryStore = _mod.HistoryStore
 ParamStore = _mod.ParamStore
 TelemetryReader = _mod.TelemetryReader
+_parse_mapbox_reverse = _mod._parse_mapbox_reverse
+_parse_nominatim_reverse = _mod._parse_nominatim_reverse
 compute_e2e_badge = _mod.compute_e2e_badge
 make_handler = _mod.make_handler
 parse_coords_from_url = _mod.parse_coords_from_url
@@ -223,6 +226,186 @@ class TestNavBridgeHttp(unittest.TestCase):
                 confirm_turns=True,
             )["label"],
             "SIG L 80ft",
+        )
+
+    def test_history_recent_order_dedup_unlimited_and_delete(self) -> None:
+        hist_path = self.params_dir / "custom_history.json"
+        hs = HistoryStore(hist_path)
+        # No entry cap: verify 60 distinct destinations are all kept
+        for i in range(60):
+            hs.record(
+                {
+                    "latitude": 33.5 + i * 0.01,
+                    "longitude": -118.0,
+                    "place_name": f"Place {i}",
+                },
+                now=1000.0 + i,
+            )
+        items = hs.list()
+        self.assertEqual(len(items), 60)
+        self.assertEqual(items[0]["place_name"], "Place 59")
+        self.assertEqual(items[-1]["place_name"], "Place 0")
+
+        # Re-using Place 0 (~10m away, unnamed) bumps it to top and keeps its name
+        hs.record({"latitude": 33.50005, "longitude": -118.0}, now=2000.0)
+        items = hs.list()
+        self.assertEqual(len(items), 60)
+        self.assertEqual(items[0]["place_name"], "Place 0")
+        self.assertEqual(items[0]["use_count"], 2)
+
+        # Persists cleanly across reload
+        hs2 = HistoryStore(hist_path)
+        self.assertEqual(len(hs2.list()), 60)
+        self.assertEqual(hs2.list()[0]["place_name"], "Place 0")
+
+        # Single-item delete works
+        self.assertTrue(hs2.delete(33.50005, -118.0))
+        self.assertEqual(len(hs2.list()), 59)
+        self.assertEqual(hs2.list()[0]["place_name"], "Place 59")
+
+    def test_http_history_and_reverse_geocode_lookup(self) -> None:
+        calls: list[tuple[float, float]] = []
+
+        def fake_geocoder(lat: float, lon: float) -> tuple[str, str]:
+            calls.append((lat, lon))
+            return "Trader Joe's", "2222 N Bellflower Blvd, Long Beach"
+
+        srv = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(
+                self.store,
+                TelemetryReader(enabled=False),
+                history=HistoryStore(self.params_dir / "geo_hist.json"),
+                reverse_geocoder=fake_geocoder,
+            ),
+        )
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+
+            def req(method: str, path: str, body: bytes | None = None):
+                r = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{path}", data=body, method=method
+                )
+                if body is not None:
+                    r.add_header("Content-Type", "application/json")
+                with urllib.request.urlopen(r, timeout=3) as resp:
+                    return resp.status, json.loads(resp.read())
+
+            # Unnamed destination triggers reverse lookup
+            code, res = req("POST", "/nav", b'{"lat": 33.7965, "lon": -118.1251}')
+            self.assertEqual(code, 200)
+            self.assertEqual(res["destination"]["place_name"], "Trader Joe's")
+            self.assertEqual(
+                res["destination"]["place_details"],
+                "2222 N Bellflower Blvd, Long Beach",
+            )
+            self.assertEqual(len(calls), 1)
+
+            # Re-sending nearby unnamed coords reuses cached history name (no 2nd lookup)
+            code, res2 = req("POST", "/nav", b'{"lat": 33.79655, "lon": -118.1251}')
+            self.assertEqual(code, 200)
+            self.assertEqual(res2["destination"]["place_name"], "Trader Joe's")
+            self.assertEqual(len(calls), 1)
+
+            # Explicitly named destination skips reverse lookup
+            code, res3 = req(
+                "POST",
+                "/nav",
+                b'{"lat": 33.8045, "lon": -118.1892, "name": "Work"}',
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(res3["destination"]["place_name"], "Work")
+            self.assertEqual(len(calls), 1)
+
+            # GET /history returns most-recent first (Work, then Trader Joe's)
+            code, hres = req("GET", "/history")
+            self.assertEqual(code, 200)
+            self.assertEqual(
+                [e["place_name"] for e in hres["history"]],
+                ["Work", "Trader Joe's"],
+            )
+
+            # DELETE single history entry by lat/lon
+            code, dres = req("DELETE", "/history?lat=33.8045&lon=-118.1892")
+            self.assertEqual(code, 200)
+            self.assertTrue(dres["deleted"])
+            self.assertEqual(
+                [e["place_name"] for e in dres["history"]], ["Trader Joe's"]
+            )
+
+            # UI pages include history & slide-to-delete affordances
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=3) as resp:
+                home_html = resp.read()
+            self.assertIn(b"Recent Destinations", home_html)
+            self.assertIn(b"attachSwipe", home_html)
+            with urllib.request.urlopen(
+                f"http://127.0.0.1:{port}/hud", timeout=3
+            ) as resp:
+                hud_html = resp.read()
+            self.assertIn(b"Recent Destinations", hud_html)
+            self.assertIn(b"attachSwipe", hud_html)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_reverse_geocode_parsers(self) -> None:
+        mb_poi = {
+            "features": [
+                {
+                    "text": "Target",
+                    "place_type": ["poi"],
+                    "place_name": "Target, 2270 N Bellflower Blvd, Long Beach, California 90815",
+                }
+            ]
+        }
+        self.assertEqual(
+            _parse_mapbox_reverse(mb_poi),
+            ("Target", "2270 N Bellflower Blvd, Long Beach"),
+        )
+
+        mb_addr = {
+            "features": [
+                {
+                    "text": "Willow St",
+                    "address": "2550",
+                    "place_type": ["address"],
+                    "place_name": "2550 Willow St, Signal Hill, California 90755",
+                }
+            ]
+        }
+        self.assertEqual(
+            _parse_mapbox_reverse(mb_addr),
+            ("2550 Willow St", "Signal Hill, California 90755"),
+        )
+
+        nom_poi = {
+            "name": "In-N-Out Burger",
+            "address": {
+                "house_number": "6391",
+                "road": "E Pacific Coast Hwy",
+                "city": "Long Beach",
+                "state": "California",
+            },
+        }
+        self.assertEqual(
+            _parse_nominatim_reverse(nom_poi),
+            ("In-N-Out Burger", "6391 E Pacific Coast Hwy, Long Beach"),
+        )
+
+        nom_addr = {
+            "name": "",
+            "address": {
+                "house_number": "1234",
+                "road": "Cover St",
+                "city": "Long Beach",
+                "state": "California",
+            },
+        }
+        self.assertEqual(
+            _parse_nominatim_reverse(nom_addr),
+            ("1234 Cover St", "Long Beach, California"),
         )
 
 

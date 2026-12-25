@@ -19,7 +19,10 @@ import signal
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
+from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -28,6 +31,11 @@ from typing import Any
 COORD_PAIR_RE = re.compile(r"(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)")
 AT_COORD_RE = re.compile(r"@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)")
 BANG_COORD_RE = re.compile(r"!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)")
+
+HISTORY_DEDUP_RADIUS_M = 50.0
+DEFAULT_MAPBOX_TOKEN_FILE = Path("/data/nixpilot/mapbox-token")
+DEFAULT_HISTORY_FILE = Path("/data/nav_bridge_history.json")
+REVERSE_GEOCODE_TIMEOUT_S = 2.0
 
 # Sample indices into modelV2 33-point trajectories (roughly 0..70m ahead)
 _TRAJ_INDICES = (0, 2, 4, 6, 8, 10, 12, 15, 18, 21, 25)
@@ -100,6 +108,7 @@ def parse_destination_payload(
     name = str(
         data.get("place_name") or data.get("name") or data.get("title") or ""
     ).strip()
+    details = str(data.get("place_details") or data.get("details") or "").strip()
     lat_val = data.get("latitude", data.get("lat"))
     lon_val = data.get("longitude", data.get("lon", data.get("lng")))
 
@@ -114,6 +123,8 @@ def parse_destination_payload(
         out: dict[str, Any] = {"latitude": lat, "longitude": lon}
         if name:
             out["place_name"] = name[:120]
+        if details:
+            out["place_details"] = details[:200]
         return out
 
     url_or_text = str(
@@ -127,9 +138,315 @@ def parse_destination_payload(
             final_name = name or url_name
             if final_name:
                 out["place_name"] = final_name[:120]
+            if details:
+                out["place_details"] = details[:200]
             return out
 
     raise ValueError("provide latitude/longitude or a Maps URL containing coordinates")
+
+
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Great-circle distance in meters between two WGS84 coordinates."""
+    r = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp * 0.5) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl * 0.5) ** 2
+    return 2.0 * r * math.asin(min(1.0, math.sqrt(a)))
+
+
+def read_mapbox_token(token_file: Path | None = None) -> str:
+    """Return Mapbox token from MAPBOX_TOKEN env var or persistent token file."""
+    env_tok = os.environ.get("MAPBOX_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    path = token_file or Path(
+        os.environ.get("MAPBOX_TOKEN_FILE", str(DEFAULT_MAPBOX_TOKEN_FILE))
+    )
+    try:
+        if path.is_file():
+            first = path.read_text(encoding="utf-8").splitlines()[0].strip()
+            if first.startswith("MAPBOX_TOKEN="):
+                first = first[len("MAPBOX_TOKEN=") :].strip()
+            return first
+    except (OSError, IndexError):
+        pass
+    return ""
+
+
+def _parse_mapbox_reverse(data: dict[str, Any]) -> tuple[str, str]:
+    """Extract (place_name, place_details) from a Mapbox Geocoding v5 reverse response."""
+    features = data.get("features")
+    if not isinstance(features, list) or not features:
+        return "", ""
+    feat = features[0]
+    if not isinstance(feat, dict):
+        return "", ""
+    text = str(feat.get("text") or "").strip()
+    address_num = str(feat.get("address") or "").strip()
+    full_name = str(feat.get("place_name") or "").strip()
+    place_types = feat.get("place_type") or []
+
+    if "address" in place_types and address_num and text:
+        name = f"{address_num} {text}"
+        parts = [p.strip() for p in full_name.split(",") if p.strip()]
+        details = ", ".join(parts[1:3]) if len(parts) > 1 else ""
+    elif text:
+        name = text
+        parts = [p.strip() for p in full_name.split(",") if p.strip()]
+        if parts and parts[0].lower() == text.lower():
+            parts = parts[1:]
+        details = ", ".join(parts[:2])
+    else:
+        parts = [p.strip() for p in full_name.split(",") if p.strip()]
+        name = parts[0] if parts else ""
+        details = ", ".join(parts[1:3]) if len(parts) > 1 else ""
+    return name[:120], details[:200]
+
+
+def _parse_nominatim_reverse(data: dict[str, Any]) -> tuple[str, str]:
+    """Extract (place_name, place_details) from an OSM Nominatim jsonv2 reverse response."""
+    if not isinstance(data, dict):
+        return "", ""
+    addr = data.get("address") if isinstance(data.get("address"), dict) else {}
+    poi_name = str(data.get("name") or "").strip()
+    house = str(addr.get("house_number") or "").strip()
+    road = str(
+        addr.get("road") or addr.get("pedestrian") or addr.get("footway") or ""
+    ).strip()
+    city = str(
+        addr.get("city")
+        or addr.get("town")
+        or addr.get("village")
+        or addr.get("municipality")
+        or addr.get("suburb")
+        or ""
+    ).strip()
+    state = str(addr.get("state") or "").strip()
+    street = f"{house} {road}".strip() if road else ""
+    locality = ", ".join(p for p in (city, state) if p)
+
+    if poi_name:
+        details = ", ".join(p for p in (street, city) if p and p != poi_name)
+        return poi_name[:120], details[:200]
+    if street:
+        return street[:120], locality[:200]
+
+    display = str(data.get("display_name") or "").strip()
+    if display:
+        parts = [p.strip() for p in display.split(",") if p.strip()]
+        name = parts[0] if parts else ""
+        details = ", ".join(parts[1:3]) if len(parts) > 1 else ""
+        return name[:120], details[:200]
+    return "", ""
+
+
+def reverse_geocode(
+    lat: float,
+    lon: float,
+    *,
+    token: str = "",
+    timeout: float = REVERSE_GEOCODE_TIMEOUT_S,
+) -> tuple[str, str]:
+    """Look up a human-readable (place_name, place_details) for coordinates.
+
+    Tries Mapbox Geocoding v5 when a token is available, then falls back to OSM Nominatim.
+    Never raises on network/parse failures; returns ("", "") offline.
+    """
+    if not _valid_coords(lat, lon):
+        return "", ""
+
+    if token:
+        mb_url = (
+            f"https://api.mapbox.com/geocoding/v5/mapbox.places/"
+            f"{lon:.6f},{lat:.6f}.json?"
+            + urllib.parse.urlencode(
+                {"types": "poi,address", "limit": "1", "access_token": token}
+            )
+        )
+        try:
+            req = urllib.request.Request(
+                mb_url, headers={"User-Agent": "nixpilot-nav-bridge/1.0"}
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            name, details = _parse_mapbox_reverse(data)
+            if name:
+                return name, details
+        except (OSError, ValueError, urllib.error.URLError):
+            pass
+
+    nom_url = "https://nominatim.openstreetmap.org/reverse?" + urllib.parse.urlencode(
+        {
+            "format": "jsonv2",
+            "lat": f"{lat:.6f}",
+            "lon": f"{lon:.6f}",
+            "zoom": "18",
+            "addressdetails": "1",
+        }
+    )
+    try:
+        req = urllib.request.Request(
+            nom_url,
+            headers={
+                "User-Agent": "nixpilot-nav-bridge/1.0 (local openpilot nav bridge)",
+                "Accept-Language": "en",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return _parse_nominatim_reverse(data)
+    except (OSError, ValueError, urllib.error.URLError):
+        return "", ""
+
+
+class HistoryStore:
+    """Thread-safe, atomic JSON-backed destination history (unlimited, sorted by recency)."""
+
+    def __init__(self, path: Path):
+        self._path = path
+        self._lock = threading.Lock()
+        self._entries: list[dict[str, Any]] | None = None
+
+    def _load_unlocked(self) -> list[dict[str, Any]]:
+        if self._entries is not None:
+            return self._entries
+        entries: list[dict[str, Any]] = []
+        if self._path.exists():
+            try:
+                raw = json.loads(self._path.read_text(encoding="utf-8"))
+                if isinstance(raw, list):
+                    for item in raw:
+                        if not isinstance(item, dict):
+                            continue
+                        try:
+                            lat = float(item["latitude"])
+                            lon = float(item["longitude"])
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        if not _valid_coords(lat, lon):
+                            continue
+                        entry: dict[str, Any] = {
+                            "latitude": lat,
+                            "longitude": lon,
+                            "last_used": float(item.get("last_used", 0.0)),
+                            "use_count": int(item.get("use_count", 1)),
+                        }
+                        pname = str(item.get("place_name") or "").strip()
+                        pdet = str(item.get("place_details") or "").strip()
+                        if pname:
+                            entry["place_name"] = pname[:120]
+                        if pdet:
+                            entry["place_details"] = pdet[:200]
+                        entries.append(entry)
+            except (OSError, ValueError):
+                entries = []
+        entries.sort(key=lambda e: e.get("last_used", 0.0), reverse=True)
+        self._entries = entries
+        return self._entries
+
+    def _save_unlocked(self, entries: list[dict[str, Any]]) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{self._path.name}.", suffix=".tmp", dir=str(self._path.parent)
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(entries, fh, indent=2)
+            os.chmod(tmp_name, 0o644)
+            os.replace(tmp_name, self._path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    def list(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(e) for e in self._load_unlocked()]
+
+    def find_nearby(
+        self, lat: float, lon: float, radius_m: float = HISTORY_DEDUP_RADIUS_M
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            best: dict[str, Any] | None = None
+            best_d = radius_m
+            for e in self._load_unlocked():
+                d = _haversine_m(lat, lon, e["latitude"], e["longitude"])
+                if d <= best_d:
+                    best = e
+                    best_d = d
+            return dict(best) if best is not None else None
+
+    def record(self, dest: dict[str, Any], now: float | None = None) -> dict[str, Any]:
+        ts = time.time() if now is None else float(now)
+        lat = float(dest["latitude"])
+        lon = float(dest["longitude"])
+        new_name = str(dest.get("place_name") or "").strip()[:120]
+        new_details = str(dest.get("place_details") or "").strip()[:200]
+        with self._lock:
+            entries = self._load_unlocked()
+            match_idx: int | None = None
+            best_d = HISTORY_DEDUP_RADIUS_M
+            for idx, e in enumerate(entries):
+                d = _haversine_m(lat, lon, e["latitude"], e["longitude"])
+                if d <= best_d:
+                    match_idx = idx
+                    best_d = d
+
+            if match_idx is not None:
+                prev = entries.pop(match_idx)
+                pname = new_name or str(prev.get("place_name") or "")
+                pdet = new_details or str(prev.get("place_details") or "")
+                entry: dict[str, Any] = {
+                    "latitude": lat,
+                    "longitude": lon,
+                    "last_used": ts,
+                    "use_count": int(prev.get("use_count", 1)) + 1,
+                }
+            else:
+                pname = new_name
+                pdet = new_details
+                entry = {
+                    "latitude": lat,
+                    "longitude": lon,
+                    "last_used": ts,
+                    "use_count": 1,
+                }
+
+            if pname:
+                entry["place_name"] = pname
+            if pdet:
+                entry["place_details"] = pdet
+
+            entries.append(entry)
+            entries.sort(key=lambda e: e.get("last_used", 0.0), reverse=True)
+            self._save_unlocked(entries)
+            return dict(entry)
+
+    def delete(
+        self, lat: float, lon: float, radius_m: float = HISTORY_DEDUP_RADIUS_M
+    ) -> bool:
+        with self._lock:
+            entries = self._load_unlocked()
+            match_idx: int | None = None
+            best_d = radius_m
+            for idx, e in enumerate(entries):
+                d = _haversine_m(lat, lon, e["latitude"], e["longitude"])
+                if d <= best_d:
+                    match_idx = idx
+                    best_d = d
+            if match_idx is None:
+                return False
+            entries.pop(match_idx)
+            self._save_unlocked(entries)
+            return True
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries = []
+            self._save_unlocked(self._entries)
 
 
 def _sample_xy(line: Any) -> list[list[float]]:
@@ -235,6 +552,11 @@ class ParamStore:
         self._params_dir = params_dir
         self._params = None
         self._initialized = params_dir is not None
+
+    def default_history_path(self) -> Path:
+        if self._params_dir is not None:
+            return self._params_dir / "nav_bridge_history.json"
+        return Path(os.environ.get("NAV_HISTORY_FILE", str(DEFAULT_HISTORY_FILE)))
 
     def _ensure_init(self) -> None:
         if self._initialized:
@@ -474,24 +796,147 @@ def render_html(status: dict[str, Any]) -> bytes:
     dest_str = html.escape(json.dumps(dest)) if dest else "none"
     nav_on = "yes" if status.get("navigation_enabled") else "no"
     e2e_on = "yes" if status.get("early_e2e_enabled") else "no"
+    init_hist = json.dumps(status.get("history") or []).replace("</", "<\\/")
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>nixpilot nav bridge</title>
-<style>body{{font-family:system-ui,sans-serif;max-width:480px;margin:2rem auto;padding:0 1rem;background:#111;color:#eee}}
-input,button,a.btn{{width:100%;box-sizing:border-box;padding:.75rem;margin:.4rem 0;border-radius:8px;border:1px solid #333;font-size:1rem;display:block;text-align:center;text-decoration:none}}
-input{{background:#1c1c1c;color:#fff}}button{{background:#1f9d55;color:#fff;border:none;font-weight:600;cursor:pointer}}
+<style>
+body{{font-family:-apple-system,system-ui,sans-serif;max-width:480px;margin:1.5rem auto;padding:0 1rem 2rem;background:#0b0f14;color:#f1f5f9}}
+input,button,a.btn{{width:100%;box-sizing:border-box;padding:.75rem;margin:.4rem 0;border-radius:10px;border:1px solid #243040;font-size:1rem;display:block;text-align:center;text-decoration:none}}
+input{{background:#141b24;color:#fff;text-align:left}}button{{background:#16a34a;color:#fff;border:none;font-weight:600;cursor:pointer}}
 a.btn{{background:#2563eb;color:#fff;border:none;font-weight:600}}
-button.clear{{background:#444}}pre{{background:#1c1c1c;padding:.75rem;border-radius:8px;overflow:auto;font-size:.85rem}}</style></head>
+button.clear{{background:#334155}}pre{{background:#141b24;border:1px solid #243040;padding:.75rem;border-radius:10px;overflow:auto;font-size:.85rem}}
+.hist-head{{display:flex;justify-content:space-between;align-items:baseline;margin:1.4rem 0 .5rem}}
+.hist-head h3{{margin:0;font-size:1rem;color:#cbd5e1}}.hist-hint{{font-size:.78rem;color:#64748b}}
+.hist-list{{display:flex;flex-direction:column;gap:8px}}
+.hist-empty{{color:#64748b;font-size:.9rem;padding:.75rem;background:#141b24;border-radius:10px;text-align:center}}
+.hist-row{{position:relative;overflow:hidden;border-radius:10px;background:#dc2626;touch-action:pan-y;user-select:none}}
+.hist-del{{position:absolute;top:0;right:0;bottom:0;width:84px;margin:0;border-radius:0;background:#dc2626;color:#fff;font-size:.9rem;font-weight:700;display:flex;align-items:center;justify-content:center;border:none;cursor:pointer}}
+.hist-card{{position:relative;z-index:1;background:#141b24;border:1px solid #243040;border-radius:10px;padding:.7rem .85rem;transition:transform .18s ease;cursor:pointer}}
+.hist-card.dragging{{transition:none}}
+.hist-title{{font-weight:600;font-size:.98rem;color:#f1f5f9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.hist-sub{{font-size:.8rem;color:#94a3b8;margin-top:2px;display:flex;justify-content:space-between;gap:8px}}
+.hist-addr{{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}}
+.hist-age{{flex-shrink:0;color:#64748b}}
+</style></head>
 <body><h2>nixpilot nav bridge</h2>
 <a class="btn" href="/hud">Open Live Companion HUD →</a>
 <p>NavigationEnabled: <b>{nav_on}</b> · EarlyE2E: <b>{e2e_on}</b></p>
-<pre>Destination: {dest_str}</pre>
+<pre id="destPre">Destination: {dest_str}</pre>
 <form method="post" action="/nav">
 <input name="url" placeholder="Apple/Google Maps URL or lat, lon" required>
-<input name="name" placeholder="Optional place name">
+<input name="name" placeholder="Optional place name (auto-looked up if blank)">
 <button type="submit">Set Destination</button>
 </form>
 <form method="post" action="/nav/clear"><button class="clear" type="submit">Clear Destination</button></form>
+<div class="hist-head"><h3>Recent Destinations</h3><span class="hist-hint">Tap to route · slide left to delete</span></div>
+<div class="hist-list" id="histList"></div>
+<script>
+let openRow = null;
+function fmtAge(ts){{
+  if(!ts) return '';
+  const s = Math.max(0, Math.round(Date.now()/1000 - ts));
+  if(s < 60) return 'just now';
+  if(s < 3600) return Math.floor(s/60) + 'm ago';
+  if(s < 86400) return Math.floor(s/3600) + 'h ago';
+  return Math.floor(s/86400) + 'd ago';
+}}
+function attachSwipe(row, card, onTap, onDelete){{
+  let sx = 0, sy = 0, base = 0, cur = 0, mode = null, dragged = false;
+  const setX = x => {{ cur = x; card.style.transform = `translateX(${{x}}px)`; }};
+  const close = () => {{ setX(0); if(openRow === close) openRow = null; }};
+  const start = (x, y) => {{ sx = x; sy = y; base = cur; mode = null; dragged = false; }};
+  const move = (x, y, ev) => {{
+    const dx = x - sx, dy = y - sy;
+    if(!mode){{
+      if(Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      mode = Math.abs(dx) > Math.abs(dy) ? 'h' : 'v';
+      if(mode === 'h'){{
+        if(openRow && openRow !== close) openRow();
+        card.classList.add('dragging');
+      }}
+    }}
+    if(mode !== 'h') return;
+    if(ev) ev.preventDefault();
+    dragged = true;
+    setX(Math.min(0, Math.max(-180, base + dx)));
+  }};
+  const end = () => {{
+    if(mode !== 'h') return;
+    card.classList.remove('dragging');
+    if(cur <= -140){{ onDelete(); return; }}
+    if(cur <= -42){{ setX(-84); openRow = close; }}
+    else {{ close(); }}
+  }};
+  card.addEventListener('touchstart', e => {{ if(e.touches.length === 1) start(e.touches[0].clientX, e.touches[0].clientY); }}, {{passive:true}});
+  card.addEventListener('touchmove', e => {{ if(e.touches.length === 1) move(e.touches[0].clientX, e.touches[0].clientY, e); }}, {{passive:false}});
+  card.addEventListener('touchend', end);
+  card.addEventListener('touchcancel', end);
+  let mouseDown = false;
+  card.addEventListener('mousedown', e => {{ if(e.button !== 0) return; mouseDown = true; start(e.clientX, e.clientY); }});
+  window.addEventListener('mousemove', e => {{ if(mouseDown) move(e.clientX, e.clientY, null); }});
+  window.addEventListener('mouseup', () => {{ if(mouseDown){{ mouseDown = false; end(); }} }});
+  card.addEventListener('click', () => {{
+    if(dragged){{ dragged = false; return; }}
+    if(cur < 0){{ close(); return; }}
+    onTap();
+  }});
+}}
+function renderHistory(items){{
+  const list = document.getElementById('histList');
+  list.innerHTML = '';
+  openRow = null;
+  if(!items || !items.length){{
+    list.innerHTML = '<div class="hist-empty">No recent destinations yet</div>';
+    return;
+  }}
+  items.forEach(item => {{
+    const row = document.createElement('div');
+    row.className = 'hist-row';
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'hist-del';
+    del.textContent = 'Delete';
+    const card = document.createElement('div');
+    card.className = 'hist-card';
+    const title = document.createElement('div');
+    title.className = 'hist-title';
+    const coords = `${{item.latitude.toFixed(4)}}, ${{item.longitude.toFixed(4)}}`;
+    title.textContent = item.place_name || coords;
+    const sub = document.createElement('div');
+    sub.className = 'hist-sub';
+    const addr = document.createElement('span');
+    addr.className = 'hist-addr';
+    addr.textContent = item.place_details || (item.place_name ? coords : '');
+    const age = document.createElement('span');
+    age.className = 'hist-age';
+    age.textContent = fmtAge(item.last_used);
+    sub.append(addr, age);
+    card.append(title, sub);
+    const doDelete = async () => {{
+      const r = await fetch(`/history?lat=${{encodeURIComponent(item.latitude)}}&lon=${{encodeURIComponent(item.longitude)}}`, {{method:'DELETE'}});
+      if(r.ok){{ const d = await r.json(); renderHistory(d.history); }}
+    }};
+    const doGo = async () => {{
+      const body = {{latitude: item.latitude, longitude: item.longitude}};
+      if(item.place_name) body.place_name = item.place_name;
+      if(item.place_details) body.place_details = item.place_details;
+      const r = await fetch('/nav', {{method:'POST', headers:{{'Content-Type':'application/json'}}, body: JSON.stringify(body)}});
+      if(r.ok){{
+        const d = await r.json();
+        document.getElementById('destPre').textContent = 'Destination: ' + JSON.stringify(d.destination);
+        const hr = await fetch('/history');
+        if(hr.ok){{ renderHistory((await hr.json()).history); }}
+      }}
+    }};
+    del.onclick = doDelete;
+    attachSwipe(row, card, doGo, doDelete);
+    row.append(del, card);
+    list.append(row);
+  }});
+}}
+renderHistory({init_hist});
+</script>
 </body></html>""".encode()
 
 
@@ -539,12 +984,25 @@ canvas{width:100%;height:100%;display:block}
 .bar button.danger{background:#7f1d1d;border-color:#991b1b}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.72);display:none;align-items:flex-end;justify-content:center;padding:16px;z-index:20}
 .modal.open{display:flex}
-.sheet{width:100%;max-width:480px;background:var(--card);border:1px solid var(--border);border-radius:18px;padding:16px;display:flex;flex-direction:column;gap:10px}
+.sheet{width:100%;max-width:480px;max-height:82dvh;background:var(--card);border:1px solid var(--border);border-radius:18px;padding:16px;display:flex;flex-direction:column;gap:10px}
 .sheet input{width:100%;padding:12px;border-radius:10px;border:1px solid #334155;background:#0b0f14;color:#fff;font-size:16px}
 .sheet-btns{display:flex;gap:8px}
 .sheet-btns button{flex:1;padding:12px;border-radius:10px;border:none;font-size:16px;font-weight:700;cursor:pointer}
 .sheet-btns .ok{background:#16a34a;color:#fff}
 .sheet-btns .cancel{background:#334155;color:#fff}
+.hist-head{display:flex;justify-content:space-between;align-items:baseline;margin-top:4px}
+.hist-head span{font-size:13px;font-weight:700;color:#cbd5e1}
+.hist-head small{font-size:11px;color:#64748b}
+.hist-list{display:flex;flex-direction:column;gap:7px;overflow-y:auto;-webkit-overflow-scrolling:touch;max-height:42dvh;padding-right:2px}
+.hist-empty{font-size:13px;color:#64748b;text-align:center;padding:10px}
+.hist-row{position:relative;overflow:hidden;border-radius:10px;background:#dc2626;flex-shrink:0;touch-action:pan-y;user-select:none}
+.hist-del{position:absolute;top:0;right:0;bottom:0;width:82px;background:#dc2626;color:#fff;border:none;font-size:14px;font-weight:700;cursor:pointer}
+.hist-card{position:relative;z-index:1;background:#0b0f14;border:1px solid #243040;border-radius:10px;padding:10px 12px;transition:transform .18s ease;cursor:pointer}
+.hist-card.dragging{transition:none}
+.hist-title{font-size:15px;font-weight:600;color:#f1f5f9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hist-sub{font-size:12px;color:#94a3b8;margin-top:2px;display:flex;justify-content:space-between;gap:8px}
+.hist-addr{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.hist-age{flex-shrink:0;color:#64748b}
 .conn{font-size:12px;color:var(--muted);text-align:center}
 @media (orientation:landscape){
   .app{display:grid;grid-template-columns:340px 1fr;grid-template-rows:1fr auto}
@@ -590,11 +1048,13 @@ canvas{width:100%;height:100%;display:block}
   <div class="sheet">
     <div style="font-size:17px;font-weight:700">Set NavDestination</div>
     <input id="inUrl" placeholder="Paste Apple/Google Maps URL or lat, lon" autocomplete="off">
-    <input id="inName" placeholder="Optional label" autocomplete="off">
+    <input id="inName" placeholder="Optional label (auto-looked up if blank)" autocomplete="off">
     <div class="sheet-btns">
       <button class="cancel" id="btnCancel">Cancel</button>
       <button class="ok" id="btnSubmit">Go</button>
     </div>
+    <div class="hist-head"><span>Recent Destinations</span><small>Slide left to delete</small></div>
+    <div class="hist-list" id="hudHist"></div>
   </div>
 </div>
 
@@ -748,7 +1208,112 @@ function connect(){
 }
 connect();
 
-$('btnSet').onclick = () => { $('modal').classList.add('open'); $('inUrl').focus(); };
+let openHudRow = null;
+function fmtAge(ts){
+  if(!ts) return '';
+  const s = Math.max(0, Math.round(Date.now()/1000 - ts));
+  if(s < 60) return 'just now';
+  if(s < 3600) return Math.floor(s/60) + 'm ago';
+  if(s < 86400) return Math.floor(s/3600) + 'h ago';
+  return Math.floor(s/86400) + 'd ago';
+}
+function attachSwipe(card, onTap, onDelete){
+  let sx = 0, sy = 0, base = 0, cur = 0, mode = null, dragged = false;
+  const setX = x => { cur = x; card.style.transform = `translateX(${x}px)`; };
+  const close = () => { setX(0); if(openHudRow === close) openHudRow = null; };
+  const start = (x, y) => { sx = x; sy = y; base = cur; mode = null; dragged = false; };
+  const move = (x, y, ev) => {
+    const dx = x - sx, dy = y - sy;
+    if(!mode){
+      if(Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      mode = Math.abs(dx) > Math.abs(dy) ? 'h' : 'v';
+      if(mode === 'h'){
+        if(openHudRow && openHudRow !== close) openHudRow();
+        card.classList.add('dragging');
+      }
+    }
+    if(mode !== 'h') return;
+    if(ev) ev.preventDefault();
+    dragged = true;
+    setX(Math.min(0, Math.max(-180, base + dx)));
+  };
+  const end = () => {
+    if(mode !== 'h') return;
+    card.classList.remove('dragging');
+    if(cur <= -140){ onDelete(); return; }
+    if(cur <= -40){ setX(-82); openHudRow = close; }
+    else { close(); }
+  };
+  card.addEventListener('touchstart', e => { if(e.touches.length === 1) start(e.touches[0].clientX, e.touches[0].clientY); }, {passive:true});
+  card.addEventListener('touchmove', e => { if(e.touches.length === 1) move(e.touches[0].clientX, e.touches[0].clientY, e); }, {passive:false});
+  card.addEventListener('touchend', end);
+  card.addEventListener('touchcancel', end);
+  let mouseDown = false;
+  card.addEventListener('mousedown', e => { if(e.button !== 0) return; mouseDown = true; start(e.clientX, e.clientY); });
+  window.addEventListener('mousemove', e => { if(mouseDown) move(e.clientX, e.clientY, null); });
+  window.addEventListener('mouseup', () => { if(mouseDown){ mouseDown = false; end(); } });
+  card.addEventListener('click', () => {
+    if(dragged){ dragged = false; return; }
+    if(cur < 0){ close(); return; }
+    onTap();
+  });
+}
+function renderHudHistory(items){
+  const list = $('hudHist');
+  list.innerHTML = '';
+  openHudRow = null;
+  if(!items || !items.length){
+    list.innerHTML = '<div class="hist-empty">No recent destinations yet</div>';
+    return;
+  }
+  items.forEach(item => {
+    const row = document.createElement('div');
+    row.className = 'hist-row';
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'hist-del';
+    del.textContent = 'Delete';
+    const card = document.createElement('div');
+    card.className = 'hist-card';
+    const title = document.createElement('div');
+    title.className = 'hist-title';
+    const coords = `${item.latitude.toFixed(4)}, ${item.longitude.toFixed(4)}`;
+    title.textContent = item.place_name || coords;
+    const sub = document.createElement('div');
+    sub.className = 'hist-sub';
+    const addr = document.createElement('span');
+    addr.className = 'hist-addr';
+    addr.textContent = item.place_details || (item.place_name ? coords : '');
+    const age = document.createElement('span');
+    age.className = 'hist-age';
+    age.textContent = fmtAge(item.last_used);
+    sub.append(addr, age);
+    card.append(title, sub);
+    const doDelete = async () => {
+      const r = await fetch(`/history?lat=${encodeURIComponent(item.latitude)}&lon=${encodeURIComponent(item.longitude)}`, {method:'DELETE'});
+      if(r.ok){ renderHudHistory((await r.json()).history); }
+    };
+    const doGo = async () => {
+      const body = {latitude: item.latitude, longitude: item.longitude};
+      if(item.place_name) body.place_name = item.place_name;
+      if(item.place_details) body.place_details = item.place_details;
+      const r = await fetch('/nav', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+      if(r.ok){ $('modal').classList.remove('open'); }
+    };
+    del.onclick = doDelete;
+    attachSwipe(card, doGo, doDelete);
+    row.append(del, card);
+    list.append(row);
+  });
+}
+async function loadHudHistory(){
+  try {
+    const r = await fetch('/history');
+    if(r.ok) renderHudHistory((await r.json()).history);
+  } catch(e) {}
+}
+
+$('btnSet').onclick = () => { $('modal').classList.add('open'); loadHudHistory(); $('inUrl').focus(); };
 $('btnCancel').onclick = () => $('modal').classList.remove('open');
 $('btnClear').onclick = async () => { await fetch('/nav/clear', {method:'POST'}); };
 $('btnSubmit').onclick = async () => {
@@ -766,7 +1331,13 @@ def make_handler(
     store: ParamStore,
     telemetry: TelemetryReader,
     stop_event: threading.Event | None = None,
+    history: HistoryStore | None = None,
+    reverse_geocoder: Callable[[float, float], tuple[str, str]] | None = None,
 ) -> type[BaseHTTPRequestHandler]:
+    hist = (
+        history if history is not None else HistoryStore(store.default_history_path())
+    )
+
     class NavBridgeHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             pass
@@ -788,6 +1359,7 @@ def make_handler(
             confirm_turns = store.get_bool("EarlyE2EConfirmTurns")
             payload: dict[str, Any] = {
                 "destination": store.get_json("NavDestination"),
+                "history": hist.list(),
                 "navigation_enabled": store.get_bool("NavigationEnabled"),
                 "early_e2e_enabled": store.get_bool("EarlyE2ENavEnabled"),
                 "confirm_nav_turns": confirm_turns,
@@ -869,6 +1441,8 @@ def make_handler(
                 self._send_bytes(
                     HTTPStatus.OK, "application/manifest+json", render_manifest()
                 )
+            elif path == "/history":
+                self._send_json(HTTPStatus.OK, {"ok": True, "history": hist.list()})
             elif path == "/events":
                 once = qs.get("once", ["0"])[0] in ("1", "true")
                 self._stream_events(once=once)
@@ -876,6 +1450,30 @@ def make_handler(
                 self._send_json(
                     HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"}
                 )
+
+        def _read_body(self) -> bytes | None:
+            raw_length = self.headers.get("Content-Length", "0") or "0"
+            try:
+                length = int(raw_length)
+            except ValueError:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "invalid Content-Length"},
+                )
+                return None
+            if length < 0:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "invalid Content-Length"},
+                )
+                return None
+            if length > 16384:
+                self._send_json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {"ok": False, "error": "payload too large"},
+                )
+                return None
+            return self.rfile.read(length) if length > 0 else b""
 
         def do_POST(self) -> None:
             parsed = urllib.parse.urlparse(self.path)
@@ -892,34 +1490,39 @@ def make_handler(
                     self._send_json(HTTPStatus.OK, {"ok": True, "destination": None})
                 return
 
+            if path == "/history/delete":
+                raw = self._read_body()
+                if raw is None:
+                    return
+                ctype = self.headers.get("Content-Type", "")
+                try:
+                    target = parse_destination_payload(raw, ctype, parsed.query)
+                except ValueError as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)}
+                    )
+                    return
+                deleted = hist.delete(target["latitude"], target["longitude"])
+                if "application/x-www-form-urlencoded" in ctype:
+                    self.send_response(HTTPStatus.SEE_OTHER)
+                    self.send_header("Location", "/")
+                    self.end_headers()
+                else:
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "deleted": deleted, "history": hist.list()},
+                    )
+                return
+
             if path != "/nav":
                 self._send_json(
                     HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"}
                 )
                 return
 
-            raw_length = self.headers.get("Content-Length", "0") or "0"
-            try:
-                length = int(raw_length)
-            except ValueError:
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"ok": False, "error": "invalid Content-Length"},
-                )
+            raw = self._read_body()
+            if raw is None:
                 return
-            if length < 0:
-                self._send_json(
-                    HTTPStatus.BAD_REQUEST,
-                    {"ok": False, "error": "invalid Content-Length"},
-                )
-                return
-            if length > 16384:
-                self._send_json(
-                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                    {"ok": False, "error": "payload too large"},
-                )
-                return
-            raw = self.rfile.read(length) if length > 0 else b""
             ctype = self.headers.get("Content-Type", "")
             try:
                 dest = parse_destination_payload(raw, ctype, parsed.query)
@@ -929,7 +1532,26 @@ def make_handler(
                 )
                 return
 
+            if not dest.get("place_name"):
+                cached = hist.find_nearby(dest["latitude"], dest["longitude"])
+                if cached and cached.get("place_name"):
+                    dest["place_name"] = cached["place_name"]
+                    if not dest.get("place_details") and cached.get("place_details"):
+                        dest["place_details"] = cached["place_details"]
+                elif reverse_geocoder is not None:
+                    try:
+                        pname, pdetails = reverse_geocoder(
+                            dest["latitude"], dest["longitude"]
+                        )
+                    except (OSError, ValueError, urllib.error.URLError):
+                        pname, pdetails = "", ""
+                    if pname:
+                        dest["place_name"] = pname[:120]
+                    if pdetails and not dest.get("place_details"):
+                        dest["place_details"] = pdetails[:200]
+
             store.put_json("NavDestination", dest)
+            hist.record(dest)
             if "application/x-www-form-urlencoded" in ctype:
                 self.send_response(HTTPStatus.SEE_OTHER)
                 self.send_header("Location", "/")
@@ -938,7 +1560,37 @@ def make_handler(
                 self._send_json(HTTPStatus.OK, {"ok": True, "destination": dest})
 
         def do_DELETE(self) -> None:
-            path = urllib.parse.urlparse(self.path).path
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            if path == "/history":
+                qs = urllib.parse.parse_qs(parsed.query)
+                lat_raw = qs.get("lat", qs.get("latitude", [""]))[0]
+                lon_raw = qs.get("lon", qs.get("longitude", qs.get("lng", [""])))[0]
+                if lat_raw and lon_raw:
+                    try:
+                        lat, lon = float(lat_raw), float(lon_raw)
+                    except ValueError:
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error": "invalid lat/lon"},
+                        )
+                        return
+                    if not _valid_coords(lat, lon):
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error": "lat/lon out of range"},
+                        )
+                        return
+                    deleted = hist.delete(lat, lon)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "deleted": deleted, "history": hist.list()},
+                    )
+                    return
+                hist.clear()
+                self._send_json(HTTPStatus.OK, {"ok": True, "history": []})
+                return
+
             if path != "/nav":
                 self._send_json(
                     HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"}
@@ -1036,11 +1688,20 @@ def main() -> None:
         signal.signal(sig, lambda _s, _f: stop_event.set())
 
     store = ParamStore()
+    history = HistoryStore(store.default_history_path())
     telemetry = TelemetryReader(enabled=True)
     listen_fd = _systemd_listen_fd()
     server = _NavBridgeHTTPServer(
         (args.bind, args.port),
-        make_handler(store, telemetry, stop_event=stop_event),
+        make_handler(
+            store,
+            telemetry,
+            stop_event=stop_event,
+            history=history,
+            reverse_geocoder=lambda lat, lon: reverse_geocode(
+                lat, lon, token=read_mapbox_token()
+            ),
+        ),
         listen_fd=listen_fd,
     )
     server.timeout = 1.0
