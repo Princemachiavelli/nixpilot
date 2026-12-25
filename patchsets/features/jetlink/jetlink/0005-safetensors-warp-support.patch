@@ -1,0 +1,141 @@
+From 9028f0a5c87608c8c701ae3a83e4aae6ca273c4a Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Thu, 24 Dec 2026 16:37:55 -0800
+Subject: [PATCH] openpilot/warp: support safetensors warp artifacts and
+ UOp-captured TinyJit
+
+---
+ jetlink/openpilot/stock.py | 10 ++++++--
+ jetlink/openpilot/warp.py  | 47 ++++++++++++++++++++++++++++++++------
+ 2 files changed, 48 insertions(+), 9 deletions(-)
+
+diff --git a/jetlink/openpilot/stock.py b/jetlink/openpilot/stock.py
+index 0f7e9bb..501aa00 100644
+--- a/jetlink/openpilot/stock.py
++++ b/jetlink/openpilot/stock.py
+@@ -149,8 +149,14 @@ class Stock:
+     return camera.width, camera.height, *MEDMODEL_INPUT_SIZE
+ 
+   def warp_path(self, cam_w: int, cam_h: int, model_w: int, model_h: int) -> Path:
+-    # scons builds it for the one model input size, which jetlink checks the warp makes
+-    return self.basedir / self.WARP_DIR / self.WARP_NAME.format(cam_w=cam_w, cam_h=cam_h, model_w=model_w, model_h=model_h)
++    # scons builds it for the one model input size, which jetlink checks the warp makes;
++    # support both legacy .pkl and current .safetensors tinygrad artifacts.
++    p = self.basedir / self.WARP_DIR / self.WARP_NAME.format(cam_w=cam_w, cam_h=cam_h, model_w=model_w, model_h=model_h)
++    if not p.is_file() and p.suffix == '.pkl':
++      st = p.with_suffix('.safetensors')
++      if st.is_file():
++        return st
++    return p
+ 
+   # -- the provisioning run --------------------------------------------------------
+ 
+diff --git a/jetlink/openpilot/warp.py b/jetlink/openpilot/warp.py
+index 2808b94..8570d03 100644
+--- a/jetlink/openpilot/warp.py
++++ b/jetlink/openpilot/warp.py
+@@ -23,6 +23,7 @@ inside the function that needs it.
+ from __future__ import annotations
+ 
+ import ctypes
++import os
+ import pickle
+ from pathlib import Path
+ 
+@@ -58,6 +59,25 @@ def init_device(log) -> None:
+     log.exception("jetlink: could not bring the gpu up before modeld goes realtime")
+ 
+ 
++def _captured_names(captured) -> list:
++  if hasattr(captured, 'expected_names'):
++    return list(captured.expected_names)
++  # tinygrad >= 2026-12: captured is UOp.sink(linear, expected, held, ret_uop)
++  src = getattr(captured, 'src', ())
++  if len(src) >= 4:
++    return list(getattr(src[1], 'arg', ()) or ())
++  return []
++
++
++def _captured_ret_uop(captured):
++  if hasattr(captured, 'ret'):
++    return captured.ret.uop
++  src = getattr(captured, 'src', ())
++  if len(src) >= 4:
++    return src[3]
++  return None
++
++
+ class Warps:
+   """The warps this device's checkout has, where the fork's adapter says."""
+ 
+@@ -100,8 +120,19 @@ class Warps:
+     path = self.path(cam_w, cam_h, model_w, model_h)
+     if not path.is_file():
+       raise RuntimeError(f"no warp for {cam_w}x{cam_h} -> {model_w}x{model_h} at {path}")
+-    with open(path, 'rb') as f:
+-      warp = pickle.load(f)
++    if path.suffix == '.safetensors':
++      from tinygrad import Context
++      from jetlink.comma import root
++      try:
++        from tinygrad_repo.examples.openpilot.helpers import load_artifact
++      except ImportError:
++        from examples.openpilot.helpers import load_artifact
++      dev_ctx = Context(DEV='QCOM:IR3') if (root.AGNOS and not os.environ.get('DEV')) else Context()
++      with dev_ctx:
++        warp = load_artifact(str(path))
++    else:
++      with open(path, 'rb') as f:
++        warp = pickle.load(f)
+     if not isinstance(warp, dict) or not {'run', 'input_specs'} <= warp.keys():
+       raise RuntimeError(f"{path.name} is not a driving warp: {type(warp).__name__}")
+ 
+@@ -110,14 +141,15 @@ class Warps:
+     captured = getattr(warp['run'], 'captured', None)
+     if captured is None:
+       raise RuntimeError("the warp was pickled before it captured; it computes nothing")
+-    names = list(getattr(captured, 'expected_names', []))
++    names = _captured_names(captured)
+     if names != WARP_INPUT_NAMES:
+       raise RuntimeError(f"the warp expects {names}, the frame loop passes {WARP_INPUT_NAMES}")
+     specs = warp['input_specs']
+     frames, tfm = tuple(specs['input_frame'][0]), tuple(specs['M_inv'][0])
+     if len(frames) != 2 or frames[0] != 2 or tfm != (2, 3, 3):
+       raise RuntimeError(f"the warp takes frames {frames} and transforms {tfm}, not two of each")
+-    made = tuple(getattr(captured.ret, 'shape', ()))
++    ret_uop = _captured_ret_uop(captured)
++    made = tuple(getattr(ret_uop, 'shape', ()))
+     if made != (2, 6, model_h // 2, model_w // 2):
+       raise RuntimeError(f"the warp makes {made}, not a {model_w}x{model_h} model's input")
+     return warp
+@@ -158,7 +190,7 @@ class Warp:
+     self._frame_size = frames_shape[1]
+     if self._frame_size > frame_size:
+       raise RuntimeError(f"the warp reads {self._frame_size} bytes a frame, past a {frame_size} byte camera buffer")
+-    out = jit.captured.ret.uop.base.buffer
++    out = _captured_ret_uop(jit.captured).base.buffer
+     self._device = out.device
+     if self._device.startswith('QCOM'):
+       make_coherent(out)
+@@ -173,7 +205,7 @@ class Warp:
+     self._frames = np.frombuffer(self._view('input_frame'), dtype=np.uint8).reshape(frames_shape)
+     self._at = [self._frames[i].ctypes.data for i in range(2)]
+     self._tfm = np.frombuffer(self._view('M_inv'), dtype=np.float32).reshape(tfm_shape)
+-    self._replay = jit.captured
++    self._replay = jit.captured if callable(jit.captured) else jit.run
+     self._inputs = [self._tensors[name].uop.base for name in WARP_INPUT_NAMES]
+     # this warp as tables the CPU runs, by transforms (gather_map)
+     self._tables: dict[bytes, GatherMap] = {}
+@@ -371,7 +403,8 @@ def make_coherent(out) -> None:
+   if mem.meta[0].flags & COHERENT_WRITEBACK != COHERENT_WRITEBACK:
+     free(mem)
+     raise RuntimeError(f"the GPU driver kept back IO-coherent memory (flags {mem.meta[0].flags:#x})")
+-  out.deallocate()
++  if out.is_allocated():
++    out.deallocate()
+   out.allocate(opaque=mem)
+ 
+ 
+-- 
+2.56.1
+

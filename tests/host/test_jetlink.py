@@ -427,3 +427,163 @@ def test_jetlink_warp_msm_no_runtime_compile(monkeypatch: pytest.MonkeyPatch):
     assert float(arr.sum()) == 0.0
     assert float(desire.sum()) == 0.0
     assert syncs == 2
+
+
+def test_jetlink_safetensors_warp_support(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import sys
+    import types
+
+    import numpy as np
+    from jetlink.openpilot import stock, warp
+
+    # 1. Stock.warp_path resolves .safetensors when .pkl is absent (and keeps .pkl when present)
+    models = tmp_path / "openpilot" / "selfdrive" / "modeld" / "models"
+    models.mkdir(parents=True)
+    st_file = models / "driving_warp_1344x760_tinygrad.safetensors"
+    st_file.write_bytes(b"fake-safetensors")
+
+    op = stock.Stock()
+    monkeypatch.setattr(op, "basedir", tmp_path)
+    assert op.warp_path(1344, 760, 512, 256) == st_file
+
+    warps = warp.Warps(op)
+    assert warps.is_cached(1344, 760, 512, 256) is True
+
+    # 2. Warps.load() + Warp() work with tinygrad >= 2026-12 UOp-captured TinyJit artifacts
+    out_raw = bytearray(2 * 6 * 128 * 256)
+
+    class FakeBuf:
+        def __init__(self, buf: bytearray, device: str = "QCOM", allocated: bool = False):
+            self._buf = buf
+            self.device = device
+            self.nbytes = len(buf)
+            self._allocated = allocated
+
+        def is_allocated(self):
+            return self._allocated
+
+        def deallocate(self):
+            assert self._allocated, "must not deallocate unallocated buffer"
+            self._allocated = False
+
+        def allocate(self, opaque=None):
+            self._allocated = True
+
+        def as_memoryview(self, allow_zero_copy=False):
+            return memoryview(self._buf)
+
+    out_buf = FakeBuf(out_raw, allocated=False)
+    ret_uop = types.SimpleNamespace(
+        shape=(2, 6, 128, 256), base=types.SimpleNamespace(buffer=out_buf)
+    )
+    expected_uop = types.SimpleNamespace(arg=("M_inv", "input_frame"))
+    captured_uop = types.SimpleNamespace(src=(object(), expected_uop, object(), ret_uop))
+
+    replays: list[tuple] = []
+
+    class FakeJit:
+        captured = captured_uop
+
+        def __call__(self, **kwargs):
+            out_buf.allocate()
+            return types.SimpleNamespace(shape=(2, 6, 128, 256))
+
+        def run(self, input_uops, var_vals):
+            replays.append((list(input_uops), dict(var_vals)))
+            return types.SimpleNamespace(shape=(2, 6, 128, 256))
+
+    fake_artifact = {
+        "run": FakeJit(),
+        "input_specs": {
+            "input_frame": [[2, 1024], "|u1", "QCOM"],
+            "M_inv": [[2, 3, 3], "<f4", "QCOM"],
+        },
+        "metadata": {},
+    }
+
+    class FakeTensor:
+        def __init__(self, arr, device="QCOM"):
+            self._arr = np.array(arr, copy=True)
+            self._buf = FakeBuf(bytearray(self._arr.tobytes()), device=device, allocated=True)
+            self.uop = types.SimpleNamespace(base=types.SimpleNamespace(buffer=self._buf))
+
+        def realize(self):
+            return self
+
+    class FakeContext:
+        def __init__(self, **_kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+    class MSMIface:
+        pass
+
+    class FakeDev:
+        iface = MSMIface()
+
+        def synchronize(self):
+            pass
+
+    class FakeDeviceRegistry:
+        DEFAULT = "QCOM"
+
+        def __getitem__(self, _key):
+            return FakeDev()
+
+    fake_tg = types.ModuleType("tinygrad")
+    fake_tg.Context = FakeContext
+    fake_tg_dev = types.ModuleType("tinygrad.device")
+    fake_tg_dev.Device = FakeDeviceRegistry()
+    fake_tg_ten = types.ModuleType("tinygrad.tensor")
+    fake_tg_ten.Tensor = FakeTensor
+    fake_helpers = types.ModuleType("tinygrad_repo.examples.openpilot.helpers")
+    fake_helpers.load_artifact = lambda p: fake_artifact if str(p) == str(st_file) else None
+
+    monkeypatch.setitem(sys.modules, "tinygrad", fake_tg)
+    monkeypatch.setitem(sys.modules, "tinygrad.device", fake_tg_dev)
+    monkeypatch.setitem(sys.modules, "tinygrad.tensor", fake_tg_ten)
+    monkeypatch.setitem(sys.modules, "tinygrad_repo", types.ModuleType("tinygrad_repo"))
+    monkeypatch.setitem(sys.modules, "tinygrad_repo.examples", types.ModuleType("tinygrad_repo.examples"))
+    monkeypatch.setitem(sys.modules, "tinygrad_repo.examples.openpilot", types.ModuleType("tinygrad_repo.examples.openpilot"))
+    monkeypatch.setitem(sys.modules, "tinygrad_repo.examples.openpilot.helpers", fake_helpers)
+
+    loaded = warps.load(1344, 760, 512, 256)
+    assert loaded is fake_artifact
+
+    w = warp.Warp(loaded, frame_size=2048)
+    assert w._replay == fake_artifact["run"].run
+    assert len(w.output) == 2 * 6 * 128 * 256
+
+    f0 = np.zeros(2048, dtype=np.uint8)
+    f1 = np.zeros(2048, dtype=np.uint8)
+    eye = np.eye(3, dtype=np.float32)
+    w.start(f0.ctypes.data, f1.ctypes.data, eye, eye)
+    assert len(replays) == 1
+    assert replays[0][1] == {}
+
+    # 3. make_coherent on KGSL must not assert on an unallocated buffer
+    class FakeKGSLIface:
+        def alloc(self, nbytes, flags=0):
+            return types.SimpleNamespace(meta=(types.SimpleNamespace(flags=flags), True))
+
+        def free(self, _mem):
+            pass
+
+    class FakeKGSLDev:
+        iface = FakeKGSLIface()
+
+    class FakeKGSLRegistry:
+        def __getitem__(self, _k):
+            return FakeKGSLDev()
+
+    fake_tg_dev.Device = FakeKGSLRegistry()
+    unalloc_buf = FakeBuf(bytearray(64), allocated=False)
+    warp.make_coherent(unalloc_buf)
+    assert unalloc_buf.is_allocated() is True

@@ -474,9 +474,10 @@ in
       SUBSYSTEM=="leds", ACTION=="add", RUN+="${pkgs.coreutils}/bin/chgrp -f video /sys$devpath/brightness", RUN+="${pkgs.coreutils}/bin/chmod -f 0664 /sys$devpath/brightness"
       SUBSYSTEM=="sound", KERNEL=="controlC0", ACTION=="add", RUN+="${pkgs.runtimeShell} -c 'PATH=${alsaUtils}/bin:${pkgs.coreutils}/bin ${fwPkgs.commaUserspace}/comma/sound/init_audio.sh'"
       # Modeswitch Realtek USB Wi-Fi adapters that boot in Driver CDROM Mode (e.g. BrosTrend AXE5400 0bda:1a2b -> 0bda:c832).
+      # Dispatched asynchronously via systemd so udev coldplug never blocks or races with /dev/bus/usb creation.
       # Targeted by VID:PID so internal cellular modems (Quectel 2c7c:*) are never touched.
-      ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="1a2b", RUN+="${pkgs.usb-modeswitch}/bin/usb_modeswitch -K -v 0bda -p 1a2b"
-      ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="b711", RUN+="${pkgs.usb-modeswitch}/bin/usb_modeswitch -K -v 0bda -p b711"
+      ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="1a2b", TAG+="systemd", ENV{SYSTEMD_WANTS}+="usb-modeswitch-realtek@1a2b.service"
+      ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="b711", TAG+="systemd", ENV{SYSTEMD_WANTS}+="usb-modeswitch-realtek@b711.service"
     ''
     + lib.optionalString (!config.networking.networkmanager.enable) ''
       SUBSYSTEM=="net", ACTION=="add", ENV{DEVTYPE}=="wlan", SUBSYSTEMS=="usb", TAG+="systemd", ENV{SYSTEMD_WANTS}+="wpa_supplicant-usb@$name.service"
@@ -1271,6 +1272,16 @@ in
             "CAP_CHOWN"
             "CAP_FOWNER"
           ];
+        };
+      };
+
+      # Asynchronous modeswitch for Realtek USB Wi-Fi adapters that boot in Driver CDROM Mode (0bda:1a2b / 0bda:b711).
+      "usb-modeswitch-realtek@" = {
+        description = "Modeswitch Realtek USB Wi-Fi adapter (0bda:%i) out of Driver CDROM mode";
+        after = [ "systemd-udevd.service" ];
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${pkgs.usb-modeswitch}/bin/usb_modeswitch -K -v 0bda -p %i";
         };
       };
 
