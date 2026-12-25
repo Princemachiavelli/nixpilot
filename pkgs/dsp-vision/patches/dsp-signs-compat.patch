@@ -1,3 +1,21 @@
+--- a/spot_monitor/dsp.py
++++ b/spot_monitor/dsp.py
+@@ -42,10 +42,11 @@
+       verify_runtime(directory)
+       env = dict(os.environ, LD_LIBRARY_PATH=str(directory), ADSP_LIBRARY_PATH=f'{directory};/;/dsp/cdsp')
+       runner = str(directory / 'dsp_runner')
+-      # Our own FastRPC listener, unless one already serves the DSP: with signs on the DSP vision_slc starts one,
+-      # and a second exits at once. The runner works with either, so only the
+-      # runner's handshake and replies decide whether the worker is up.
+-      self.listener = subprocess.Popen([runner, '--listener'], env=env, stdout=subprocess.DEVNULL, stderr=self.errors)
++      # On AGNOS 4.9 (/dev/adsprpc-smd), spawn our own FastRPC listener unless one already serves
++      # the DSP. On mainline Linux (/dev/fastrpc-cdsp), cdsprpcd.service already runs the default
++      # listener, so spawning a second one only logs spurious adsp_default_listener_register errors.
++      if not Path('/dev/fastrpc-cdsp').exists():
++        self.listener = subprocess.Popen([runner, '--listener'], env=env, stdout=subprocess.DEVNULL, stderr=self.errors)
+       # The C++ worker waits for DSP availability; no fixed initialization sleep.
+       fd = os.memfd_create('vasm', os.MFD_ALLOW_SEALING)
+       try:
 --- a/speed_limits/vision/dsp_signs.py
 +++ b/speed_limits/vision/dsp_signs.py
 @@ -36,14 +36,9 @@
@@ -18,3 +36,14 @@
  
  
  def checked_file(path: Path, digest: str) -> Path:
+@@ -147,7 +142,9 @@
+       runner = directory / 'vision_runner'
+       env = dict(os.environ, LD_LIBRARY_PATH=str(directory), ADSP_LIBRARY_PATH=f'{directory};/;/dsp/cdsp')
+       # A V-ASM listener may already be serving FastRPC. Worker handshakes are authoritative.
+-      self._listener = subprocess.Popen([runner, '--listener'], cwd=directory, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
++      # On mainline Linux (/dev/fastrpc-cdsp), cdsprpcd.service already owns the root-PD listener.
++      if not Path('/dev/fastrpc-cdsp').exists():
++        self._listener = subprocess.Popen([runner, '--listener'], cwd=directory, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+ 
+       def load(cfg, *, bgr_lut=None):
+         path = checked_file(directory / 'signs' / cfg['dlc'], cfg['digest'])

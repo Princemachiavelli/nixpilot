@@ -128,6 +128,14 @@ stdenv.mkDerivation {
       interp="$(cat "$NIX_CC/nix-support/dynamic-linker")"
       for bin in "$assets/vasm/dsp_runner" "$assets/vision_runner" "$assets/vision_readers"; do
         patchelf --set-interpreter "$interp" --set-rpath ${lib.escapeShellArg rpathBase} "$bin"
+        ${lib.optionalString (fastrpcMode == "mainline") ''
+          # Load quic/fastrpc libcdsprpc.so into the global ELF symbol scope before
+          # libSNPE.so dlopen()s libsnpe_dsp_domains_v2.so. SNPE 1.61 statically links
+          # and globally exports legacy /dev/ion rpcmem_* stubs in libsnpe_dsp_domains_v2.so;
+          # without DT_NEEDED libcdsprpc.so here, those stubs hijack rpcmem_alloc_internal /
+          # rpcmem_to_fd_internal (falling back to malloc -> fd -1 -> remote_init Error 0x200).
+          patchelf --add-needed libcdsprpc.so "$bin"
+        ''}
         chmod 755 "$bin"
       done
       for dir in "$assets" "$assets/vasm"; do
@@ -139,6 +147,9 @@ stdenv.mkDerivation {
           fi
           patchelf --set-rpath "$new_rpath" "$dir/$so"
         done
+        ${lib.optionalString (fastrpcMode == "mainline") ''
+          patchelf --add-needed libcdsprpc.so "$dir/libSNPE.so"
+        ''}
       done
     ''}
 

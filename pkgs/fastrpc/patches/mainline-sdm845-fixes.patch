@@ -1,0 +1,303 @@
+Fix mainline SDM845 FastRPC DMA-BUF cache coherency, listener race, and LOG_ERR noise:
+1. inc/verify.h: map VERIFY_WPRINTF to LOG_WARNING instead of LOG_ERR so
+   benign warnings (missing *.farf, optional libhta_dsp_debug.so) do not
+   pollute `journalctl -p3`.
+2. src/fastrpc_apps_user.c: downgrade expected SDM845 domain-v1 probe misses
+   (adsp_listener1_init2 sc=0x5000000, remotectl1_open1 sc=0x2020200, and
+   listener teardown sc=0x4020200 returning 0x4e) from FARF(ERROR) to FARF(HIGH).
+3. src/fastrpc_cap.c: log unsupported capability query warnings at FARF(HIGH)
+   (LOG_INFO) instead of FARF(ERROR), and cache unsupported EPERM/EOPNOTSUPP
+   results per domain to avoid repeated kernel FASTRPC_IOCTL_GET_DSP_INFO calls.
+4. src/fastrpc_ioctl.c: bracket FASTRPC_IOCTL_INVOKE with DMA_BUF_IOCTL_SYNC
+   (END before invoke, START after invoke) on all DMA-BUF arguments so
+   /dev/dma_heap/system buffers stay cache-coherent on non-coherent DSPs
+   (SDM845 CDSP), fixing stale inBufs/outBufs corruption in listener_android
+   (apps_std EBADF, output buffer size overflow, Streaming Hash Finalize error)
+   and SNPE tensor buffers.
+5. src/listener_android.c:
+   - Treat any non-zero adsp_listener1_init2() failure (e.g. 0x4e on SDM845
+     CDSP firmware) as domain-listener unsupported and fall back to
+     adsp_listener_init2(), resetting nErr to AEE_SUCCESS instead of skipping
+     init2 and logging Error 0x4e on every process exit.
+   - Always synchronize listener_android_domain_init() on me->r_sem until
+     listener_start_thread finishes adsp_listener[1]_init2().
+   - Guard bail: sem_post() with !posted and suppress expected ENOTCONN
+     (fastrpc_session_get) errors when the process is exiting cleanly.
+6. src/mod_table.c: log AEE_ENOSUCHMOD (0x3e) and apps_std_fopen_with_env
+   ENOENT (method 19, optional DSP library probes) at FARF(HIGH) instead of
+   FARF(ERROR).
+
+diff -ruN a/inc/verify.h b/inc/verify.h
+--- a/inc/verify.h	2026-12-24 20:45:50.718946455 -0800
++++ b/inc/verify.h	2026-12-24 20:45:50.720398222 -0800
+@@ -85,7 +85,7 @@
+ #define VERIFY_EPRINTF_ALWAYS(format, ...) syslog(LOG_ERR , __V_FILE_LINE__ format, ##__VA_ARGS__)
+ 
+ #ifdef VERIFY_PRINT_WARN
+-#define VERIFY_WPRINTF(format, ...)	syslog(LOG_USER|LOG_ERR, __V_FILE_LINE__ format, ##__VA_ARGS__)
++#define VERIFY_WPRINTF(format, ...)	syslog(LOG_USER|LOG_WARNING, __V_FILE_LINE__ format, ##__VA_ARGS__)
+ #endif
+ 
+ /* end syslog */
+diff -ruN a/src/fastrpc_apps_user.c b/src/fastrpc_apps_user.c
+--- a/src/fastrpc_apps_user.c	2026-12-24 20:45:50.719179958 -0800
++++ b/src/fastrpc_apps_user.c	2026-12-24 20:45:50.721304232 -0800
+@@ -1749,11 +1749,19 @@
+      */
+     if (0 == check_rpc_error(nErr)) {
+       if (get_logger_state(domain)) {
+-        FARF(ERROR,
+-             "Error 0x%x: %s failed for handle 0x%x, method %d on domain %d "
+-             "(sc 0x%x) (errno %s)\n",
+-             nErr, __func__, (int)handle, REMOTE_SCALARS_METHOD(sc), domain, sc,
+-             strerror(errno));
++        if (handle == 3 && sc == 0x4020200 && nErr == AEE_EBADPERMS) {
++          FARF(HIGH,
++               "Listener invoke ended (0x%x) for handle 0x%x, method %d on domain %d "
++               "(sc 0x%x) (errno %s)\n",
++               nErr, (int)handle, REMOTE_SCALARS_METHOD(sc), domain, sc,
++               strerror(errno));
++        } else {
++          FARF(ERROR,
++               "Error 0x%x: %s failed for handle 0x%x, method %d on domain %d "
++               "(sc 0x%x) (errno %s)\n",
++               nErr, __func__, (int)handle, REMOTE_SCALARS_METHOD(sc), domain, sc,
++               strerror(errno));
++        }
+       }
+     }
+   }
+@@ -1793,8 +1801,9 @@
+     }
+     if (0 == check_rpc_error(nErr)) {
+       if (get_logger_state(domain)) {
+-        if (nErr == DSP_AEE_EOFFSET + AEE_ENOSUCHMOD) {
+-          FARF(ALWAYS,
++        if (nErr == DSP_AEE_EOFFSET + AEE_ENOSUCHMOD ||
++            (nErr == AEE_EBADPERMS && (sc == 0x5000000 || sc == 0x2020200))) {
++          FARF(HIGH,
+                "Warning: %s module %s is not supported on DSP domain %d, handle 0x%" PRIx64
+                ", method %d (sc 0x%x) (errno %s)\n",
+                __func__, h->name, domain, local, REMOTE_SCALARS_METHOD(sc), sc,
+diff -ruN a/src/fastrpc_cap.c b/src/fastrpc_cap.c
+--- a/src/fastrpc_cap.c	2026-12-24 20:45:50.719524542 -0800
++++ b/src/fastrpc_cap.c	2026-12-24 20:45:50.721459373 -0800
+@@ -101,6 +101,7 @@
+     * ioctl payload for a legacy-origin call. Only the session lookup
+     * (fastrpc_session_open()) needs the normalized dynamic id. */
+    int nErr = AEE_SUCCESS, dev = -1, dom = GET_DOMAIN_FROM_EFFEC_DOMAIN_ID(domain);
++   static uint32_t unsupported_dom_mask = 0;
+ 
+    domain = (uint32_t)normalize_effec_domain_id((int)domain);
+ 
+@@ -145,10 +146,18 @@
+       goto bail;
+    }
+ 
++   if (dom >= 0 && dom < 32 && (unsupported_dom_mask & (1u << dom))) {
++      errno = EOPNOTSUPP;
++      nErr = -1;
++      goto bail;
++   }
++
+    VERIFY(AEE_SUCCESS == (nErr = fastrpc_session_open(domain, &dev)));
+    errno = 0;
+    nErr = ioctl_getdspinfo(dev, dom, attributeID, capability);
+    if(nErr) {
++      if (dom >= 0 && dom < 32 && (errno == EPERM || errno == EOPNOTSUPP))
++         unsupported_dom_mask |= (1u << dom);
+       goto bail;
+    }
+    if (attributeID == STATUS_NOTIFICATION_SUPPORT) {
+@@ -159,7 +168,7 @@
+    if(dev != -1)
+       fastrpc_session_close(domain, dev);
+    if (nErr) {
+-      FARF(ERROR, "Warning 0x%x: %s failed to get attribute %u for domain %u (errno %s)", nErr, __func__, attributeID, domain, strerror(errno));
++      FARF(HIGH, "Warning 0x%x: %s failed to get attribute %u for domain %u (errno %s)", nErr, __func__, attributeID, domain, strerror(errno));
+    }
+    return nErr;
+ }
+diff -ruN a/src/fastrpc_ioctl.c b/src/fastrpc_ioctl.c
+--- a/src/fastrpc_ioctl.c	2026-12-24 20:45:50.719738124 -0800
++++ b/src/fastrpc_ioctl.c	2026-12-24 20:45:50.721523674 -0800
+@@ -8,6 +8,8 @@
+ #include "fastrpc_internal.h"
+ #include "fastrpc_notif.h"
+ #include "remote.h"
++#include <errno.h>
++#include <linux/dma-buf.h>
+ #include <sys/ioctl.h>
+ 
+ int ioctl_init(int dev, uint32_t flags, int attr, unsigned char *shell, int shelllen,
+@@ -47,19 +49,47 @@
+   return ioErr;
+ }
+ 
++static void sync_invoke_dmabufs(struct fastrpc_invoke_args *args, int start,
++                                int end, uint64_t flags) {
++  struct dma_buf_sync sync = {.flags = flags};
++  if (!args)
++    return;
++  for (int i = start; i < end; i++) {
++    if (args[i].fd > 0 && args[i].length > 0)
++      (void)ioctl(args[i].fd, DMA_BUF_IOCTL_SYNC, &sync);
++  }
++}
++
+ int ioctl_invoke(int dev, int req, remote_handle handle, uint32_t sc, void *pra,
+                  int *fds, unsigned int *attrs, unsigned int *crc,
+                  uint64_t *perf_kernel, uint64_t *perf_dsp) {
+   int ioErr = AEE_SUCCESS;
++  int saved_errno;
+   struct fastrpc_ioctl_invoke invoke = {0};
++  struct fastrpc_invoke_args *args = (struct fastrpc_invoke_args *)pra;
++  int n_inbufs = (int)REMOTE_SCALARS_INBUFS(sc);
++  int n_total = (int)REMOTE_SCALARS_LENGTH(sc);
+ 
+   invoke.handle = handle;
+   invoke.sc = sc;
+   invoke.args = (uint64_t)(uintptr_t)pra;
+-  if (req >= INVOKE && req <= INVOKE_FD)
++  if (req >= INVOKE && req <= INVOKE_FD) {
++    /*
++     * Mainline drivers/misc/fastrpc.c maps /dev/dma_heap/system buffers once
++     * and reuses the cached mapping across invokes without per-invoke cache
++     * maintenance. On non-coherent DSPs (e.g. SDM845 CDSP), bracket invokes
++     * with DMA_BUF_IOCTL_SYNC so CPU writes are flushed before DSP DMA reads
++     * and CPU caches are invalidated before reading DSP DMA outputs.
++     */
++    sync_invoke_dmabufs(args, 0, n_total, DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW);
+     ioErr = ioctl(dev, FASTRPC_IOCTL_INVOKE, (unsigned long)&invoke);
+-  else
++    saved_errno = errno;
++    sync_invoke_dmabufs(args, n_inbufs, n_total,
++                        DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW);
++    errno = saved_errno;
++  } else {
+     return AEE_EUNSUPPORTED;
++  }
+ 
+   return ioErr;
+ }
+diff -ruN a/src/listener_android.c b/src/listener_android.c
+--- a/src/listener_android.c	2026-12-24 20:45:50.719957557 -0800
++++ b/src/listener_android.c	2026-12-24 20:45:50.721608555 -0800
+@@ -187,7 +187,13 @@
+         goto bail;
+       }
+     }
+-    FASTRPC_GET_REF(domain);
++    if (AEE_SUCCESS != (nErr = fastrpc_session_get(domain))) {
++      if (!is_process_exiting(domain)) {
++        VERIFY_EPRINTF("Error 0x%x: fastrpc_session_get failed for domain %d\n",
++                       nErr, domain);
++      }
++      goto bail;
++    }
+     if (__builtin_smul_overflow(inBufsLenReq, 2, &bufs_len)) {
+       FARF(ERROR,
+            "Error: %s: overflow occurred while multiplying input buffer size: "
+@@ -347,6 +353,7 @@
+ 
+ static void *listener_start_thread(void *arg) {
+   int nErr = AEE_SUCCESS;
++  int posted = 0;
+   listener_config *me = (listener_config *)arg;
+   int domain = me->domain;
+   remote_handle64 adsp_listener1_handle = INVALID_HANDLE;
+@@ -358,15 +365,14 @@
+   set_thread_context(domain);
+   if ((adsp_listener1_handle = get_adsp_listener1_handle(domain)) != INVALID_HANDLE) {
+     nErr = __QAIC_HEADER(adsp_listener1_init2)(adsp_listener1_handle);
+-    if ((nErr == DSP_AEE_EOFFSET + AEE_ERPC) ||
+-        nErr == DSP_AEE_EOFFSET + AEE_ENOSUCHMOD) {
++    if (nErr != AEE_SUCCESS) {
+       FARF(ALWAYS,
+-           "Warning: %s domain support is unavailable on DSP in listener",
+-           __func__);
++           "Warning: %s domain support is unavailable on DSP in listener (0x%x)",
++           __func__, nErr);
+       fastrpc_update_module_list(DOMAIN_LIST_DEQUEUE, domain, _const_adsp_listener1_handle, NULL, NULL);
+       adsp_listener1_handle = INVALID_HANDLE;
+       VERIFY(AEE_SUCCESS == (nErr = __QAIC_HEADER(adsp_listener_init2)()));
+-    } else if (nErr == AEE_SUCCESS) {
++    } else {
+       me->adsp_listener1_handle = adsp_listener1_handle;
+     }
+   } else {
+@@ -376,14 +382,21 @@
+   if (me->update_requested) {
+     /* Update parameters on DSP and signal main thread to proceed */
+     me->params_updated = fastrpc_set_remote_uthread_params(domain);
+-    sem_post(me->r_sem);
+-    VERIFY(AEE_SUCCESS == (nErr = me->params_updated));
++    nErr = me->params_updated;
++  } else {
++    me->params_updated = AEE_SUCCESS;
+   }
++  sem_post(me->r_sem);
++  posted = 1;
++  VERIFY(AEE_SUCCESS == nErr);
+   listener(me);
+ bail:
+   me->adsp_listener1_handle = INVALID_HANDLE;
+   if (nErr != AEE_SUCCESS) {
+-    sem_post(me->r_sem);
++    if (!posted) {
++      me->params_updated = nErr;
++      sem_post(me->r_sem);
++    }
+     VERIFY_EPRINTF("Error 0x%x: %s failed for domain %d\n", nErr, __func__,
+                    domain);
+   }
+@@ -458,20 +471,19 @@
+   me->r_sem = r_sem;
+   me->adsp_listener1_handle = INVALID_HANDLE;
+   me->domain = domain;
++  me->params_updated = AEE_SUCCESS;
+   VERIFY(AEE_SUCCESS ==
+          (nErr = pthread_create(&me->thread, 0, listener_start_thread,
+                                 (void *)me)));
+ 
+-  if (me->update_requested) {
+-    /*
+-     * Semaphore initialized to 0. If main thread reaches wait first,
+-     * then it will wait for listener to increment semaphore to 1.
+-     * If listener posted semaphore first, then this wait will decrement
+-     * semaphore to 0 and proceed.
+-     */
+-    sem_wait(me->r_sem);
+-    VERIFY(AEE_SUCCESS == (nErr = me->params_updated));
+-  }
++  /*
++   * Always wait for adsp_listener[1]_init2() to register this process's
++   * reverse-RPC listener with the DSP before returning to domain_init(),
++   * preventing the first remote_handle64_open() from racing with cdsprpcd
++   * over apps_std file descriptors.
++   */
++  sem_wait(me->r_sem);
++  VERIFY(AEE_SUCCESS == (nErr = me->params_updated));
+ bail:
+   if (nErr != AEE_SUCCESS) {
+     VERIFY_EPRINTF("Error 0x%x: %s failed for domain %d\n", nErr, __func__,
+diff -ruN a/src/mod_table.c b/src/mod_table.c
+--- a/src/mod_table.c	2026-12-24 20:45:50.720173299 -0800
++++ b/src/mod_table.c	2026-12-24 20:45:50.721685926 -0800
+@@ -908,8 +908,14 @@
+     open_mod_close(me, om);
+   }
+   if (nErr != AEE_SUCCESS) {
+-    FARF(ERROR, "Error 0x%x: %s failed for handle:0x%x, sc:0x%x", nErr,
+-         __func__, handle, sc);
++    if (nErr == AEE_ENOSUCHMOD ||
++        (nErr == ENOENT && REMOTE_SCALARS_METHOD(sc) == 19)) {
++      FARF(HIGH, "Optional lookup miss (0x%x): %s for handle:0x%x, sc:0x%x", nErr,
++           __func__, handle, sc);
++    } else {
++      FARF(ERROR, "Error 0x%x: %s failed for handle:0x%x, sc:0x%x", nErr,
++           __func__, handle, sc);
++    }
+   }
+   FASTRPC_ATRACE_END();
+   return nErr;

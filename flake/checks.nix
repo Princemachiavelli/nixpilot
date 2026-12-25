@@ -657,11 +657,21 @@ in
             readelf -h "$agnos/starpilot/assets/vision_models/vasm/libsnpe_dsp_v65_domains_v2_skel.so" | grep -q "QUALCOMM DSP6 Processor"
 
             # Verify mainline SNPE runtime swaps in quic/fastrpc (libyaml + libbsd RPATH intact, no libcutils)
+            # and preloads libcdsprpc.so via DT_NEEDED so SNPE's legacy /dev/ion rpcmem_* stubs in
+            # libsnpe_dsp_domains_v2.so cannot interpose quic/fastrpc's DMA-BUF allocator.
             readelf -d "$mainline/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -qE "libyaml-0\.so\.[12]"
             readelf -d "$mainline/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -q "libbsd.so.0"
             ! readelf -d "$mainline/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -q "libcutils.so.0"
             readelf -d "$mainline/starpilot/assets/vision_models/vasm/libcdsprpc.so" | grep -q "RUNPATH.*libyaml"
             readelf -h "$mainline/starpilot/assets/vision_models/vasm/libsnpe_dsp_v65_domains_v2_skel.so" | grep -q "QUALCOMM DSP6 Processor"
+            for elf in \
+              "$mainline/starpilot/assets/vision_models/vasm/dsp_runner" \
+              "$mainline/starpilot/assets/vision_models/vasm/libSNPE.so" \
+              "$mainline/starpilot/assets/vision_models/vision_runner" \
+              "$mainline/starpilot/assets/vision_models/vision_readers" \
+              "$mainline/starpilot/assets/vision_models/libSNPE.so"; do
+              readelf -d "$elf" | grep -q 'NEEDED.*\[libcdsprpc\.so\]'
+            done
 
             # Verify no symlinks in runtime directories (checked_file rejects symlinks)
             test -z "$(find "$agnos/starpilot/assets/vision_models" "$mainline/starpilot/assets/vision_models" -type l)"

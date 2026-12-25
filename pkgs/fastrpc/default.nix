@@ -24,6 +24,15 @@ stdenv.mkDerivation {
     hash = "sha256-1zcZP7RdmWWCxZA8bBu3RbhQlZXffeJpBZNxTjY/+L8=";
   };
 
+  patches = [
+    ./patches/mainline-sdm845-fixes.patch
+  ];
+
+  # Bind internal library calls (especially rpcmem_*) symbolically so prebuilt
+  # DSP runtimes (e.g. SNPE 1.61 libsnpe_dsp_domains_v2.so exporting legacy
+  # /dev/ion rpcmem_* stubs) cannot interpose libcdsprpc.so's DMA-BUF allocator.
+  env.NIX_LDFLAGS = "-Bsymbolic-functions";
+
   strictDeps = true;
 
   nativeBuildInputs = [

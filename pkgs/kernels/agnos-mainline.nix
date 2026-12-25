@@ -352,6 +352,7 @@ in
         ./patches/qcom-sdm845-kexec.patch
         ./patches/ath10k-qmi-retry-incompatible-state.patch
         ./patches/a6xx-gmu-clamp-mx-dep-votes.patch
+        ./patches/fastrpc-sdm845-cap-unsupported.patch
       ];
     # Board DTS and out-of-tree drivers from agnos-builder#779 (matches build_kernel.sh),
     # plus Nix-managed USB-C dual-role OTG DTS fragment.

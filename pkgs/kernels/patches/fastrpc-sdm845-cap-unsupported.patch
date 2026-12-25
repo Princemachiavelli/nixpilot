@@ -1,0 +1,51 @@
+From: nixpilot <nixpilot@localhost>
+Subject: [PATCH] misc: fastrpc: cache unsupported DSP capability queries on SDM845
+
+SDM845 2019 ADSP/CDSP firmware does not implement the FASTRPC_DSP_UTILITIES_HANDLE
+capability query RPC and returns -1 (AEE_EUNKNOWN) instead of DSP_UNSUPPORTED_API.
+Because fastrpc_get_info_from_kernel() does not cache this negative result and
+logs dev_err() on every call, every userspace process opening /dev/fastrpc-*
+triggers 3-6 priority-3 kernel errors ("Error: dsp information is incorrect err: -1")
+and receives -EPERM (-1) instead of -EOPNOTSUPP.
+
+Cache unsupported capability queries per channel context and log once at
+dev_info_once(), returning -EOPNOTSUPP consistently.
+
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -312,6 +312,8 @@
+ 	struct kref refcount;
+ 	/* Flag if dsp attributes are cached */
+ 	bool valid_attributes;
++	/* Flag if dsp does not support capability queries */
++	bool unsupported_attributes;
+ 	/* Flag if audio PD init mem was allocated */
+ 	bool audio_init_mem;
+ 	/* Audio PD reserved remote heap region */
+@@ -1911,6 +1913,10 @@
+ 		spin_unlock_irqrestore(&cctx->lock, flags);
+ 		goto done;
+ 	}
++	if (cctx->unsupported_attributes) {
++		spin_unlock_irqrestore(&cctx->lock, flags);
++		return -EOPNOTSUPP;
++	}
+ 	spin_unlock_irqrestore(&cctx->lock, flags);
+ 
+ 	dsp_attributes = kzalloc(FASTRPC_MAX_DSP_ATTRIBUTES_LEN, GFP_KERNEL);
+@@ -1918,9 +1924,12 @@
+ 		return -ENOMEM;
+ 
+ 	err = fastrpc_get_info_from_dsp(fl, dsp_attributes, FASTRPC_MAX_DSP_ATTRIBUTES);
+-	if (err == DSP_UNSUPPORTED_API) {
+-		dev_info(&cctx->rpdev->dev,
+-			 "Warning: DSP capabilities not supported\n");
++	if (err == DSP_UNSUPPORTED_API || err == -1) {
++		spin_lock_irqsave(&cctx->lock, flags);
++		cctx->unsupported_attributes = true;
++		spin_unlock_irqrestore(&cctx->lock, flags);
++		dev_info_once(&cctx->rpdev->dev,
++			      "DSP capabilities not supported (err: %d)\n", err);
+ 		kfree(dsp_attributes);
+ 		return -EOPNOTSUPP;
+ 	} else if (err) {
