@@ -566,7 +566,6 @@ impl Canvas {
     );
   }
 
-  #[allow(dead_code)]
   pub fn fill_circle_gradient_shadow(&mut self, cx: f32, cy: f32, radius: f32, top: Rgba, bottom: Rgba, alpha: f32) {
     if alpha < 0.01 || radius <= 0.0 {
       return;

@@ -492,6 +492,8 @@ pub struct OnroadRenderer {
   dm_pitch_f: FirstOrderFilter,
   dm_yaw_f: FirstOrderFilter,
   dm_warn: FirstOrderFilter,
+  conf_filter: FirstOrderFilter,
+  conf_alpha: FirstOrderFilter,
   long_lit: [FirstOrderFilter; 4],
   long_fade: FirstOrderFilter,
   stop_point: StopPoint,
@@ -550,6 +552,8 @@ impl OnroadRenderer {
       dm_pitch_f: FirstOrderFilter::new(0.0, 0.05, false),
       dm_yaw_f: FirstOrderFilter::new(0.0, 0.05, false),
       dm_warn: FirstOrderFilter::new(0.0, 0.1, true),
+      conf_filter: FirstOrderFilter::new(1.0, 0.5, true),
+      conf_alpha: FirstOrderFilter::new(0.0, 0.05, true),
       long_lit: [
         FirstOrderFilter::new(0.0, 0.1, true),
         FirstOrderFilter::new(0.0, 0.1, true),
@@ -716,6 +720,15 @@ impl OnroadRenderer {
     };
     self.stop_point.update(st, lead_min_d, dt);
 
+    // Confidence ball filter (primed at 1.0 while disengaged so engaging never flashes red/orange)
+    let conf_tgt = if st.status != UiStatus::Disengaged {
+      (1.0 - st.model.disengage_brake_max).clamp(0.0, 1.0)
+        * (1.0 - st.model.disengage_steer_max).clamp(0.0, 1.0)
+    } else {
+      1.0
+    };
+    self.conf_filter.update(conf_tgt, dt);
+
     // Bookmark offset filter
     let bm_tgt = if self.swiping_left {
       (self.bm_start_x - self.bm_cur_x).min(240.0)
@@ -871,7 +884,10 @@ impl OnroadRenderer {
     let top_text_active = self.render_set_speed(canvas, assets, st, content, !has_alert, dt);
     self.render_right_badges(canvas, assets, st, content, !show_nav && !has_alert);
 
-    // 6. Fake rounded black viewport border
+    // 6. Confidence orb (shown only when engaged/overriding and confidence is low, i.e., not green)
+    self.render_confidence_ball(canvas, st, content, show_nav || resolved_alert.is_some(), dt);
+
+    // 7. Fake rounded black viewport border
     canvas.stroke_rounded_rect(
       RectF::new(content.x - 10.0, content.y - 10.0, content.w + 20.0, content.h + 20.0),
       32.0,
@@ -1337,6 +1353,27 @@ impl OnroadRenderer {
       canvas.fill_rounded_rect(RectF::new(px, pill_y, pw, pill_h), 10.0, bg);
       canvas.draw_text_box(assets, RectF::new(px, pill_y, pw, pill_h), &lbl, FontWeight::SemiBold, 15.0, Rgba::WHITE, AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
     }
+  }
+
+  fn render_confidence_ball(&mut self, canvas: &mut Canvas, st: &UiState, rect: RectF, hidden: bool, dt: f32) {
+    let low_conf = st.status != UiStatus::Disengaged && self.conf_filter.x <= 0.5;
+    let alpha = self.conf_alpha.update(if !hidden && low_conf { 1.0 } else { 0.0 }, dt);
+    if alpha < 0.02 {
+      return;
+    }
+    let r = 16.0;
+    let m = 10.0;
+    let cx = rect.x + rect.w - m - r;
+    let cy = rect.y + (1.0 - self.conf_filter.x) * (rect.h - 2.0 * (r + m)) + r + m;
+
+    let (e_top, e_bot) = if self.conf_filter.x > 0.2 {
+      (Rgba::new(255, 200, 0, 255), Rgba::ORANGE)
+    } else {
+      (Rgba::RED, Rgba::new(255, 0, 89, 255))
+    };
+    let top = self.status.color(Rgba::new(102, 102, 102, 255), e_top, Rgba::WHITE);
+    let bot = self.status.color(Rgba::new(26, 26, 26, 255), e_bot, Rgba::new(82, 82, 82, 255));
+    canvas.fill_circle_gradient_shadow(cx, cy, r, top, bot, alpha);
   }
 
   fn render_alert(&mut self, canvas: &mut Canvas, assets: &mut Assets, st: &UiState, cur: Option<&ActiveAlert>, rect: RectF, dt: f32) {
