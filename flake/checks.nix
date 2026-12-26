@@ -803,7 +803,10 @@ in
       lowLatencyControlsTest =
         pkgs.runCommand "low-latency-controls-test"
           {
-            nativeBuildInputs = [ hostTestPython ];
+            nativeBuildInputs = [
+              hostTestPython
+              pkgs.git
+            ];
           }
           ''
             host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"

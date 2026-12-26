@@ -569,3 +569,83 @@ def test_fix4_native_rust_controls_parity_and_ab_benchmark():
     f"  Rust ctypes wrapper (full):   {rs_wrap_us:7.2f} us/tick ({py_us / rs_wrap_us:.2f}x)\n"
     f"  Rust kernel raw (C-ABI):      {rs_raw_us:7.2f} us/tick ({py_us / rs_raw_us:.1f}x)"
   )
+
+
+def test_fix2_fused_controlsd_real_msgq_daemons(monkeypatch):
+  """Real-daemon integration test: Car + SelfdriveD + Controls + NativeControlsEngine over real msgq."""
+  import uuid
+  import openpilot.cereal.messaging as messaging
+  from openpilot.common.params import Params
+  from openpilot.common.realtime import Ratekeeper
+  from openpilot.selfdrive.selfdrived import selfdrived as sd_mod
+  from opendbc.car.car_helpers import interfaces
+  from opendbc.car.subaru.values import CAR as SUBARU_CAR
+
+  prefix = f"test_fused_{uuid.uuid4().hex[:8]}"
+  shm_dir = f"/dev/shm/msgq_{prefix}"
+  os.makedirs(shm_dir, exist_ok=True)
+  monkeypatch.setenv("OPENPILOT_PREFIX", prefix)
+  monkeypatch.setenv("NIXPILOT_NATIVE_CONTROLS", "1")
+  monkeypatch.setattr(sd_mod, "SIMULATION", True)
+  monkeypatch.setattr(sd_mod.VisionIpcClient, "available_streams", staticmethod(lambda *a, **kw: set()))
+
+  CP = interfaces[SUBARU_CAR.SUBARU_ASCENT_2023].get_non_essential_params(SUBARU_CAR.SUBARU_ASCENT_2023)
+  CP.passive = False
+  CP.alternativeExperience = 4
+  params = Params()
+  params.put("CarParams", CP.to_bytes())
+  params.put_bool("EarlyE2ENavEnabled", True)
+
+  # Build a real Car instance (bypassing only physical Panda CAN fingerprinting) with real msgq sockets
+  # and real Subaru CarInterface + CarController.apply().
+  car_inst = object.__new__(card.Car)
+  car_inst.params = params
+  car_inst.CP = CP
+  car_inst.CI = interfaces[CP.carFingerprint](CP)
+  car_inst.pm = messaging.PubMaster(["carState", "carOutput", "carParams", "radarTracks", "sendcan"])
+  car_inst.sm = messaging.SubMaster(["carControl", "onroadEvents"])
+  car_inst.rk = Ratekeeper(100, print_delay_threshold=None)
+  car_inst.can_rcv_cum_timeout_counter = 0
+  car_inst.last_actuators_output = car.CarControl.Actuators.new_message()
+  car_inst.initialized_prev = True  # skip CI.init() OBD queries in host sandbox
+  car_inst.CS_prev = car.CarState.new_message()
+  car_inst.CC_prev = car.CarControl.new_message()
+  car_inst.can_callbacks = (lambda: [], lambda x: None, lambda: None)
+
+  tick = [0]
+
+  def _fake_state_update():
+    tick[0] += 1
+    car_inst.sm.update(0)
+    cs = car_inst.CI.update([])
+    cs.canValid = True
+    cs.vEgo = 22.0
+    cs.vEgoRaw = 22.0
+    cs.steeringAngleDeg = 1.5
+    cs.cruiseState.available = True
+    cs.cruiseState.enabled = True
+    cs.gearShifter = car.CarState.GearShifter.drive
+    return cs, None
+
+  car_inst.state_update = _fake_state_update
+
+  # Real SelfdriveD (with real car_state_sock, real SubMaster, real PubMaster) and
+  # real Controls (with real SubMaster, real PubMaster, real Rust NativeControlsEngine).
+  sd_inst = sd_mod.SelfdriveD(CP=CP)
+  ctrl_inst = controlsd.Controls()
+  assert ctrl_inst.native_engine is not None, "NativeControlsEngine must activate under NIXPILOT_NATIVE_CONTROLS=1"
+
+  # Independent observer subscribed to all fused_controlsd outputs over real msgq
+  obs = messaging.SubMaster(["carState", "selfdriveState", "onroadEvents", "controlsState", "carControl", "sendcan"])
+
+  daemon = fused_controlsd.FusedControlsDaemon(car_inst=car_inst, sd_inst=sd_inst, ctrl_inst=ctrl_inst)
+  for _ in range(25):
+    daemon.step()
+    obs.update(0)
+
+  assert daemon.ticks == 25
+  assert sd_inst.initialized is True, "SelfdriveD.data_sample() must initialize via real car_state_sock"
+  for topic in ("carState", "selfdriveState", "onroadEvents", "controlsState", "carControl", "sendcan"):
+    assert obs.seen[topic], f"fused_controlsd failed to publish real msgq topic: {topic}"
+  print("\n[Integration Fix 2+4] Real Car + SelfdriveD + Controls + Rust engine over real msgq: ALL 6 TOPICS LIVE")
+
