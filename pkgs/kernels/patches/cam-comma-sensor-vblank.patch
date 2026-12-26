@@ -1,0 +1,115 @@
+diff --git a/drivers/media/i2c/cam-comma-sensor.c b/drivers/media/i2c/cam-comma-sensor.c
+index 1111111..2222222 100644
+--- a/drivers/media/i2c/cam-comma-sensor.c
++++ b/drivers/media/i2c/cam-comma-sensor.c
+@@ -63,6 +63,10 @@ struct comma_cam_variant {
+ 	s32 gain_min;
+ 	s32 gain_max;
+ 	s32 gain_def;
++	s32 vts_default;
++	s32 vts_min;
++	s32 vts_max;
++	s32 exp_margin;
+ 	const struct cci_reg_sequence *init_regs;
+ 	size_t init_regs_len;
+ };
+@@ -80,6 +84,10 @@ static const struct comma_cam_variant variant_os04c10 = {
+ 	.gain_min = 0x080,
+ 	.gain_max = 0x7c0,
+ 	.gain_def = 0x080,
++	.vts_default = 0x0938, /* 2360 lines = 50.0 ms (20.0 Hz) */
++	.vts_min = 0x0938 - 48, /* -2.0% (~49.0 ms) */
++	.vts_max = 0x0938 + 48, /* +2.0% (~51.0 ms) */
++	.exp_margin = 8,
+ 	.init_regs = os04c10_init_regs,
+ 	.init_regs_len = ARRAY_SIZE(os04c10_init_regs),
+ };
+@@ -97,6 +105,10 @@ static const struct comma_cam_variant variant_ox03c10 = {
+ 	.gain_min = 0x100,
+ 	.gain_max = 0xf80,
+ 	.gain_def = 0x100,
++	.vts_default = 0x0815, /* 2069 lines = 50.0 ms (20.0 Hz) */
++	.vts_min = 0x0815 - 42, /* -2.0% */
++	.vts_max = 0x0815 + 42, /* +2.0% */
++	.exp_margin = 53,
+ 	.init_regs = ox03c10_init_regs,
+ 	.init_regs_len = ARRAY_SIZE(ox03c10_init_regs),
+ };
+@@ -121,9 +133,10 @@ struct comma_cam {
+ 	struct v4l2_ctrl *link_freq;
+ 	struct v4l2_ctrl *pixel_rate;
+ 	struct {
+-		/* Clustered so VIDIOC_S_EXT_CTRLS latches exposure + gain in one group hold */
++		/* Clustered so VIDIOC_S_EXT_CTRLS latches exposure + gain + vblank in one group hold */
+ 		struct v4l2_ctrl *exposure;
+ 		struct v4l2_ctrl *gain;
++		struct v4l2_ctrl *vblank;
+ 	};
+ 	bool streaming;
+ };
+@@ -234,10 +247,20 @@ static int comma_cam_set_gain(struct comma_cam *cam, s32 gain)
+ 	return ret;
+ }
+ 
++static int comma_cam_set_vts(struct comma_cam *cam, s32 vts)
++{
++	int ret = 0;
++
++	cci_write(cam->cci, CCI_REG8(0x380e), (vts >> 8) & 0xff, &ret);
++	cci_write(cam->cci, CCI_REG8(0x380f), vts & 0xff, &ret);
++	return ret;
++}
++
+ static int comma_cam_set_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct comma_cam *cam = container_of(ctrl->handler, struct comma_cam, handler);
+ 	bool use_group_hold;
++	s32 target_vts;
+ 	int ret = 0;
+ 
+ 	if (!pm_runtime_get_if_in_use(cam->dev))
+@@ -254,6 +277,15 @@ static int comma_cam_set_ctrl(struct v4l2_ctrl *ctrl)
+ 			ret = comma_cam_set_exposure(cam, cam->exposure->val);
+ 		if (!ret && cam->gain->is_new)
+ 			ret = comma_cam_set_gain(cam, cam->gain->val);
++		if (!ret && (cam->vblank->is_new || cam->exposure->is_new)) {
++			/* Clamp VTS above exposure + margin so phase-pulling never clips exposure */
++			target_vts = (s32)cam->variant->height + cam->vblank->val;
++			target_vts = clamp_t(s32, target_vts,
++					     max_t(s32, cam->variant->vts_min,
++						   cam->exposure->val + cam->variant->exp_margin),
++					     cam->variant->vts_max);
++			ret = comma_cam_set_vts(cam, target_vts);
++		}
+ 		if (use_group_hold) {
+ 			cci_write(cam->cci, COMMA_CAM_REG_GROUP_HOLD,
+ 				  COMMA_CAM_GROUP_HOLD_END, &ret);
+@@ -460,7 +492,7 @@ static int comma_cam_init_controls(struct comma_cam *cam)
+ 	pixel_rate = div_u64((u64)cam->variant->link_freq * 2 * cam->data_lanes,
+ 			     cam->variant->bpp);
+ 
+-	v4l2_ctrl_handler_init(hdl, 6);
++	v4l2_ctrl_handler_init(hdl, 8);
+ 
+ 	cam->pixel_rate = v4l2_ctrl_new_std(hdl, &comma_cam_ctrl_ops,
+ 					    V4L2_CID_PIXEL_RATE,
+@@ -481,13 +513,18 @@ static int comma_cam_init_controls(struct comma_cam *cam)
+ 				      cam->variant->gain_min,
+ 				      cam->variant->gain_max, 1,
+ 				      cam->variant->gain_def);
++	cam->vblank = v4l2_ctrl_new_std(hdl, &comma_cam_ctrl_ops,
++					V4L2_CID_VBLANK,
++					cam->variant->vts_min - (s32)cam->variant->height,
++					cam->variant->vts_max - (s32)cam->variant->height, 1,
++					cam->variant->vts_default - (s32)cam->variant->height);
+ 
+ 	if (hdl->error) {
+ 		ret = hdl->error;
+ 		goto err_free;
+ 	}
+ 
+-	v4l2_ctrl_cluster(2, &cam->exposure);
++	v4l2_ctrl_cluster(3, &cam->exposure);
+ 
+ 	ret = v4l2_fwnode_device_parse(cam->dev, &props);
+ 	if (ret)

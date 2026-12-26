@@ -76,6 +76,7 @@ lib.makeScope pkgs.newScope (
     osmTiles = osmLib.mkOsmTiles;
     subarulink = self.callPackage ./subarulink.nix { };
     qcom-dcache-flush = self.callPackage ./qcom-dcache-flush.nix { };
+    nixpilot-controls = self.callPackage ./nixpilot-controls { };
     nixpilot-powersave = self.callPackage ./nixpilot-powersave { };
     tinymesa = self.callPackage ./tinymesa.nix { };
     inherit crane;

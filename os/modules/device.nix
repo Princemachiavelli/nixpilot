@@ -10,6 +10,7 @@
     ./dsp.nix
     ./hardware
     ./jetlink.nix
+    ./low-latency-controls.nix
     ./mapd.nix
     ./nav-bridge.nix
     ./profiles.nix

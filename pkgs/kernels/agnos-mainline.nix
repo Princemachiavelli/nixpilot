@@ -368,6 +368,8 @@ in
       ${final.buildPackages.git}/bin/git apply ${./patches/panel-dwo-cont-splash.patch}
       ${final.buildPackages.git}/bin/git apply ${./patches/qcom-smbx-system-dfl-wq.patch}
       cp ${agnos-builder-mainline}/kernel/drivers/cam-*.c ${agnos-builder-mainline}/kernel/drivers/cam-*.h drivers/media/i2c/
+      chmod u+w drivers/media/i2c/cam-comma-sensor.c
+      ${final.buildPackages.git}/bin/git apply ${./patches/cam-comma-sensor-vblank.patch}
       cp ${agnos-builder-mainline}/kernel/drivers/qcom-pmi8998-fg.c drivers/power/supply/
     '';
   };

@@ -114,6 +114,34 @@ in
             default = null;
             description = "Override nixpilot.rustUi.enable for this profile.";
           };
+          lowLatency = mkOption {
+            type = types.submodule {
+              options = {
+                syncCarControlTx = mkOption {
+                  type = types.nullOr types.bool;
+                  default = null;
+                  description = "Fix 1: same-tick carControl wait in card.py before sendcan.";
+                };
+                fusedControls = mkOption {
+                  type = types.nullOr types.bool;
+                  default = null;
+                  description = "Fix 2: single-process fused card+selfdrived+controlsd loop.";
+                };
+                cameraCanPll = mkOption {
+                  type = types.nullOr types.bool;
+                  default = null;
+                  description = "Fix 3: phase-lock camera VBLANK to 100 Hz CAN/carState grid.";
+                };
+                nativeControls = mkOption {
+                  type = types.nullOr types.bool;
+                  default = null;
+                  description = "Fix 4: native Rust libnixpilot_controls.so 100 Hz control kernel.";
+                };
+              };
+            };
+            default = { };
+            description = "Opt-in low-latency control loop & camera-CAN PLL feature flags for this profile.";
+          };
           extraConfig = mkOption {
             type = types.attrs;
             default = { };
@@ -153,7 +181,29 @@ in
               lib.optionalAttrs (p.jetlink != null) { enable = lib.mkForce p.jetlink; }
               // lib.optionalAttrs (p.jetlinkMode != null) { mode = lib.mkForce p.jetlinkMode; };
           }
-          // lib.optionalAttrs (p.rustUi != null) { rustUi.enable = lib.mkForce p.rustUi; };
+          // lib.optionalAttrs (p.rustUi != null) { rustUi.enable = lib.mkForce p.rustUi; }
+          // lib.optionalAttrs
+            (
+              p.lowLatency.syncCarControlTx != null
+              || p.lowLatency.fusedControls != null
+              || p.lowLatency.cameraCanPll != null
+              || p.lowLatency.nativeControls != null
+            )
+            {
+              lowLatency =
+                lib.optionalAttrs (p.lowLatency.syncCarControlTx != null) {
+                  syncCarControlTx = lib.mkForce p.lowLatency.syncCarControlTx;
+                }
+                // lib.optionalAttrs (p.lowLatency.fusedControls != null) {
+                  fusedControls = lib.mkForce p.lowLatency.fusedControls;
+                }
+                // lib.optionalAttrs (p.lowLatency.cameraCanPll != null) {
+                  cameraCanPll = lib.mkForce p.lowLatency.cameraCanPll;
+                }
+                // lib.optionalAttrs (p.lowLatency.nativeControls != null) {
+                  nativeControls = lib.mkForce p.lowLatency.nativeControls;
+                };
+            };
         }
         p.extraConfig
       ];

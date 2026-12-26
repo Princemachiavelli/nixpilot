@@ -131,47 +131,40 @@ in
         experimentalLongitudinal = false;
         earlyE2e = false;
 
-        # Multi-profile NixOS specialisations bundled into one immutable closure
-        # (Linux 7.3 `agnos-mainline` + CAMSS PIX; `base` remains the AGNOS 4.9 root fallback):
-        profiles = {
-          mainline-pix = {
-            kernel = "agnos-mainline";
-            camera = "camss-pix";
-            openpilot = opOf stacks.example-ascent-2023-mainline-pix;
-            experimentalLongitudinal = false;
-            earlyE2e = false;
+        # Active NixOS specialisations on Linux 7.3 `agnos-mainline` + CAMSS PIX
+        # (`base` remains the AGNOS 4.9 root fallback):
+        # - `mainline-pix-sng-e2e`: default active spec with all low-latency flags enabled
+        #   (Fixes 1+2+3+4: same-tick CAN TX, fused core-4 control loop, Camera-CAN VBLANK PLL, native Rust controls)
+        # - `mainline-pix-sng-e2e-stock`: instant-switch baseline spec (all low-latency flags off) for A/B fallback
+        profiles =
+          let
+            sngE2eBase = {
+              kernel = "agnos-mainline";
+              camera = "camss-pix";
+              openpilot = opOf stacks.example-ascent-2023-mainline-pix-sng;
+              experimentalLongitudinal = false;
+              navigationEnabled = true;
+              earlyE2e = true;
+              navBridge = true;
+              wifiAp = false;
+              blendful = true;
+              vasm = true;
+              visionSigns = true;
+              jetlink = true;
+              jetlinkMode = "ios";
+            };
+          in
+          {
+            mainline-pix-sng-e2e = sngE2eBase // {
+              lowLatency = {
+                syncCarControlTx = true;
+                fusedControls = true;
+                cameraCanPll = true;
+                nativeControls = true;
+              };
+            };
+            mainline-pix-sng-e2e-stock = sngE2eBase;
           };
-          mainline-pix-sng = {
-            kernel = "agnos-mainline";
-            camera = "camss-pix";
-            openpilot = opOf stacks.example-ascent-2023-mainline-pix-sng;
-            experimentalLongitudinal = false;
-            earlyE2e = false;
-            blendful = true;
-          };
-          mainline-pix-sng-e2e = {
-            kernel = "agnos-mainline";
-            camera = "camss-pix";
-            openpilot = opOf stacks.example-ascent-2023-mainline-pix-sng;
-            experimentalLongitudinal = false;
-            navigationEnabled = true;
-            earlyE2e = true;
-            navBridge = true;
-            wifiAp = false;
-            blendful = true;
-            vasm = true;
-            visionSigns = true;
-            jetlink = true;
-            jetlinkMode = "ios";
-          };
-          mainline-pix-long = {
-            kernel = "agnos-mainline";
-            camera = "camss-pix";
-            openpilot = opOf stacks.example-ascent-2023-mainline-pix-long;
-            experimentalLongitudinal = true;
-            earlyE2e = false;
-          };
-        };
       };
     };
 

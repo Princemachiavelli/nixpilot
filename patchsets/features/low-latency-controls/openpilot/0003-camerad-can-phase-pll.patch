@@ -1,0 +1,172 @@
+diff --git a/openpilot/system/camerad/cameras/camera_camss.cc b/openpilot/system/camerad/cameras/camera_camss.cc
+--- a/openpilot/system/camerad/cameras/camera_camss.cc
++++ b/openpilot/system/camerad/cameras/camera_camss.cc
+@@ -48,6 +48,77 @@ ExitHandler do_exit;
+ 
+ const bool env_debug_frames = getenv("DEBUG_FRAMES") != nullptr;
+ const bool env_ctrl_exp_from_params = getenv("CTRL_EXP_FROM_PARAMS") != nullptr;
++const bool env_cam_can_pll = (getenv("NIXPILOT_CAM_CAN_PLL") != nullptr && std::string(getenv("NIXPILOT_CAM_CAN_PLL")) == "1");
++const double env_cam_can_pll_lead_ms = getenv("NIXPILOT_CAM_CAN_PLL_LEAD_MS") ? std::clamp(atof(getenv("NIXPILOT_CAM_CAN_PLL_LEAD_MS")), 0.5, 4.0) : 1.5;
++const double env_cam_can_pll_period_ms = getenv("NIXPILOT_CAM_CAN_PLL_PERIOD_MS") ? std::clamp(atof(getenv("NIXPILOT_CAM_CAN_PLL_PERIOD_MS")), 5.0, 20.0) : 10.0;
++
++// Shared across all co-timed cameras so narrow/wide/cabin shift VBLANK together in lockstep.
++std::atomic<int32_t> g_pll_vts_delta{0};
++std::atomic<int32_t> g_road_max_exp{16};
++
++struct CamCanPhasePll {
++  std::unique_ptr<SubMaster> sm;
++  int64_t last_can_ns = 0;
++  double model_lat_ns = 34'000'000.0;
++  double integral_ns = 0.0;
++  uint64_t frames = 0;
++
++  void init() {
++    if (!sm) {
++      sm = std::make_unique<SubMaster>(std::vector<const char *>{"carState", "modelV2"});
++    }
++  }
++
++  // Compute bounded VTS delta (in sensor lines) so (eof_ns + model_lat_ns) lands `lead_ms`
++  // before a 100 Hz carState tick. Clamps VTS safely above max(road exposure) + margin.
++  int32_t update(uint64_t eof_ns, int32_t max_road_exp, bool is_os04c10) {
++    init();
++    sm->update(0);
++    if (sm->updated("carState")) {
++      last_can_ns = static_cast<int64_t>(sm->rcv_time("carState"));
++    }
++    if (sm->updated("modelV2")) {
++      const uint64_t mv_t = sm->rcv_time("modelV2");
++      const uint64_t mv_eof = (*sm)["modelV2"].getModelV2().getTimestampEof();
++      if (mv_eof > 0 && mv_t > mv_eof && (mv_t - mv_eof) < 120'000'000ULL) {
++        model_lat_ns = 0.95 * model_lat_ns + 0.05 * static_cast<double>(mv_t - mv_eof);
++      }
++    }
++    if (last_can_ns <= 0 || std::llabs(static_cast<int64_t>(eof_ns) - last_can_ns) > 500'000'000LL) {
++      integral_ns = 0.0;
++      return 0;
++    }
++    const int32_t vts_def = is_os04c10 ? 2360 : 2069;
++    const int32_t vts_min = is_os04c10 ? 2312 : 2027;
++    const int32_t vts_max = is_os04c10 ? 2408 : 2111;
++    const int32_t exp_margin = is_os04c10 ? 8 : 53;
++    const double line_ns = 50'000'000.0 / static_cast<double>(vts_def);
++    const int64_t period_ns = static_cast<int64_t>(std::llround(env_cam_can_pll_period_ms * 1e6));
++    const int64_t target_lead_ns = static_cast<int64_t>(std::llround(env_cam_can_pll_lead_ms * 1e6));
++    const int64_t pred_model_ns = static_cast<int64_t>(eof_ns) + static_cast<int64_t>(model_lat_ns);
++    int64_t raw = (pred_model_ns + target_lead_ns - last_can_ns) % period_ns;
++    if (raw < 0) raw += period_ns;
++    const int64_t err_pos = period_ns - raw;
++    const int64_t err_neg = -raw;
++    const int32_t safe_vts_min = std::max(vts_min, max_road_exp + exp_margin);
++    const bool can_shorten = (safe_vts_min < vts_def);
++    const double err_ns = !can_shorten ? ((raw <= 500'000) ? 0.0 : static_cast<double>(err_pos))
++                                       : ((err_pos <= raw) ? static_cast<double>(err_pos) : static_cast<double>(err_neg));
++    double ctrl_ns = 0.0;
++    if (std::abs(err_ns) < 350'000.0) {
++      integral_ns *= 0.9;
++    } else {
++      integral_ns = std::clamp(integral_ns + err_ns * 0.015, -200'000.0, 200'000.0);
++      ctrl_ns = 0.25 * err_ns + integral_ns;
++    }
++    const int32_t delta_lines = static_cast<int32_t>(std::llround(ctrl_ns / line_ns));
++    const int32_t target_vts = std::clamp(vts_def + delta_lines, safe_vts_min, vts_max);
++    if ((++frames % 200) == 0) {
++      LOGD("cam-can-pll: err=%.2fms model_lat=%.2fms vts_delta=%d", err_ns * 1e-6, model_lat_ns * 1e-6, target_vts - vts_def);
++    }
++    return target_vts - vts_def;
++  }
++};
+ 
+ constexpr int NUM_CAMERAS = 3;
+ constexpr int V4L_BUF_COUNT = 4;
+@@ -876,6 +927,9 @@ struct CamssCamera {
+   float analog_gain_frac = 1.0f;
+   int last_sent_exp = -1;
+   int last_sent_gain_reg = -1;
++  int last_sent_vblank = -1;
++  bool vblank_supported = true;
++  CamCanPhasePll can_pll;
+   float cur_ev[3] = {};
+   float measured_grey_fraction = 0.0f;
+   float target_grey_fraction = 0.125f;
+@@ -1329,42 +1383,62 @@ struct CamssCamera {
+     const int32_t gain_reg = spec.gain_regs[g_idx];
+     const bool exp_changed = (exp_lines != last_sent_exp);
+     const bool gain_changed = (gain_reg != last_sent_gain_reg);
+-    if (!exp_changed && !gain_changed) return;
++    const int32_t vts_def = spec.is_os04c10 ? 2360 : 2069;
++    const int32_t nominal_vblank = vts_def - static_cast<int32_t>(spec.raw_height);
++    const int32_t vts_delta = env_cam_can_pll ? g_pll_vts_delta.load(std::memory_order_relaxed) : 0;
++    const int32_t target_vblank = nominal_vblank + vts_delta;
++    const bool vblank_changed = env_cam_can_pll && vblank_supported && (target_vblank != last_sent_vblank);
++    if (!exp_changed && !gain_changed && !vblank_changed) return;
+ 
+-    struct v4l2_ext_control ctrls[2] = {};
++    struct v4l2_ext_control ctrls[3] = {};
+     uint32_t count = 0;
+     if (exp_changed) {
+       ctrls[count].id = V4L2_CID_EXPOSURE;
+       ctrls[count].value = exp_lines;
+       count++;
+     }
+     if (gain_changed) {
+       ctrls[count].id = V4L2_CID_ANALOGUE_GAIN;
+       ctrls[count].value = gain_reg;
+       count++;
+     }
++    if (vblank_changed) {
++      ctrls[count].id = V4L2_CID_VBLANK;
++      ctrls[count].value = target_vblank;
++      count++;
++    }
+     struct v4l2_ext_controls ext = {};
+     ext.which = V4L2_CTRL_WHICH_CUR_VAL;
+     ext.count = count;
+     ext.controls = ctrls;
+     if (HANDLE_EINTR(ioctl(sensor_fd, VIDIOC_S_EXT_CTRLS, &ext)) == 0) {
+       if (exp_changed) last_sent_exp = exp_lines;
+       if (gain_changed) last_sent_gain_reg = gain_reg;
++      if (vblank_changed) last_sent_vblank = target_vblank;
+       return;
+     }
+ 
+     if (exp_changed) {
+       struct v4l2_control ctrl = {.id = V4L2_CID_EXPOSURE, .value = exp_lines};
+       if (HANDLE_EINTR(ioctl(sensor_fd, VIDIOC_S_CTRL, &ctrl)) == 0) {
+         last_sent_exp = exp_lines;
+       }
+     }
+     if (gain_changed) {
+       struct v4l2_control ctrl = {.id = V4L2_CID_ANALOGUE_GAIN, .value = gain_reg};
+       if (HANDLE_EINTR(ioctl(sensor_fd, VIDIOC_S_CTRL, &ctrl)) == 0) {
+         last_sent_gain_reg = gain_reg;
+       }
+     }
++    if (vblank_changed) {
++      struct v4l2_control ctrl = {.id = V4L2_CID_VBLANK, .value = target_vblank};
++      if (HANDLE_EINTR(ioctl(sensor_fd, VIDIOC_S_CTRL, &ctrl)) == 0) {
++        last_sent_vblank = target_vblank;
++      } else if (errno == EINVAL || errno == ENOTTY) {
++        vblank_supported = false;
++        LOGW("cam %d: V4L2_CID_VBLANK unsupported by sensor driver; disabling CAN phase PLL", cc.camera_num);
++      }
++    }
+   }
+ 
+   void update_exposure(float grey_frac) {
+@@ -1611,6 +1672,15 @@ struct CamssCamera {
+     framed.setSensor(spec.image_sensor);
+     pm->send(cc.publish_name, msg);
+ 
++    if (env_cam_can_pll && cc.camera_num < 2) {
++      if (cc.camera_num == 1) {
++        g_road_max_exp.store(exposure_time, std::memory_order_relaxed);
++      } else if (cc.camera_num == 0) {
++        const int32_t max_exp = std::max(exposure_time, g_road_max_exp.load(std::memory_order_relaxed));
++        g_pll_vts_delta.store(can_pll.update(ts_eof, max_exp, spec.is_os04c10), std::memory_order_relaxed);
++      }
++    }
++
+     update_exposure(grey_frac);
+ 
+     if (pipeline == ActivePipeline::HW_PIX) {

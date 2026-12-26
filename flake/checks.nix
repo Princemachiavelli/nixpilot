@@ -795,6 +795,25 @@ in
               "${../tests/host/test_rust_ui.py}" 2>&1 | tee $out
           '';
 
+      # Offline A/B parity & benchmark test for opt-in low-latency control loop fixes (Fixes 1-4):
+      # - Fix 1: card.py same-tick carControl wait (NIXPILOT_CARD_SYNC_TX=1)
+      # - Fix 2: fused_controlsd single-process 100 Hz loop (NIXPILOT_FUSED_CONTROLS=1)
+      # - Fix 3: camerad CAMSS Camera-CAN VBLANK PLL (NIXPILOT_CAM_CAN_PLL=1)
+      # - Fix 4: native Rust libnixpilot_controls.so 100 Hz control kernel (NIXPILOT_NATIVE_CONTROLS=1)
+      lowLatencyControlsTest =
+        pkgs.runCommand "low-latency-controls-test"
+          {
+            nativeBuildInputs = [ hostTestPython ];
+          }
+          ''
+            host="${stacks.example-ascent-2023-mainline-pix-sng.openpilot-host { }}"
+            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
+            export NIXPILOT_CONTROLS_LIB="${npPkgs.nixpilot-controls}/lib/libnixpilot_controls.so"
+            export HOME="$TMPDIR"
+            pytest -v -s -o cache_dir=/tmp/pytest-cache \
+              "${../tests/host/test_low_latency_controls.py}" 2>&1 | tee $out
+          '';
+
       # Host unit & conformance tests for Jetlink (adapter, modeld seam, fallback, mainline jetlink-root.sh)
       jetlinkTest =
         pkgs.runCommand "jetlink-test"
@@ -813,34 +832,49 @@ in
           '';
 
       # NixOS profile & specialisation check for Ascent 2023:
-      # - Unused AGNOS 4.9 specialisations (`sng`, `long`) are removed
-      # - Main profile (`mainline-pix-sng-e2e`) enables Jetlink (`ios`), disables competing `usbGadget`,
-      #   and installs dnsmasq + iptables; sibling profile (`mainline-pix-sng`) keeps usbGadget enabled.
+      # - Unused specialisations (`sng`, `long`, `mainline-pix`, `mainline-pix-sng`, `mainline-pix-long`) are removed
+      # - Active profile (`mainline-pix-sng-e2e`) enables Jetlink (`ios`), disables competing `usbGadget`,
+      #   and installs dnsmasq + iptables; standalone `example-ascent-2023-mainline-pix-sng` keeps usbGadget enabled.
       jetlinkNixosCheck =
         let
           ascentSys = nixosFor stacks.example-ascent-2023;
           specs = ascentSys.config.specialisation;
           e2eCfg = specs.mainline-pix-sng-e2e.configuration;
-          sngCfg = specs.mainline-pix-sng.configuration;
+          e2eStockCfg = specs.mainline-pix-sng-e2e-stock.configuration;
+          sngCfg = (nixosFor stacks.example-ascent-2023-mainline-pix-sng).config;
         in
         assert !(specs ? sng);
         assert !(specs ? long);
-        assert specs ? mainline-pix;
-        assert specs ? mainline-pix-sng;
+        assert !(specs ? mainline-pix);
+        assert !(specs ? mainline-pix-sng);
+        assert !(specs ? mainline-pix-long);
         assert specs ? mainline-pix-sng-e2e;
-        assert specs ? mainline-pix-long;
+        assert specs ? mainline-pix-sng-e2e-stock;
         assert e2eCfg.nixpilot.jetlink.enable;
         assert e2eCfg.nixpilot.jetlink.mode == "ios";
         assert !e2eCfg.nixpilot.usbGadget.enable;
         assert e2eCfg.nixpilot.params.force.JetlinkLink == 2;
         assert e2eCfg.systemd.services ? nixpilot-jetlink-prep;
+        assert e2eCfg.nixpilot.lowLatency.syncCarControlTx;
+        assert e2eCfg.nixpilot.lowLatency.fusedControls;
+        assert e2eCfg.nixpilot.lowLatency.cameraCanPll;
+        assert e2eCfg.nixpilot.lowLatency.nativeControls;
+        assert e2eCfg.nixpilot.extraEnv.NIXPILOT_CARD_SYNC_TX == "1";
+        assert e2eCfg.nixpilot.extraEnv.NIXPILOT_FUSED_CONTROLS == "1";
+        assert e2eCfg.nixpilot.extraEnv.NIXPILOT_CAM_CAN_PLL == "1";
+        assert e2eCfg.nixpilot.extraEnv.NIXPILOT_NATIVE_CONTROLS == "1";
+        assert !e2eStockCfg.nixpilot.lowLatency.syncCarControlTx;
+        assert !e2eStockCfg.nixpilot.lowLatency.fusedControls;
+        assert !e2eStockCfg.nixpilot.lowLatency.cameraCanPll;
+        assert !e2eStockCfg.nixpilot.lowLatency.nativeControls;
         assert !sngCfg.nixpilot.jetlink.enable;
         assert sngCfg.nixpilot.usbGadget.enable;
         pkgs.runCommand "jetlink-nixos-check" { } ''
           cat <<'EOF' > $out
           specialisations: ${lib.concatStringsSep ", " (lib.sort lib.lessThan (lib.attrNames specs))}
-          mainline-pix-sng-e2e: jetlink=${lib.boolToString e2eCfg.nixpilot.jetlink.enable} mode=${e2eCfg.nixpilot.jetlink.mode} usbGadget=${lib.boolToString e2eCfg.nixpilot.usbGadget.enable}
-          mainline-pix-sng:     jetlink=${lib.boolToString sngCfg.nixpilot.jetlink.enable} usbGadget=${lib.boolToString sngCfg.nixpilot.usbGadget.enable}
+          mainline-pix-sng-e2e:       jetlink=${lib.boolToString e2eCfg.nixpilot.jetlink.enable} mode=${e2eCfg.nixpilot.jetlink.mode} lowLat=sync+fused+pll+native
+          mainline-pix-sng-e2e-stock: jetlink=${lib.boolToString e2eStockCfg.nixpilot.jetlink.enable} mode=${e2eStockCfg.nixpilot.jetlink.mode} lowLat=off
+          mainline-pix-sng:           jetlink=${lib.boolToString sngCfg.nixpilot.jetlink.enable} usbGadget=${lib.boolToString sngCfg.nixpilot.usbGadget.enable}
           EOF
           cat $out
         '';
@@ -1205,6 +1239,7 @@ in
           dsp-vision-nixos-check = dspVisionNixosCheck;
           jetlink-test = jetlinkTest;
           jetlink-nixos-check = jetlinkNixosCheck;
+          low-latency-controls-test = lowLatencyControlsTest;
           nixpilot-ui-test = nixpilotUiTest;
           openpilot-core-tests = openpilotCoreTests;
           panda-fw-determinism = pandaFwDeterminismCheck;

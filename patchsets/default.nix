@@ -332,6 +332,18 @@ let
   # systemd-networkd Varlink + wpa_supplicant WifiManager (#37752) for agnos-mainline (no NetworkManager/D-Bus).
   modernizeOpenpilotNetworkd = patchesIn ./modernize/openpilot-networkd;
 
+  # Opt-in low-latency control loop patches (all gated by NIXPILOT_* env vars; zero effect when disabled):
+  #   0001: Fix 1 — card.py same-tick carControl wait (NIXPILOT_CARD_SYNC_TX=1)
+  #   0002: Fix 2 + Fix 4 — fused_controlsd + native Rust engine (NIXPILOT_FUSED_CONTROLS=1 / NIXPILOT_NATIVE_CONTROLS=1)
+  #   0003: Fix 3 — camerad CAMSS VBLANK phase-lock to 100 Hz CAN (NIXPILOT_CAM_CAN_PLL=1)
+  lowLatencyControlsPatches = [
+    ./features/low-latency-controls/openpilot/0001-card-same-tick-carcontrol-wait.patch
+    ./features/low-latency-controls/openpilot/0002-fused-controls-and-native-engine.patch
+  ];
+  lowLatencyCameraPllPatch = [
+    ./features/low-latency-controls/openpilot/0003-camerad-can-phase-pll.patch
+  ];
+
   ascentOpenpilotPatches =
     upstreamOpenpilotFixes
     ++ modernizeOpenpilot
@@ -343,7 +355,8 @@ let
     ++ patchesIn ./features/blendful/openpilot
     ++ patchesIn ./features/mici-hud-polish/openpilot
     ++ patchesIn ./features/driver-ir-cap/openpilot
-    ++ patchesIn ./features/jetlink/openpilot;
+    ++ patchesIn ./features/jetlink/openpilot
+    ++ lowLatencyControlsPatches;
 
   # Mainline vision pipeline performance patches (applied after ascentOpenpilotPatches
   # because services.py and modeld.py stack on top of dsp-vision / early-e2e / blendful / jetlink).
@@ -512,6 +525,7 @@ in
       mainlinePixOpenpilot
       ++ ascentOpenpilotPatches
       ++ visionPerfOpenpilotPatches
+      ++ lowLatencyCameraPllPatch
       ++ modernizeOpenpilotNetworkd;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;
@@ -533,6 +547,7 @@ in
       mainlinePixOpenpilot
       ++ ascentOpenpilotPatches
       ++ visionPerfOpenpilotPatches
+      ++ lowLatencyCameraPllPatch
       ++ modernizeOpenpilotNetworkd;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;
@@ -558,6 +573,7 @@ in
       mainlinePixOpenpilot
       ++ ascentOpenpilotPatches
       ++ visionPerfOpenpilotPatches
+      ++ lowLatencyCameraPllPatch
       ++ modernizeOpenpilotNetworkd;
     panda.patches = upstreamPandaFixes;
     msgq.patches = mainlinePixMsgq;

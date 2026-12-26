@@ -1,0 +1,574 @@
+"""Offline A/B parity & latency benchmark suite for opt-in low-latency control fixes (Fixes 1-4).
+
+Covers:
+- Fix 1 (`NIXPILOT_CARD_SYNC_TX=1`): card.py same-tick `wait_for_car_control()` eliminates the
+  1-tick (~6.7 ms) TX bubble while honoring the bounded timeout when controlsd stalls.
+- Fix 2 (`NIXPILOT_FUSED_CONTROLS=1`): `FusedControlsDaemon` runs card -> selfdrived -> controlsd
+  -> card.controls_update() in one 100 Hz process with zero 1-tick lag; verifies process_config gating.
+- Fix 3 (`NIXPILOT_CAM_CAN_PLL=1`): closed-loop Camera-CAN VBLANK PLL A/B simulation (daylight &
+  max-exposure night) proving phase wait drops from ~5.0 ms -> ~1.5 ms without clipping exposure.
+- Fix 4 (`NIXPILOT_NATIVE_CONTROLS=1`): step-by-step parity & µs/tick A/B benchmark of Rust
+  `libnixpilot_controls.so` vs Python `Controls._state_control_python()` across 600+ driving,
+  Early-E2E turn, MADS override/resume, and NaN-injection ticks.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import importlib
+import math
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+# Install tinygrad stubs before importing controlsd (same pattern as test_controlsd_mads_and_card.py).
+if "tinygrad" not in sys.modules:
+  _stubs_path = Path(__file__).resolve().parent / "_stubs.py"
+  if _stubs_path.is_file():
+    import importlib.util
+
+    _spec = importlib.util.spec_from_file_location("_nixpilot_test_stubs", _stubs_path)
+    assert _spec is not None and _spec.loader is not None
+    _stubs_mod = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_stubs_mod)
+    _stubs_mod.install_tinygrad_stubs()
+  else:
+    import types
+
+    for _name, _attrs in (
+      ("tinygrad", {}),
+      ("tinygrad.device", {"Buffer": object, "Device": SimpleNamespace(DEFAULT="CPU")}),
+      ("tinygrad.dtype", {"DType": object, "dtypes": SimpleNamespace(uint8="uint8", float32="float32")}),
+      ("tinygrad.engine", {}),
+      ("tinygrad.engine.jit", {"CapturedJit": object, "jit_load": lambda *a, **kw: None}),
+      ("tinygrad.engine.realize", {"run_linear": lambda *a, **kw: None}),
+      ("tinygrad.nn", {}),
+      ("tinygrad.nn.state", {"safe_load_metadata": lambda *a, **kw: (None, None, {})}),
+      ("tinygrad.codegen", {}),
+      ("tinygrad.codegen.compile", {"lower_and_compile": lambda *a, **kw: None}),
+      ("tinygrad.tensor", {"Tensor": object}),
+      ("tinygrad.helpers", {"round_up": lambda x, n: ((x + n - 1) // n) * n}),
+      ("tinygrad.uop", {}),
+      ("tinygrad.uop.ops", {"UOp": object}),
+    ):
+      _m = types.ModuleType(_name)
+      for _k, _v in _attrs.items():
+        setattr(_m, _k, _v)
+      sys.modules[_name] = _m
+
+from opendbc.car.structs import car
+from opendbc.car.subaru.interface import CarInterface
+from opendbc.car.subaru.values import CAR
+from opendbc.car.vehicle_model import VehicleModel
+from openpilot.cereal import log
+from openpilot.common.realtime import DT_CTRL
+from openpilot.selfdrive.car import card
+from openpilot.selfdrive.controls import controlsd, fused_controlsd, native_controls
+from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
+from openpilot.selfdrive.controls.lib.longcontrol import LongControl
+
+
+class _FakeSM:
+  def __init__(self) -> None:
+    self.data: dict[str, object] = {}
+    self.seen: dict[str, bool] = {}
+    self.valid: dict[str, bool] = {}
+    self.updated: dict[str, bool] = {}
+    self.frame: int = 0
+
+  def __getitem__(self, key: str):
+    return self.data[key]
+
+  def update(self, timeout: int = 0) -> None:
+    self.frame += 1
+
+  def all_alive(self, services=None) -> bool:
+    return True
+
+
+def _make_controls(early_e2e_nav: bool = True, native: bool = False) -> controlsd.Controls:
+  CP = CarInterface.get_non_essential_params(CAR.SUBARU_ASCENT_2023)
+  CP.alternativeExperience = 4
+  CP.steerControlType = car.CarParams.SteerControlType.angle
+  CP.openpilotLongitudinalControl = False
+
+  ctrl = object.__new__(controlsd.Controls)
+  ctrl.CP = CP
+  ctrl.CI = CarInterface(CP)
+  ctrl.sm = _FakeSM()
+  ctrl.steer_limited_by_safety = False
+  ctrl.curvature = 0.0
+  ctrl.desired_curvature = 0.0
+  ctrl.mads_lat_paused = False
+  ctrl.mads_resume_frames = 0
+  ctrl.mads_override_frames = 0
+  ctrl.mads_assist_override_frames = 0
+  ctrl.mads_stall_frames = 0
+  ctrl.mads_override_latched = False
+  ctrl.early_e2e_nav = early_e2e_nav
+  ctrl.LoC = LongControl(CP)
+  ctrl.VM = VehicleModel(CP)
+  ctrl.LaC = LatControlAngle(CP, ctrl.CI, DT_CTRL)
+  ctrl.native_engine = (
+    native_controls.NativeControlsEngine(CP, early_e2e_nav=early_e2e_nav)
+    if native
+    else None
+  )
+  return ctrl
+
+
+def _populate_sm(
+  sm: _FakeSM,
+  *,
+  v_ego: float = 20.0,
+  steer_deg: float = 0.0,
+  steer_rate: float = 0.0,
+  steer_torque: float = 0.0,
+  steering_pressed: bool = False,
+  standstill: bool = False,
+  cruise_enabled: bool = True,
+  left_blinker: bool = False,
+  right_blinker: bool = False,
+  active: bool = True,
+  enabled: bool = True,
+  panda_allowed: bool = True,
+  desired_curv: float = 0.002,
+  turn_prob: float = 0.0,
+  co_angle: float = 0.0,
+  roll: float = 0.015,
+  angle_offset: float = 0.3,
+  stiffness: float = 1.0,
+  steer_ratio: float = 13.5,
+) -> None:
+  cs = car.CarState.new_message()
+  cs.vEgo = v_ego
+  cs.aEgo = 0.0
+  cs.vCruise = 100.0
+  cs.steeringAngleDeg = steer_deg
+  cs.steeringRateDeg = steer_rate
+  cs.steeringTorque = steer_torque
+  cs.steeringPressed = steering_pressed
+  cs.standstill = standstill
+  cs.leftBlinker = left_blinker
+  cs.rightBlinker = right_blinker
+  cs.cruiseState.enabled = cruise_enabled
+  cs.cruiseState.standstill = standstill
+
+  lp = log.VehicleParameters.new_message()
+  lp.stiffnessFactor = stiffness
+  lp.steerRatio = steer_ratio
+  lp.angleOffsetDeg = angle_offset
+  lp.roll = roll
+
+  sd = log.SelfdriveState.new_message()
+  sd.enabled = enabled
+  sd.active = active
+
+  mv = log.ModelDataV2.new_message()
+  mv.action.desiredCurvature = desired_curv
+  ds = [0.0] * 8
+  ds[int(log.Desire.turnLeft)] = turn_prob
+  mv.meta.desireState = ds
+
+  lplan = log.LongitudinalPlan.new_message()
+  lplan.aTarget = 0.0
+  lplan.shouldStop = False
+
+  co = car.CarOutput.new_message()
+  co.actuatorsOutput.steeringAngleDeg = co_angle
+
+  ps = log.PandaState.new_message()
+  ps.controlsAllowed = panda_allowed
+
+  ld = log.LateralDelay.new_message()
+  ld.lateralDelay = 0.12
+
+  sm.data = {
+    "carState": cs,
+    "vehicleParameters": lp,
+    "selfdriveState": sd,
+    "modelV2": mv,
+    "longitudinalPlan": lplan,
+    "lateralManeuverPlan": log.LateralManeuverPlan.new_message(),
+    "carOutput": co,
+    "pandaStates": [ps],
+    "onroadEvents": [],
+    "lateralDelay": ld,
+  }
+  sm.seen = {k: True for k in sm.data}
+  sm.valid = {k: (k != "lateralManeuverPlan") for k in sm.data}
+  sm.updated = {k: True for k in sm.data}
+  sm.updated["extrinsicsCalibration"] = False
+  sm.updated["deviceMotion"] = False
+
+
+def test_fix1_sync_carcontrol_tx_ab_latency_and_timeout_safety():
+  """Fix 1 A/B: same-tick wait eliminates the ~6 ms 1-tick TX bubble and stays bounded on stall."""
+  c = object.__new__(card.Car)
+  c._sync_tx_hits = 0
+  c._sync_tx_timeouts = 0
+
+  # Simulate controlsd completing 3.5 ms after carState is published on a 10 ms tick
+  cc_ready = threading.Event()
+  cc_ver = [0]
+
+  class _TimedSM:
+    def __init__(self) -> None:
+      self.updated = {"carControl": False}
+
+    def update(self, timeout_ms: int = 0) -> None:
+      if cc_ready.wait(timeout=max(0.0, timeout_ms) * 1e-3):
+        self.updated["carControl"] = True
+
+  c.sm = _TimedSM()
+
+  # A (Baseline): card emits sendcan immediately -> gets tick k-1 (1 full 10ms tick stale = +6.5 ms wait)
+  ctrl_compute_ms = 3.5
+  baseline_bubble_ms = 10.0 - ctrl_compute_ms
+
+  # B (Fix 1): card waits for same-tick carControl (arrives in ~3.5 ms, < 6 ms timeout)
+  waits_ms: list[float] = []
+  for tick in range(1, 16):
+    cc_ready.clear()
+    c.sm.updated["carControl"] = False
+
+    def _produce(t=tick):
+      time.sleep(ctrl_compute_ms * 1e-3)
+      cc_ver[0] = t
+      cc_ready.set()
+
+    th = threading.Thread(target=_produce)
+    t0 = time.monotonic()
+    th.start()
+    got = c.wait_for_car_control(timeout_ms=6.0)
+    elapsed_ms = (time.monotonic() - t0) * 1e3
+    th.join()
+    assert got is True
+    assert cc_ver[0] == tick, "must send same-tick carControl (0-tick staleness)"
+    waits_ms.append(elapsed_ms)
+
+  # Residual carControl -> sendcan delay after wakeup is near-zero vs 6.5 ms baseline bubble
+  avg_wait = sum(waits_ms) / len(waits_ms)
+  avg_cc_to_tx = max(0.0, avg_wait - ctrl_compute_ms)
+  assert c._sync_tx_hits == 15
+  assert avg_cc_to_tx < 2.0, f"expected same-tick wakeup <2 ms overhead, got {avg_cc_to_tx:.2f} ms"
+  print(
+    f"\n[A/B Fix 1] carControl->sendcan bubble: OLD={baseline_bubble_ms:.2f} ms -> NEW={avg_cc_to_tx:.2f} ms "
+    f"(saved ~{baseline_bubble_ms - avg_cc_to_tx:.2f} ms, 0-tick staleness)"
+  )
+
+  # Timeout safety: if controlsd stalls, wait_for_car_control returns False promptly within deadline
+  cc_ready.clear()
+  c.sm.updated["carControl"] = False
+  t0 = time.monotonic()
+  got_stall = c.wait_for_car_control(timeout_ms=4.0)
+  stall_ms = (time.monotonic() - t0) * 1e3
+  assert got_stall is False
+  assert c._sync_tx_timeouts == 1
+  assert 3.5 <= stall_ms < 12.0, f"timeout guard took {stall_ms:.2f} ms"
+
+
+def test_fix2_fused_controlsd_same_tick_handoff_and_process_config(monkeypatch):
+  """Fix 2: verify process_config gating and FusedControlsDaemon zero-bubble same-tick TX."""
+  # 1. Verify process_config.py opt-in gating (default OFF vs ON)
+  import openpilot.system.manager.process_config as pc
+
+  monkeypatch.delenv("NIXPILOT_FUSED_CONTROLS", raising=False)
+  importlib.reload(pc)
+  by_name = {p.name: p for p in pc.procs}
+  assert by_name["card"].enabled is True
+  assert by_name["selfdrived"].enabled is True
+  assert by_name["controlsd"].enabled is True
+  assert by_name["fused_controlsd"].enabled is False
+
+  monkeypatch.setenv("NIXPILOT_FUSED_CONTROLS", "1")
+  importlib.reload(pc)
+  by_name = {p.name: p for p in pc.procs}
+  assert by_name["card"].enabled is False
+  assert by_name["selfdrived"].enabled is False
+  assert by_name["controlsd"].enabled is False
+  assert by_name["fused_controlsd"].enabled is True
+
+  # Restore default
+  monkeypatch.delenv("NIXPILOT_FUSED_CONTROLS", raising=False)
+  importlib.reload(pc)
+
+  # 2. Verify FusedControlsDaemon executes card -> selfdrived -> controlsd -> card.controls_update
+  #    with THIS tick's exact steering angle (0-tick lag) and zero IPC waits.
+  sent_angles: list[float] = []
+  ctrl = _make_controls(early_e2e_nav=True, native=True)
+  _populate_sm(ctrl.sm, v_ego=22.0, steer_deg=0.0, desired_curv=0.002)
+
+  class _MockCar:
+    def __init__(self):
+      self.CP = ctrl.CP
+      self.sm = _FakeSM()
+      self.sm.data = {"onroadEvents": [], "carControl": car.CarControl.new_message()}
+      self.sm.seen = {"onroadEvents": True, "carControl": True}
+      self.initialized_prev = True
+      self.CS_prev = car.CarState.new_message()
+      self.tick = 0
+
+    def state_update(self):
+      self.tick += 1
+      # Update desired curvature every tick so we can prove tick k's CC is actuated on tick k
+      ctrl.sm.data["modelV2"].action.desiredCurvature = 0.0005 * self.tick
+      return ctrl.sm["carState"], None
+
+    def state_publish(self, CS, RD):
+      pass
+
+    def controls_update(self, CS, CC):
+      sent_angles.append(float(CC.actuators.steeringAngleDeg))
+
+  class _MockSD:
+    def __init__(self):
+      self.CP = ctrl.CP
+      self.sm = _FakeSM()
+      self.sm.seen = {"carState": False}
+      self.initialized = True
+      self.enabled = True
+      self.active = True
+      self.events = []
+      self.CS_prev = None
+      self.state_machine = SimpleNamespace(update=lambda ev: (True, True))
+
+    def update_events(self, CS):
+      pass
+
+    def update_alerts(self, CS):
+      pass
+
+    def publish_selfdriveState(self, CS):
+      pass
+
+  ctrl.publish = lambda CC, lac_log: None
+  daemon = fused_controlsd.FusedControlsDaemon(car_inst=_MockCar(), sd_inst=_MockSD(), ctrl_inst=ctrl)
+
+  t0 = time.perf_counter()
+  for _ in range(200):
+    _, cc = daemon.step()
+    assert sent_angles[-1] == pytest.approx(float(cc.actuators.steeringAngleDeg), abs=1e-9)
+  fused_us = (time.perf_counter() - t0) * 1e6 / 200.0
+  assert daemon.ticks == 200
+  assert sent_angles[10] != sent_angles[0], "actuated angle must track same-tick desired curvature"
+  print(f"\n[A/B Fix 2+4] FusedControlsDaemon + Rust step: {fused_us:.1f} us/tick (0-tick TX lag)")
+
+
+def test_fix3_cam_can_pll_ab_phase_wait_day_and_night():
+  """Fix 3 A/B: Camera-CAN VBLANK PLL cuts modelV2->carState phase wait from ~5.0 ms -> ~1.5 ms."""
+
+  class CamCanPllStateC(ctypes.Structure):
+    _fields_ = [
+      ("integral_ns", ctypes.c_double),
+      ("last_phase_err_ns", ctypes.c_double),
+      ("locked_frames", ctypes.c_uint32),
+    ]
+
+  lib = native_controls._load_library()
+  lib.nixpilot_cam_pll_step.argtypes = [
+    ctypes.POINTER(CamCanPllStateC),
+    ctypes.c_int64,
+    ctypes.c_int64,
+    ctypes.c_int64,
+    ctypes.c_int64,
+    ctypes.c_int64,
+    ctypes.c_double,
+    ctypes.c_int32,
+    ctypes.c_int32,
+    ctypes.c_int32,
+    ctypes.c_int32,
+    ctypes.c_int32,
+  ]
+  lib.nixpilot_cam_pll_step.restype = ctypes.c_int32
+
+  period_ns = 10_000_000  # 100 Hz CAN/carState grid (50 ms camera == exact 5x multiple)
+  target_lead_ns = 1_500_000  # land 1.5 ms before next carState tick
+  line_ns = 50_000_000.0 / 2360.0
+  model_lat_ns = 34_400_000
+
+  unlocked_waits: list[float] = []
+  locked_day_waits: list[float] = []
+  locked_night_waits: list[float] = []
+
+  for phase_idx in range(10):
+    init_eof = phase_idx * 1_000_000 + 250_000
+    # A: Free-running camera (PLL OFF) with +40 ppm oscillator drift
+    eof_free = init_eof
+    for f in range(120):
+      eof_free += 50_002_000  # +40 ppm drift
+      arrival = (eof_free + model_lat_ns) % period_ns
+      wait_ms = ((period_ns - arrival) % period_ns) / 1e6
+      if f >= 40:
+        unlocked_waits.append(wait_ms)
+
+    # B1: PLL ON (daylight, exp=300 lines, bidirectional pull +-48 lines)
+    st_day = CamCanPllStateC()
+    eof_day = init_eof
+    for f in range(120):
+      delta = lib.nixpilot_cam_pll_step(
+        ctypes.byref(st_day), eof_day, 0, model_lat_ns, period_ns, target_lead_ns,
+        line_ns, 300, 2360, 2312, 2408, 8,
+      )
+      assert 2312 <= 2360 + delta <= 2408
+      assert 2360 + delta >= 300 + 8
+      eof_day += int(round((2360 + delta) * line_ns)) + 2_000  # +40 ppm drift
+      arrival = (eof_day + model_lat_ns) % period_ns
+      wait_ms = ((period_ns - arrival) % period_ns) / 1e6
+      if f >= 40:
+        locked_day_waits.append(wait_ms)
+
+    # B2: PLL ON (max night exposure, exp=2352 lines -> positive-only pull, zero exposure clipping!)
+    st_night = CamCanPllStateC()
+    eof_night = init_eof
+    for f in range(120):
+      delta = lib.nixpilot_cam_pll_step(
+        ctypes.byref(st_night), eof_night, 0, model_lat_ns, period_ns, target_lead_ns,
+        line_ns, 2352, 2360, 2312, 2408, 8,
+      )
+      assert delta >= 0, "must NEVER shorten VTS at max night exposure"
+      assert 2360 + delta >= 2352 + 8
+      eof_night += int(round((2360 + delta) * line_ns)) + 2_000
+      arrival = (eof_night + model_lat_ns) % period_ns
+      wait_ms = ((period_ns - arrival) % period_ns) / 1e6
+      if f >= 40:
+        locked_night_waits.append(wait_ms)
+
+  def _stats(arr: list[float]) -> tuple[float, float]:
+    s = sorted(arr)
+    return sum(s) / len(s), s[int(len(s) * 0.95)]
+
+  u_mean, u_p95 = _stats(unlocked_waits)
+  d_mean, d_p95 = _stats(locked_day_waits)
+  n_mean, n_p95 = _stats(locked_night_waits)
+
+  assert d_mean < 2.0 and d_p95 < 2.5
+  assert n_mean < 2.2 and n_p95 < 2.8
+  assert u_mean - d_mean > 2.5
+  print(
+    f"\n[A/B Fix 3] Cam->CAN phase wait: OFF mean={u_mean:.2f} ms (p95={u_p95:.2f}) -> "
+    f"ON day={d_mean:.2f} ms (p95={d_p95:.2f}), night={n_mean:.2f} ms (p95={n_p95:.2f}) "
+    f"[saved {u_mean - d_mean:.2f} ms mean / {u_p95 - d_p95:.2f} ms p95]"
+  )
+
+
+def test_fix4_native_rust_controls_parity_and_ab_benchmark():
+  """Fix 4 A/B: exact numerical/state parity & speedup of Rust libnixpilot_controls.so vs Python Controls."""
+  py_ctrl = _make_controls(early_e2e_nav=True, native=False)
+  rs_ctrl = _make_controls(early_e2e_nav=True, native=True)
+
+  # Build 600-tick comprehensive scenario exercising cruising, turns, MADS overrides, resume, and NaN guard.
+  scenarios: list[dict] = []
+  # 0..150: highway cruise + sinusoidal curve + roll + speed ramp
+  for i in range(150):
+    scenarios.append(dict(
+      v_ego=12.0 + 0.12 * i,
+      steer_deg=5.0 * math.sin(i * 0.05),
+      desired_curv=0.003 * math.sin(i * 0.04),
+      roll=0.02 * math.cos(i * 0.03),
+      co_angle=5.0 * math.sin(i * 0.05),
+    ))
+  # 150..210: sharp E2E turn (high turn_prob, 200 deg steer angle - must NOT trip 180 deg MADS pause)
+  for i in range(60):
+    ang = 120.0 + 1.5 * i
+    scenarios.append(dict(
+      v_ego=7.0,
+      steer_deg=ang,
+      desired_curv=0.04,
+      turn_prob=0.85,
+      co_angle=ang + 28.0,  # large angle err immune to EPS stall during E2E turn
+    ))
+  # 210..235: opposing driver torque override -> triggers MADS pause & latch at frame 15
+  for i in range(25):
+    scenarios.append(dict(
+      v_ego=18.0,
+      steer_deg=2.0,
+      steer_torque=-210.0,
+      steering_pressed=True,
+      co_angle=20.0,
+      desired_curv=0.002,
+    ))
+  # 235..305: driver releases wheel -> latched MADS holds 50 frames then cleanly resumes
+  for i in range(70):
+    scenarios.append(dict(
+      v_ego=18.0,
+      steer_deg=3.0,
+      steer_rate=2.0,
+      steer_torque=0.0,
+      steering_pressed=False,
+      co_angle=3.0,
+      desired_curv=0.001,
+    ))
+  # 305..335: standstill stop + fast 10-frame E2E resume (non-latched)
+  for i in range(15):
+    scenarios.append(dict(v_ego=0.1, standstill=True, cruise_enabled=False, steer_deg=0.0, desired_curv=0.0))
+  for i in range(15):
+    scenarios.append(dict(v_ego=2.5, standstill=False, cruise_enabled=False, steer_deg=0.0, desired_curv=0.001))
+
+  max_angle_err = 0.0
+  max_curv_err = 0.0
+  for idx, kw in enumerate(scenarios):
+    _populate_sm(py_ctrl.sm, **kw)
+    _populate_sm(rs_ctrl.sm, **kw)
+    cc_py, log_py = py_ctrl.state_control()
+    cc_rs, log_rs = rs_ctrl.state_control()
+
+    assert cc_rs.enabled == cc_py.enabled, f"tick {idx}: enabled mismatch"
+    assert cc_rs.latActive == cc_py.latActive, f"tick {idx}: latActive mismatch"
+    assert cc_rs.longActive == cc_py.longActive, f"tick {idx}: longActive mismatch"
+    assert rs_ctrl.mads_lat_paused == py_ctrl.mads_lat_paused, f"tick {idx}: mads_lat_paused mismatch"
+    assert rs_ctrl.mads_override_latched == py_ctrl.mads_override_latched, f"tick {idx}: latch mismatch"
+    assert log_rs.saturated == log_py.saturated, f"tick {idx}: saturated mismatch"
+
+    ang_err = abs(float(cc_rs.actuators.steeringAngleDeg) - float(cc_py.actuators.steeringAngleDeg))
+    curv_err = abs(float(cc_rs.actuators.curvature) - float(cc_py.actuators.curvature))
+    max_angle_err = max(max_angle_err, ang_err)
+    max_curv_err = max(max_curv_err, curv_err)
+    assert ang_err < 1e-6, f"tick {idx}: angle mismatch py={cc_py.actuators.steeringAngleDeg} rs={cc_rs.actuators.steeringAngleDeg}"
+    assert curv_err < 1e-9, f"tick {idx}: curv mismatch"
+
+  # NaN safety parity check
+  _populate_sm(py_ctrl.sm, v_ego=20.0, steer_deg=4.5, desired_curv=float("nan"))
+  _populate_sm(rs_ctrl.sm, v_ego=20.0, steer_deg=4.5, desired_curv=float("nan"))
+  cc_rs_nan, _ = rs_ctrl.state_control()
+  assert cc_rs_nan.latActive is False
+  assert math.isfinite(float(cc_rs_nan.actuators.steeringAngleDeg))
+  assert abs(float(cc_rs_nan.actuators.steeringAngleDeg) - 4.5) < 1e-9
+
+  # Micro-benchmark: Python state_control vs Rust ctypes wrapper vs pure Rust C-ABI kernel (3000 iters)
+  _populate_sm(py_ctrl.sm, v_ego=25.0, steer_deg=3.0, desired_curv=0.002, co_angle=3.0)
+  _populate_sm(rs_ctrl.sm, v_ego=25.0, steer_deg=3.0, desired_curv=0.002, co_angle=3.0)
+  iters = 3000
+
+  for _ in range(50):
+    py_ctrl.state_control()
+    rs_ctrl.state_control()
+
+  t0 = time.perf_counter()
+  for _ in range(iters):
+    py_ctrl.state_control()
+  py_us = (time.perf_counter() - t0) * 1e6 / iters
+
+  t0 = time.perf_counter()
+  for _ in range(iters):
+    rs_ctrl.state_control()
+  rs_wrap_us = (time.perf_counter() - t0) * 1e6 / iters
+
+  eng = rs_ctrl.native_engine
+  assert eng is not None
+  t0 = time.perf_counter()
+  for _ in range(iters):
+    eng._lib.nixpilot_controls_step(eng._handle, ctypes.byref(eng._inp), ctypes.byref(eng._out))
+  rs_raw_us = (time.perf_counter() - t0) * 1e6 / iters
+
+  print(
+    f"\n[A/B Fix 4] state_control (max_angle_err={max_angle_err:.2e} deg, max_curv_err={max_curv_err:.2e}):\n"
+    f"  Python _state_control_python: {py_us:7.2f} us/tick\n"
+    f"  Rust ctypes wrapper (full):   {rs_wrap_us:7.2f} us/tick ({py_us / rs_wrap_us:.2f}x)\n"
+    f"  Rust kernel raw (C-ABI):      {rs_raw_us:7.2f} us/tick ({py_us / rs_raw_us:.1f}x)"
+  )

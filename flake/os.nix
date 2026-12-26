@@ -26,6 +26,7 @@ in
     hardware = ../os/modules/hardware;
     isolation = ../os/modules/isolation.nix;
     jetlink = ../os/modules/jetlink.nix;
+    low-latency-controls = ../os/modules/low-latency-controls.nix;
     mapd = ../os/modules/mapd.nix;
     nav-bridge = ../os/modules/nav-bridge.nix;
     powersave = ../os/modules/powersave.nix;

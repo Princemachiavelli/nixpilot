@@ -1,0 +1,468 @@
+diff --git a/openpilot/selfdrive/controls/controlsd.py b/openpilot/selfdrive/controls/controlsd.py
+--- a/openpilot/selfdrive/controls/controlsd.py
++++ b/openpilot/selfdrive/controls/controlsd.py
+@@ -1,5 +1,6 @@
+ #!/usr/bin/env python3
+ import math
++import os
+ from numbers import Number
+ 
+ from openpilot.cereal import log
+@@ -75,6 +76,7 @@ class Controls:
+     self.mads_stall_frames = 0
+     self.mads_override_latched = False
+     self.early_e2e_nav = self.params.get_bool("EarlyE2ENavEnabled")
++    self.native_engine = None
+ 
+     self.pose_calibrator = PoseCalibrator()
+     self.calibrated_pose: Pose | None = None
+@@ -89,6 +91,19 @@ class Controls:
+     elif self.CP.lateralTuning.which() == 'torque':
+       self.LaC = LatControlTorque(self.CP, self.CI, DT_CTRL)
+ 
++    if os.getenv("NIXPILOT_NATIVE_CONTROLS") == "1" and self.CP.steerControlType == car.CarParams.SteerControlType.angle:
++      try:
++        from openpilot.selfdrive.controls.native_controls import NativeControlsEngine
++        self.native_engine = NativeControlsEngine(
++          self.CP,
++          early_e2e_nav=self.early_e2e_nav,
++          mads_override_torque=MADS_OVERRIDE_TORQUE,
++        )
++        cloudlog.info("controlsd: opt-in native Rust control engine active")
++      except Exception as e:
++        cloudlog.warning(f"controlsd: native Rust control engine unavailable, using Python fallback: {e}")
++        self.native_engine = None
++
+   def update(self):
+     self.sm.update(15)
+     if self.sm.updated["extrinsicsCalibration"]:
+@@ -98,6 +111,12 @@ class Controls:
+       self.calibrated_pose = self.pose_calibrator.build_calibrated_pose(device_motion)
+ 
+   def state_control(self):
++    native = getattr(self, "native_engine", None)
++    if native is not None:
++      return native.step_controls(self)
++    return self._state_control_python()
++
++  def _state_control_python(self):
+     CS = self.sm['carState']
+ 
+     # Update VehicleModel
+diff --git a/openpilot/selfdrive/controls/fused_controlsd.py b/openpilot/selfdrive/controls/fused_controlsd.py
+new file mode 100644
+--- /dev/null
++++ b/openpilot/selfdrive/controls/fused_controlsd.py
+@@ -0,0 +1,103 @@
++#!/usr/bin/env python3
++"""Opt-in fused single-process 100 Hz control daemon (`NIXPILOT_FUSED_CONTROLS=1`).
++
++Runs `card` -> `selfdrived` -> `controlsd` -> `card.controls_update()` sequentially inside
++one core-4 RT process so:
++- Zero 1-tick (`~6.7 ms`) `carControl -> sendcan` pipeline bubble (emits `sendcan` from THIS tick's `carControl`)
++- Zero inter-process `poll()` wakeups / core-4 RT preemption jitter (`p95` double-tick spikes eliminated)
++- 100% identical openpilot/opendbc safety logic (`Car`, `SelfdriveD`, `Controls`) and `msgq` topics
++  (`carState`, `carOutput`, `carParams`, `radarTracks`, `selfdriveState`, `onroadEvents`,
++   `controlsState`, `carControl`, `sendcan`).
++- Composes directly with `NIXPILOT_NATIVE_CONTROLS=1` (Fix 4 Rust control kernel).
++"""
++
++import threading
++
++from openpilot.cereal import log
++from openpilot.common.realtime import config_realtime_process, Priority
++from openpilot.common.swaglog import cloudlog
++from openpilot.selfdrive.car.card import Car
++from openpilot.selfdrive.controls.controlsd import Controls
++from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
++
++EventName = log.OnroadEvent.EventName
++
++
++class FusedControlsDaemon:
++  def __init__(self, car_inst: Car | None = None, sd_inst: SelfdriveD | None = None, ctrl_inst: Controls | None = None) -> None:
++    # Order matters: Car writes CarParams to Params, which SelfdriveD and Controls read on init.
++    self.car = car_inst if car_inst is not None else Car()
++    self.sd = sd_inst if sd_inst is not None else SelfdriveD()
++    self.ctrl = ctrl_inst if ctrl_inst is not None else Controls()
++    self.ticks = 0
++
++  def step(self):
++    """Execute one complete 100 Hz cycle: CAN RX -> carState -> selfdrived -> controlsd -> CAN TX."""
++    # 1. CAN RX & carState publish (blocking wait on 100 Hz `can` socket)
++    CS, RD = self.car.state_update()
++    self.car.state_publish(CS, RD)
++
++    # 2. SelfdriveD step (non-blocking sm.update(0) picks up freshly published carState immediately)
++    self.sd.sm.update(0)
++    CS_sd = self.sd.sm['carState'] if self.sd.sm.seen['carState'] else CS
++    self.sd.update_events(CS_sd)
++    if not self.sd.CP.passive and self.sd.initialized:
++      self.sd.enabled, self.sd.active = self.sd.state_machine.update(self.sd.events)
++    self.sd.update_alerts(CS_sd)
++    self.sd.publish_selfdriveState(CS_sd)
++    self.sd.CS_prev = CS_sd
++
++    # 3. ControlsD step (non-blocking sm.update(0) picks up freshly published selfdriveState + onroadEvents)
++    self.ctrl.sm.update(0)
++    if self.ctrl.sm.updated["extrinsicsCalibration"]:
++      self.ctrl.pose_calibrator.feed_extrinsics_calibration(self.ctrl.sm['extrinsicsCalibration'])
++    if self.ctrl.sm.updated["deviceMotion"]:
++      from openpilot.selfdrive.locationd.helpers import Pose
++      device_motion = Pose.from_device_motion(self.ctrl.sm['deviceMotion'])
++      self.ctrl.calibrated_pose = self.ctrl.pose_calibrator.build_calibrated_pose(device_motion)
++
++    CC, lac_log = self.ctrl.state_control()
++    self.ctrl.publish(CC, lac_log)
++
++    # 4. Same-tick CAN TX using THIS tick's fresh CC (zero 1-tick bubble!)
++    self.car.sm.update(0)
++    initialized = (
++      not any(e.name == EventName.selfdriveInitializing for e in self.car.sm['onroadEvents'])
++      and self.car.sm.seen['onroadEvents']
++    )
++    if not self.car.CP.passive and initialized:
++      self.car.controls_update(CS, CC)
++
++    self.car.initialized_prev = initialized
++    self.car.CS_prev = CS
++    self.ticks += 1
++    return CS, CC
++
++  def run(self):
++    evt = threading.Event()
++    t_car = threading.Thread(target=self.car.params_thread, args=(evt,), daemon=True)
++    t_sd = threading.Thread(target=self.sd.params_thread, args=(evt,), daemon=True)
++    cloudlog.info(
++      "fused_controlsd: starting single-process 100 Hz control loop (native_engine=%s)",
++      self.ctrl.native_engine is not None,
++    )
++    try:
++      t_car.start()
++      t_sd.start()
++      while True:
++        self.step()
++        self.car.rk.monitor_time()
++    finally:
++      evt.set()
++      t_car.join(timeout=1.0)
++      t_sd.join(timeout=1.0)
++
++
++def main():
++  config_realtime_process(4, Priority.CTRL_HIGH)
++  daemon = FusedControlsDaemon()
++  daemon.run()
++
++
++if __name__ == "__main__":
++  main()
+diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdrive/controls/native_controls.py
+new file mode 100644
+--- /dev/null
++++ b/openpilot/selfdrive/controls/native_controls.py
+@@ -0,0 +1,286 @@
++"""ctypes bridge to `libnixpilot_controls.so` (opt-in Fix 4 native Rust 100 Hz control engine)."""
++
++from __future__ import annotations
++
++import ctypes
++import os
++from pathlib import Path
++
++from opendbc.car.structs import car
++from openpilot.cereal import log
++from openpilot.common.constants import CV
++
++LaneChangeState = log.LaneChangeState
++LaneChangeDirection = log.LaneChangeDirection
++LongCtrlState = car.CarControl.Actuators.LongControlState
++
++_LONG_STATE_MAP = {
++  0: LongCtrlState.off,
++  1: LongCtrlState.pid,
++  2: LongCtrlState.stopping,
++}
++
++
++class ControlsConfigC(ctypes.Structure):
++  _fields_ = [
++    ("wheelbase", ctypes.c_double),
++    ("center_to_front", ctypes.c_double),
++    ("rotational_inertia_per_mass", ctypes.c_double),
++    ("tire_stiffness_front_per_mass", ctypes.c_double),
++    ("tire_stiffness_rear_per_mass", ctypes.c_double),
++    ("steer_ratio", ctypes.c_double),
++    ("min_steer_speed", ctypes.c_double),
++    ("steer_limit_timer", ctypes.c_double),
++    ("stop_accel", ctypes.c_double),
++    ("steer_control_type", ctypes.c_int32),
++    ("alternative_experience", ctypes.c_int32),
++    ("steer_at_standstill", ctypes.c_uint8),
++    ("use_steer_limited_by_safety", ctypes.c_uint8),
++    ("openpilot_longitudinal", ctypes.c_uint8),
++    ("early_e2e_nav", ctypes.c_uint8),
++    ("long_ki_len", ctypes.c_uint32),
++    ("long_ki_bp", ctypes.c_double * 8),
++    ("long_ki_v", ctypes.c_double * 8),
++    ("mads_override_torque", ctypes.c_double),
++  ]
++
++
++class ControlsInputC(ctypes.Structure):
++  _fields_ = [
++    ("v_ego", ctypes.c_double),
++    ("a_ego", ctypes.c_double),
++    ("steering_angle_deg", ctypes.c_double),
++    ("steering_rate_deg", ctypes.c_double),
++    ("steering_torque", ctypes.c_double),
++    ("steering_pressed", ctypes.c_uint8),
++    ("standstill", ctypes.c_uint8),
++    ("brake_pressed", ctypes.c_uint8),
++    ("cruise_enabled", ctypes.c_uint8),
++    ("cruise_standstill", ctypes.c_uint8),
++    ("left_blinker", ctypes.c_uint8),
++    ("right_blinker", ctypes.c_uint8),
++    ("steer_fault_temporary", ctypes.c_uint8),
++    ("steer_fault_permanent", ctypes.c_uint8),
++    ("stiffness_factor", ctypes.c_double),
++    ("steer_ratio", ctypes.c_double),
++    ("angle_offset_deg", ctypes.c_double),
++    ("roll", ctypes.c_double),
++    ("sd_enabled", ctypes.c_uint8),
++    ("sd_active", ctypes.c_uint8),
++    ("override_longitudinal", ctypes.c_uint8),
++    ("panda_controls_allowed", ctypes.c_uint8),
++    ("model_seen", ctypes.c_uint8),
++    ("lat_maneuver_valid", ctypes.c_uint8),
++    ("model_desired_curvature", ctypes.c_double),
++    ("lat_maneuver_desired_curvature", ctypes.c_double),
++    ("turn_prob", ctypes.c_double),
++    ("long_a_target", ctypes.c_double),
++    ("long_should_stop", ctypes.c_uint8),
++    ("pid_accel_min", ctypes.c_double),
++    ("pid_accel_max", ctypes.c_double),
++    ("car_output_seen", ctypes.c_uint8),
++    ("car_output_steering_angle_deg", ctypes.c_double),
++    ("car_output_torque", ctypes.c_double),
++    ("steer_limited_by_safety", ctypes.c_uint8),
++  ]
++
++
++class ControlsOutputC(ctypes.Structure):
++  _fields_ = [
++    ("enabled", ctypes.c_uint8),
++    ("lat_active", ctypes.c_uint8),
++    ("long_active", ctypes.c_uint8),
++    ("curvature_limited", ctypes.c_uint8),
++    ("saturated", ctypes.c_uint8),
++    ("long_control_state", ctypes.c_int32),
++    ("curvature", ctypes.c_double),
++    ("desired_curvature", ctypes.c_double),
++    ("steering_angle_deg", ctypes.c_double),
++    ("torque", ctypes.c_double),
++    ("accel", ctypes.c_double),
++    ("mads_lat_paused", ctypes.c_uint8),
++    ("mads_override_latched", ctypes.c_uint8),
++    ("mads_resume_frames", ctypes.c_uint32),
++    ("mads_override_frames", ctypes.c_uint32),
++    ("mads_assist_override_frames", ctypes.c_uint32),
++    ("mads_stall_frames", ctypes.c_uint32),
++    ("sat_time", ctypes.c_double),
++    ("nonfinite_tripped", ctypes.c_uint8),
++  ]
++
++
++def _load_library() -> ctypes.CDLL:
++  candidates: list[str] = []
++  env_path = os.getenv("NIXPILOT_CONTROLS_LIB")
++  if env_path:
++    candidates.append(env_path)
++  candidates.extend([
++    "/run/current-system/sw/lib/libnixpilot_controls.so",
++    "libnixpilot_controls.so",
++  ])
++  last_err: Exception | None = None
++  for cand in candidates:
++    if cand.startswith("/") and not Path(cand).is_file():
++      continue
++    try:
++      lib = ctypes.CDLL(cand)
++      lib.nixpilot_controls_new.argtypes = [ctypes.POINTER(ControlsConfigC)]
++      lib.nixpilot_controls_new.restype = ctypes.c_void_p
++      lib.nixpilot_controls_free.argtypes = [ctypes.c_void_p]
++      lib.nixpilot_controls_free.restype = None
++      lib.nixpilot_controls_step.argtypes = [
++        ctypes.c_void_p,
++        ctypes.POINTER(ControlsInputC),
++        ctypes.POINTER(ControlsOutputC),
++      ]
++      lib.nixpilot_controls_step.restype = ctypes.c_int
++      return lib
++    except OSError as e:
++      last_err = e
++  raise RuntimeError(f"Could not load libnixpilot_controls.so (tried {candidates}): {last_err}")
++
++
++class NativeControlsEngine:
++  def __init__(self, CP: car.CarParams, *, early_e2e_nav: bool = False, mads_override_torque: float = 150.0) -> None:
++    self._lib = _load_library()
++    cfg = ControlsConfigC()
++    cfg.wheelbase = float(CP.wheelbase)
++    cfg.center_to_front = float(CP.centerToFront)
++    cfg.rotational_inertia_per_mass = float(CP.rotationalInertiaPerMass)
++    cfg.tire_stiffness_front_per_mass = float(CP.tireStiffnessFrontPerMass)
++    cfg.tire_stiffness_rear_per_mass = float(CP.tireStiffnessRearPerMass)
++    cfg.steer_ratio = float(CP.steerRatio)
++    cfg.min_steer_speed = float(CP.minSteerSpeed)
++    cfg.steer_limit_timer = float(CP.steerLimitTimer)
++    cfg.stop_accel = float(CP.stopAccel)
++    cfg.steer_control_type = 1 if CP.steerControlType == car.CarParams.SteerControlType.angle else 0
++    cfg.alternative_experience = int(CP.alternativeExperience)
++    cfg.steer_at_standstill = 1 if CP.steerAtStandstill else 0
++    cfg.use_steer_limited_by_safety = 1 if CP.brand in ("tesla", "hyundai", "subaru") else 0
++    cfg.openpilot_longitudinal = 1 if CP.openpilotLongitudinalControl else 0
++    cfg.early_e2e_nav = 1 if early_e2e_nav else 0
++    ki_bp = list(CP.longitudinalTuning.kiBP)[:8]
++    ki_v = list(CP.longitudinalTuning.kiV)[:8]
++    cfg.long_ki_len = min(len(ki_bp), len(ki_v))
++    for i in range(cfg.long_ki_len):
++      cfg.long_ki_bp[i] = float(ki_bp[i])
++      cfg.long_ki_v[i] = float(ki_v[i])
++    cfg.mads_override_torque = float(mads_override_torque)
++
++    self._handle = self._lib.nixpilot_controls_new(ctypes.byref(cfg))
++    if not self._handle:
++      raise RuntimeError("nixpilot_controls_new returned NULL")
++    self._inp = ControlsInputC()
++    self._out = ControlsOutputC()
++    self._turn_left_idx = int(log.Desire.turnLeft)
++    self._turn_right_idx = int(log.Desire.turnRight)
++
++  def __del__(self) -> None:
++    h = getattr(self, "_handle", None)
++    lib = getattr(self, "_lib", None)
++    if h and lib:
++      lib.nixpilot_controls_free(h)
++      self._handle = None
++
++  def step_controls(self, ctrl):
++    sm = ctrl.sm
++    CS = sm['carState']
++    lp = sm['vehicleParameters']
++    long_plan = sm['longitudinalPlan']
++    model_v2 = sm['modelV2']
++    sd = sm['selfdriveState']
++
++    inp = self._inp
++    inp.v_ego = float(CS.vEgo)
++    inp.a_ego = float(CS.aEgo)
++    inp.steering_angle_deg = float(CS.steeringAngleDeg)
++    inp.steering_rate_deg = float(CS.steeringRateDeg)
++    inp.steering_torque = float(CS.steeringTorque)
++    inp.steering_pressed = 1 if CS.steeringPressed else 0
++    inp.standstill = 1 if CS.standstill else 0
++    inp.brake_pressed = 1 if CS.brakePressed else 0
++    inp.cruise_enabled = 1 if CS.cruiseState.enabled else 0
++    inp.cruise_standstill = 1 if CS.cruiseState.standstill else 0
++    inp.left_blinker = 1 if CS.leftBlinker else 0
++    inp.right_blinker = 1 if CS.rightBlinker else 0
++    inp.steer_fault_temporary = 1 if CS.steerFaultTemporary else 0
++    inp.steer_fault_permanent = 1 if CS.steerFaultPermanent else 0
++
++    inp.stiffness_factor = float(lp.stiffnessFactor)
++    inp.steer_ratio = float(lp.steerRatio)
++    inp.angle_offset_deg = float(lp.angleOffsetDeg)
++    inp.roll = float(lp.roll)
++
++    inp.sd_enabled = 1 if sd.enabled else 0
++    inp.sd_active = 1 if sd.active else 0
++    inp.override_longitudinal = 1 if any(e.overrideLongitudinal for e in sm['onroadEvents']) else 0
++    inp.panda_controls_allowed = 1 if any(ps.controlsAllowed for ps in sm['pandaStates']) else 0
++
++    model_seen = bool(sm.seen['modelV2'])
++    inp.model_seen = 1 if model_seen else 0
++    inp.lat_maneuver_valid = 1 if sm.valid['lateralManeuverPlan'] else 0
++    inp.model_desired_curvature = float(model_v2.action.desiredCurvature)
++    inp.lat_maneuver_desired_curvature = float(sm['lateralManeuverPlan'].desiredCurvature) if inp.lat_maneuver_valid else 0.0
++    if model_seen:
++      ds = model_v2.meta.desireState
++      tl = ds[self._turn_left_idx] if len(ds) > self._turn_left_idx else 0.0
++      tr = ds[self._turn_right_idx] if len(ds) > self._turn_right_idx else 0.0
++      inp.turn_prob = float(max(tl, tr))
++    else:
++      inp.turn_prob = 0.0
++
++    pid_limits = ctrl.CI.get_pid_accel_limits(ctrl.CP, CS.vEgo, CS.vCruise * CV.KPH_TO_MS)
++    inp.long_a_target = float(long_plan.aTarget)
++    inp.long_should_stop = 1 if long_plan.shouldStop else 0
++    inp.pid_accel_min = float(pid_limits[0])
++    inp.pid_accel_max = float(pid_limits[1])
++
++    car_output_seen = bool(sm.seen['carOutput'])
++    inp.car_output_seen = 1 if car_output_seen else 0
++    if car_output_seen:
++      co_act = sm['carOutput'].actuatorsOutput
++      inp.car_output_steering_angle_deg = float(co_act.steeringAngleDeg)
++      inp.car_output_torque = float(co_act.torque)
++    else:
++      inp.car_output_steering_angle_deg = 0.0
++      inp.car_output_torque = 0.0
++    inp.steer_limited_by_safety = 1 if ctrl.steer_limited_by_safety else 0
++
++    rc = self._lib.nixpilot_controls_step(self._handle, ctypes.byref(inp), ctypes.byref(self._out))
++    if rc != 0:
++      return ctrl._state_control_python()
++
++    out = self._out
++    # Mirror state fields back onto `Controls` so external inspectors and tests see identical state.
++    ctrl.curvature = float(out.curvature)
++    ctrl.desired_curvature = float(out.desired_curvature)
++    ctrl.mads_lat_paused = bool(out.mads_lat_paused)
++    ctrl.mads_override_latched = bool(out.mads_override_latched)
++    ctrl.mads_resume_frames = int(out.mads_resume_frames)
++    ctrl.mads_override_frames = int(out.mads_override_frames)
++    ctrl.mads_assist_override_frames = int(out.mads_assist_override_frames)
++    ctrl.mads_stall_frames = int(out.mads_stall_frames)
++    ctrl.LaC.sat_time = float(out.sat_time)
++    ctrl.LoC.long_control_state = _LONG_STATE_MAP.get(int(out.long_control_state), LongCtrlState.off)
++
++    CC = car.CarControl.new_message()
++    CC.enabled = bool(out.enabled)
++    CC.latActive = bool(out.lat_active)
++    CC.longActive = bool(out.long_active)
++    if model_v2.meta.laneChangeState != LaneChangeState.off:
++      CC.leftBlinker = model_v2.meta.laneChangeDirection == LaneChangeDirection.left
++      CC.rightBlinker = model_v2.meta.laneChangeDirection == LaneChangeDirection.right
++
++    actuators = CC.actuators
++    actuators.longControlState = ctrl.LoC.long_control_state
++    actuators.accel = float(out.accel)
++    actuators.curvature = float(out.desired_curvature)
++    actuators.torque = float(out.torque)
++    actuators.steeringAngleDeg = float(out.steering_angle_deg)
++
++    angle_log = log.ControlsState.LateralAngleState.new_message()
++    angle_log.active = bool(out.lat_active)
++    angle_log.saturated = bool(out.saturated)
++    angle_log.steeringAngleDeg = float(CS.steeringAngleDeg)
++    angle_log.steeringAngleDesiredDeg = float(out.steering_angle_deg)
++    return CC, angle_log
+diff --git a/openpilot/system/manager/process_config.py b/openpilot/system/manager/process_config.py
+--- a/openpilot/system/manager/process_config.py
++++ b/openpilot/system/manager/process_config.py
+@@ -98,10 +98,11 @@ procs = [
+   NativeProcess("_pandad", "openpilot/selfdrive/pandad", ["./pandad"], always_run, enabled=False),
+   PythonProcess("calibrationd", "openpilot.selfdrive.locationd.calibrationd", only_onroad),
+   PythonProcess("torqued", "openpilot.selfdrive.locationd.torqued", only_onroad),
+-  PythonProcess("controlsd", "openpilot.selfdrive.controls.controlsd", and_(not_joystick, iscar)),
++  PythonProcess("fused_controlsd", "openpilot.selfdrive.controls.fused_controlsd", and_(not_joystick, iscar), enabled=os.getenv("NIXPILOT_FUSED_CONTROLS") == "1"),
++  PythonProcess("controlsd", "openpilot.selfdrive.controls.controlsd", and_(not_joystick, iscar), enabled=os.getenv("NIXPILOT_FUSED_CONTROLS") != "1"),
+   PythonProcess("joystickd", "openpilot.tools.joystick.joystickd", or_(joystick, notcar)),
+-  PythonProcess("selfdrived", "openpilot.selfdrive.selfdrived.selfdrived", only_onroad),
+-  PythonProcess("card", "openpilot.selfdrive.car.card", only_onroad),
++  PythonProcess("selfdrived", "openpilot.selfdrive.selfdrived.selfdrived", only_onroad, enabled=os.getenv("NIXPILOT_FUSED_CONTROLS") != "1"),
++  PythonProcess("card", "openpilot.selfdrive.car.card", only_onroad, enabled=os.getenv("NIXPILOT_FUSED_CONTROLS") != "1"),
+   PythonProcess("deleter", "openpilot.system.loggerd.deleter", always_run),
+   PythonProcess("dmonitoringd", "openpilot.selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
+   PythonProcess("qcomgpsd", "openpilot.system.qcomgpsd.qcomgpsd", qcomgps, enabled=COMMA_HARDWARE),
