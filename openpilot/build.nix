@@ -105,20 +105,23 @@ stdenv.mkDerivation {
     patchShebangs --build .
 
     # Hydrate Git LFS pointer files while preserving fork-customized assets:
-    # - Missing file (e.g. StarPilot, which omits some upstream LFS pointers): install with mode 444.
-    # - Existing file that is a Git LFS pointer matching f.oid: replace while preserving its mode.
-    # - Existing file that is not a matching Git LFS pointer (fork-customized asset): leave untouched.
+    # Symlink directly to the fixed-output Nix store paths so unchanged LFS blobs (.onnx models,
+    # fonts, icons, updater) remain part of the closure but are deduplicated across patchsets and
+    # skipped (0 bytes) on incremental deploys when Python/C++ sources change.
     while IFS=$'\t' read -r relpath oid srcfile; do
       [ -n "$relpath" ] || continue
       if [ ! -e "$relpath" ]; then
         mkdir -p "$(dirname "$relpath")"
-        cp --remove-destination "$srcfile" "$relpath"
-        chmod 444 "$relpath"
+        ln -sfn "$srcfile" "$relpath"
       elif head -n 1 "$relpath" 2>/dev/null | grep -qx 'version https://git-lfs.github.com/spec/v1' \
         && { [ -z "$oid" ] || grep -qx "oid sha256:$oid" "$relpath"; }; then
-        mode=$(stat -c %a "$relpath")
-        cp --remove-destination "$srcfile" "$relpath"
-        chmod "$mode" "$relpath"
+        if [ -x "$relpath" ] && [ ! -x "$srcfile" ]; then
+          mode=$(stat -c %a "$relpath")
+          cp --remove-destination "$srcfile" "$relpath"
+          chmod "$mode" "$relpath"
+        else
+          ln -sfn "$srcfile" "$relpath"
+        fi
       fi
     done < ${
       buildPackages.writeText "openpilot-lfs-manifest.tsv" (
@@ -202,7 +205,7 @@ stdenv.mkDerivation {
   installPhase = ''
     runHook preInstall
     rm -rf .sconsign.dblite
-    cp -r . $out
+    cp -a . $out
     runHook postInstall
   '';
 
@@ -244,11 +247,27 @@ stdenv.mkDerivation {
         python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' "$d" || true
       fi
     done
-    # Strip intermediate panda firmware .o/.elf debug objects on device builds: pandad only flashes
-    # the signed .bin files, and DWARF sections in .elf/.o drag arm-none-eabi-gcc (~368 MiB) into closure.
+    # Strip intermediate build artifacts and DWARF debug info on device builds:
+    # - Panda firmware .o/.elf debug objects (pandad only flashes signed .bin; DWARF pulls arm-none-eabi-gcc)
+    # - SCons intermediate .o/.os/.a files (~82 MiB per tree) and compile_commands.json
+    # - Unused tinygrad examples/tests/docs/extra (~25 MiB per tree)
+    # - DWARF debug symbols from ELF executables & .so libraries (keeps $ORIGIN RPATHs intact; no patchelf)
     ${lib.optionalString device ''
       rm -rf $out/panda/board/board/obj $out/panda/board/body/board/obj $out/panda/board/crypto/board/obj
       find $out/panda/board/obj -name '*.elf' -delete 2>/dev/null || true
+      find $out -type f \( -name '*.o' -o -name '*.os' -o -name '*.a' \) -delete
+      rm -f $out/compile_commands.json
+      rm -rf $out/tinygrad_repo/extra $out/tinygrad_repo/examples $out/tinygrad_repo/test $out/tinygrad_repo/docs
+      find $out -type f \( -name '*.so' -o -name '*.so.*' \) \
+        -exec ${stdenv.cc.bintools.targetPrefix}strip --strip-unneeded {} +
+      find $out -type f -perm -u+x -exec sh -c '
+        elf=$(printf "\177ELF")
+        for f do
+          if [ "$(head -c 4 "$f" 2>/dev/null)" = "$elf" ]; then
+            ${stdenv.cc.bintools.targetPrefix}strip --strip-debug "$f" 2>/dev/null || true
+          fi
+        done
+      ' _ {} +
     ''}
     find $out -type f -exec remove-references-to ${
       lib.concatMapStringsSep " " (p: "-t ${p}") buildOnly

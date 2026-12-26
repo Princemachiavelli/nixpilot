@@ -347,14 +347,26 @@ in
         # all LFS files except the big model for chestnut (comma's USB GPU), like upstream without INCLUDE_BIG_MODEL
         lfsFiles =
           lib.mapAttrs
-            (path: f: {
-              file = pkgs.fetchurl {
-                name = lib.strings.sanitizeDerivationName (baseNameOf path);
-                url = "https://huggingface.co/buckets/commaai/openpilot-lfs/resolve/sha256/${f.oid}";
-                sha256 = f.oid;
-              };
-              inherit (f) oid;
-            })
+            (
+              path: f:
+              let
+                fetched = pkgs.fetchurl {
+                  name = lib.strings.sanitizeDerivationName (baseNameOf path);
+                  url = "https://huggingface.co/buckets/commaai/openpilot-lfs/resolve/sha256/${f.oid}";
+                  sha256 = f.oid;
+                };
+              in
+              {
+                file =
+                  if path == "openpilot/common/hardware/comma/updater" then
+                    pkgs.runCommand "openpilot-updater-${lib.substring 0 8 f.oid}" { } ''
+                      install -m 755 ${fetched} $out
+                    ''
+                  else
+                    fetched;
+                inherit (f) oid;
+              }
+            )
             (
               lib.filterAttrs (path: _: !lib.hasPrefix "openpilot/selfdrive/modeld/models/big_" path) lfsManifest
             );
