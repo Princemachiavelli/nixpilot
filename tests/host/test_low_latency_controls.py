@@ -328,27 +328,23 @@ def test_fix2_fused_controlsd_same_tick_handoff_and_process_config(monkeypatch):
 
   class _MockSD:
     def __init__(self):
+      # Match real SelfdriveD: its SubMaster does NOT contain 'carState' (uses car_state_sock in step()).
       self.CP = ctrl.CP
       self.sm = _FakeSM()
-      self.sm.seen = {"carState": False}
-      self.initialized = True
-      self.enabled = True
-      self.active = True
-      self.events = []
-      self.CS_prev = None
-      self.state_machine = SimpleNamespace(update=lambda ev: (True, True))
+      self.steps = 0
 
-    def update_events(self, CS):
-      pass
+    def step(self):
+      self.steps += 1
 
-    def update_alerts(self, CS):
-      pass
+  mock_car = _MockCar()
+  mock_sd = _MockSD()
 
-    def publish_selfdriveState(self, CS):
-      pass
+  def _publish_cc(CC, lac_log):
+    mock_car.sm.data["carControl"] = CC
+    mock_car.sm.seen["carControl"] = True
 
-  ctrl.publish = lambda CC, lac_log: None
-  daemon = fused_controlsd.FusedControlsDaemon(car_inst=_MockCar(), sd_inst=_MockSD(), ctrl_inst=ctrl)
+  ctrl.publish = _publish_cc
+  daemon = fused_controlsd.FusedControlsDaemon(car_inst=mock_car, sd_inst=mock_sd, ctrl_inst=ctrl)
 
   t0 = time.perf_counter()
   for _ in range(200):
@@ -356,6 +352,7 @@ def test_fix2_fused_controlsd_same_tick_handoff_and_process_config(monkeypatch):
     assert sent_angles[-1] == pytest.approx(float(cc.actuators.steeringAngleDeg), abs=1e-9)
   fused_us = (time.perf_counter() - t0) * 1e6 / 200.0
   assert daemon.ticks == 200
+  assert mock_sd.steps == 200
   assert sent_angles[10] != sent_angles[0], "actuated angle must track same-tick desired curvature"
   print(f"\n[A/B Fix 2+4] FusedControlsDaemon + Rust step: {fused_us:.1f} us/tick (0-tick TX lag)")
 

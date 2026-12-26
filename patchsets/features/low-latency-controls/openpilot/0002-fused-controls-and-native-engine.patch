@@ -53,7 +53,7 @@ diff --git a/openpilot/selfdrive/controls/fused_controlsd.py b/openpilot/selfdri
 new file mode 100644
 --- /dev/null
 +++ b/openpilot/selfdrive/controls/fused_controlsd.py
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,99 @@
 +#!/usr/bin/env python3
 +"""Opt-in fused single-process 100 Hz control daemon (`NIXPILOT_FUSED_CONTROLS=1`).
 +
@@ -74,6 +74,7 @@ new file mode 100644
 +from openpilot.common.swaglog import cloudlog
 +from openpilot.selfdrive.car.card import Car
 +from openpilot.selfdrive.controls.controlsd import Controls
++from openpilot.selfdrive.locationd.helpers import Pose
 +from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
 +
 +EventName = log.OnroadEvent.EventName
@@ -93,36 +94,31 @@ new file mode 100644
 +    CS, RD = self.car.state_update()
 +    self.car.state_publish(CS, RD)
 +
-+    # 2. SelfdriveD step (non-blocking sm.update(0) picks up freshly published carState immediately)
-+    self.sd.sm.update(0)
-+    CS_sd = self.sd.sm['carState'] if self.sd.sm.seen['carState'] else CS
-+    self.sd.update_events(CS_sd)
-+    if not self.sd.CP.passive and self.sd.initialized:
-+      self.sd.enabled, self.sd.active = self.sd.state_machine.update(self.sd.events)
-+    self.sd.update_alerts(CS_sd)
-+    self.sd.publish_selfdriveState(CS_sd)
-+    self.sd.CS_prev = CS_sd
++    # 2. SelfdriveD step: data_sample() reads freshly published carState from car_state_sock,
++    #    sets self.sd.initialized once ready, updates events/state machine/alerts, and publishes
++    #    selfdriveState + onroadEvents.
++    self.sd.step()
 +
 +    # 3. ControlsD step (non-blocking sm.update(0) picks up freshly published selfdriveState + onroadEvents)
 +    self.ctrl.sm.update(0)
 +    if self.ctrl.sm.updated["extrinsicsCalibration"]:
 +      self.ctrl.pose_calibrator.feed_extrinsics_calibration(self.ctrl.sm['extrinsicsCalibration'])
 +    if self.ctrl.sm.updated["deviceMotion"]:
-+      from openpilot.selfdrive.locationd.helpers import Pose
 +      device_motion = Pose.from_device_motion(self.ctrl.sm['deviceMotion'])
 +      self.ctrl.calibrated_pose = self.ctrl.pose_calibrator.build_calibrated_pose(device_motion)
 +
 +    CC, lac_log = self.ctrl.state_control()
 +    self.ctrl.publish(CC, lac_log)
 +
-+    # 4. Same-tick CAN TX using THIS tick's fresh CC (zero 1-tick bubble!)
++    # 4. Same-tick CAN TX using THIS tick's fresh carControl (zero 1-tick bubble!)
 +    self.car.sm.update(0)
 +    initialized = (
 +      not any(e.name == EventName.selfdriveInitializing for e in self.car.sm['onroadEvents'])
 +      and self.car.sm.seen['onroadEvents']
 +    )
 +    if not self.car.CP.passive and initialized:
-+      self.car.controls_update(CS, CC)
++      cc_tx = self.car.sm['carControl'] if self.car.sm.seen['carControl'] else CC
++      self.car.controls_update(CS, cc_tx)
 +
 +    self.car.initialized_prev = initialized
 +    self.car.CS_prev = CS
@@ -134,14 +130,14 @@ new file mode 100644
 +    t_car = threading.Thread(target=self.car.params_thread, args=(evt,), daemon=True)
 +    t_sd = threading.Thread(target=self.sd.params_thread, args=(evt,), daemon=True)
 +    cloudlog.info(
-+      "fused_controlsd: starting single-process 100 Hz control loop (native_engine=%s)",
-+      self.ctrl.native_engine is not None,
++      f"fused_controlsd: starting single-process 100 Hz control loop (native_engine={self.ctrl.native_engine is not None})"
 +    )
 +    try:
 +      t_car.start()
 +      t_sd.start()
 +      while True:
 +        self.step()
++        self.sd.rk.monitor_time()
 +        self.car.rk.monitor_time()
 +    finally:
 +      evt.set()
