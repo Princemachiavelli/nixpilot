@@ -676,11 +676,16 @@ in
       tinygrad-device =
         if !(ps.vendored or false) && (srcs ? tinygrad) then
           pkgs.runCommand "openpilot-tinygrad-device-${shortRev comps.tinygrad.src}"
-            { nativeBuildInputs = [ pkgs.python312 ]; }
+            { nativeBuildInputs = [ (pkgs.python312.withPackages (p: [ p.numpy ])) ]; }
             ''
               cp -r ${srcs.tinygrad} $out
               chmod -R u+w $out
-              rm -rf $out/extra $out/examples $out/test $out/docs $out/slopkernels
+              rm -rf $out/extra $out/test $out/docs $out/slopkernels
+              # Keep examples/openpilot (modeld/helpers.py & jetlink/openpilot/warp.py import
+              # tinygrad_repo.examples.openpilot.helpers)
+              if [ -d "$out/examples" ]; then
+                find "$out/examples" -mindepth 1 -maxdepth 1 ! -name openpilot -exec rm -rf {} +
+              fi
               if [ -d "$out/tinygrad/runtime/autogen" ]; then
                 (
                   cd "$out/tinygrad/runtime/autogen"
@@ -694,6 +699,20 @@ in
                 )
               fi
               python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' "$out" || true
+              # Guard: verify every tinygrad import used by modeld, dmabuf_qcom, and jetlink succeeds
+              test -f "$out/examples/openpilot/helpers.py"
+              PYTHONPATH="$out" DEV=CPU python3 - <<'PY'
+              import tinygrad
+              from tinygrad import Context, Tensor, TinyJit
+              from tinygrad.device import Allocator, Buffer, BufferSpec, BufferStorage, Device
+              from tinygrad.dtype import DType, dtypes
+              from tinygrad.engine.realize import run_linear
+              from tinygrad.helpers import PARALLEL, round_up
+              from tinygrad.uop.ops import UOp
+              from tinygrad.nn.onnx import OnnxPBParser
+              from tinygrad.runtime.autogen import msm_drm
+              from examples.openpilot.helpers import load_artifact, retarget
+              PY
             ''
         else
           null;
