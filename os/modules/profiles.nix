@@ -152,6 +152,11 @@ in
                   default = null;
                   description = "Constant-time PoC: TDMA phase-lock dmonitoringmodeld GPU submits after modelV2.";
                 };
+                goldMaxFreqKhz = mkOption {
+                  type = types.nullOr types.int;
+                  default = null;
+                  description = "Onroad Gold cluster (policy4) max CPU frequency cap in kHz (QCOM_GOLD_MAX_FREQ).";
+                };
               };
             };
             default = { };
@@ -206,6 +211,7 @@ in
               || p.lowLatency.nativeSubaruCan != null
               || p.lowLatency.rtMemlock != null
               || p.lowLatency.dmGpuPhaseLock != null
+              || p.lowLatency.goldMaxFreqKhz != null
             )
             {
               lowLatency =
@@ -229,6 +235,9 @@ in
                 }
                 // lib.optionalAttrs (p.lowLatency.dmGpuPhaseLock != null) {
                   dmGpuPhaseLock = lib.mkForce p.lowLatency.dmGpuPhaseLock;
+                }
+                // lib.optionalAttrs (p.lowLatency.goldMaxFreqKhz != null) {
+                  goldMaxFreqKhz = lib.mkForce p.lowLatency.goldMaxFreqKhz;
                 };
             };
         }

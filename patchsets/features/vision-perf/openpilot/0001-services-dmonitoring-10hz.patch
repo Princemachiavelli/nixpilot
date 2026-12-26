@@ -1,9 +1,9 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: nixpilot <nixpilot@localhost>
 Date: Wed, 23 Dec 2026 21:48:00 -0800
-Subject: [PATCH] cereal(services): set driverStateV2 and driverMonitoringState frequency to 10 Hz
+Subject: [PATCH] cereal(services): set driverStateV2 and driverMonitoringState frequency to 4 Hz
 
-Matches the 10 Hz decimated dmonitoringmodeld/dmonitoringd rate on mainline Adreno 630.
+Matches the 4 Hz decimated dmonitoringmodeld/dmonitoringd rate on mainline Adreno 630.
 ---
 diff -ruN a/openpilot/cereal/services.py b/openpilot/cereal/services.py
 --- a/openpilot/cereal/services.py	2026-12-23 21:48:00.000000000 -0800
@@ -12,11 +12,11 @@ diff -ruN a/openpilot/cereal/services.py b/openpilot/cereal/services.py
    "cabinCameraState": (True, 20., 20),
    "cabinEncodeIdx": (False, 20., 1),
 -  "driverStateV2": (True, 20., 10),
-+  "driverStateV2": (True, 10., 10),
++  "driverStateV2": (True, 4., 4),
    "nixpilotVasmState": (True, 10., 1),
    "nixpilotVisionSigns": (True, 5., 1),
 -  "driverMonitoringState": (True, 20., 10),
-+  "driverMonitoringState": (True, 10., 10),
++  "driverMonitoringState": (True, 4., 4),
    "wideRoadEncodeIdx": (False, 20., 1),
    "wideRoadCameraState": (True, 20., 20),
    "drivingModelData": (True, 20., 10),

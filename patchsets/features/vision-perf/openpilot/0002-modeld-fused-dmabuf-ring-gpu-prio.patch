@@ -183,7 +183,7 @@ index 948db87..b153eaf 100755
        self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
      outputs_dict = self.parser.parse_outputs(self.slice_outputs(model_output, self.output_slices))
 +    self._last_valid_outputs = outputs_dict
-@@ -382,6 +471,13 @@ class ModelState:
+@@ -382,6 +471,27 @@ class ModelState:
        # assign(0) would compile a kernel
        buf = self.input_queues[key]._buffer()
        buf.copy_from(Tensor(np.zeros(buf.nbytes, dtype=np.uint8), device='NPY')._buffer())
@@ -195,5 +195,20 @@ index 948db87..b153eaf 100755
 +    self._last_valid_outputs = None
 +    self._nonfinite_count = 0
      self.prev_desire[:] = 0
++
++  def reset(self) -> None:
++    self.packed_input[:] = 0
++    for key in self.state_pairs:
++      buf = self.input_queues[key]._buffer()
++      buf.copy_from(Tensor(np.zeros(buf.nbytes, dtype=np.uint8), device='NPY')._buffer())
++    if self.fused:
++      for t in self._img_ring:
++        buf = t._buffer()
++        buf.copy_from(Tensor(np.zeros(buf.nbytes, dtype=np.uint8), device='NPY')._buffer())
++      self._img_ring_idx = 0
++    self._last_valid_outputs = None
++    self._nonfinite_count = 0
++    self.prev_desire[:] = 0
  
  
+

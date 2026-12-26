@@ -1,0 +1,15 @@
+diff --git a/openpilot/common/hardware/comma/hardware.py b/openpilot/common/hardware/comma/hardware.py
+--- a/openpilot/common/hardware/comma/hardware.py
++++ b/openpilot/common/hardware/comma/hardware.py
+@@ -562,8 +562,9 @@
+         if gov == 'schedutil':
+           rate_limit_us = os.environ.get('QCOM_CPU_RATE_LIMIT_US', '500').strip() or '500'
+           _write_if_exists(rate_limit_us, f'/sys/devices/system/cpu/cpufreq/policy{n}/schedutil/rate_limit_us')
+-        # cap max core freq to 1689 Mhz
+-        _write_if_exists('1689600', f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_max_freq')
++        # cap Silver cluster to 1689 MHz; allow Gold cluster (policy4) override via QCOM_GOLD_MAX_FREQ
++        max_freq = os.environ.get('QCOM_GOLD_MAX_FREQ', '1689600').strip() if n == '4' else '1689600'
++        _write_if_exists(max_freq or '1689600', f'/sys/devices/system/cpu/cpufreq/policy{n}/scaling_max_freq')
+ 
+     _configure_mainline_gpu_devfreq(powersave_enabled)
+ 

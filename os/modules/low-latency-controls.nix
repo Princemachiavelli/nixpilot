@@ -67,6 +67,11 @@ in
       default = false;
       description = "Constant-time PoC: TDMA phase-lock dmonitoringmodeld GPU submits right after modelV2 completion.";
     };
+    goldMaxFreqKhz = lib.mkOption {
+      type = lib.types.nullOr lib.types.int;
+      default = null;
+      description = "Optional onroad Gold cluster (policy4, CPUs 4-7) max frequency cap in kHz (QCOM_GOLD_MAX_FREQ; default null keeps stock 1689600).";
+    };
   };
 
   config = {
@@ -98,6 +103,9 @@ in
       }
       // lib.optionalAttrs cfg.dmGpuPhaseLock {
         NIXPILOT_DM_PHASE_LOCK = "1";
+      }
+      // lib.optionalAttrs (cfg.goldMaxFreqKhz != null) {
+        QCOM_GOLD_MAX_FREQ = toString cfg.goldMaxFreqKhz;
       };
   };
 }

@@ -83,7 +83,7 @@ diff --git a/openpilot/selfdrive/modeld/dmonitoringmodeld.py b/openpilot/selfdri
 @@ -26,6 +26,41 @@ from openpilot.selfdrive.modeld.dmabuf_qcom import import_qcom_dmabuf_tensor, su
  
  SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
- DM_FRAME_DECIMATE = max(1, int(os.getenv('DM_FRAME_DECIMATE', '2')))
+ DM_FRAME_DECIMATE = max(1, int(os.getenv('DM_FRAME_DECIMATE', '5')))
 +DM_PHASE_LOCK = os.getenv('NIXPILOT_DM_PHASE_LOCK') == '1'
 +
 +

@@ -167,6 +167,9 @@ in
                 # Disabled on Adreno 630: real-drive rlog 00000078 proved modelV2 (30.1 ms) + dm_fused (18.8 ms)
                 # = 48.9 ms/50 ms leaves no guard band, worsening modelV2 p99 (+2.9 ms) & DM p99 (+26.3 ms).
                 dmGpuPhaseLock = false;
+                # Raise onroad Gold cluster (CPUs 4-7) cap from 1.69 GHz -> 2.48 GHz (+47% CPU clock for
+                # fused_controlsd Core 4, nixpilot-ui Core 5, camerad/plannerd Core 6, modeld Core 7).
+                goldMaxFreqKhz = 2476800;
               };
             };
             mainline-pix-sng-e2e-rust = sngE2eBase // {
