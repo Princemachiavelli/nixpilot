@@ -132,11 +132,11 @@ in
         earlyE2e = false;
 
         # Mainline-only NixOS closure on Linux 7.3 `agnos-mainline` + CAMSS PIX (no legacy AGNOS 4.9):
-        # - `mainline-pix-sng-e2e`: default active spec — full Phases 1-4 constant-time stack
-        #   (Fixes 1-4 + Phase 4 Rust Subaru Gen2 CAN TX + mlockall/mallopt + Adreno GPU TDMA)
-        # - `mainline-pix-sng-e2e-rust`: backup #1 — proven Fixes 1-4 Rust controlsd + fused + camera PLL
-        #   (Python CarController, no Phase 1/4 RT memlock/GPU TDMA/Rust Subaru CAN TX)
-        # - `mainline-pix-sng-e2e-stock`: backup #2 — stock Python openpilot controls baseline (all flags off)
+        # Short names fit cleanly on the comma four's 536x240 profile carousel:
+        # - `e2e-rt`: default active spec — Phases 1-4 constant-time stack (Rust controls + Rust Subaru CAN TX,
+        #   mlockall/mallopt, 4 Hz DM, 2.48 GHz Gold cap, cameraCanPll=false, Bluefy BLE + Model Debug HUD)
+        # - `e2e-rust`: backup #1 — Fixes 1-4 Rust controlsd + fused (Python CarController, cameraCanPll=false)
+        # - `e2e-stock`: backup #2 — stock Python openpilot controls baseline
         profiles =
           let
             sngE2eBase = {
@@ -147,6 +147,7 @@ in
               navigationEnabled = true;
               earlyE2e = true;
               navBridge = true;
+              navBridgeBle = true;
               wifiAp = false;
               blendful = true;
               vasm = true;
@@ -156,11 +157,13 @@ in
             };
           in
           {
-            mainline-pix-sng-e2e = sngE2eBase // {
+            e2e-rt = sngE2eBase // {
               lowLatency = {
                 syncCarControlTx = true;
                 fusedControls = true;
-                cameraCanPll = true;
+                # Disabled on comma four os04c10: external 20 Hz (50.0 ms) FSYNC makes VBLANK phase-shifting
+                # impossible; any VTS > 2360 (>50.0 ms) misses every other FSYNC edge and drops all 3 cameras to 10 FPS.
+                cameraCanPll = false;
                 nativeControls = true;
                 nativeSubaruCan = true;
                 rtMemlock = true;
@@ -172,18 +175,18 @@ in
                 goldMaxFreqKhz = 2476800;
               };
             };
-            mainline-pix-sng-e2e-rust = sngE2eBase // {
+            e2e-rust = sngE2eBase // {
               lowLatency = {
                 syncCarControlTx = true;
                 fusedControls = true;
-                cameraCanPll = true;
+                cameraCanPll = false;
                 nativeControls = true;
                 nativeSubaruCan = false;
                 rtMemlock = false;
                 dmGpuPhaseLock = false;
               };
             };
-            mainline-pix-sng-e2e-stock = sngE2eBase;
+            e2e-stock = sngE2eBase;
           };
       };
     };

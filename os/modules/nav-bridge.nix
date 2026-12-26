@@ -16,6 +16,25 @@ let
     #!${np.python}/bin/python3
     ${builtins.readFile ../../pkgs/nixpilot-nav-bridge/nav_bridge.py}
   '';
+  bleDbusPolicy = pkgs.writeTextDir "share/dbus-1/system.d/nixpilot-nav-bridge.conf" ''
+    <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+     "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+    <busconfig>
+      <policy user="comma">
+        <allow own="com.nixpilot.NavBridge"/>
+        <allow send_destination="org.bluez"/>
+        <allow send_interface="org.bluez.GattManager1"/>
+        <allow send_interface="org.bluez.LEAdvertisingManager1"/>
+        <allow send_interface="org.bluez.Adapter1"/>
+        <allow send_interface="org.bluez.GattService1"/>
+        <allow send_interface="org.bluez.GattCharacteristic1"/>
+        <allow send_interface="org.bluez.LEAdvertisement1"/>
+      </policy>
+      <policy user="root">
+        <allow send_destination="com.nixpilot.NavBridge"/>
+      </policy>
+    </busconfig>
+  '';
 in
 {
   options.nixpilot.navBridge = {
@@ -30,55 +49,139 @@ in
       default = 8082;
       description = "TCP port for nixpilot-nav-bridge HTTP listener.";
     };
-  };
-
-  config = lib.mkIf cfg.enable {
-    networking.firewall.allowedTCPPorts = [ cfg.port ];
-
-    # Socket-activated on demand: 0ms / 0 RAM at boot; systemd listens on bindAddress:port and
-    # spawns nixpilot-nav-bridge.service on first HTTP connection (exits cleanly after 15m idle).
-    systemd.sockets.nixpilot-nav-bridge = {
-      description = "HTTP listener socket for nixpilot-nav-bridge (Tailscale / LAN)";
-      wantedBy = [ "sockets.target" ];
-      socketConfig = {
-        ListenStream = "${cfg.bindAddress}:${toString cfg.port}";
-        ReusePort = true;
+    bluetooth = {
+      enable = lib.mkEnableOption "BlueZ BLE GATT peripheral for offline Bluefy Web Bluetooth HUD";
+      adapter = lib.mkOption {
+        type = lib.types.str;
+        default = "hci0";
+        description = "BlueZ HCI adapter name for BLE GATT advertising.";
       };
-    };
-
-    # Mainline systemd sandboxing is applied conditionally via mkMainlineSandbox (omitted on AGNOS 4.9).
-    systemd.services.nixpilot-nav-bridge = {
-      description = "Local HTTP bridge for openpilot NavDestination (Tailscale / LAN)";
-      after = [ "boot.service" ];
-      environment = {
-        PYTHONDONTWRITEBYTECODE = "1";
-        PYTHONPATH = np.openpilotPythonPath;
-      };
-      serviceConfig = {
-        User = "comma";
-        Group = "comma";
-        Nice = 10;
-        ExecStart = "${navBridgeScript} --bind ${lib.escapeShellArg cfg.bindAddress} --port ${toString cfg.port} --idle-timeout 900";
-        Restart = "on-failure";
-        RestartSec = "3s";
-      }
-      // lib.optionalAttrs (config.nixpilot.isMainline or false) {
-        Type = "notify";
-        WatchdogSec = "60s";
-      }
-      // mkMainlineSandbox {
-        enable = config.nixpilot.isMainline or false;
-        rwPaths = [
-          "/data"
-          "/dev/shm"
-        ];
-        privateDevices = true;
-        addressFamilies = [
-          "AF_UNIX"
-          "AF_INET"
-          "AF_INET6"
-        ];
+      intervalSeconds = lib.mkOption {
+        type = lib.types.float;
+        default = 0.25;
+        description = "BLE telemetry notification interval in seconds (default 0.25 = 4 Hz).";
       };
     };
   };
+
+  config = lib.mkIf cfg.enable (lib.mkMerge [
+    {
+      networking.firewall.allowedTCPPorts = [ cfg.port ];
+
+      # Socket-activated on demand: 0ms / 0 RAM at boot; systemd listens on bindAddress:port and
+      # spawns nixpilot-nav-bridge.service on first HTTP connection (exits cleanly after 15m idle).
+      systemd.sockets.nixpilot-nav-bridge = {
+        description = "HTTP listener socket for nixpilot-nav-bridge (Tailscale / LAN)";
+        wantedBy = [ "sockets.target" ];
+        socketConfig = {
+          ListenStream = "${cfg.bindAddress}:${toString cfg.port}";
+          ReusePort = true;
+        };
+      };
+
+      # Mainline systemd sandboxing is applied conditionally via mkMainlineSandbox (omitted on AGNOS 4.9).
+      systemd.services.nixpilot-nav-bridge = {
+        description = "Local HTTP bridge for openpilot NavDestination (Tailscale / LAN)";
+        after = [ "boot.service" ];
+        environment = {
+          PYTHONDONTWRITEBYTECODE = "1";
+          PYTHONPATH = np.openpilotPythonPath;
+        };
+        serviceConfig = {
+          User = "comma";
+          Group = "comma";
+          Nice = 10;
+          ExecStart = "${navBridgeScript} --bind ${lib.escapeShellArg cfg.bindAddress} --port ${toString cfg.port} --idle-timeout 900";
+          Restart = "on-failure";
+          RestartSec = "3s";
+        }
+        // lib.optionalAttrs (config.nixpilot.isMainline or false) {
+          Type = "notify";
+          WatchdogSec = "60s";
+        }
+        // mkMainlineSandbox {
+          enable = config.nixpilot.isMainline or false;
+          rwPaths = [
+            "/data"
+            "/dev/shm"
+          ];
+          privateDevices = true;
+          addressFamilies = [
+            "AF_UNIX"
+            "AF_INET"
+            "AF_INET6"
+          ];
+        };
+      };
+    }
+
+    (lib.mkIf cfg.bluetooth.enable {
+      # BLE-only peripheral mode avoids Classic BT HFP/A2DP interference with CarPlay / head unit.
+      hardware.bluetooth = {
+        enable = lib.mkDefault true;
+        powerOnBoot = lib.mkDefault true;
+        settings = {
+          General = {
+            Name = lib.mkDefault "nixpilot";
+            ControllerMode = lib.mkDefault "le";
+            FastConnectable = lib.mkDefault true;
+            Experimental = lib.mkDefault true;
+          };
+          Policy = {
+            AutoEnable = lib.mkDefault true;
+          };
+        };
+      };
+
+      services.dbus.packages = [ bleDbusPolicy ];
+
+      systemd.services.nixpilot-nav-bridge-ble = {
+        description = "BLE GATT peripheral for nixpilot Nav Companion HUD (Bluefy offline mode)";
+        wantedBy = [
+          "bluetooth.target"
+          "multi-user.target"
+        ];
+        after = [
+          "bluetooth.service"
+          "dbus.service"
+          "boot.service"
+        ];
+        wants = [ "bluetooth.service" ];
+        unitConfig = {
+          StartLimitIntervalSec = 60;
+          StartLimitBurst = 5;
+        };
+        environment = {
+          PYTHONDONTWRITEBYTECODE = "1";
+          PYTHONPATH = np.openpilotPythonPath;
+        };
+        serviceConfig = {
+          User = "comma";
+          Group = "comma";
+          Nice = 15;
+          MemoryMax = "96M";
+          ExecStart = "${navBridgeScript} --ble-only --ble-adapter ${lib.escapeShellArg cfg.bluetooth.adapter} --ble-interval ${toString cfg.bluetooth.intervalSeconds}";
+          Restart = "on-failure";
+          RestartSec = "3s";
+        }
+        // lib.optionalAttrs (config.nixpilot.isMainline or false) {
+          Type = "notify";
+          WatchdogSec = "60s";
+        }
+        // mkMainlineSandbox {
+          enable = config.nixpilot.isMainline or false;
+          rwPaths = [
+            "/data"
+            "/dev/shm"
+          ];
+          privateDevices = true;
+          addressFamilies = [
+            "AF_UNIX"
+            "AF_INET"
+            "AF_INET6"
+          ];
+        };
+      };
+    })
+  ]);
 }

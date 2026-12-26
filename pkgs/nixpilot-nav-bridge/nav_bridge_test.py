@@ -25,14 +25,19 @@ assert _spec is not None and _spec.loader is not None
 _mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mod)
 
+BleChunkAssembler = _mod.BleChunkAssembler
+BleGattServer = _mod.BleGattServer
 HistoryStore = _mod.HistoryStore
 ParamStore = _mod.ParamStore
 TelemetryReader = _mod.TelemetryReader
 _extract_model_plan = _mod._extract_model_plan
 _parse_mapbox_reverse = _mod._parse_mapbox_reverse
 _parse_nominatim_reverse = _mod._parse_nominatim_reverse
+ble_encode_chunks = _mod.ble_encode_chunks
+build_ble_telemetry_frame = _mod.build_ble_telemetry_frame
 compute_e2e_badge = _mod.compute_e2e_badge
 compute_e2e_debug = _mod.compute_e2e_debug
+handle_ble_command = _mod.handle_ble_command
 make_handler = _mod.make_handler
 parse_coords_from_url = _mod.parse_coords_from_url
 parse_destination_payload = _mod.parse_destination_payload
@@ -164,7 +169,18 @@ class TestNavBridgeHttp(unittest.TestCase):
         self.assertIn(b"MODEL / PLAN / E2E DEBUG", body)
         self.assertIn(b"id=\"debugPanel\"", body)
         self.assertIn(b"id=\"btnDebug\"", body)
+        self.assertIn(b"id=\"btnBle\"", body)
+        self.assertIn(b"7a6e0001-4e69-7850-696c-6f744e617600", body)
         self.assertIn(b"id=\"btnCopyDbg\"", body)
+
+        code, sw_body = self._req("GET", "/sw.js")
+        self.assertEqual(code, 200)
+        self.assertIn(b"nixpilot-hud-v2", sw_body)
+
+        code, off_body = self._req("GET", "/hud/offline.html")
+        self.assertEqual(code, 200)
+        self.assertIn(b"nixpilot E2E HUD", off_body)
+        self.assertIn(b"bleFeedChunk", off_body)
 
         code, body = self._req("GET", "/manifest.webmanifest")
         self.assertEqual(code, 200)
@@ -614,6 +630,156 @@ class TestNavBridgeHttp(unittest.TestCase):
         self.assertEqual(mp["exec_ms"], 29.4)
         self.assertEqual(mp["lead"]["d_rel"], 24.5)
         self.assertEqual(mp["disengage"]["steer"], 0.28)
+
+    def test_ble_chunking_and_commands(self) -> None:
+        # Multi-chunk roundtrip (iOS 185B ATT MTU -> 175B payload chunks)
+        payload = json.dumps({"msg": "x" * 520, "n": 42}).encode("utf-8")
+        chunks = ble_encode_chunks(payload, msg_id=7)
+        self.assertGreaterEqual(len(chunks), 3)
+        self.assertTrue(all(len(c) <= 178 for c in chunks))
+        asm = BleChunkAssembler()
+        got = None
+        for idx, ch in enumerate(chunks):
+            got = asm.feed(ch)
+            if idx < len(chunks) - 1:
+                self.assertIsNone(got)
+        self.assertEqual(got, payload)
+
+        # Direct small JSON write (no 3-byte frame header) also works
+        self.assertEqual(asm.feed(b'{"cmd":"clear"}'), b'{"cmd":"clear"}')
+
+        # Command handler: nav -> history -> clear -> hist_del
+        hist = HistoryStore(self.params_dir / "ble_hist.json")
+        res = handle_ble_command(
+            b'{"cmd":"nav","lat":37.6485,"lon":-118.9721,"name":"Mammoth"}',
+            self.store,
+            hist,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(
+            self.store.get_json("NavDestination"),
+            {"latitude": 37.6485, "longitude": -118.9721, "place_name": "Mammoth"},
+        )
+        self.assertEqual(len(hist.list()), 1)
+
+        res_clear = handle_ble_command(b'{"cmd":"clear"}', self.store, hist)
+        self.assertTrue(res_clear["ok"])
+        self.assertIsNone(self.store.get_json("NavDestination"))
+
+        res_del = handle_ble_command(
+            b'{"cmd":"hist_del","lat":37.6485,"lon":-118.9721}', self.store, hist
+        )
+        self.assertTrue(res_del["deleted"])
+        self.assertEqual(hist.list(), [])
+
+        frame = build_ble_telemetry_frame(self.store, TelemetryReader(enabled=False))
+        self.assertIn("e2e_debug", frame)
+        self.assertIn("e2e_badge", frame)
+        self.assertNotIn("history", frame)
+
+    def test_ble_gatt_dbus_dispatch(self) -> None:
+        try:
+            from jeepney import DBusAddress, HeaderFields, new_method_call
+        except ImportError:
+            self.skipTest("jeepney not installed in this python env")
+
+        class FakeConn:
+            def __init__(self) -> None:
+                self.sent: list[object] = []
+
+            def send(self, msg: object, serial: int | None = None) -> None:
+                # Verify every outgoing D-Bus message serializes cleanly!
+                msg.serialise(serial=serial or 1)
+                self.sent.append(msg)
+
+        hist = HistoryStore(self.params_dir / "ble_dbus_hist.json")
+        hist.record({"latitude": 33.68, "longitude": -117.82, "place_name": "Home"})
+        srv = BleGattServer(self.store, TelemetryReader(enabled=False), hist)
+        conn = FakeConn()
+
+        def mk_call(path: str, iface: str, member: str, sig: str | None = None, body: tuple = ()):
+            m = new_method_call(
+                DBusAddress(path, bus_name=_mod.BLE_BUS_NAME, interface=iface),
+                member,
+                sig,
+                body,
+            )
+            m.header.serial = 99
+            m.header.fields[HeaderFields.sender] = ":1.5"
+            return m
+
+        # 1. GetManagedObjects
+        srv.handle_dbus_message(
+            mk_call(_mod.BLE_APP_PATH, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"),
+            conn,
+        )
+        self.assertEqual(len(conn.sent), 1)
+        objs = conn.sent[-1].body[0]
+        self.assertIn(_mod.BLE_SERVICE_PATH, objs)
+        self.assertIn(_mod.BLE_TELEMETRY_PATH, objs)
+        self.assertIn(_mod.BLE_COMMAND_PATH, objs)
+        self.assertIn(_mod.BLE_HISTORY_PATH, objs)
+
+        # 2. LEAdvertisement1 GetAll fits legacy 31B ADV (Flags 3 + UUID128 18 + Name 10 = 31B)
+        srv.handle_dbus_message(
+            mk_call(
+                _mod.BLE_ADV_PATH,
+                "org.freedesktop.DBus.Properties",
+                "GetAll",
+                "s",
+                ("org.bluez.LEAdvertisement1",),
+            ),
+            conn,
+        )
+        adv = conn.sent[-1].body[0]
+        self.assertEqual(adv["LocalName"], ("s", "nixpilot"))
+        self.assertLessEqual(3 + 18 + 2 + len(adv["LocalName"][1]), 31)
+
+        # 3. StartNotify + push_telemetry emits PropertiesChanged chunks
+        srv.handle_dbus_message(
+            mk_call(_mod.BLE_TELEMETRY_PATH, "org.bluez.GattCharacteristic1", "StartNotify"),
+            conn,
+        )
+        self.assertTrue(srv.notifying)
+        before = len(conn.sent)
+        n_chunks = srv.push_telemetry(conn)
+        self.assertGreaterEqual(n_chunks, 1)
+        self.assertEqual(len(conn.sent) - before, n_chunks)
+
+        # 4. WriteValue on Command characteristic sets NavDestination
+        cmd_bytes = b'{"cmd":"nav","lat":33.79,"lon":-118.12,"name":"TJ"}'
+        srv.handle_dbus_message(
+            mk_call(
+                _mod.BLE_COMMAND_PATH,
+                "org.bluez.GattCharacteristic1",
+                "WriteValue",
+                "aya{sv}",
+                (cmd_bytes, {}),
+            ),
+            conn,
+        )
+        self.assertEqual(self.store.get_json("NavDestination")["place_name"], "TJ")
+
+        # 5. ReadValue on History characteristic with offset support
+        srv.handle_dbus_message(
+            mk_call(
+                _mod.BLE_HISTORY_PATH,
+                "org.bluez.GattCharacteristic1",
+                "ReadValue",
+                "a{sv}",
+                ({"offset": ("q", 0)},),
+            ),
+            conn,
+        )
+        h_json = json.loads(conn.sent[-1].body[0].decode("utf-8"))
+        self.assertEqual(h_json["history"][0]["place_name"], "TJ")
+
+        # 6. StopNotify disables notifying
+        srv.handle_dbus_message(
+            mk_call(_mod.BLE_TELEMETRY_PATH, "org.bluez.GattCharacteristic1", "StopNotify"),
+            conn,
+        )
+        self.assertFalse(srv.notifying)
 
 
 if __name__ == "__main__":

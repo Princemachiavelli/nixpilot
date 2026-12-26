@@ -41,6 +41,22 @@ REVERSE_GEOCODE_TIMEOUT_S = 2.0
 _TRAJ_INDICES = (0, 2, 4, 6, 8, 10, 12, 15, 18, 21, 25)
 _DESIRE_NAMES = ("none", "turnL", "turnR", "lcL", "lcR", "keepL", "keepR", "split")
 
+# BLE GATT peripheral UUIDs & framing (fits iOS ATT_MTU=185 -> 182B max notification)
+BLE_SERVICE_UUID = "7a6e0001-4e69-7850-696c-6f744e617600"
+BLE_TELEMETRY_CHAR_UUID = "7a6e0002-4e69-7850-696c-6f744e617600"
+BLE_COMMAND_CHAR_UUID = "7a6e0003-4e69-7850-696c-6f744e617600"
+BLE_HISTORY_CHAR_UUID = "7a6e0004-4e69-7850-696c-6f744e617600"
+# 3 (Flags) + 18 (128-bit UUID) + 2 + 8 ("nixpilot") = 31 bytes exact for legacy BLE ADV
+BLE_LOCAL_NAME = "nixpilot"
+BLE_CHUNK_PAYLOAD_MAX = 175
+BLE_APP_PATH = "/com/nixpilot/nav"
+BLE_SERVICE_PATH = "/com/nixpilot/nav/service0"
+BLE_TELEMETRY_PATH = "/com/nixpilot/nav/service0/char0"
+BLE_COMMAND_PATH = "/com/nixpilot/nav/service0/char1"
+BLE_HISTORY_PATH = "/com/nixpilot/nav/service0/char2"
+BLE_ADV_PATH = "/com/nixpilot/nav/adv0"
+BLE_BUS_NAME = "com.nixpilot.NavBridge"
+
 
 def _valid_coords(lat: float, lon: float) -> bool:
     return (
@@ -1442,11 +1458,40 @@ def render_manifest() -> bytes:
             "name": "nixpilot E2E HUD",
             "short_name": "nixpilot HUD",
             "start_url": "/hud",
+            "scope": "/",
             "display": "standalone",
             "background_color": "#0b0f14",
             "theme_color": "#0b0f14",
         }
     ).encode("utf-8")
+
+
+def render_service_worker() -> bytes:
+    return """const CACHE = 'nixpilot-hud-v2';
+const ASSETS = ['/hud', '/manifest.webmanifest'];
+self.addEventListener('install', ev => {
+  ev.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', ev => {
+  ev.waitUntil(
+    caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+self.addEventListener('fetch', ev => {
+  const url = new URL(ev.request.url);
+  if (ev.request.method !== 'GET' || !ASSETS.includes(url.pathname)) return;
+  ev.respondWith(
+    fetch(ev.request).then(resp => {
+      if (resp && resp.ok) {
+        const copy = resp.clone();
+        caches.open(CACHE).then(c => c.put(ev.request, copy));
+      }
+      return resp;
+    }).catch(() => caches.match(ev.request))
+  );
+});
+""".encode("utf-8")
 
 
 def render_html(status: dict[str, Any]) -> bytes:
@@ -1486,6 +1531,7 @@ button.clear{{background:#334155}}pre{{background:#141b24;border:1px solid #2430
 </style></head>
 <body><h2>nixpilot nav bridge</h2>
 <a class="btn" href="/hud">Open Live Companion HUD →</a>
+<a class="btn" style="background:#0f766e" href="/hud/offline.html">Download Offline BLE HUD (Bluefy)</a>
 <p>NavigationEnabled: <b>{nav_on}</b> · EarlyE2E: <b>{e2e_on}</b></p>
 <pre id="destPre">Destination: {dest_str}</pre>
 <form id="navForm" method="post" action="/nav">
@@ -1728,9 +1774,11 @@ canvas{width:100%;height:100%;display:block}
 .ev-row{display:flex;gap:6px;line-height:1.25}
 .ev-ts{color:#64748b;flex-shrink:0}
 .ev-txt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bar{display:flex;gap:8px}
-.bar button{flex:1;padding:12px 8px;border-radius:12px;border:1px solid var(--border);background:var(--card);color:var(--text);font-size:14px;font-weight:700;cursor:pointer}
+.bar{display:flex;gap:6px}
+.bar button{flex:1;padding:12px 6px;border-radius:12px;border:1px solid var(--border);background:var(--card);color:var(--text);font-size:13.5px;font-weight:700;cursor:pointer;white-space:nowrap}
 .bar button.primary{background:#1d4ed8;border-color:#2563eb}
+.bar button.ble-on{background:#15803d;border-color:#22c55e;color:#fff}
+.bar button.ble-wait{background:#b45309;border-color:#f59e0b;color:#fff}
 .bar button.debug-on{background:#0f766e;border-color:#14b8a6;color:#f0fdfa}
 .bar button.danger{background:#7f1d1d;border-color:#991b1b}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.72);display:none;align-items:flex-end;justify-content:center;padding:16px;z-index:20}
@@ -1791,6 +1839,7 @@ canvas{width:100%;height:100%;display:block}
       <div class="pills">
         <div class="pill tone-slate" id="e2ePill">E2E</div>
         <div class="pill tone-muted" id="madsPill">MADS</div>
+        <div class="pill tone-blue" id="blePill" style="display:none">BLE</div>
       </div>
       <div class="speed-box">
         <div class="speed-val" id="speed">--</div>
@@ -1868,14 +1917,18 @@ canvas{width:100%;height:100%;display:block}
 
   <div class="bar">
     <button class="primary" id="btnSet">Set Dest</button>
-    <button id="btnDebug">Model Debug</button>
+    <button id="btnBle">BT</button>
+    <button id="btnDebug">Debug</button>
     <button class="danger" id="btnClear">Clear</button>
   </div>
 </div>
 
 <div class="modal" id="modal">
   <div class="sheet">
-    <div style="font-size:17px;font-weight:700">Set NavDestination</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <div style="font-size:17px;font-weight:700">Set NavDestination</div>
+      <a id="offlineDl" href="/hud/offline.html" style="font-size:12px;color:#38bdf8;text-decoration:none;font-weight:700">Offline BLE HTML ↓</a>
+    </div>
     <input id="inUrl" placeholder="Paste Apple/Google Maps URL or lat, lon" autocomplete="off">
     <input id="inName" placeholder="Optional label (auto-looked up if blank)" autocomplete="off">
     <div class="sheet-btns">
@@ -1912,7 +1965,7 @@ function setDebugOpen(open){
   debugOpen = !!open;
   $('app').classList.toggle('debug-open', debugOpen);
   $('btnDebug').classList.toggle('debug-on', debugOpen);
-  $('btnDebug').textContent = debugOpen ? 'Hide Debug' : 'Model Debug';
+  $('btnDebug').textContent = debugOpen ? 'Hide Dbg' : 'Debug';
   try { localStorage.setItem('nixpilot_hud_debug', debugOpen ? '1' : '0'); } catch(e) {}
   if(lastFrame) renderDebug(lastFrame);
 }
@@ -2276,13 +2329,228 @@ function renderState(d){
 }
 
 let es = null;
-function connect(){
+const BLE_SVC = '7a6e0001-4e69-7850-696c-6f744e617600';
+const BLE_TEL = '7a6e0002-4e69-7850-696c-6f744e617600';
+const BLE_CMD = '7a6e0003-4e69-7850-696c-6f744e617600';
+const BLE_HIST = '7a6e0004-4e69-7850-696c-6f744e617600';
+const BLE_CHUNK_MAX = 175;
+const isOfflineFile = location.protocol === 'file:' || location.origin === 'null';
+const hasWebBluetooth = !!(navigator.bluetooth && navigator.bluetooth.requestDevice);
+const textDec = new TextDecoder('utf-8');
+const textEnc = new TextEncoder();
+
+if(isOfflineFile && $('offlineDl')) $('offlineDl').style.display = 'none';
+if('serviceWorker' in navigator && !isOfflineFile && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')){
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
+const bleState = {
+  device: null,
+  telChar: null,
+  cmdChar: null,
+  histChar: null,
+  connected: false,
+  manualDisconnect: false,
+  reconnectTimer: null,
+  reconnectTries: 0,
+  rxMsgId: -1,
+  rxTotal: 0,
+  rxParts: [],
+  rxCount: 0,
+  txMsgId: 0,
+};
+
+function updateBleUi(mode){
+  const btn = $('btnBle');
+  const pill = $('blePill');
+  btn.classList.remove('ble-on', 'ble-wait');
+  if(mode === 'on'){
+    btn.classList.add('ble-on');
+    btn.textContent = 'BT ON';
+    pill.style.display = '';
+    pill.textContent = 'BLE';
+    pill.className = 'pill tone-green';
+  } else if(mode === 'wait'){
+    btn.classList.add('ble-wait');
+    btn.textContent = 'BT…';
+    pill.style.display = '';
+    pill.textContent = 'BLE…';
+    pill.className = 'pill tone-amber';
+  } else {
+    btn.textContent = 'BT';
+    pill.style.display = 'none';
+  }
+}
+
+function bleFeedChunk(dv){
+  if(!dv || dv.byteLength < 3) return;
+  const bytes = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+  if(bytes[0] === 0x7b){
+    try { renderState(JSON.parse(textDec.decode(bytes))); } catch(e){}
+    return;
+  }
+  const mid = bytes[0], idx = bytes[1], total = bytes[2];
+  if(total === 0 || idx >= total) return;
+  if(bleState.rxMsgId !== mid || bleState.rxTotal !== total){
+    bleState.rxMsgId = mid;
+    bleState.rxTotal = total;
+    bleState.rxParts = new Array(total);
+    bleState.rxCount = 0;
+  }
+  if(!bleState.rxParts[idx]){
+    bleState.rxParts[idx] = bytes.slice(3);
+    bleState.rxCount++;
+  }
+  if(bleState.rxCount === total){
+    let len = 0;
+    for(let i = 0; i < total; i++) len += bleState.rxParts[i].byteLength;
+    const joined = new Uint8Array(len);
+    let off = 0;
+    for(let i = 0; i < total; i++){ joined.set(bleState.rxParts[i], off); off += bleState.rxParts[i].byteLength; }
+    bleState.rxMsgId = -1;
+    bleState.rxParts = [];
+    bleState.rxCount = 0;
+    try { renderState(JSON.parse(textDec.decode(joined))); } catch(e){}
+  }
+}
+
+async function bleSendCommand(obj){
+  if(!bleState.connected || !bleState.cmdChar) throw new Error('BLE not connected');
+  const raw = textEnc.encode(JSON.stringify(obj));
+  const writeChunk = async chunk => {
+    if(bleState.cmdChar.writeValueWithoutResponse) await bleState.cmdChar.writeValueWithoutResponse(chunk);
+    else await bleState.cmdChar.writeValue(chunk);
+  };
+  if(raw.byteLength <= BLE_CHUNK_MAX){
+    await writeChunk(raw);
+    return;
+  }
+  const total = Math.ceil(raw.byteLength / BLE_CHUNK_MAX);
+  bleState.txMsgId = (bleState.txMsgId + 1) & 0xff;
+  for(let idx = 0; idx < total; idx++){
+    const slice = raw.slice(idx * BLE_CHUNK_MAX, (idx + 1) * BLE_CHUNK_MAX);
+    const pkt = new Uint8Array(3 + slice.byteLength);
+    pkt[0] = bleState.txMsgId; pkt[1] = idx; pkt[2] = total;
+    pkt.set(slice, 3);
+    await writeChunk(pkt);
+  }
+}
+
+function getLocalHistory(){
+  try { return JSON.parse(localStorage.getItem('nixpilot_hud_history') || '[]'); } catch(e) { return []; }
+}
+function saveLocalHistory(items){
+  try { localStorage.setItem('nixpilot_hud_history', JSON.stringify(items || [])); } catch(e) {}
+}
+
+async function bleReadHistory(){
+  if(!bleState.connected || !bleState.histChar) return null;
+  try {
+    const dv = await bleState.histChar.readValue();
+    const txt = textDec.decode(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength));
+    const parsed = JSON.parse(txt);
+    if(parsed && Array.isArray(parsed.history)){
+      saveLocalHistory(parsed.history);
+      return parsed.history;
+    }
+  } catch(e) {}
+  return null;
+}
+
+async function bleAttachGatt(device){
+  updateBleUi('wait');
+  const server = await device.gatt.connect();
+  const svc = await server.getPrimaryService(BLE_SVC);
+  const tel = await svc.getCharacteristic(BLE_TEL);
+  const cmd = await svc.getCharacteristic(BLE_CMD);
+  let hist = null;
+  try { hist = await svc.getCharacteristic(BLE_HIST); } catch(e) {}
+  bleState.telChar = tel;
+  bleState.cmdChar = cmd;
+  bleState.histChar = hist;
+  bleState.connected = true;
+  bleState.reconnectTries = 0;
+  if(es){ es.close(); es = null; }
+  tel.addEventListener('characteristicvaluechanged', ev => bleFeedChunk(ev.target.value));
+  await tel.startNotifications();
+  updateBleUi('on');
+  pushEvent('BLE connected to ' + (device.name || 'nixpilot'));
+  await bleReadHistory();
+  try { await bleSendCommand({cmd:'sync'}); } catch(e) {}
+}
+
+function scheduleBleReconnect(){
+  if(bleState.manualDisconnect || !bleState.device || bleState.reconnectTries >= 20) return;
+  clearTimeout(bleState.reconnectTimer);
+  bleState.reconnectTries++;
+  updateBleUi('wait');
+  $('navEta').textContent = `BLE reconnecting (${bleState.reconnectTries})…`;
+  bleState.reconnectTimer = setTimeout(async () => {
+    try { await bleAttachGatt(bleState.device); }
+    catch(e) { scheduleBleReconnect(); }
+  }, 2500);
+}
+
+async function connectBle(){
+  if(!hasWebBluetooth){
+    alert('Web Bluetooth is not available in this browser.\\n\\nOn iPhone, open this page (or the downloaded Offline BLE HTML file) in the free Bluefy browser app.');
+    return;
+  }
+  bleState.manualDisconnect = false;
+  clearTimeout(bleState.reconnectTimer);
+  try {
+    updateBleUi('wait');
+    const dev = await navigator.bluetooth.requestDevice({
+      filters: [{services: [BLE_SVC]}],
+      optionalServices: [BLE_SVC],
+    });
+    bleState.device = dev;
+    dev.addEventListener('gattserverdisconnected', () => {
+      bleState.connected = false;
+      pushEvent('BLE disconnected');
+      if(!bleState.manualDisconnect) scheduleBleReconnect();
+      else updateBleUi('off');
+    });
+    await bleAttachGatt(dev);
+  } catch(e) {
+    bleState.connected = false;
+    updateBleUi('off');
+    if(e && e.name !== 'NotFoundError') $('navEta').textContent = 'BLE error: ' + e.message;
+  }
+}
+
+function disconnectBle(){
+  bleState.manualDisconnect = true;
+  clearTimeout(bleState.reconnectTimer);
+  bleState.connected = false;
+  if(bleState.device && bleState.device.gatt && bleState.device.gatt.connected){
+    try { bleState.device.gatt.disconnect(); } catch(e) {}
+  }
+  updateBleUi('off');
+  pushEvent('BLE disconnected');
+  if(!isOfflineFile) connectSse();
+  else $('navEta').textContent = 'Offline BLE mode · tap BT to connect';
+}
+
+$('btnBle').onclick = () => {
+  if(bleState.connected || bleState.reconnectTimer) disconnectBle();
+  else connectBle();
+};
+
+function connectSse(){
+  if(isOfflineFile){
+    $('navEta').textContent = hasWebBluetooth ? 'Offline BLE mode · tap BT to connect' : 'Open in Bluefy for Bluetooth';
+    return;
+  }
+  if(bleState.connected) return;
   if(es) es.close();
   es = new EventSource('/events');
   es.onmessage = ev => { try { renderState(JSON.parse(ev.data)); } catch(e){} };
-  es.onerror = () => { $('navEta').textContent = 'Reconnecting…'; };
+  es.onerror = () => {
+    if(!bleState.connected) $('navEta').textContent = hasWebBluetooth ? 'Offline · tap BT for Bluetooth' : 'Reconnecting…';
+  };
 }
-connect();
+connectSse();
 
 function googleMapsUrl(lat, lon){
   return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(lat + ',' + lon)}&travelmode=driving`;
@@ -2379,13 +2647,30 @@ function renderHudHistory(items){
     sub.append(addr, age);
     card.append(title, sub);
     const doDelete = async () => {
+      if(bleState.connected){
+        await bleSendCommand({cmd:'hist_del', lat:item.latitude, lon:item.longitude});
+        const next = getLocalHistory().filter(e => Math.abs(e.latitude - item.latitude) > 1e-4 || Math.abs(e.longitude - item.longitude) > 1e-4);
+        saveLocalHistory(next);
+        renderHudHistory(next);
+        return;
+      }
       const r = await fetch(`/history?lat=${encodeURIComponent(item.latitude)}&lon=${encodeURIComponent(item.longitude)}`, {method:'DELETE'});
-      if(r.ok){ renderHudHistory((await r.json()).history); }
+      if(r.ok){
+        const h = (await r.json()).history;
+        saveLocalHistory(h);
+        renderHudHistory(h);
+      }
     };
     const doGo = async () => {
       const body = {latitude: item.latitude, longitude: item.longitude};
       if(item.place_name) body.place_name = item.place_name;
       if(item.place_details) body.place_details = item.place_details;
+      if(bleState.connected){
+        await bleSendCommand({cmd:'nav', ...body});
+        $('modal').classList.remove('open');
+        showGoogleMapsPrompt(body);
+        return;
+      }
       const r = await fetch('/nav', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
       if(r.ok){
         const d = await r.json();
@@ -2400,18 +2685,66 @@ function renderHudHistory(items){
   });
 }
 async function loadHudHistory(){
+  if(bleState.connected){
+    const h = await bleReadHistory();
+    renderHudHistory(h || getLocalHistory());
+    return;
+  }
+  if(isOfflineFile){
+    renderHudHistory(getLocalHistory());
+    return;
+  }
   try {
     const r = await fetch('/history');
-    if(r.ok) renderHudHistory((await r.json()).history);
+    if(r.ok){
+      const h = (await r.json()).history;
+      saveLocalHistory(h);
+      renderHudHistory(h);
+      return;
+    }
   } catch(e) {}
+  renderHudHistory(getLocalHistory());
+}
+
+function parseCoordsLocal(text){
+  const m = text.match(/(-?\\d{1,2}\\.\\d+)\\s*,\\s*(-?\\d{1,3}\\.\\d+)/);
+  if(!m) return null;
+  const lat = parseFloat(m[1]), lon = parseFloat(m[2]);
+  if(lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  return {latitude: lat, longitude: lon};
 }
 
 $('btnSet').onclick = () => { $('modal').classList.add('open'); loadHudHistory(); $('inUrl').focus(); };
 $('btnCancel').onclick = () => $('modal').classList.remove('open');
-$('btnClear').onclick = async () => { $('gmapsPrompt').classList.remove('open'); await fetch('/nav/clear', {method:'POST'}); };
+$('btnClear').onclick = async () => {
+  $('gmapsPrompt').classList.remove('open');
+  if(bleState.connected){
+    await bleSendCommand({cmd:'clear'});
+    return;
+  }
+  if(!isOfflineFile) await fetch('/nav/clear', {method:'POST'});
+};
 $('btnSubmit').onclick = async () => {
   const url = $('inUrl').value.trim(), name = $('inName').value.trim();
   if(!url) return;
+  if(bleState.connected){
+    const cmd = {cmd:'nav', url};
+    if(name) cmd.name = name;
+    await bleSendCommand(cmd);
+    const c = parseCoordsLocal(url);
+    $('inUrl').value=''; $('inName').value=''; $('modal').classList.remove('open');
+    if(c){
+      const entry = {...c, place_name: name || '', last_used: Math.floor(Date.now()/1000)};
+      const hist = [entry, ...getLocalHistory().filter(e => Math.abs(e.latitude - c.latitude) > 5e-4 || Math.abs(e.longitude - c.longitude) > 5e-4)];
+      saveLocalHistory(hist);
+      showGoogleMapsPrompt(entry);
+    }
+    return;
+  }
+  if(isOfflineFile){
+    alert('Connect via BT first to send destination offline.');
+    return;
+  }
   const r = await fetch('/nav', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({url, name})});
   if(r.ok){
     const d = await r.json();
@@ -2546,6 +2879,24 @@ def make_handler(
             elif path == "/hud":
                 self._send_bytes(
                     HTTPStatus.OK, "text/html; charset=utf-8", render_hud_html()
+                )
+            elif path == "/hud/offline.html":
+                body = render_hud_html()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                if qs.get("view", ["0"])[0] not in ("1", "true"):
+                    self.send_header(
+                        "Content-Disposition",
+                        'attachment; filename="nixpilot-hud-ble.html"',
+                    )
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif path == "/sw.js":
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    "application/javascript; charset=utf-8",
+                    render_service_worker(),
                 )
             elif path == "/manifest.webmanifest":
                 self._send_bytes(
@@ -2768,6 +3119,541 @@ class _NavBridgeHTTPServer(ThreadingHTTPServer):
             return time.monotonic() - self._last_activity
 
 
+def ble_encode_chunks(
+    payload: bytes, msg_id: int, max_payload: int = BLE_CHUNK_PAYLOAD_MAX
+) -> list[bytes]:
+    """Split a payload into framed BLE chunks [msg_id_u8, idx_u8, total_u8] + slice."""
+    if max_payload < 1:
+        raise ValueError("max_payload must be >= 1")
+    if not payload:
+        return [bytes([msg_id & 0xFF, 0, 1])]
+    total = (len(payload) + max_payload - 1) // max_payload
+    if total > 255:
+        raise ValueError(f"BLE payload too large ({len(payload)} bytes -> {total} chunks)")
+    mid = msg_id & 0xFF
+    return [
+        bytes([mid, idx, total]) + payload[idx * max_payload : (idx + 1) * max_payload]
+        for idx in range(total)
+    ]
+
+
+class BleChunkAssembler:
+    """Reassemble either direct JSON writes (starting with '{') or 3-byte framed BLE chunks."""
+
+    def __init__(self) -> None:
+        self._msg_id: int | None = None
+        self._total: int = 0
+        self._parts: dict[int, bytes] = {}
+
+    def feed(self, data: bytes) -> bytes | None:
+        if not data:
+            return None
+        if data[0] == ord("{"):
+            self._msg_id = None
+            self._parts.clear()
+            return data
+        if len(data) < 3:
+            return None
+        mid, idx, total = data[0], data[1], data[2]
+        if total == 0 or idx >= total:
+            return None
+        if self._msg_id != mid or self._total != total:
+            self._msg_id = mid
+            self._total = total
+            self._parts = {}
+        self._parts[idx] = data[3:]
+        if len(self._parts) == total:
+            full = b"".join(self._parts[i] for i in range(total))
+            self._msg_id = None
+            self._parts.clear()
+            return full
+        return None
+
+
+def _decimate_model_for_ble(model: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Trim trajectory density slightly so full HUD+debug frame fits in ~5-6 BLE packets."""
+    if not model:
+        return None
+    pick = lambda pts: pts[::2] if len(pts) > 5 else pts
+    lines = model.get("lane_lines") or []
+    probs = model.get("lane_probs") or []
+    return {
+        "path": pick(model.get("path") or []),
+        "lane_lines": [pick(ll) for ll in lines],
+        "lane_probs": probs,
+        "road_edges": [pick(re) for re in (model.get("road_edges") or [])],
+    }
+
+
+def build_ble_telemetry_frame(
+    store: ParamStore, telemetry: TelemetryReader
+) -> dict[str, Any]:
+    """Build compact HUD+debug telemetry payload matching /events schema (omitting full history)."""
+    snap = telemetry.snapshot(include_hud=True)
+    confirm_turns = store.get_bool("EarlyE2EConfirmTurns")
+    early_e2e = store.get_bool("EarlyE2ENavEnabled")
+    exp_mode = store.get_bool("ExperimentalMode")
+    lp = snap.get("lane_prep") or ["", 0.0]
+    return {
+        "destination": store.get_json("NavDestination"),
+        "navigation_enabled": store.get_bool("NavigationEnabled"),
+        "early_e2e_enabled": early_e2e,
+        "confirm_nav_turns": confirm_turns,
+        "gps": snap.get("gps"),
+        "instruction": snap.get("instruction"),
+        "car": snap.get("car"),
+        "desires": snap.get("desires"),
+        "model": _decimate_model_for_ble(snap.get("model")),
+        "model_plan": snap.get("model_plan"),
+        "controls_plan": snap.get("controls_plan"),
+        "lane_prep": lp,
+        "e2e_badge": compute_e2e_badge(
+            snap.get("car"),
+            snap.get("instruction"),
+            snap.get("desires"),
+            (str(lp[0]), float(lp[1])),
+            confirm_turns,
+        ),
+        "e2e_debug": compute_e2e_debug(
+            snap.get("car"),
+            snap.get("instruction"),
+            snap.get("model_plan"),
+            snap.get("controls_plan"),
+            early_e2e_enabled=early_e2e,
+            confirm_turns=confirm_turns,
+            experimental_mode=exp_mode,
+        ),
+    }
+
+
+def handle_ble_command(
+    raw: bytes,
+    store: ParamStore,
+    history: HistoryStore,
+    reverse_geocoder: Callable[[float, float], tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Process a UTF-8 JSON command written to the BLE Command characteristic."""
+    try:
+        obj = json.loads(raw.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError as exc:
+        return {"ok": False, "error": f"invalid json: {exc}"}
+    if not isinstance(obj, dict):
+        return {"ok": False, "error": "command must be a JSON object"}
+
+    cmd = str(obj.get("cmd") or "").strip().lower()
+    if cmd == "clear":
+        store.remove("NavDestination")
+        return {"ok": True, "cmd": "clear", "destination": None}
+    if cmd == "sync":
+        return {"ok": True, "cmd": "sync"}
+    if cmd == "hist_del":
+        try:
+            lat = float(obj.get("lat", obj.get("latitude")))
+            lon = float(obj.get("lon", obj.get("longitude", obj.get("lng"))))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "invalid lat/lon"}
+        if not _valid_coords(lat, lon):
+            return {"ok": False, "error": "lat/lon out of range"}
+        deleted = history.delete(lat, lon)
+        return {"ok": True, "cmd": "hist_del", "deleted": deleted}
+    if cmd == "nav" or (not cmd and any(k in obj for k in ("lat", "latitude", "url"))):
+        try:
+            dest = parse_destination_payload(json.dumps(obj).encode("utf-8"))
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if not dest.get("place_name"):
+            cached = history.find_nearby(dest["latitude"], dest["longitude"])
+            if cached and cached.get("place_name"):
+                dest["place_name"] = cached["place_name"]
+                if not dest.get("place_details") and cached.get("place_details"):
+                    dest["place_details"] = cached["place_details"]
+            elif reverse_geocoder is not None:
+                try:
+                    pname, pdetails = reverse_geocoder(
+                        dest["latitude"], dest["longitude"]
+                    )
+                except (OSError, ValueError, urllib.error.URLError):
+                    pname, pdetails = "", ""
+                if pname:
+                    dest["place_name"] = pname[:120]
+                if pdetails and not dest.get("place_details"):
+                    dest["place_details"] = pdetails[:200]
+        store.put_json("NavDestination", dest)
+        history.record(dest)
+        return {"ok": True, "cmd": "nav", "destination": dest}
+    return {"ok": False, "error": f"unknown cmd: {cmd}"}
+
+
+class BleGattServer:
+    """Pure-Python BlueZ BLE GATT + LEAdvertisement peripheral using jeepney on the system bus.
+
+    Single-threaded non-blocking D-Bus loop so BlueZ callbacks (GetManagedObjects / GetAll)
+    during RegisterApplication / RegisterAdvertisement never deadlock.
+    """
+
+    def __init__(
+        self,
+        store: ParamStore,
+        telemetry: TelemetryReader,
+        history: HistoryStore,
+        *,
+        adapter: str = "hci0",
+        notify_interval_s: float = 0.25,
+        reverse_geocoder: Callable[[float, float], tuple[str, str]] | None = None,
+    ) -> None:
+        self._store = store
+        self._telemetry = telemetry
+        self._history = history
+        self._adapter_path = f"/org/bluez/{adapter}"
+        self._notify_interval_s = max(0.1, float(notify_interval_s))
+        self._reverse_geocoder = reverse_geocoder
+        self._assembler = BleChunkAssembler()
+        self.notifying = False
+        self._msg_id = 0
+        self._last_telemetry_chunk = b"\x00\x00\x01{}"
+        self._app_registered = False
+        self._adv_registered = False
+        self._pending_calls: dict[int, str] = {}
+        self._next_serial = 1
+        self._last_reg_attempt = 0.0
+        self._last_notify = 0.0
+        self._force_push = False
+
+    def _alloc_serial(self) -> int:
+        s = self._next_serial
+        self._next_serial += 1
+        return s
+
+    def managed_objects(self) -> dict[str, dict[str, dict[str, tuple[str, Any]]]]:
+        return {
+            BLE_SERVICE_PATH: {
+                "org.bluez.GattService1": {
+                    "UUID": ("s", BLE_SERVICE_UUID),
+                    "Primary": ("b", True),
+                    "Includes": ("ao", []),
+                }
+            },
+            BLE_TELEMETRY_PATH: {
+                "org.bluez.GattCharacteristic1": {
+                    "UUID": ("s", BLE_TELEMETRY_CHAR_UUID),
+                    "Service": ("o", BLE_SERVICE_PATH),
+                    "Flags": ("as", ["read", "notify"]),
+                    "Notifying": ("b", self.notifying),
+                    "Value": ("ay", self._last_telemetry_chunk),
+                }
+            },
+            BLE_COMMAND_PATH: {
+                "org.bluez.GattCharacteristic1": {
+                    "UUID": ("s", BLE_COMMAND_CHAR_UUID),
+                    "Service": ("o", BLE_SERVICE_PATH),
+                    "Flags": ("as", ["write", "write-without-response"]),
+                    "Value": ("ay", b""),
+                }
+            },
+            BLE_HISTORY_PATH: {
+                "org.bluez.GattCharacteristic1": {
+                    "UUID": ("s", BLE_HISTORY_CHAR_UUID),
+                    "Service": ("o", BLE_SERVICE_PATH),
+                    "Flags": ("as", ["read"]),
+                    "Value": ("ay", self._history_bytes()),
+                }
+            },
+        }
+
+    def adv_properties(self) -> dict[str, tuple[str, Any]]:
+        return {
+            "Type": ("s", "peripheral"),
+            "ServiceUUIDs": ("as", [BLE_SERVICE_UUID]),
+            "LocalName": ("s", BLE_LOCAL_NAME),
+        }
+
+    def _props_for(self, path: str, iface: str) -> dict[str, tuple[str, Any]] | None:
+        if path == BLE_ADV_PATH and iface == "org.bluez.LEAdvertisement1":
+            return self.adv_properties()
+        obj = self.managed_objects().get(path)
+        if obj is not None:
+            return obj.get(iface)
+        return None
+
+    def _history_bytes(self) -> bytes:
+        items = self._history.list()[:8]
+        compact = [
+            {
+                "latitude": e["latitude"],
+                "longitude": e["longitude"],
+                "place_name": e.get("place_name", "")[:40],
+                "last_used": e.get("last_used", 0),
+            }
+            for e in items
+        ]
+        return json.dumps({"history": compact}, separators=(",", ":")).encode("utf-8")
+
+    def _read_offset(self, options: Any) -> int:
+        if isinstance(options, dict) and "offset" in options:
+            val = options["offset"]
+            if isinstance(val, tuple) and len(val) == 2:
+                val = val[1]
+            try:
+                return max(0, int(val))
+            except (TypeError, ValueError):
+                return 0
+        return 0
+
+    def handle_dbus_message(self, msg: Any, conn: Any) -> None:
+        from jeepney import HeaderFields, MessageType, new_error, new_method_return
+
+        mtype = msg.header.message_type
+        if mtype in (MessageType.method_return, MessageType.error):
+            rserial = msg.header.fields.get(HeaderFields.reply_serial)
+            tag = self._pending_calls.pop(rserial, None)
+            if tag is None:
+                return
+            is_err = mtype == MessageType.error
+            if tag == "power":
+                if not is_err:
+                    self._send_register_app(conn)
+            elif tag == "reg_app":
+                if not is_err:
+                    self._app_registered = True
+                    self._send_register_adv(conn)
+            elif tag == "reg_adv":
+                if not is_err:
+                    self._adv_registered = True
+            return
+
+        if mtype == MessageType.signal:
+            member = msg.header.fields.get(HeaderFields.member)
+            if member == "NameOwnerChanged" and len(msg.body) >= 3:
+                name, _old, new_owner = msg.body[0], msg.body[1], msg.body[2]
+                if name == "org.bluez":
+                    self._app_registered = False
+                    self._adv_registered = False
+                    self.notifying = False
+                    if new_owner:
+                        self.start_registration(conn)
+            return
+
+        if mtype != MessageType.method_call:
+            return
+
+        path = msg.header.fields.get(HeaderFields.path, "")
+        iface = msg.header.fields.get(HeaderFields.interface, "")
+        member = msg.header.fields.get(HeaderFields.member, "")
+
+        if path == BLE_APP_PATH and member == "GetManagedObjects":
+            rep = new_method_return(msg, "a{oa{sa{sv}}}", (self.managed_objects(),))
+            conn.send(rep, serial=self._alloc_serial())
+            return
+
+        if iface == "org.freedesktop.DBus.Properties" and member == "GetAll":
+            req_iface = msg.body[0] if msg.body else ""
+            props = self._props_for(path, req_iface)
+            if props is None:
+                err = new_error(msg, "org.freedesktop.DBus.Error.InvalidArgs", "s", (f"unknown {path} {req_iface}",))
+                conn.send(err, serial=self._alloc_serial())
+            else:
+                rep = new_method_return(msg, "a{sv}", (props,))
+                conn.send(rep, serial=self._alloc_serial())
+            return
+
+        if iface == "org.freedesktop.DBus.Properties" and member == "Get":
+            req_iface = msg.body[0] if len(msg.body) > 0 else ""
+            prop_name = msg.body[1] if len(msg.body) > 1 else ""
+            props = self._props_for(path, req_iface)
+            if props is None or prop_name not in props:
+                err = new_error(msg, "org.freedesktop.DBus.Error.InvalidArgs", "s", (f"unknown {prop_name}",))
+                conn.send(err, serial=self._alloc_serial())
+            else:
+                rep = new_method_return(msg, "v", (props[prop_name],))
+                conn.send(rep, serial=self._alloc_serial())
+            return
+
+        if path == BLE_ADV_PATH and member == "Release":
+            self._adv_registered = False
+            conn.send(new_method_return(msg), serial=self._alloc_serial())
+            return
+
+        if path == BLE_TELEMETRY_PATH:
+            if member == "StartNotify":
+                self.notifying = True
+                self._force_push = True
+                conn.send(new_method_return(msg), serial=self._alloc_serial())
+                return
+            if member == "StopNotify":
+                self.notifying = False
+                conn.send(new_method_return(msg), serial=self._alloc_serial())
+                return
+            if member == "ReadValue":
+                offset = self._read_offset(msg.body[0] if msg.body else {})
+                data = self._last_telemetry_chunk[offset:]
+                conn.send(new_method_return(msg, "ay", (data,)), serial=self._alloc_serial())
+                return
+
+        if path == BLE_COMMAND_PATH and member == "WriteValue":
+            raw = msg.body[0] if msg.body else b""
+            if not isinstance(raw, (bytes, bytearray)):
+                raw = bytes(raw)
+            assembled = self._assembler.feed(bytes(raw))
+            if assembled is not None:
+                handle_ble_command(
+                    assembled,
+                    self._store,
+                    self._history,
+                    reverse_geocoder=self._reverse_geocoder,
+                )
+                self._force_push = True
+            conn.send(new_method_return(msg), serial=self._alloc_serial())
+            return
+
+        if path == BLE_HISTORY_PATH and member == "ReadValue":
+            offset = self._read_offset(msg.body[0] if msg.body else {})
+            data = self._history_bytes()[offset:]
+            conn.send(new_method_return(msg, "ay", (data,)), serial=self._alloc_serial())
+            return
+
+        err = new_error(
+            msg,
+            "org.freedesktop.DBus.Error.UnknownMethod",
+            "s",
+            (f"unhandled {path} {iface}.{member}",),
+        )
+        conn.send(err, serial=self._alloc_serial())
+
+    def _send_call(self, conn: Any, msg: Any, tag: str) -> None:
+        serial = self._alloc_serial()
+        self._pending_calls[serial] = tag
+        conn.send(msg, serial=serial)
+
+    def start_registration(self, conn: Any) -> None:
+        from jeepney import DBusAddress, new_method_call
+
+        self._last_reg_attempt = time.monotonic()
+        self._app_registered = False
+        self._adv_registered = False
+        power_call = new_method_call(
+            DBusAddress(
+                self._adapter_path,
+                bus_name="org.bluez",
+                interface="org.freedesktop.DBus.Properties",
+            ),
+            "Set",
+            "ssv",
+            ("org.bluez.Adapter1", "Powered", ("b", True)),
+        )
+        self._send_call(conn, power_call, "power")
+
+    def _send_register_app(self, conn: Any) -> None:
+        from jeepney import DBusAddress, new_method_call
+
+        reg_app = new_method_call(
+            DBusAddress(
+                self._adapter_path,
+                bus_name="org.bluez",
+                interface="org.bluez.GattManager1",
+            ),
+            "RegisterApplication",
+            "oa{sv}",
+            (BLE_APP_PATH, {}),
+        )
+        self._send_call(conn, reg_app, "reg_app")
+
+    def _send_register_adv(self, conn: Any) -> None:
+        from jeepney import DBusAddress, new_method_call
+
+        reg_adv = new_method_call(
+            DBusAddress(
+                self._adapter_path,
+                bus_name="org.bluez",
+                interface="org.bluez.LEAdvertisingManager1",
+            ),
+            "RegisterAdvertisement",
+            "oa{sv}",
+            (BLE_ADV_PATH, {}),
+        )
+        self._send_call(conn, reg_adv, "reg_adv")
+
+    def push_telemetry(self, conn: Any) -> int:
+        from jeepney import DBusAddress, new_signal
+
+        frame = build_ble_telemetry_frame(self._store, self._telemetry)
+        payload = json.dumps(frame, separators=(",", ":")).encode("utf-8")
+        self._msg_id = (self._msg_id + 1) & 0xFF
+        chunks = ble_encode_chunks(payload, self._msg_id)
+        emitter = DBusAddress(
+            BLE_TELEMETRY_PATH, interface="org.freedesktop.DBus.Properties"
+        )
+        for chunk in chunks:
+            self._last_telemetry_chunk = chunk
+            sig = new_signal(
+                emitter,
+                "PropertiesChanged",
+                "sa{sv}as",
+                ("org.bluez.GattCharacteristic1", {"Value": ("ay", chunk)}, []),
+            )
+            conn.send(sig, serial=self._alloc_serial())
+        self._last_notify = time.monotonic()
+        self._force_push = False
+        return len(chunks)
+
+    def serve_forever(self, stop_event: threading.Event) -> None:
+        from jeepney import DBusAddress, new_method_call
+        from jeepney.io.blocking import open_dbus_connection
+
+        conn = open_dbus_connection(bus="SYSTEM")
+        last_wd = time.monotonic()
+        try:
+            # Watch org.bluez restarts + request optional bus name
+            dbus_addr = DBusAddress(
+                "/org/freedesktop/DBus",
+                bus_name="org.freedesktop.DBus",
+                interface="org.freedesktop.DBus",
+            )
+            self._send_call(
+                conn,
+                new_method_call(
+                    dbus_addr,
+                    "AddMatch",
+                    "s",
+                    ("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'",),
+                ),
+                "match",
+            )
+            self._send_call(
+                conn,
+                new_method_call(dbus_addr, "RequestName", "su", (BLE_BUS_NAME, 4)),
+                "req_name",
+            )
+            self.start_registration(conn)
+            _sd_notify(b"READY=1")
+
+            while not stop_event.is_set():
+                try:
+                    msg = conn.receive(timeout=0.05)
+                except TimeoutError:
+                    msg = None
+                if msg is not None:
+                    self.handle_dbus_message(msg, conn)
+
+                now = time.monotonic()
+                if now - last_wd >= 10.0:
+                    _sd_notify(b"WATCHDOG=1")
+                    last_wd = now
+
+                if (
+                    not (self._app_registered and self._adv_registered)
+                    and not self._pending_calls
+                    and (now - self._last_reg_attempt >= 5.0)
+                ):
+                    self.start_registration(conn)
+
+                if self.notifying and (
+                    self._force_push or (now - self._last_notify >= self._notify_interval_s)
+                ):
+                    self.push_telemetry(conn)
+        finally:
+            conn.close()
+
+
 def _systemd_listen_fd() -> int | None:
     try:
         pid = int(os.environ.get("LISTEN_PID", "0"))
@@ -2791,6 +3677,22 @@ def main() -> None:
         default=0.0,
         help="Exit cleanly after this many idle seconds (used with systemd socket activation)",
     )
+    parser.add_argument(
+        "--ble-only",
+        action="store_true",
+        help="Run only the BlueZ BLE GATT peripheral (for offline Bluefy Web Bluetooth HUD)",
+    )
+    parser.add_argument(
+        "--ble-adapter",
+        default="hci0",
+        help="BlueZ adapter name for --ble-only (default: hci0)",
+    )
+    parser.add_argument(
+        "--ble-interval",
+        type=float,
+        default=0.25,
+        help="BLE telemetry notification interval in seconds (default: 0.25 = 4 Hz)",
+    )
     args = parser.parse_args()
 
     stop_event = threading.Event()
@@ -2800,6 +3702,23 @@ def main() -> None:
     store = ParamStore()
     history = HistoryStore(store.default_history_path())
     telemetry = TelemetryReader(enabled=True)
+    geocoder = lambda lat, lon: reverse_geocode(lat, lon, token=read_mapbox_token())
+
+    if args.ble_only:
+        ble = BleGattServer(
+            store,
+            telemetry,
+            history,
+            adapter=args.ble_adapter,
+            notify_interval_s=args.ble_interval,
+            reverse_geocoder=geocoder,
+        )
+        try:
+            ble.serve_forever(stop_event)
+        except KeyboardInterrupt:
+            stop_event.set()
+        return
+
     listen_fd = _systemd_listen_fd()
     server = _NavBridgeHTTPServer(
         (args.bind, args.port),
@@ -2808,9 +3727,7 @@ def main() -> None:
             telemetry,
             stop_event=stop_event,
             history=history,
-            reverse_geocoder=lambda lat, lon: reverse_geocode(
-                lat, lon, token=read_mapbox_token()
-            ),
+            reverse_geocoder=geocoder,
         ),
         listen_fd=listen_fd,
     )
