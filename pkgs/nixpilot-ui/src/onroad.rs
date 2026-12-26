@@ -352,7 +352,10 @@ fn resolve_onroad_alert(st: &UiState) -> Option<ActiveAlert> {
       });
     }
   }
-  st.alert.clone()
+  if st.alert.is_some() {
+    return st.alert.clone();
+  }
+  st.live_switch_alert.clone()
 }
 
 fn is_dm_warning_alert(alert: Option<&ActiveAlert>, st: &UiState) -> bool {

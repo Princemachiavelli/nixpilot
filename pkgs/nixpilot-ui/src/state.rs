@@ -241,6 +241,7 @@ pub struct UiState {
   pub confirm_nav_turns: bool,
   pub prime_type: PrimeType,
   pub cached_offroad_alerts: Vec<OffroadAlertItem>,
+  pub live_switch_alert: Option<ActiveAlert>,
 
   // Cached slow params (refreshed at ~1 Hz to avoid per-frame disk I/O on RT thread)
   pub version: String,
@@ -433,6 +434,7 @@ impl UiState {
       confirm_nav_turns: false,
       prime_type: PrimeType::Unknown,
       cached_offroad_alerts: Vec::new(),
+      live_switch_alert: None,
       version: String::new(),
       git_branch: String::new(),
       git_commit_date: String::new(),
@@ -619,6 +621,7 @@ impl UiState {
     } else {
       ChestnutState::Disconnected
     };
+    self.live_switch_alert = read_live_switch_banner();
   }
 
   pub fn refresh_params(&mut self) {
@@ -1317,6 +1320,60 @@ impl UiState {
   }
 }
 
+/// Parse `/dev/shm/nixpilot-live-switch-armed` written by `scripts/deploy-device --wait-disengaged`.
+/// Format (key=value lines): `state=armed|switching`, `profile=<name>`, `expires=<unix_epoch_s>`.
+fn parse_live_switch_banner(raw: &str, now_unix: u64) -> Option<ActiveAlert> {
+  let mut state = "";
+  let mut profile = "";
+  let mut expires: u64 = 0;
+  for line in raw.lines() {
+    if let Some((k, v)) = line.split_once('=') {
+      match k.trim() {
+        "state" => state = v.trim(),
+        "profile" => profile = v.trim(),
+        "expires" => expires = v.trim().parse().unwrap_or(0),
+        _ => {}
+      }
+    }
+  }
+  if expires <= now_unix {
+    return None;
+  }
+  let rem = expires.saturating_sub(now_unix);
+  match state {
+    "armed" => Some(ActiveAlert {
+      text1: "Live Switch Armed".into(),
+      text2: format!("Turn Main CC OFF ({}s)", rem),
+      alert_type: "liveSwitchArmed".into(),
+      status: 1, // UserPrompt
+      size: 2,   // Mid
+      hud_visual: 0,
+    }),
+    "switching" => Some(ActiveAlert {
+      text1: "Live Switching…".into(),
+      text2: if profile.is_empty() {
+        "Applying update".into()
+      } else {
+        profile.into()
+      },
+      alert_type: "liveSwitchActive".into(),
+      status: 1,
+      size: 2,
+      hud_visual: 0,
+    }),
+    _ => None,
+  }
+}
+
+fn read_live_switch_banner() -> Option<ActiveAlert> {
+  let raw = std::fs::read_to_string("/dev/shm/nixpilot-live-switch-armed").ok()?;
+  let now_unix = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .ok()?
+    .as_secs();
+  parse_live_switch_banner(&raw, now_unix)
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -1570,5 +1627,23 @@ mod tests {
     st.last_interaction = st.now;
     st.expire_topics_and_brightness(st.now + 31.0, 0.5);
     assert!(!st.awake, "offroad display must sleep after 30s inactivity");
+  }
+
+  #[test]
+  fn live_switch_armed_banner_parsing_and_expiry() {
+    let raw_armed = "state=armed\nprofile=mainline-pix-sng-e2e\nexpires=2000\n";
+    let a = parse_live_switch_banner(raw_armed, 1955).expect("armed banner must parse");
+    assert_eq!(a.text1, "Live Switch Armed");
+    assert_eq!(a.text2, "Turn Main CC OFF (45s)");
+    assert_eq!(a.status_enum(), AlertStatus::UserPrompt);
+
+    // Expired timestamp must auto-clear banner
+    assert!(parse_live_switch_banner(raw_armed, 2000).is_none());
+    assert!(parse_live_switch_banner(raw_armed, 2050).is_none());
+
+    let raw_sw = "state=switching\nprofile=mainline-pix-sng-e2e\nexpires=2025\n";
+    let s = parse_live_switch_banner(raw_sw, 2005).expect("switching banner must parse");
+    assert_eq!(s.text1, "Live Switching…");
+    assert_eq!(s.text2, "mainline-pix-sng-e2e");
   }
 }

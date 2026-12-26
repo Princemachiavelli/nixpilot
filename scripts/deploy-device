@@ -127,16 +127,55 @@ wait_ssh() {
 # Safety check: allow switch if offroad/parked, or onroad while moving IFF openpilot
 # and cruise (including Cruise Main / MADS) are confirmed disabled across 5 consecutive
 # ticks (~0.5 s). Sets ONROAD_MOVING=1 when moving and disengaged.
+# While waiting for disengagement (`wait_secs > 0`), publishes `/dev/shm/nixpilot-live-switch-armed`
+# so `nixpilot-ui` displays a live-switch armed banner instructing the driver to turn Main CC OFF.
 ONROAD_MOVING=0
+LIVE_SWITCH_ARM_FILE="/dev/shm/nixpilot-live-switch-armed"
+set_live_switch_banner() {
+  local state=$1 ttl=${2:-25}
+  "${SSH_CMD[@]}" "python3 -c 'import os,time; tmp=\"${LIVE_SWITCH_ARM_FILE}.tmp\"; open(tmp,\"w\").write(f\"state=${state}\\nprofile=${PROFILE}\\nexpires={int(time.time())+${ttl}}\\n\"); os.replace(tmp,\"${LIVE_SWITCH_ARM_FILE}\")'" >/dev/null 2>&1 || true
+}
+clear_live_switch_banner() {
+  "${SSH_CMD[@]}" "rm -f '${LIVE_SWITCH_ARM_FILE}' '${LIVE_SWITCH_ARM_FILE}.tmp'" >/dev/null 2>&1 || true
+}
 check_safe_to_switch() {
   local wait_secs=${1:-0}
   local out
-  out=$("${SSH_CMD[@]}" "WAIT_DISENGAGED=$wait_secs nixpilot-python -" <<'PY'
+  out=$("${SSH_CMD[@]}" "WAIT_DISENGAGED=$wait_secs LIVE_SWITCH_PROFILE='$PROFILE' LIVE_SWITCH_ARM_FILE='$LIVE_SWITCH_ARM_FILE' nixpilot-python -" <<'PY'
 import os, subprocess, sys, time
 from openpilot.cereal import messaging
 
 wait_secs = float(os.environ.get("WAIT_DISENGAGED", "0"))
+profile = os.environ.get("LIVE_SWITCH_PROFILE", "")
+arm_file = os.environ.get("LIVE_SWITCH_ARM_FILE", "/dev/shm/nixpilot-live-switch-armed")
 deadline = time.monotonic() + max(0.0, wait_secs)
+arm_written = False
+last_arm_write = 0.0
+
+def write_armed(rem_s: float):
+  global arm_written, last_arm_write
+  now_m = time.monotonic()
+  if arm_written and (now_m - last_arm_write) < 1.0:
+    return
+  tmp = f"{arm_file}.tmp"
+  exp = int(time.time() + max(2.0, rem_s + 2.0))
+  try:
+    with open(tmp, "w") as f:
+      f.write(f"state=armed\nprofile={profile}\nexpires={exp}\n")
+    os.replace(tmp, arm_file)
+    arm_written = True
+    last_arm_write = now_m
+  except OSError:
+    pass
+
+def clear_armed():
+  if not arm_written:
+    return
+  for p in (arm_file, f"{arm_file}.tmp"):
+    try:
+      os.unlink(p)
+    except OSError:
+      pass
 
 sm = messaging.SubMaster(["carState", "deviceState", "selfdriveState", "carControl", "pandaStates"])
 for _ in range(15):
@@ -146,7 +185,7 @@ for _ in range(15):
 
 def is_onroad_proc():
   return subprocess.run(
-    ["pgrep", "-f", r"selfdrive\.(car\.card|controls\.controlsd)"],
+    ["pgrep", "-f", r"selfdrive\.(car\.card|controls\.(controlsd|fused_controlsd))"],
     stdout=subprocess.DEVNULL,
     stderr=subprocess.DEVNULL,
   ).returncode == 0
@@ -160,48 +199,57 @@ if not sm.updated["carState"]:
 
 stable_disengaged = 0
 last_reason = ""
-while True:
-  v = float(sm["carState"].vEgo)
-  if v < 0.1:
-    print(f"STATE=parked vEgo={v:.2f}")
-    sys.exit(0)
+try:
+  while True:
+    v = float(sm["carState"].vEgo)
+    if v < 0.1:
+      clear_armed()
+      print(f"STATE=parked vEgo={v:.2f}")
+      sys.exit(0)
 
-  required = ("carState", "selfdriveState", "carControl", "pandaStates")
-  missing = [s for s in required if not sm.seen[s] or not sm.alive[s]]
-  if missing:
-    stable_disengaged = 0
-    last_reason = f"missing/stale topics {missing}"
-  else:
-    cs = sm["carState"]
-    sd = sm["selfdriveState"]
-    cc = sm["carControl"]
-    ps_list = list(sm["pandaStates"])
-    blockers = []
-    if cs.cruiseState.available:
-      blockers.append("cruiseMain=ON")
-    if cs.cruiseState.enabled:
-      blockers.append("cruiseActive=ON")
-    if sd.enabled or sd.active:
-      blockers.append(f"selfdrive=(en={sd.enabled},act={sd.active})")
-    if cc.enabled or cc.latActive or cc.longActive:
-      blockers.append(f"carControl=(en={cc.enabled},lat={cc.latActive},long={cc.longActive})")
-    if not ps_list:
-      blockers.append("pandaStates=empty")
-    elif any(ps.controlsAllowed for ps in ps_list):
-      blockers.append("panda.controlsAllowed=True")
-
-    if not blockers:
-      stable_disengaged += 1
-      if stable_disengaged >= 5:
-        print(f"STATE=onroad_disengaged vEgo={v:.2f}")
-        sys.exit(0)
-    else:
+    required = ("carState", "selfdriveState", "carControl", "pandaStates")
+    missing = [s for s in required if not sm.seen[s] or not sm.alive[s]]
+    if missing:
       stable_disengaged = 0
-      last_reason = ", ".join(blockers)
+      last_reason = f"missing/stale topics {missing}"
+    else:
+      cs = sm["carState"]
+      sd = sm["selfdriveState"]
+      cc = sm["carControl"]
+      ps_list = list(sm["pandaStates"])
+      blockers = []
+      if cs.cruiseState.available:
+        blockers.append("cruiseMain=ON")
+      if cs.cruiseState.enabled:
+        blockers.append("cruiseActive=ON")
+      if sd.enabled or sd.active:
+        blockers.append(f"selfdrive=(en={sd.enabled},act={sd.active})")
+      if cc.enabled or cc.latActive or cc.longActive:
+        blockers.append(f"carControl=(en={cc.enabled},lat={cc.latActive},long={cc.longActive})")
+      if not ps_list:
+        blockers.append("pandaStates=empty")
+      elif any(ps.controlsAllowed for ps in ps_list):
+        blockers.append("panda.controlsAllowed=True")
 
-  if time.monotonic() >= deadline:
-    sys.exit(f"REFUSING ONROAD SWITCH (vEgo={v:.2f} m/s): {last_reason} — turn Cruise Main / openpilot OFF to switch")
-  sm.update(100)
+      if not blockers:
+        stable_disengaged += 1
+        if stable_disengaged >= 5:
+          clear_armed()
+          print(f"STATE=onroad_disengaged vEgo={v:.2f}")
+          sys.exit(0)
+      else:
+        stable_disengaged = 0
+        last_reason = ", ".join(blockers)
+
+    rem = deadline - time.monotonic()
+    if rem <= 0.0:
+      clear_armed()
+      sys.exit(f"REFUSING ONROAD SWITCH (vEgo={v:.2f} m/s): {last_reason} — turn Cruise Main / openpilot OFF to switch")
+    write_armed(rem)
+    sm.update(100)
+except BaseException:
+  clear_armed()
+  raise
 PY
   )
   echo "$out"
@@ -225,6 +273,7 @@ resume_wifi_ap() {
   fi
 }
 cleanup() {
+  clear_live_switch_banner
   resume_wifi_ap
   rm -rf "$tmpdir"
 }
@@ -327,6 +376,9 @@ fi
 
 # Update /sbin/init and run switch-to-configuration inside a transient systemd unit
 # so a transient Wi-Fi/SSH blip mid-switch can never abort the switch with SIGHUP/SIGPIPE.
+if [ "$ONROAD_MOVING" -eq 1 ]; then
+  set_live_switch_banner "switching" 25
+fi
 if ! "${SSH_CMD[@]}" "sudo ln -sfn '$TARGET_SPEC/init' /sbin/init && (sudo systemctl reset-failed nixpilot-deploy-switch.service 2>/dev/null || true) && sudo systemd-run --collect --unit=nixpilot-deploy-switch --wait '$TARGET_SPEC/bin/switch-to-configuration' switch"; then
   echo "SSH disconnected during switch; waiting for device and nixpilot-deploy-switch.service to finish..."
   wait_ssh
