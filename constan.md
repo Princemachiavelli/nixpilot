@@ -96,12 +96,9 @@ Measured directly on the live comma four before this plan:
    - Grant `LimitMEMLOCK = "infinity"` to `comma.service` and `nixpilot-ui.service` in [os/modules/isolation.nix](file:///home/jhoffer/srcs/openpilot_branches/openpilot-nix/os/modules/isolation.nix) and [os/modules/rust-ui.nix](file:///home/jhoffer/srcs/openpilot_branches/openpilot-nix/os/modules/rust-ui.nix).
    - **Expected impact**: `ru_majflt = 0` after init; near-zero `ru_minflt` and TLB shootdowns during steady-state driving.
 
-2. **Deterministic Adreno 630 GPU TDMA (`NIXPILOT_DM_PHASE_LOCK=1`)**:
-   - In `openpilot/selfdrive/modeld/dmonitoringmodeld.py`:
-     - Subscribe to `modelV2` alongside `extrinsicsCalibration`.
-     - Before submitting `dm_fused` (`~8 ms`) to Adreno 630, wait for the post-`modelV2` idle window (either `modelV2` arrived within the last `12 ms`, or block up to `55 ms` for the next `modelV2`, with instant fallback when `modeld` is absent/stale).
-     - Guarantees `modeld` (`0..16 ms`) and `dmonitoringmodeld` (`16..24 ms`) never overlap on Adreno 630, leaving a `~26 ms` guard band before the next `modeld` frame at `50 ms`.
-   - **Expected impact**: Eliminates `0–10 ms` `modelExecutionTime` p99 spikes without needing Adreno hardware compute preemption.
+2. **Deterministic Adreno 630 GPU TDMA (`NIXPILOT_DM_PHASE_LOCK=1`) — *Benchmark-Disabled on Adreno 630***:
+   - Implemented in `openpilot/selfdrive/modeld/dmonitoringmodeld.py` (opt-in via `dmGpuPhaseLock`, helped hugely in desktop CUDA sim where `12.9 + 5.3 = 18.2 ms << 50 ms`).
+   - **Live SDM845 drive telemetry (`00000078` vs `00000076`)**: on real Adreno 630 (`QCOM:IR3`), `modelV2` takes `30.1 ms` and `dm_fused` takes `18.8 ms` (`48.9 ms` out of `50 ms`), leaving zero guard band — delaying `dm_fused` until after `modelV2` caused head-on collisions with the next `modeld` frame (`modelV2` p99 `+2.9 ms`, `DM` p99 `+26.3 ms`). Disabled (`dmGpuPhaseLock = false`) in `mainline-pix-sng-e2e`.
 
 3. **Eliminate Kernel Priority Inversion on Panda SPI & Separate Flash vs Sensor IRQs (`nixpilot-rt-irq.service`)**:
    - One-shot systemd service in [os/modules/isolation.nix](file:///home/jhoffer/srcs/openpilot_branches/openpilot-nix/os/modules/isolation.nix) (gated on mainline / `cgroupCpus`):

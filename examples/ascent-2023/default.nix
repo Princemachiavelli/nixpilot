@@ -164,7 +164,9 @@ in
                 nativeControls = true;
                 nativeSubaruCan = true;
                 rtMemlock = true;
-                dmGpuPhaseLock = true;
+                # Disabled on Adreno 630: real-drive rlog 00000078 proved modelV2 (30.1 ms) + dm_fused (18.8 ms)
+                # = 48.9 ms/50 ms leaves no guard band, worsening modelV2 p99 (+2.9 ms) & DM p99 (+26.3 ms).
+                dmGpuPhaseLock = false;
               };
             };
             mainline-pix-sng-e2e-rust = sngE2eBase // {
