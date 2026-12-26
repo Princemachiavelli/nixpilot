@@ -1,15 +1,36 @@
 diff --git a/openpilot/selfdrive/car/card.py b/openpilot/selfdrive/car/card.py
 --- a/openpilot/selfdrive/car/card.py
 +++ b/openpilot/selfdrive/car/card.py
-@@ -98,6 +98,21 @@ class Car:
+@@ -98,7 +98,51 @@ class Car:
          with car.CarParams.from_bytes(cached_params_raw) as _cached_params:
            cached_params = _cached_params
  
+-      self.CI = get_car(*self.can_callbacks, obd_callback(self.params), alpha_long_allowed, is_release, cached_params)
++      live_switch_cache = False
++      live_switch_cp_path = "/dev/shm/nixpilot-live-switch-car-params"
++      if os.path.exists(live_switch_cp_path):
++        try:
++          age = time.time() - os.path.getmtime(live_switch_cp_path)
++          with open(live_switch_cp_path, "rb") as f:
++            ls_raw = f.read()
++          if 0.0 <= age <= 120.0 and ls_raw:
++            with car.CarParams.from_bytes(ls_raw) as _ls_params:
++              cached_params = _ls_params
++            live_switch_cache = True
++            cloudlog.warning(f"Loaded one-shot live-switch CarParams cache (age={age:.1f}s)")
++        except Exception as e:
++          cloudlog.warning(f"Failed reading live-switch CarParams cache: {e}")
++        finally:
++          try:
++            os.unlink(live_switch_cp_path)
++          except OSError:
++            pass
++
 +      will_use_cache = (
 +        cached_params is not None
 +        and cached_params.brand != "mock"
 +        and len(cached_params.carFw) > 0
-+        and cached_params.carVin != "00000000000000000"
++        and (cached_params.carVin != "0" * 17 or live_switch_cache)
 +      )
 +      if not will_use_cache and not REPLAY:
 +        # Let cold-boot ECUs (Subaru EyeSight/EPS/ECM) finish their ~6s power-on
@@ -20,6 +41,16 @@ diff --git a/openpilot/selfdrive/car/card.py b/openpilot/selfdrive/car/card.py
 +          messaging.drain_sock_raw(self.can_sock)
 +          time.sleep(0.05)
 +
-       self.CI = get_car(*self.can_callbacks, obd_callback(self.params), alpha_long_allowed, is_release, cached_params)
++      prev_ls_env = os.environ.get("NIXPILOT_LIVE_SWITCH_CACHE")
++      if live_switch_cache and will_use_cache:
++        os.environ["NIXPILOT_LIVE_SWITCH_CACHE"] = "1"
++      try:
++        self.CI = get_car(*self.can_callbacks, obd_callback(self.params), alpha_long_allowed, is_release, cached_params)
++      finally:
++        if prev_ls_env is None:
++          os.environ.pop("NIXPILOT_LIVE_SWITCH_CACHE", None)
++        else:
++          os.environ["NIXPILOT_LIVE_SWITCH_CACHE"] = prev_ls_env
        self.RI = interfaces[self.CI.CP.carFingerprint].RadarInterface(self.CI.CP)
        self.CP = self.CI.CP
+ 

@@ -1352,9 +1352,9 @@ fn parse_live_switch_banner(raw: &str, now_unix: u64) -> Option<ActiveAlert> {
     "switching" => Some(ActiveAlert {
       text1: "Live Switching…".into(),
       text2: if profile.is_empty() {
-        "Applying update".into()
+        "Keep Main CC OFF".into()
       } else {
-        profile.into()
+        format!("Keep Main CC OFF ({})", profile)
       },
       alert_type: "liveSwitchActive".into(),
       status: 1,
@@ -1644,6 +1644,6 @@ mod tests {
     let raw_sw = "state=switching\nprofile=mainline-pix-sng-e2e\nexpires=2025\n";
     let s = parse_live_switch_banner(raw_sw, 2005).expect("switching banner must parse");
     assert_eq!(s.text1, "Live Switching…");
-    assert_eq!(s.text2, "mainline-pix-sng-e2e");
+    assert_eq!(s.text2, "Keep Main CC OFF (mainline-pix-sng-e2e)");
   }
 }

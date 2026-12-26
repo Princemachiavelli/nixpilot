@@ -493,6 +493,126 @@ class TestCardColdBootPostWait:
         assert waited_s == pytest.approx(0.0)
         assert drains == 0
 
+    def test_live_switch_cache_skips_post_wait_and_allows_unknown_vin(self):
+        import os
+        import time
+        from opendbc.car import car_helpers
+        from opendbc.car.subaru.interface import CarInterface
+        from opendbc.car.subaru.values import CAR
+        from opendbc.car.vin import VIN_UNKNOWN
+        from openpilot.selfdrive.car import card
+
+        ls_path = "/dev/shm/nixpilot-live-switch-car-params"
+        cached_cp = CarInterface.get_non_essential_params(CAR.SUBARU_ASCENT_2023)
+        cached_cp.carVin = VIN_UNKNOWN
+        fw = cached_cp.init("carFw", 1)
+        fw[0].ecu = "eps"
+        fw[0].fwVersion = b"test"
+
+        # 1. Verify card.Car() consumes and unlinks the one-shot file, skips the 6.5s
+        #    cold-boot wait, and sets NIXPILOT_LIVE_SWITCH_CACHE=1 ONLY during get_car().
+        seen_env = []
+        orig_get_car = card.get_car
+        try:
+            with open(ls_path, "wb") as f:
+                f.write(cached_cp.to_bytes())
+
+            fake_now = [100.0]
+            drained = [0]
+            fake_ci = SimpleNamespace(CP=cached_cp, CC=object())
+
+            def fake_get_car(*args, **kwargs):
+                seen_env.append(os.environ.get("NIXPILOT_LIVE_SWITCH_CACHE"))
+                return fake_ci
+
+            class _FakeParams:
+                def __init__(self):
+                    self._store = {
+                        "CarParamsCache": None,
+                        "AlphaLongitudinalEnabled": False,
+                        "IsReleaseBranch": False,
+                        "AlwaysOnLateral": True,
+                        "OpenpilotEnabledToggle": True,
+                    }
+
+                def get(self, k, *args, **kwargs):
+                    return self._store.get(k)
+
+                def get_bool(self, k):
+                    return bool(self._store.get(k, False))
+
+                def put(self, k, v, *args, **kwargs):
+                    self._store[k] = v
+
+                def put_bool(self, k, v, *args, **kwargs):
+                    self._store[k] = bool(v)
+
+                def put_nonblocking(self, k, v):
+                    self._store[k] = v
+
+            class _FakeSubMaster:
+                def __init__(self, *args, **kwargs):
+                    self.updated = {}
+                    self.data = {}
+
+            class _FakePubMaster:
+                def __init__(self, *args, **kwargs):
+                    self.sock = {"sendcan": object()}
+
+                def send(self, *args, **kwargs):
+                    pass
+
+            fake_iface_cls = SimpleNamespace(RadarInterface=mock.MagicMock())
+            with (
+                mock.patch.object(card, "REPLAY", False),
+                mock.patch.object(card, "Params", _FakeParams),
+                mock.patch.object(card.messaging, "sub_sock", return_value=object()),
+                mock.patch.object(card.messaging, "pub_sock", return_value=object()),
+                mock.patch.object(card.messaging, "SubMaster", _FakeSubMaster),
+                mock.patch.object(card.messaging, "PubMaster", _FakePubMaster),
+                mock.patch.object(
+                    card.messaging,
+                    "recv_one_retry",
+                    return_value=SimpleNamespace(can=[object()]),
+                ),
+                mock.patch.object(card.messaging, "drain_sock_raw", side_effect=lambda _: drained.__setitem__(0, drained[0] + 1)),
+                mock.patch.object(card, "can_comm_callbacks", return_value=(None, None)),
+                mock.patch.object(card, "obd_callback", return_value=None),
+                mock.patch.object(card, "get_car", side_effect=fake_get_car),
+                mock.patch.object(card, "interfaces", {cached_cp.carFingerprint: fake_iface_cls}),
+                mock.patch.object(card.time, "monotonic", side_effect=lambda: fake_now[0]),
+                mock.patch.object(card.time, "sleep", side_effect=lambda dt: fake_now.__setitem__(0, fake_now[0] + dt)),
+            ):
+                card.Car()
+
+            assert fake_now[0] == pytest.approx(100.0), "live switch cache must skip 6.5s POST wait"
+            assert drained[0] == 0
+            assert seen_env == ["1"], "NIXPILOT_LIVE_SWITCH_CACHE=1 must be set during get_car()"
+            assert "NIXPILOT_LIVE_SWITCH_CACHE" not in os.environ, "env var must be cleared after get_car()"
+            assert not os.path.exists(ls_path), "live switch cache file must be unlinked after one-shot read"
+        finally:
+            if os.path.exists(ls_path):
+                os.unlink(ls_path)
+
+        # 2. Verify opendbc car_helpers.fingerprint() honors NIXPILOT_LIVE_SWITCH_CACHE=1
+        #    with VIN_UNKNOWN and NEVER calls set_obd_multiplexing().
+        obd_calls = []
+        with (
+            mock.patch.dict(os.environ, {"NIXPILOT_LIVE_SWITCH_CACHE": "1"}, clear=False),
+            mock.patch.object(car_helpers, "match_fw_to_car", return_value=(True, {CAR.SUBARU_ASCENT_2023})),
+            mock.patch.object(car_helpers, "can_fingerprint", return_value=(None, {0: {}, 1: {}, 2: {}})),
+        ):
+            fp, _, vin, car_fw, _, _ = car_helpers.fingerprint(
+                lambda _wait=False: [],
+                lambda _msgs: None,
+                lambda en: obd_calls.append(en),
+                cached_cp,
+            )
+            assert fp == CAR.SUBARU_ASCENT_2023
+            assert vin == VIN_UNKNOWN
+            assert len(car_fw) == 1
+            assert True not in obd_calls, f"must never enable OBD multiplexing on live switch, got {obd_calls}"
+
 
 class TestDriveHelpersLatAccelTaper:
     """Verify low-speed lateral acceleration taper in drive_helpers.clip_curvature."""

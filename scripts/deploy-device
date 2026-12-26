@@ -124,51 +124,61 @@ wait_ssh() {
   return 1
 }
 
-# Safety check: allow switch if offroad/parked, or onroad while moving IFF openpilot
-# and cruise (including Cruise Main / MADS) are confirmed disabled across 5 consecutive
-# ticks (~0.5 s). Sets ONROAD_MOVING=1 when moving and disengaged.
-# While waiting for disengagement (`wait_secs > 0`), publishes `/dev/shm/nixpilot-live-switch-armed`
-# so `nixpilot-ui` displays a live-switch armed banner instructing the driver to turn Main CC OFF.
+# Safety check / atomic on-device switch:
+#   - `mode=check`: pre-flight gate only (refuse immediately if moving & engaged when WAIT_DISENGAGED=0).
+#   - `mode=atomic_switch`: runs locally on the comma device with ZERO SSH round-trips between
+#     confirming disengagement and stopping `comma.service` (eliminating the ~15-20s TOCTOU race
+#     where the driver could re-enable Cruise Main before `switch-to-configuration` stopped `comma.service`).
+#     When moving & disengaged (5 consecutive ticks ~0.5 s):
+#       1. Atomically transitions UI banner directly from `armed` -> `switching` (no gap/blink).
+#       2. Snapshots `CarParamsCache` (or `CarParamsPersistent`) to `/dev/shm/nixpilot-live-switch-car-params`
+#          so the restarted `card` skips both the 6.5s cold-boot POST wait and OBD-mux UDS FW queries.
+#       3. Immediately runs `sudo systemctl stop comma.service` while `engaged=False`, so `pandad`
+#          cleanly sets `SAFETY_NOOUTPUT` (closes hardware relay) before `switch-to-configuration`.
+#       4. Updates `/sbin/init` and runs `nixpilot-deploy-switch.service` (`switch-to-configuration switch`).
 ONROAD_MOVING=0
 LIVE_SWITCH_ARM_FILE="/dev/shm/nixpilot-live-switch-armed"
-set_live_switch_banner() {
-  local state=$1 ttl=${2:-25}
-  "${SSH_CMD[@]}" "python3 -c 'import os,time; tmp=\"${LIVE_SWITCH_ARM_FILE}.tmp\"; open(tmp,\"w\").write(f\"state=${state}\\nprofile=${PROFILE}\\nexpires={int(time.time())+${ttl}}\\n\"); os.replace(tmp,\"${LIVE_SWITCH_ARM_FILE}\")'" >/dev/null 2>&1 || true
-}
+LIVE_SWITCH_CP_FILE="/dev/shm/nixpilot-live-switch-car-params"
 clear_live_switch_banner() {
   "${SSH_CMD[@]}" "rm -f '${LIVE_SWITCH_ARM_FILE}' '${LIVE_SWITCH_ARM_FILE}.tmp'" >/dev/null 2>&1 || true
 }
-check_safe_to_switch() {
-  local wait_secs=${1:-0}
-  local out
-  out=$("${SSH_CMD[@]}" "WAIT_DISENGAGED=$wait_secs LIVE_SWITCH_PROFILE='$PROFILE' LIVE_SWITCH_ARM_FILE='$LIVE_SWITCH_ARM_FILE' nixpilot-python -" <<'PY'
+run_device_safety_gate() {
+  local mode=$1 wait_secs=${2:-0} target_spec=${3:-} boot_changed=${4:-0} kernel_changed=${5:-0}
+  local out rc=0
+  out=$("${SSH_CMD[@]}" "GATE_MODE='$mode' WAIT_DISENGAGED='$wait_secs' TARGET_SPEC='$target_spec' BOOT_CHANGED='$boot_changed' KERNEL_CHANGED='$kernel_changed' LIVE_SWITCH_PROFILE='$PROFILE' LIVE_SWITCH_ARM_FILE='$LIVE_SWITCH_ARM_FILE' LIVE_SWITCH_CP_FILE='$LIVE_SWITCH_CP_FILE' nixpilot-python -" <<'PY'
 import os, subprocess, sys, time
 from openpilot.cereal import messaging
+from openpilot.common.params import Params
 
+mode = os.environ.get("GATE_MODE", "check")
 wait_secs = float(os.environ.get("WAIT_DISENGAGED", "0"))
+target_spec = os.environ.get("TARGET_SPEC", "")
+boot_changed = os.environ.get("BOOT_CHANGED", "0") == "1"
+kernel_changed = os.environ.get("KERNEL_CHANGED", "0") == "1"
 profile = os.environ.get("LIVE_SWITCH_PROFILE", "")
 arm_file = os.environ.get("LIVE_SWITCH_ARM_FILE", "/dev/shm/nixpilot-live-switch-armed")
+cp_file = os.environ.get("LIVE_SWITCH_CP_FILE", "/dev/shm/nixpilot-live-switch-car-params")
 deadline = time.monotonic() + max(0.0, wait_secs)
 arm_written = False
 last_arm_write = 0.0
 
-def write_armed(rem_s: float):
+def write_banner(state: str, ttl_s: float, force: bool = False):
   global arm_written, last_arm_write
   now_m = time.monotonic()
-  if arm_written and (now_m - last_arm_write) < 1.0:
+  if not force and arm_written and (now_m - last_arm_write) < 1.0:
     return
   tmp = f"{arm_file}.tmp"
-  exp = int(time.time() + max(2.0, rem_s + 2.0))
+  exp = int(time.time() + max(2.0, ttl_s))
   try:
     with open(tmp, "w") as f:
-      f.write(f"state=armed\nprofile={profile}\nexpires={exp}\n")
+      f.write(f"state={state}\nprofile={profile}\nexpires={exp}\n")
     os.replace(tmp, arm_file)
     arm_written = True
     last_arm_write = now_m
   except OSError:
     pass
 
-def clear_armed():
+def clear_banner():
   if not arm_written:
     return
   for p in (arm_file, f"{arm_file}.tmp"):
@@ -176,6 +186,50 @@ def clear_armed():
       os.unlink(p)
     except OSError:
       pass
+
+def snapshot_car_params():
+  try:
+    p = Params()
+    raw = p.get("CarParamsCache") or p.get("CarParamsPersistent")
+    if raw:
+      tmp = f"{cp_file}.tmp"
+      with open(tmp, "wb") as f:
+        f.write(raw)
+      os.chmod(tmp, 0o644)
+      os.replace(tmp, cp_file)
+      return True
+  except Exception as e:
+    print(f"warning: failed snapshotting CarParams cache: {e}", file=sys.stderr)
+  return False
+
+def do_switch(moving: bool):
+  stopped_comma = False
+  try:
+    if moving:
+      # Keep banner visible continuously (no gap where driver might re-enable Main CC)
+      write_banner("switching", 45.0, force=True)
+      snapshot_car_params()
+      # Stop comma.service IMMEDIATELY on-device while engaged=False & controlsAllowed=False,
+      # so pandad cleanly sets SAFETY_NOOUTPUT (closes relay) with zero TOCTOU race window.
+      subprocess.run(["sudo", "systemctl", "stop", "comma.service"], check=True)
+      stopped_comma = True
+    else:
+      clear_banner()
+
+    subprocess.run(["sudo", "ln", "-sfn", f"{target_spec}/init", "/sbin/init"], check=True)
+    subprocess.run(["sudo", "systemctl", "reset-failed", "nixpilot-deploy-switch.service"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(
+      ["sudo", "systemd-run", "--collect", "--unit=nixpilot-deploy-switch", "--wait",
+       f"{target_spec}/bin/switch-to-configuration", "switch"],
+      check=True,
+    )
+  except BaseException:
+    if stopped_comma:
+      # Never leave comma.service stopped if switch-to-configuration failed
+      subprocess.run(["sudo", "systemctl", "start", "--no-block", "comma.service"],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    raise
 
 sm = messaging.SubMaster(["carState", "deviceState", "selfdriveState", "carControl", "pandaStates"])
 for _ in range(15):
@@ -194,6 +248,13 @@ if not sm.updated["carState"]:
   onroad_state = bool(sm.updated["deviceState"] and sm["deviceState"].started)
   if onroad_state or is_onroad_proc():
     sys.exit("ERROR: onroad/card active but carState did not update; refusing switch")
+  if mode == "atomic_switch":
+    if boot_changed:
+      print("STATE=offroad_boot_arm")
+      sys.exit(0)
+    do_switch(moving=False)
+    print("STATE=offroad_switched")
+    sys.exit(0)
   print("STATE=offroad")
   sys.exit(0)
 
@@ -203,9 +264,20 @@ try:
   while True:
     v = float(sm["carState"].vEgo)
     if v < 0.1:
-      clear_armed()
+      clear_banner()
+      if mode == "atomic_switch":
+        if boot_changed:
+          print(f"STATE=parked_boot_arm vEgo={v:.2f}")
+          sys.exit(0)
+        do_switch(moving=False)
+        print(f"STATE=parked_switched vEgo={v:.2f}")
+        sys.exit(0)
       print(f"STATE=parked vEgo={v:.2f}")
       sys.exit(0)
+
+    if mode == "atomic_switch" and kernel_changed:
+      clear_banner()
+      sys.exit("ERROR: cross-kernel switch requires vehicle parked")
 
     required = ("carState", "selfdriveState", "carControl", "pandaStates")
     missing = [s for s in required if not sm.seen[s] or not sm.alive[s]]
@@ -234,7 +306,11 @@ try:
       if not blockers:
         stable_disengaged += 1
         if stable_disengaged >= 5:
-          clear_armed()
+          if mode == "atomic_switch":
+            do_switch(moving=True)
+            print(f"STATE=onroad_switched vEgo={v:.2f}")
+            sys.exit(0)
+          clear_banner()
           print(f"STATE=onroad_disengaged vEgo={v:.2f}")
           sys.exit(0)
       else:
@@ -243,24 +319,21 @@ try:
 
     rem = deadline - time.monotonic()
     if rem <= 0.0:
-      clear_armed()
+      clear_banner()
       sys.exit(f"REFUSING ONROAD SWITCH (vEgo={v:.2f} m/s): {last_reason} — turn Cruise Main / openpilot OFF to switch")
-    write_armed(rem)
+    write_banner("armed", rem + 2.0)
     sm.update(100)
 except BaseException:
-  clear_armed()
+  clear_banner()
   raise
 PY
-  )
+  ) || rc=$?
   echo "$out"
-  if [[ "$out" == STATE=onroad_disengaged* ]]; then
-    ONROAD_MOVING=1
-  else
-    ONROAD_MOVING=0
-  fi
+  GATE_OUT="$out"
+  return "$rc"
 }
 if [ "$COPY_ONLY" -eq 0 ] && [ "$WAIT_DISENGAGED" -eq 0 ]; then
-  check_safe_to_switch 0
+  run_device_safety_gate check 0
 fi
 
 tmpdir=$(mktemp -d)
@@ -338,66 +411,74 @@ if [ "$COPY_ONLY" -eq 1 ]; then
   exit 0
 fi
 
-# Re-check safe state (parked or onroad with openpilot/cruise disabled) right before switching
-check_safe_to_switch "$WAIT_DISENGAGED"
-
-# Update standard NixOS system profile GC root (covers TOPLEVEL and all its specialisations)
+# Prepare non-disruptive metadata BEFORE waiting for disengage so there is ZERO
+# gap between confirming disengagement and stopping comma.service.
+# 1. Update standard NixOS system profile GC root (covers TOPLEVEL and all its specialisations)
 "${SSH_CMD[@]}" "sudo NIX_REMOTE=daemon nix-env -p /nix/var/nix/profiles/system --set '$TOPLEVEL' && sudo rm -f /nix/var/nix/gcroots/nixpilot-base"
 
-# Check whether kernel or boot.img changed
+# 2. Check whether kernel or boot.img changed
 CUR_SPEC=$("${SSH_CMD[@]}" 'readlink -f /run/current-system')
 CUR_KERNEL=$("${SSH_CMD[@]}" "sed -n 's/^kernel=//p' '$CUR_SPEC/nixpilot-meta' 2>/dev/null | head -n 1" || true)
 NEW_KERNEL=$(sed -n 's/^kernel=//p' "$TARGET_SPEC/nixpilot-meta" 2>/dev/null | head -n 1 || true)
 CUR_BOOT=$("${SSH_CMD[@]}" "sed -n 's/^boot_img=//p' '$CUR_SPEC/nixpilot-meta' 2>/dev/null | head -n 1" || true)
 NEW_BOOT=$(sed -n 's/^boot_img=//p' "$TARGET_SPEC/nixpilot-meta" 2>/dev/null | head -n 1 || true)
 
-# Keep /etc/nixpilot-base-system synced for older specialisations' nixpilot-profile
+# 3. Keep /etc/nixpilot-base-system synced for older specialisations' nixpilot-profile
 "${SSH_CMD[@]}" "echo '$TOPLEVEL' | sudo tee /etc/nixpilot-base-system >/dev/null"
 
+BOOT_CHANGED=0
+KERNEL_CHANGED=0
+if [ -n "$CUR_BOOT" ] && [ -n "$NEW_BOOT" ] && [ "$CUR_BOOT" != "$NEW_BOOT" ]; then
+  BOOT_CHANGED=1
+fi
+if [ -n "$CUR_KERNEL" ] && [ -n "$NEW_KERNEL" ] && [ "$CUR_KERNEL" != "$NEW_KERNEL" ]; then
+  KERNEL_CHANGED=1
+fi
+
+# Atomic on-device gate + stop + switch:
+# Waits for parked/offroad or moving+disengaged, then IMMEDIATELY transitions the UI banner
+# to `switching`, snapshots CarParamsCache, stops `comma.service` (while engaged=False so
+# pandad closes the relay cleanly), and runs `switch-to-configuration switch` in one local pass.
 DEFER_BOOT_ARM=0
 DEFER_GC=0
-if [ -n "$CUR_BOOT" ] && [ -n "$NEW_BOOT" ] && [ "$CUR_BOOT" != "$NEW_BOOT" ]; then
-  if [ "$ONROAD_MOVING" -eq 1 ]; then
-    if [ -n "$CUR_KERNEL" ] && [ -n "$NEW_KERNEL" ] && [ "$CUR_KERNEL" != "$NEW_KERNEL" ]; then
-      echo "error: cross-kernel switch ($CUR_KERNEL -> $NEW_KERNEL) requires vehicle parked" >&2
+GATE_OUT=""
+gate_rc=0
+run_device_safety_gate atomic_switch "$WAIT_DISENGAGED" "$TARGET_SPEC" "$BOOT_CHANGED" "$KERNEL_CHANGED" || gate_rc=$?
+if [ "$gate_rc" -ne 0 ]; then
+  if [ "$gate_rc" -eq 255 ]; then
+    echo "SSH disconnected during switch; waiting for device and nixpilot-deploy-switch.service to finish..."
+    wait_ssh
+    for _ in $(seq 1 30); do
+      st=$("${SSH_CMD[@]}" 'systemctl is-active nixpilot-deploy-switch.service 2>/dev/null || true')
+      [ "$st" = "activating" ] || [ "$st" = "active" ] || break
+      sleep 2
+    done
+    active_sys=$("${SSH_CMD[@]}" 'readlink -f /run/current-system')
+    if [ "$active_sys" != "$TARGET_SPEC" ]; then
+      echo "error: switch failed (current-system=$active_sys, expected $TARGET_SPEC)" >&2
+      "${SSH_CMD[@]}" 'journalctl -u nixpilot-deploy-switch.service -n 40 --no-pager' || true
       exit 1
     fi
-    echo "Onroad disengaged + same kernel ($CUR_KERNEL) with updated boot.img: switching userspace live now and arming boot.img with --no-reboot after switch..."
-    DEFER_BOOT_ARM=1
-    DEFER_GC=1
   else
-    echo "Kernel/boot.img changed ($CUR_BOOT -> $NEW_BOOT): arming 2-try rollback reboot (deferring GC until post-boot confirm)..."
-    AP_PAUSED=0
-    "${SSH_CMD[@]}" "sudo nixpilot-bootctl arm '$TARGET_SPEC' '$CUR_SPEC'"
-    echo "Reboot armed. Once back online, verify health and run: sudo nixpilot-bootctl confirm"
-    exit 0
+    exit "$gate_rc"
   fi
 fi
 
-# Update /sbin/init and run switch-to-configuration inside a transient systemd unit
-# so a transient Wi-Fi/SSH blip mid-switch can never abort the switch with SIGHUP/SIGPIPE.
-if [ "$ONROAD_MOVING" -eq 1 ]; then
-  set_live_switch_banner "switching" 25
+if [[ "$GATE_OUT" == STATE=*_boot_arm* ]]; then
+  echo "Kernel/boot.img changed ($CUR_BOOT -> $NEW_BOOT): arming 2-try rollback reboot (deferring GC until post-boot confirm)..."
+  AP_PAUSED=0
+  "${SSH_CMD[@]}" "sudo nixpilot-bootctl arm '$TARGET_SPEC' '$CUR_SPEC'"
+  echo "Reboot armed. Once back online, verify health and run: sudo nixpilot-bootctl confirm"
+  exit 0
 fi
-if ! "${SSH_CMD[@]}" "sudo ln -sfn '$TARGET_SPEC/init' /sbin/init && (sudo systemctl reset-failed nixpilot-deploy-switch.service 2>/dev/null || true) && sudo systemd-run --collect --unit=nixpilot-deploy-switch --wait '$TARGET_SPEC/bin/switch-to-configuration' switch"; then
-  echo "SSH disconnected during switch; waiting for device and nixpilot-deploy-switch.service to finish..."
-  wait_ssh
-  for _ in $(seq 1 30); do
-    st=$("${SSH_CMD[@]}" 'systemctl is-active nixpilot-deploy-switch.service 2>/dev/null || true')
-    [ "$st" = "activating" ] || [ "$st" = "active" ] || break
-    sleep 2
-  done
-  active_sys=$("${SSH_CMD[@]}" 'readlink -f /run/current-system')
-  if [ "$active_sys" != "$TARGET_SPEC" ]; then
-    echo "error: switch failed (current-system=$active_sys, expected $TARGET_SPEC)" >&2
-    "${SSH_CMD[@]}" 'journalctl -u nixpilot-deploy-switch.service -n 40 --no-pager' || true
-    exit 1
-  fi
-fi
-if [ "$DEFER_BOOT_ARM" -eq 1 ]; then
-  echo "Arming updated boot.img for next reboot (--no-reboot; 2-try rollback active on next boot)..."
+
+if [[ "$GATE_OUT" == STATE=onroad_switched* ]] && [ "$BOOT_CHANGED" -eq 1 ]; then
+  echo "Onroad live switch completed with updated same-kernel boot.img: arming boot.img (--no-reboot; 2-try rollback active on next boot)..."
+  DEFER_BOOT_ARM=1
+  DEFER_GC=1
   "${SSH_CMD[@]}" "sudo nixpilot-bootctl arm --no-reboot '$TARGET_SPEC' '$CUR_SPEC'"
 fi
+clear_live_switch_banner
 if ! "${SSH_CMD[@]}" 'systemctl is-enabled --quiet nixpilot-wifi-ap.service' 2>/dev/null; then
   AP_PAUSED=0
 fi
@@ -422,5 +503,5 @@ if [ "$SKIP_GC" -eq 0 ]; then
   "${SSH_CMD[@]}" 'sudo NIX_REMOTE=daemon nix-env -p /nix/var/nix/profiles/system --delete-generations old && sudo NIX_REMOTE=daemon nix-store --gc'
 fi
 
-# Verify core openpilot imports, rollback watcher, and disk usage
-"${SSH_CMD[@]}" 'nixpilot-python -c "from openpilot.selfdrive.controls.controlsd import Controls; from openpilot.selfdrive.car.car_events import Events; from openpilot.selfdrive.car.card import Car; print(\"CORE IMPORTS OK\")"; nixpilot-last-working status || true; df -h / /nix/store'
+# Verify core openpilot + modeld/tinygrad imports, rollback watcher, and disk usage
+"${SSH_CMD[@]}" 'nixpilot-python -c "from openpilot.selfdrive.controls.controlsd import Controls; from openpilot.selfdrive.car.car_events import Events; from openpilot.selfdrive.car.card import Car; from openpilot.selfdrive.modeld.helpers import load_model; print(\"CORE IMPORTS OK\")"; nixpilot-last-working status || true; df -h / /nix/store'
