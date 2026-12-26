@@ -108,19 +108,11 @@ struct GlyphKey {
   ch: char,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct IconKey {
-  rel: String,
-  w: u32,
-  h: u32,
-  flip_x: bool,
-}
-
 pub struct Assets {
   assets_dir: PathBuf,
   fonts: HashMap<FontWeight, Font>,
   glyphs: HashMap<GlyphKey, CachedGlyph>,
-  icons: HashMap<IconKey, Pixmap>,
+  icons: HashMap<String, Vec<((u32, u32, bool), Pixmap)>>,
   qrs: HashMap<(String, u32), Pixmap>,
 }
 
@@ -252,19 +244,28 @@ impl Assets {
   }
 
   pub fn icon(&mut self, rel: &str, w: u32, h: u32, flip_x: bool) -> Option<&Pixmap> {
-    let key = IconKey {
-      rel: rel.to_string(),
-      w,
-      h,
-      flip_x,
-    };
-    if !self.icons.contains_key(&key) {
+    let spec = (w, h, flip_x);
+    let has_entry = self
+      .icons
+      .get(rel)
+      .map(|list| list.iter().any(|(k, _)| *k == spec))
+      .unwrap_or(false);
+    if !has_entry {
       let path = self.assets_dir.join(rel);
       if let Some(pm) = load_png_resized(&path, w, h, flip_x) {
-        self.icons.insert(key.clone(), pm);
+        if let Some(list) = self.icons.get_mut(rel) {
+          list.push((spec, pm));
+        } else {
+          self.icons.insert(rel.to_string(), vec![(spec, pm)]);
+        }
+      } else {
+        return None;
       }
     }
-    self.icons.get(&key)
+    self
+      .icons
+      .get(rel)
+      .and_then(|list| list.iter().find(|(k, _)| *k == spec).map(|(_, pm)| pm))
   }
 
   /// Render inverted QR code (white modules on transparent black OLED background, 0 quiet zone),
@@ -375,6 +376,7 @@ pub struct Canvas {
   pub pixmap: Pixmap,
   clip_stack: Vec<RectF>,
   clip_mask_buf: Mask,
+  clip_mask_rect: Option<[u32; 4]>,
   has_clip: bool,
   tint_scratch: Option<Pixmap>,
 }
@@ -385,6 +387,7 @@ impl Canvas {
       pixmap: Pixmap::new(LOGICAL_W as u32, LOGICAL_H as u32).expect("pixmap alloc"),
       clip_stack: Vec::new(),
       clip_mask_buf: Mask::new(LOGICAL_W as u32, LOGICAL_H as u32).expect("clip mask alloc"),
+      clip_mask_rect: None,
       has_clip: false,
       tint_scratch: None,
     }
@@ -427,14 +430,37 @@ impl Canvas {
 
   fn rebuild_clip_mask(&mut self) {
     if let Some(r) = self.clip_stack.last().copied() {
-      self.clip_mask_buf.data_mut().fill(0);
-      if let Some(sr) = Rect::from_xywh(r.x, r.y, r.w.max(0.001), r.h.max(0.001)) {
+      self.has_clip = true;
+      let key = [r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits()];
+      if self.clip_mask_rect == Some(key) {
+        return;
+      }
+      self.clip_mask_rect = Some(key);
+      let data = self.clip_mask_buf.data_mut();
+      data.fill(0);
+      if r.w > 0.0
+        && r.h > 0.0
+        && r.x == r.x.trunc()
+        && r.y == r.y.trunc()
+        && r.w == r.w.trunc()
+        && r.h == r.h.trunc()
+      {
+        let x0 = (r.x as i32).clamp(0, LOGICAL_W as i32) as usize;
+        let y0 = (r.y as i32).clamp(0, LOGICAL_H as i32) as usize;
+        let x1 = ((r.x + r.w) as i32).clamp(0, LOGICAL_W as i32) as usize;
+        let y1 = ((r.y + r.h) as i32).clamp(0, LOGICAL_H as i32) as usize;
+        if x0 < x1 && y0 < y1 {
+          for y in y0..y1 {
+            let row = y * LOGICAL_W;
+            data[row + x0..row + x1].fill(255);
+          }
+        }
+      } else if let Some(sr) = Rect::from_xywh(r.x, r.y, r.w.max(0.001), r.h.max(0.001)) {
         let path = PathBuilder::from_rect(sr);
         self
           .clip_mask_buf
           .fill_path(&path, FillRule::Winding, false, Transform::identity());
       }
-      self.has_clip = true;
     } else {
       self.has_clip = false;
     }
@@ -443,6 +469,30 @@ impl Canvas {
   pub fn fill_rect(&mut self, r: RectF, c: Rgba) {
     if c.a == 0 || r.w <= 0.0 || r.h <= 0.0 {
       return;
+    }
+    // Fast path for opaque integer-aligned rectangles (skips tiny-skia pipeline setup).
+    if c.a == 255 && r.x == r.x.trunc() && r.y == r.y.trunc() && r.w == r.w.trunc() && r.h == r.h.trunc() {
+      let clip = self.active_clip();
+      if !self.has_clip
+        || (clip.x == clip.x.trunc()
+          && clip.y == clip.y.trunc()
+          && clip.w == clip.w.trunc()
+          && clip.h == clip.h.trunc())
+      {
+        let x0 = (r.x.max(clip.x) as i32).clamp(0, LOGICAL_W as i32) as usize;
+        let y0 = (r.y.max(clip.y) as i32).clamp(0, LOGICAL_H as i32) as usize;
+        let x1 = ((r.x + r.w).min(clip.x + clip.w) as i32).clamp(0, LOGICAL_W as i32) as usize;
+        let y1 = ((r.y + r.h).min(clip.y + clip.h) as i32).clamp(0, LOGICAL_H as i32) as usize;
+        if x0 < x1 && y0 < y1 {
+          let px = PremultipliedColorU8::from_rgba(c.r, c.g, c.b, 255).unwrap();
+          let pixels = self.pixmap.pixels_mut();
+          for y in y0..y1 {
+            let row = y * LOGICAL_W;
+            pixels[row + x0..row + x1].fill(px);
+          }
+        }
+        return;
+      }
     }
     let Some(sr) = Rect::from_xywh(r.x, r.y, r.w, r.h) else {
       return;
@@ -679,12 +729,112 @@ impl Canvas {
       .draw_pixmap(0, 0, pm.as_ref(), &paint, xform, self.has_clip.then_some(&self.clip_mask_buf));
   }
 
+  #[inline]
+  fn rect_inside_clip(&self, x: f32, y: f32, w: f32, h: f32) -> bool {
+    if !self.has_clip {
+      return true;
+    }
+    let clip = self.active_clip();
+    x >= clip.x && y >= clip.y && x + w <= clip.x + clip.w && y + h <= clip.y + clip.h
+  }
+
+  /// Fast integer-aligned SourceOver pixmap blit using direct integer/NEON blending
+  /// (skips tiny-skia's f32 raster pipeline and transparent pixels/rows).
+  pub fn draw_pixmap_aligned(&mut self, pm: &Pixmap, x: i32, y: i32, opacity: f32) {
+    let op = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
+    if op == 0 {
+      return;
+    }
+    let pw = pm.width() as i32;
+    let ph = pm.height() as i32;
+    if pw <= 0 || ph <= 0 {
+      return;
+    }
+
+    // Clip bounds: integer-aligned clips can be handled directly; fractional clips fall back to tiny-skia.
+    let clip = self.active_clip();
+    if self.has_clip
+      && (clip.x != clip.x.trunc()
+        || clip.y != clip.y.trunc()
+        || clip.w != clip.w.trunc()
+        || clip.h != clip.h.trunc())
+    {
+      let mut paint = PixmapPaint::default();
+      paint.opacity = opacity.clamp(0.0, 1.0);
+      paint.quality = tiny_skia::FilterQuality::Nearest;
+      self
+        .pixmap
+        .draw_pixmap(x, y, pm.as_ref(), &paint, Transform::identity(), Some(&self.clip_mask_buf));
+      return;
+    }
+
+    let cx0 = (clip.x as i32).max(0);
+    let cy0 = (clip.y as i32).max(0);
+    let cx1 = ((clip.x + clip.w) as i32).min(LOGICAL_W as i32);
+    let cy1 = ((clip.y + clip.h) as i32).min(LOGICAL_H as i32);
+
+    let dx0 = x.max(cx0);
+    let dy0 = y.max(cy0);
+    let dx1 = (x + pw).min(cx1);
+    let dy1 = (y + ph).min(cy1);
+    if dx0 >= dx1 || dy0 >= dy1 {
+      return;
+    }
+
+    let src_x0 = (dx0 - x) as usize;
+    let src_y0 = (dy0 - y) as usize;
+    let copy_w = (dx1 - dx0) as usize;
+    let copy_h = (dy1 - dy0) as usize;
+    let src_stride = pm.width() as usize;
+    let src_px = pm.pixels();
+    let dst_px = self.pixmap.pixels_mut();
+
+    if op == 255 {
+      for row in 0..copy_h {
+        let s_off = (src_y0 + row) * src_stride + src_x0;
+        let d_off = (dy0 as usize + row) * LOGICAL_W + dx0 as usize;
+        blend_src_over_row(&src_px[s_off..s_off + copy_w], &mut dst_px[d_off..d_off + copy_w]);
+      }
+    } else {
+      for row in 0..copy_h {
+        let s_off = (src_y0 + row) * src_stride + src_x0;
+        let d_off = (dy0 as usize + row) * LOGICAL_W + dx0 as usize;
+        blend_src_over_row_opacity(&src_px[s_off..s_off + copy_w], &mut dst_px[d_off..d_off + copy_w], op);
+      }
+    }
+  }
+
   pub fn draw_pixmap_tinted(&mut self, pm: &Pixmap, cx: f32, cy: f32, rotation_deg: f32, tint: Rgba) {
     if tint.a == 0 {
       return;
     }
     let w = pm.width();
     let h = pm.height();
+    let hw = w as f32 * 0.5;
+    let hh = h as f32 * 0.5;
+
+    // Fast path: white tint needs no scratch copy/per-pixel multiply — use PixmapPaint opacity directly.
+    if tint.r == 255 && tint.g == 255 && tint.b == 255 {
+      let opacity = tint.a as f32 / 255.0;
+      if rotation_deg == 0.0 {
+        let tx = cx - hw;
+        let ty = cy - hh;
+        if tx == tx.trunc() && ty == ty.trunc() {
+          self.draw_pixmap_aligned(pm, tx as i32, ty as i32, opacity);
+          return;
+        }
+      }
+      let mut paint = PixmapPaint::default();
+      paint.opacity = opacity;
+      paint.quality = tiny_skia::FilterQuality::Bilinear;
+      let xform = Transform::from_translate(-hw, -hh)
+        .post_rotate(rotation_deg)
+        .post_translate(cx, cy);
+      let mask = self.has_clip.then_some(&self.clip_mask_buf);
+      self.pixmap.draw_pixmap(0, 0, pm.as_ref(), &paint, xform, mask);
+      return;
+    }
+
     let needs_alloc = self
       .tint_scratch
       .as_ref()
@@ -705,21 +855,19 @@ impl Canvas {
     let ta = tint.a as u32;
     for i in 0..src.len() {
       let p = src[i];
-      let a = (p.alpha() as u32 * ta + 127) / 255;
+      let a = div255(p.alpha() as u32 * ta);
       if a == 0 {
         dst[i] = PremultipliedColorU8::TRANSPARENT;
         continue;
       }
-      let r = ((p.red() as u32 * tr + 127) / 255 * ta + 127) / 255;
-      let g = ((p.green() as u32 * tg + 127) / 255 * ta + 127) / 255;
-      let b = ((p.blue() as u32 * tb + 127) / 255 * ta + 127) / 255;
+      let r = div255(div255(p.red() as u32 * tr) * ta);
+      let g = div255(div255(p.green() as u32 * tg) * ta);
+      let b = div255(div255(p.blue() as u32 * tb) * ta);
       dst[i] = PremultipliedColorU8::from_rgba(r.min(a) as u8, g.min(a) as u8, b.min(a) as u8, a as u8)
         .unwrap_or(PremultipliedColorU8::TRANSPARENT);
     }
     let mut paint = PixmapPaint::default();
     paint.quality = tiny_skia::FilterQuality::Bilinear;
-    let hw = w as f32 * 0.5;
-    let hh = h as f32 * 0.5;
     let xform = Transform::from_translate(-hw, -hh)
       .post_rotate(rotation_deg)
       .post_translate(cx, cy);
@@ -731,17 +879,21 @@ impl Canvas {
 
   pub fn draw_icon(&mut self, assets: &mut Assets, rel: &str, x: f32, y: f32, w: u32, h: u32, opacity: f32) {
     if let Some(pm) = assets.icon(rel, w, h, false) {
+      if x == x.trunc() && y == y.trunc() {
+        self.draw_pixmap_aligned(pm, x as i32, y as i32, opacity);
+        return;
+      }
       let mut paint = PixmapPaint::default();
       paint.opacity = opacity.clamp(0.0, 1.0);
       paint.quality = tiny_skia::FilterQuality::Bilinear;
-      self.pixmap.draw_pixmap(
-        0,
-        0,
-        pm.as_ref(),
-        &paint,
-        Transform::from_translate(x, y),
-        self.has_clip.then_some(&self.clip_mask_buf),
-      );
+      let mask = if self.rect_inside_clip(x, y, pm.width() as f32, pm.height() as f32) {
+        None
+      } else {
+        Some(&self.clip_mask_buf)
+      };
+      self
+        .pixmap
+        .draw_pixmap(0, 0, pm.as_ref(), &paint, Transform::from_translate(x, y), mask);
     }
   }
 
@@ -849,17 +1001,17 @@ impl Canvas {
             if cov == 0 {
               continue;
             }
-            let sa = (cov * ca + 127) / 255;
+            let sa = div255(cov * ca);
             if sa == 0 {
               continue;
             }
             let idx = row_off + (gx0 + sx as i32) as usize;
             let dst = pixels[idx];
             let inv = 255 - sa;
-            let out_r = ((cr * sa + dst.red() as u32 * inv + 127) / 255).min(255) as u8;
-            let out_g = ((cg * sa + dst.green() as u32 * inv + 127) / 255).min(255) as u8;
-            let out_b = ((cb * sa + dst.blue() as u32 * inv + 127) / 255).min(255) as u8;
-            let out_a = ((sa * 255 + dst.alpha() as u32 * inv + 127) / 255).min(255) as u8;
+            let out_r = div255(cr * sa + dst.red() as u32 * inv).min(255) as u8;
+            let out_g = div255(cg * sa + dst.green() as u32 * inv).min(255) as u8;
+            let out_b = div255(cb * sa + dst.blue() as u32 * inv).min(255) as u8;
+            let out_a = div255(sa * 255 + dst.alpha() as u32 * inv).min(255) as u8;
             pixels[idx] = PremultipliedColorU8::from_rgba(
               out_r.min(out_a),
               out_g.min(out_a),
@@ -893,12 +1045,33 @@ impl Canvas {
     if text.is_empty() || color.a == 0 || rect.w <= 0.0 || rect.h <= 0.0 {
       return;
     }
+    let line_h = size * FONT_SCALE * 0.76 * line_height;
+    // Zero-allocation fast path for single-line unwrapped text (majority of HUD badges/labels).
+    if !wrap && !text.contains('\n') {
+      let start_y = match align_v {
+        AlignV::Top => rect.y,
+        AlignV::Middle => rect.y + (rect.h - line_h) * 0.5,
+        AlignV::Bottom => rect.y + rect.h - line_h,
+      };
+      let x = match align_h {
+        AlignH::Left => rect.x,
+        AlignH::Center => {
+          let (tw, _) = assets.measure_text(weight, size, text, letter_spacing);
+          rect.x + (rect.w - tw) * 0.5
+        }
+        AlignH::Right => {
+          let (tw, _) = assets.measure_text(weight, size, text, letter_spacing);
+          rect.x + rect.w - tw
+        }
+      };
+      self.draw_text_line(assets, weight, size, x, start_y, text, color, letter_spacing, shadow);
+      return;
+    }
     let lines = if wrap {
       assets.wrap_lines(weight, size, text, rect.w, letter_spacing)
     } else {
       text.split('\n').map(|s| s.to_string()).collect()
     };
-    let line_h = size * FONT_SCALE * 0.76 * line_height;
     let total_h = line_h * lines.len() as f32;
     let start_y = match align_v {
       AlignV::Top => rect.y,
@@ -926,8 +1099,36 @@ impl Canvas {
     }
   }
 
+  /// Copy a rectangular region of pixels from this canvas into a reusable buffer.
+  pub fn copy_rect_to_buf(&self, dx0: usize, dy0: usize, w: usize, h: usize, out: &mut Vec<PremultipliedColorU8>) {
+    out.clear();
+    if w == 0 || h == 0 || dx0 + w > LOGICAL_W || dy0 + h > LOGICAL_H {
+      return;
+    }
+    out.reserve(w * h);
+    let pixels = self.pixmap.pixels();
+    for dy in dy0..dy0 + h {
+      let row = dy * LOGICAL_W + dx0;
+      out.extend_from_slice(&pixels[row..row + w]);
+    }
+  }
+
+  /// Blit a previously cached rectangular pixel buffer directly back into this canvas.
+  pub fn blit_buf_to_rect(&mut self, dx0: usize, dy0: usize, w: usize, h: usize, buf: &[PremultipliedColorU8]) {
+    if w == 0 || h == 0 || dx0 + w > LOGICAL_W || dy0 + h > LOGICAL_H || buf.len() < w * h {
+      return;
+    }
+    let pixels = self.pixmap.pixels_mut();
+    for y in 0..h {
+      let dst_off = (dy0 + y) * LOGICAL_W + dx0;
+      let src_off = y * w;
+      pixels[dst_off..dst_off + w].copy_from_slice(&buf[src_off..src_off + w]);
+    }
+  }
+
   /// Direct fast CPU NV12 -> RGBA8888 blit from explicit `src_rect` (in source pixels) into `dst`,
   /// applying per-channel RGB contrast/gamma LUT and chroma saturation (matches `mici/onroad/cameraview.py`).
+  /// Uses precomputed horizontal `x_map`, chroma LUTs, and baseline AArch64 NEON 16-px SIMD when available.
   pub fn blit_nv12_src(
     &mut self,
     y_plane: &[u8],
@@ -953,44 +1154,136 @@ impl Canvas {
       return;
     }
 
+    let span_w = dx1 - dx0;
+    let mut x_map = [-1i32; LOGICAL_W];
+    let mut in_start = span_w;
+    let mut in_end = 0usize;
+    let mut max_sx = 0usize;
+    for i in 0..span_w {
+      let dx = dx0 + i;
+      let mut u_frac = (dx as f32 + 0.5 - dst.x) / dst.w;
+      if flip_x {
+        u_frac = 1.0 - u_frac;
+      }
+      let sx_f = src_rect.x + u_frac * src_rect.w;
+      if sx_f >= 0.0 && sx_f < src_w as f32 {
+        let sx = sx_f as usize;
+        x_map[i] = sx as i32;
+        if in_start == span_w {
+          in_start = i;
+        }
+        in_end = i + 1;
+        if sx > max_sx {
+          max_sx = sx;
+        }
+      }
+    }
+
+    // Precompute chroma contribution tables (exact parity with scalar formula).
+    let use_i16_tables = sat_256.abs() <= 256;
+    let mut r_cr_i32 = [0i32; 256];
+    let mut b_cb_i32 = [0i32; 256];
+    let mut g_cb_i32 = [0i32; 256];
+    let mut g_cr_i32 = [0i32; 256];
+    let mut r_cr_i16 = [0i16; 256];
+    let mut b_cb_i16 = [0i16; 256];
+    let mut g_cb_i16 = [0i16; 256];
+    let mut g_cr_i16 = [0i16; 256];
+    for c in 0..256usize {
+      let sc = ((c as i32 - 128) * sat_256) >> 8;
+      let rc = (359 * sc) >> 8;
+      let bc = (454 * sc) >> 8;
+      let gcb = 88 * sc;
+      let gcr = 183 * sc;
+      r_cr_i32[c] = rc;
+      b_cb_i32[c] = bc;
+      g_cb_i32[c] = gcb;
+      g_cr_i32[c] = gcr;
+      if use_i16_tables {
+        r_cr_i16[c] = rc as i16;
+        b_cb_i16[c] = bc as i16;
+        g_cb_i16[c] = gcb as i16;
+        g_cr_i16[c] = gcr as i16;
+      }
+    }
+    let _ = (&r_cr_i16, &b_cb_i16, &g_cb_i16, &g_cr_i16);
+
     let pixels = self.pixmap.pixels_mut();
     let black = PremultipliedColorU8::from_rgba(0, 0, 0, 255).unwrap();
     for dy in dy0..dy1 {
       let v_frac = (dy as f32 + 0.5 - dst.y) / dst.h;
       let sy_f = src_rect.y + v_frac * src_rect.h;
       let dst_row = dy * LOGICAL_W;
-      if sy_f < 0.0 || sy_f >= src_h as f32 {
-        for dx in dx0..dx1 {
-          pixels[dst_row + dx] = black;
-        }
+      if sy_f < 0.0 || sy_f >= src_h as f32 || in_start >= in_end {
+        pixels[dst_row + dx0..dst_row + dx1].fill(black);
         continue;
+      }
+      if in_start > 0 {
+        pixels[dst_row + dx0..dst_row + dx0 + in_start].fill(black);
+      }
+      if in_end < span_w {
+        pixels[dst_row + dx0 + in_end..dst_row + dx1].fill(black);
       }
       let sy = sy_f as usize;
       let y_row = sy * stride;
       let uv_row = (sy >> 1) * stride;
-      for dx in dx0..dx1 {
-        let mut u_frac = (dx as f32 + 0.5 - dst.x) / dst.w;
-        if flip_x {
-          u_frac = 1.0 - u_frac;
-        }
-        let sx_f = src_rect.x + u_frac * src_rect.w;
-        if sx_f < 0.0 || sx_f >= src_w as f32 {
-          pixels[dst_row + dx] = black;
+      let row_in_bounds = y_row + max_sx < y_plane.len() && uv_row + (max_sx & !1) + 1 < uv_plane.len();
+      if row_in_bounds {
+        let y_slice = &y_plane[y_row..];
+        let uv_slice = &uv_plane[uv_row..];
+        let dst_slice = &mut pixels[dst_row + dx0 + in_start..dst_row + dx0 + in_end];
+        let x_slice = &x_map[in_start..in_end];
+
+        #[cfg(target_arch = "aarch64")]
+        if use_i16_tables {
+          unsafe {
+            blit_nv12_row_neon(
+              y_slice,
+              uv_slice,
+              x_slice,
+              dst_slice,
+              &r_cr_i16,
+              &b_cb_i16,
+              &g_cb_i16,
+              &g_cr_i16,
+              rgb_lut,
+            );
+          }
           continue;
         }
-        let sx = sx_f as usize;
-        let y_idx = y_row + sx;
-        let uv_idx = uv_row + (sx & !1);
-        if y_idx >= y_plane.len() || uv_idx + 1 >= uv_plane.len() {
-          continue;
+
+        for i in 0..x_slice.len() {
+          let sx = x_slice[i] as usize;
+          // SAFETY: `row_in_bounds` verified `max_sx < y_slice.len()` and `(max_sx & !1) + 1 < uv_slice.len()`.
+          let (yv, u, v) = unsafe {
+            let uv_idx = sx & !1;
+            (
+              *y_slice.get_unchecked(sx) as i32,
+              *uv_slice.get_unchecked(uv_idx) as usize,
+              *uv_slice.get_unchecked(uv_idx + 1) as usize,
+            )
+          };
+          let r = rgb_lut[(yv + r_cr_i32[v]).clamp(0, 255) as usize];
+          let g = rgb_lut[(yv - ((g_cb_i32[u] + g_cr_i32[v]) >> 8)).clamp(0, 255) as usize];
+          let b = rgb_lut[(yv + b_cb_i32[u]).clamp(0, 255) as usize];
+          dst_slice[i] = PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap();
         }
-        let yv = y_plane[y_idx] as i32;
-        let cb = ((uv_plane[uv_idx] as i32 - 128) * sat_256) >> 8;
-        let cr = ((uv_plane[uv_idx + 1] as i32 - 128) * sat_256) >> 8;
-        let r = rgb_lut[(yv + ((359 * cr) >> 8)).clamp(0, 255) as usize];
-        let g = rgb_lut[(yv - ((88 * cb + 183 * cr) >> 8)).clamp(0, 255) as usize];
-        let b = rgb_lut[(yv + ((454 * cb) >> 8)).clamp(0, 255) as usize];
-        pixels[dst_row + dx] = PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap();
+      } else {
+        for i in in_start..in_end {
+          let sx = x_map[i] as usize;
+          let y_idx = y_row + sx;
+          let uv_idx = uv_row + (sx & !1);
+          if y_idx >= y_plane.len() || uv_idx + 1 >= uv_plane.len() {
+            continue;
+          }
+          let yv = y_plane[y_idx] as i32;
+          let u = uv_plane[uv_idx] as usize;
+          let v = uv_plane[uv_idx + 1] as usize;
+          let r = rgb_lut[(yv + r_cr_i32[v]).clamp(0, 255) as usize];
+          let g = rgb_lut[(yv - ((g_cb_i32[u] + g_cr_i32[v]) >> 8)).clamp(0, 255) as usize];
+          let b = rgb_lut[(yv + b_cb_i32[u]).clamp(0, 255) as usize];
+          pixels[dst_row + dx0 + i] = PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap();
+        }
       }
     }
   }
@@ -1009,26 +1302,48 @@ impl Canvas {
     if dx0 >= dx1 || dy0 >= dy1 {
       return;
     }
+    // Precompute exact 256-entry color LUT (route highlight 127..=129, else round(v * 0.45)).
+    let mut lut = [PremultipliedColorU8::TRANSPARENT; 256];
+    for v in 0..256usize {
+      let (r, g, b) = if (127..=129).contains(&v) {
+        (72, 235, 132)
+      } else {
+        let dim = ((v as f32) * 0.45).round().clamp(0.0, 255.0) as u8;
+        (dim, dim, dim)
+      };
+      lut[v] = PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap();
+    }
     // 1:1 pixel crop centered on ego X (src_w/2) with bottom edge 18px below ego Y (src_h*3/4 = 192)
     let ego_x = src_w as f32 * 0.5;
     let ego_y = src_h as f32 * 0.75;
     let crop_x0 = (ego_x - dst.w * 0.5).clamp(0.0, (src_w as f32 - dst.w).max(0.0));
     let crop_y0 = (ego_y + 18.0 - dst.h).clamp(0.0, (src_h as f32 - dst.h).max(0.0));
+    let span_w = dx1 - dx0;
+    let mut x_map = [0usize; LOGICAL_W];
+    let mut max_sx = 0usize;
+    for i in 0..span_w {
+      let sx = (crop_x0 + ((dx0 + i) as f32 - dst.x)).clamp(0.0, (src_w - 1) as f32) as usize;
+      x_map[i] = sx;
+      if sx > max_sx {
+        max_sx = sx;
+      }
+    }
     let pixels = self.pixmap.pixels_mut();
     for dy in dy0..dy1 {
       let sy = (crop_y0 + (dy as f32 - dst.y)).clamp(0.0, (src_h - 1) as f32) as usize;
-      let dst_row = dy * LOGICAL_W;
+      let dst_row = dy * LOGICAL_W + dx0;
       let src_row = sy * stride;
-      for dx in dx0..dx1 {
-        let sx = (crop_x0 + (dx as f32 - dst.x)).clamp(0.0, (src_w - 1) as f32) as usize;
-        let v = *gray.get(src_row + sx).unwrap_or(&0);
-        let (r, g, b) = if (127..=129).contains(&v) {
-          (72, 235, 132)
-        } else {
-          let dim = ((v as f32) * 0.45).round().clamp(0.0, 255.0) as u8;
-          (dim, dim, dim)
-        };
-        pixels[dst_row + dx] = PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap();
+      if src_row + max_sx < gray.len() {
+        let g_row = &gray[src_row..];
+        for i in 0..span_w {
+          let v = unsafe { *g_row.get_unchecked(x_map[i]) } as usize;
+          pixels[dst_row + i] = lut[v];
+        }
+      } else {
+        for i in 0..span_w {
+          let v = *gray.get(src_row + x_map[i]).unwrap_or(&0) as usize;
+          pixels[dst_row + i] = lut[v];
+        }
       }
     }
   }
@@ -1103,6 +1418,108 @@ pub fn build_road_y_lut() -> [u8; 256] {
   lut
 }
 
+#[inline(always)]
+fn div255(x: u32) -> u32 {
+  // Exact for all x in 0..=65025 (255*255): identical to (x + 127) / 255 without hardware division.
+  let t = x + 128;
+  (t + (t >> 8)) >> 8
+}
+
+/// Premultiplied SourceOver row blend (`opacity == 1.0`), skipping transparent spans and using NEON on aarch64.
+fn blend_src_over_row(src: &[PremultipliedColorU8], dst: &mut [PremultipliedColorU8]) {
+  debug_assert_eq!(src.len(), dst.len());
+  let n = src.len();
+  let mut i = 0usize;
+
+  #[cfg(target_arch = "aarch64")]
+  unsafe {
+    use std::arch::aarch64::*;
+    let alpha_splat_bytes: [u8; 16] = [3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15];
+    let alpha_splat = vld1q_u8(alpha_splat_bytes.as_ptr());
+    let c255 = vdupq_n_u8(255);
+    let c128_16 = vdupq_n_u16(128);
+    let sp = src.as_ptr() as *const u8;
+    let dp = dst.as_mut_ptr() as *mut u8;
+
+    while i + 4 <= n {
+      let s = vld1q_u8(sp.add(i * 4));
+      let s_u32 = vreinterpretq_u32_u8(s);
+      if vmaxvq_u32(s_u32) == 0 {
+        i += 4;
+        continue;
+      }
+      let sa = vqtbl1q_u8(s, alpha_splat);
+      if vminvq_u8(sa) == 255 {
+        vst1q_u8(dp.add(i * 4), s);
+        i += 4;
+        continue;
+      }
+      let d = vld1q_u8(dp.add(i * 4));
+      let inv = vsubq_u8(c255, sa);
+
+      let p_lo = vmull_u8(vget_low_u8(d), vget_low_u8(inv));
+      let t_lo = vaddq_u16(p_lo, c128_16);
+      let r_lo = vshrn_n_u16::<8>(vaddq_u16(t_lo, vshrq_n_u16::<8>(t_lo)));
+
+      let p_hi = vmull_u8(vget_high_u8(d), vget_high_u8(inv));
+      let t_hi = vaddq_u16(p_hi, c128_16);
+      let r_hi = vshrn_n_u16::<8>(vaddq_u16(t_hi, vshrq_n_u16::<8>(t_hi)));
+
+      let out = vqaddq_u8(s, vcombine_u8(r_lo, r_hi));
+      vst1q_u8(dp.add(i * 4), out);
+      i += 4;
+    }
+  }
+
+  while i < n {
+    let s = src[i];
+    let sa = s.alpha() as u32;
+    if sa == 0 {
+      i += 1;
+      continue;
+    }
+    if sa == 255 {
+      dst[i] = s;
+      i += 1;
+      continue;
+    }
+    let d = dst[i];
+    let inv = 255 - sa;
+    let out_a = (sa + div255(d.alpha() as u32 * inv)).min(255) as u8;
+    let out_r = (s.red() as u32 + div255(d.red() as u32 * inv)).min(out_a as u32) as u8;
+    let out_g = (s.green() as u32 + div255(d.green() as u32 * inv)).min(out_a as u32) as u8;
+    let out_b = (s.blue() as u32 + div255(d.blue() as u32 * inv)).min(out_a as u32) as u8;
+    dst[i] = PremultipliedColorU8::from_rgba(out_r, out_g, out_b, out_a).unwrap_or(d);
+    i += 1;
+  }
+}
+
+/// Premultiplied SourceOver row blend with scalar opacity (`op in 1..255`).
+fn blend_src_over_row_opacity(src: &[PremultipliedColorU8], dst: &mut [PremultipliedColorU8], op: u32) {
+  debug_assert_eq!(src.len(), dst.len());
+  for i in 0..src.len() {
+    let s = src[i];
+    let sa_raw = s.alpha() as u32;
+    if sa_raw == 0 {
+      continue;
+    }
+    let sa = div255(sa_raw * op);
+    if sa == 0 {
+      continue;
+    }
+    let sr = div255(s.red() as u32 * op);
+    let sg = div255(s.green() as u32 * op);
+    let sb = div255(s.blue() as u32 * op);
+    let d = dst[i];
+    let inv = 255 - sa;
+    let out_a = (sa + div255(d.alpha() as u32 * inv)).min(255) as u8;
+    let out_r = (sr + div255(d.red() as u32 * inv)).min(out_a as u32) as u8;
+    let out_g = (sg + div255(d.green() as u32 * inv)).min(out_a as u32) as u8;
+    let out_b = (sb + div255(d.blue() as u32 * inv)).min(out_a as u32) as u8;
+    dst[i] = PremultipliedColorU8::from_rgba(out_r, out_g, out_b, out_a).unwrap_or(d);
+  }
+}
+
 pub fn build_cabin_lut() -> [u8; 256] {
   let mut lut = [0u8; 256];
   for i in 0..256 {
@@ -1112,4 +1529,285 @@ pub fn build_cabin_lut() -> [u8; 256] {
     lut[i] = (y * 255.0).round() as u8;
   }
   lut
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn lut256_neon(
+  idx: std::arch::aarch64::uint8x16_t,
+  t0: std::arch::aarch64::uint8x16x4_t,
+  t1: std::arch::aarch64::uint8x16x4_t,
+  t2: std::arch::aarch64::uint8x16x4_t,
+  t3: std::arch::aarch64::uint8x16x4_t,
+  c64: std::arch::aarch64::uint8x16_t,
+  c128: std::arch::aarch64::uint8x16_t,
+  c192: std::arch::aarch64::uint8x16_t,
+) -> std::arch::aarch64::uint8x16_t {
+  use std::arch::aarch64::*;
+  // `vqtbl4q_u8` returns 0 for any index >= 64; wrapping unsigned subtract shifts each 64-entry quadrant to 0..63.
+  let r0 = vqtbl4q_u8(t0, idx);
+  let r1 = vqtbl4q_u8(t1, vsubq_u8(idx, c64));
+  let r2 = vqtbl4q_u8(t2, vsubq_u8(idx, c128));
+  let r3 = vqtbl4q_u8(t3, vsubq_u8(idx, c192));
+  vorrq_u8(vorrq_u8(r0, r1), vorrq_u8(r2, r3))
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn blit_nv12_row_neon(
+  y_slice: &[u8],
+  uv_slice: &[u8],
+  x_slice: &[i32],
+  dst_slice: &mut [PremultipliedColorU8],
+  r_cr: &[i16; 256],
+  b_cb: &[i16; 256],
+  g_cb: &[i16; 256],
+  g_cr: &[i16; 256],
+  rgb_lut: &[u8; 256],
+) {
+  use std::arch::aarch64::*;
+
+  let lp = rgb_lut.as_ptr();
+  let t0 = uint8x16x4_t(vld1q_u8(lp), vld1q_u8(lp.add(16)), vld1q_u8(lp.add(32)), vld1q_u8(lp.add(48)));
+  let t1 = uint8x16x4_t(vld1q_u8(lp.add(64)), vld1q_u8(lp.add(80)), vld1q_u8(lp.add(96)), vld1q_u8(lp.add(112)));
+  let t2 = uint8x16x4_t(vld1q_u8(lp.add(128)), vld1q_u8(lp.add(144)), vld1q_u8(lp.add(160)), vld1q_u8(lp.add(176)));
+  let t3 = uint8x16x4_t(vld1q_u8(lp.add(192)), vld1q_u8(lp.add(208)), vld1q_u8(lp.add(224)), vld1q_u8(lp.add(240)));
+  let c64 = vdupq_n_u8(64);
+  let c128 = vdupq_n_u8(128);
+  let c192 = vdupq_n_u8(192);
+  let alpha = vdupq_n_u8(255);
+
+  let n = x_slice.len();
+  let mut i = 0usize;
+  let dst_bytes = dst_slice.as_mut_ptr() as *mut u8;
+
+  while i + 16 <= n {
+    let mut y_arr = [0i16; 16];
+    let mut r_arr = [0i16; 16];
+    let mut b_arr = [0i16; 16];
+    let mut gcb_arr = [0i16; 16];
+    let mut gcr_arr = [0i16; 16];
+    for k in 0..16 {
+      let sx = *x_slice.get_unchecked(i + k) as usize;
+      let uv_idx = sx & !1;
+      y_arr[k] = *y_slice.get_unchecked(sx) as i16;
+      let u = *uv_slice.get_unchecked(uv_idx) as usize;
+      let v = *uv_slice.get_unchecked(uv_idx + 1) as usize;
+      r_arr[k] = *r_cr.get_unchecked(v);
+      b_arr[k] = *b_cb.get_unchecked(u);
+      gcb_arr[k] = *g_cb.get_unchecked(u);
+      gcr_arr[k] = *g_cr.get_unchecked(v);
+    }
+
+    // First 8 pixels
+    let y0 = vld1q_s16(y_arr.as_ptr());
+    let r0 = vqmovun_s16(vaddq_s16(y0, vld1q_s16(r_arr.as_ptr())));
+    let b0 = vqmovun_s16(vaddq_s16(y0, vld1q_s16(b_arr.as_ptr())));
+    let gcb0 = vld1q_s16(gcb_arr.as_ptr());
+    let gcr0 = vld1q_s16(gcr_arr.as_ptr());
+    let gshift0 = vcombine_s16(
+      vshrn_n_s32::<8>(vaddl_s16(vget_low_s16(gcb0), vget_low_s16(gcr0))),
+      vshrn_n_s32::<8>(vaddl_s16(vget_high_s16(gcb0), vget_high_s16(gcr0))),
+    );
+    let g0 = vqmovun_s16(vsubq_s16(y0, gshift0));
+
+    // Next 8 pixels
+    let y1 = vld1q_s16(y_arr.as_ptr().add(8));
+    let r1 = vqmovun_s16(vaddq_s16(y1, vld1q_s16(r_arr.as_ptr().add(8))));
+    let b1 = vqmovun_s16(vaddq_s16(y1, vld1q_s16(b_arr.as_ptr().add(8))));
+    let gcb1 = vld1q_s16(gcb_arr.as_ptr().add(8));
+    let gcr1 = vld1q_s16(gcr_arr.as_ptr().add(8));
+    let gshift1 = vcombine_s16(
+      vshrn_n_s32::<8>(vaddl_s16(vget_low_s16(gcb1), vget_low_s16(gcr1))),
+      vshrn_n_s32::<8>(vaddl_s16(vget_high_s16(gcb1), vget_high_s16(gcr1))),
+    );
+    let g1 = vqmovun_s16(vsubq_s16(y1, gshift1));
+
+    // Apply 256-entry RGB gamma/contrast LUT in NEON and store 16 RGBA pixels (64 bytes) via ST4.
+    let r_out = lut256_neon(vcombine_u8(r0, r1), t0, t1, t2, t3, c64, c128, c192);
+    let g_out = lut256_neon(vcombine_u8(g0, g1), t0, t1, t2, t3, c64, c128, c192);
+    let b_out = lut256_neon(vcombine_u8(b0, b1), t0, t1, t2, t3, c64, c128, c192);
+    vst4q_u8(dst_bytes.add(i * 4), uint8x16x4_t(r_out, g_out, b_out, alpha));
+    i += 16;
+  }
+
+  while i < n {
+    let sx = *x_slice.get_unchecked(i) as usize;
+    let uv_idx = sx & !1;
+    let yv = *y_slice.get_unchecked(sx) as i32;
+    let u = *uv_slice.get_unchecked(uv_idx) as usize;
+    let v = *uv_slice.get_unchecked(uv_idx + 1) as usize;
+    let r = rgb_lut[(yv + *r_cr.get_unchecked(v) as i32).clamp(0, 255) as usize];
+    let g = rgb_lut[(yv - ((*g_cb.get_unchecked(u) as i32 + *g_cr.get_unchecked(v) as i32) >> 8)).clamp(0, 255) as usize];
+    let b = rgb_lut[(yv + *b_cb.get_unchecked(u) as i32).clamp(0, 255) as usize];
+    *dst_slice.get_unchecked_mut(i) = PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap();
+    i += 1;
+  }
+}
+
+#[cfg(test)]
+pub(crate) mod test_helpers {
+  use super::*;
+
+  pub(crate) fn blit_nv12_reference(
+    canvas: &mut Canvas,
+    y_plane: &[u8],
+    uv_plane: &[u8],
+    src_w: usize,
+    src_h: usize,
+    stride: usize,
+    src_rect: RectF,
+    dst: RectF,
+    flip_x: bool,
+    sat_256: i32,
+    rgb_lut: &[u8; 256],
+  ) {
+    let clip = canvas.active_clip();
+    let dx0 = dst.x.max(clip.x).floor().max(0.0) as usize;
+    let dy0 = dst.y.max(clip.y).floor().max(0.0) as usize;
+    let dx1 = (dst.x + dst.w).min(clip.x + clip.w).ceil().min(LOGICAL_W as f32) as usize;
+    let dy1 = (dst.y + dst.h).min(clip.y + clip.h).ceil().min(LOGICAL_H as f32) as usize;
+    let pixels = canvas.pixmap.pixels_mut();
+    let black = PremultipliedColorU8::from_rgba(0, 0, 0, 255).unwrap();
+    for dy in dy0..dy1 {
+      let v_frac = (dy as f32 + 0.5 - dst.y) / dst.h;
+      let sy_f = src_rect.y + v_frac * src_rect.h;
+      let dst_row = dy * LOGICAL_W;
+      if sy_f < 0.0 || sy_f >= src_h as f32 {
+        for dx in dx0..dx1 {
+          pixels[dst_row + dx] = black;
+        }
+        continue;
+      }
+      let sy = sy_f as usize;
+      let y_row = sy * stride;
+      let uv_row = (sy >> 1) * stride;
+      for dx in dx0..dx1 {
+        let mut u_frac = (dx as f32 + 0.5 - dst.x) / dst.w;
+        if flip_x {
+          u_frac = 1.0 - u_frac;
+        }
+        let sx_f = src_rect.x + u_frac * src_rect.w;
+        if sx_f < 0.0 || sx_f >= src_w as f32 {
+          pixels[dst_row + dx] = black;
+          continue;
+        }
+        let sx = sx_f as usize;
+        let y_idx = y_row + sx;
+        let uv_idx = uv_row + (sx & !1);
+        if y_idx >= y_plane.len() || uv_idx + 1 >= uv_plane.len() {
+          continue;
+        }
+        let yv = y_plane[y_idx] as i32;
+        let cb = ((uv_plane[uv_idx] as i32 - 128) * sat_256) >> 8;
+        let cr = ((uv_plane[uv_idx + 1] as i32 - 128) * sat_256) >> 8;
+        let r = rgb_lut[(yv + ((359 * cr) >> 8)).clamp(0, 255) as usize];
+        let g = rgb_lut[(yv - ((88 * cb + 183 * cr) >> 8)).clamp(0, 255) as usize];
+        let b = rgb_lut[(yv + ((454 * cb) >> 8)).clamp(0, 255) as usize];
+        pixels[dst_row + dx] = PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap();
+      }
+    }
+  }
+
+  pub(crate) fn rebuild_clip_mask_uncached(canvas: &mut Canvas, r: RectF) {
+    canvas.clip_mask_buf.data_mut().fill(0);
+    if let Some(sr) = Rect::from_xywh(r.x, r.y, r.w.max(0.001), r.h.max(0.001)) {
+      let path = PathBuilder::from_rect(sr);
+      canvas
+        .clip_mask_buf
+        .fill_path(&path, FillRule::Winding, false, Transform::identity());
+    }
+    canvas.has_clip = true;
+  }
+
+  pub(crate) fn draw_icon_old_bilinear_masked(
+    canvas: &mut Canvas,
+    assets: &mut Assets,
+    rel: &str,
+    x: f32,
+    y: f32,
+    w: u32,
+    h: u32,
+    opacity: f32,
+  ) {
+    let _alloc = rel.to_string();
+    if let Some(pm) = assets.icon(&_alloc, w, h, false) {
+      let mut paint = PixmapPaint::default();
+      paint.opacity = opacity.clamp(0.0, 1.0);
+      paint.quality = tiny_skia::FilterQuality::Bilinear;
+      canvas.pixmap.draw_pixmap(
+        0,
+        0,
+        pm.as_ref(),
+        &paint,
+        Transform::from_translate(x, y),
+        canvas.has_clip.then_some(&canvas.clip_mask_buf),
+      );
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::test_helpers::blit_nv12_reference;
+  use super::*;
+
+  #[test]
+  fn blit_nv12_src_bit_exact_vs_reference() {
+    let w = 640usize;
+    let h = 360usize;
+    let stride = 640usize;
+    let mut y = vec![0u8; stride * h];
+    let mut uv = vec![0u8; stride * (h / 2)];
+    for r in 0..h {
+      for c in 0..w {
+        // Cover full 0..255 dynamic range including extremes (0, 128, 255)
+        y[r * stride + c] = ((r * 7 + c * 13) & 0xFF) as u8;
+      }
+    }
+    for r in 0..h / 2 {
+      for c in (0..w).step_by(2) {
+        uv[r * stride + c] = if c == 0 { 0 } else if c == 2 { 255 } else { ((r * 19 + c * 5) & 0xFF) as u8 };
+        uv[r * stride + c + 1] = if c == 0 { 255 } else if c == 2 { 0 } else { ((r * 11 + c * 23) & 0xFF) as u8 };
+      }
+    }
+    let lut = build_road_y_lut();
+    let dst = RectF::new(92.0, 0.0, 444.0, 240.0);
+
+    for &(sat_256, flip_x, src_rect) in &[
+      (51, false, RectF::new(50.5, 30.25, 444.0, 240.0)),
+      (256, false, RectF::new(50.5, 30.25, 444.0, 240.0)),
+      (256, true, RectF::new(-12.0, -4.0, 664.0, 368.0)),
+      (51, true, RectF::new(100.0, 50.0, 422.8, 228.5)),
+    ] {
+      let mut fast = Canvas::new();
+      let mut refc = Canvas::new();
+      fast.clear(Rgba::BLACK);
+      refc.clear(Rgba::BLACK);
+      fast.push_clip(dst);
+      refc.push_clip(dst);
+      fast.blit_nv12_src(&y, &uv, w, h, stride, src_rect, dst, flip_x, sat_256, &lut);
+      blit_nv12_reference(&mut refc, &y, &uv, w, h, stride, src_rect, dst, flip_x, sat_256, &lut);
+      assert_eq!(
+        fast.data(),
+        refc.data(),
+        "blit_nv12_src mismatch for sat_256={sat_256} flip_x={flip_x}"
+      );
+    }
+  }
+
+  #[test]
+  fn clip_mask_cache_and_fast_integer_fill_exact() {
+    let mut c = Canvas::new();
+    let r1 = RectF::new(92.0, 0.0, 444.0, 240.0);
+    c.push_clip(r1);
+    let m_first = c.clip_mask_buf.data().to_vec();
+    c.pop_clip();
+    // Pushing identical rect again must hit cache and stay identical
+    c.push_clip(r1);
+    assert_eq!(c.clip_mask_buf.data(), m_first.as_slice());
+    // Spot check inside/outside clip mask
+    assert_eq!(m_first[0 * LOGICAL_W + 91], 0);
+    assert_eq!(m_first[0 * LOGICAL_W + 92], 255);
+    assert_eq!(m_first[239 * LOGICAL_W + 535], 255);
+  }
 }

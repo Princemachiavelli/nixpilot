@@ -20,6 +20,7 @@ use crate::visionipc::{
   VISION_STREAM_WIDE_ROAD,
 };
 use crate::widgets::{BounceFilter, FirstOrderFilter, StatusFade};
+use tiny_skia::{Pixmap, PremultipliedColorU8};
 
 pub const SIDE_PANEL_WIDTH: f32 = 72.0;
 pub const NAV_PANEL_WIDTH: f32 = 261.0;
@@ -175,8 +176,9 @@ pub(crate) fn project_pt(m: &Mat3, x: f32, y: f32, z: f32, ox: f32, oy: f32) -> 
   Some((ox + p[0] / p[2], oy + p[1] / p[2]))
 }
 
-/// Build a 3D->2D strip polygon with hill Y-inversion guard (`minimum.accumulate` on screen Y).
-fn build_strip_polygon(
+/// Build a 3D->2D strip polygon into reusable scratch buffers with hill Y-inversion guard
+/// (`minimum.accumulate` on screen Y). Leaves the resulting polygon in `out`.
+fn build_strip_polygon_into(
   m: &Mat3,
   pts: &[(f32, f32, f32)],
   half_width: f32,
@@ -184,9 +186,11 @@ fn build_strip_polygon(
   ox: f32,
   oy: f32,
   max_x: f32,
-) -> Vec<(f32, f32)> {
-  let mut left = Vec::with_capacity(pts.len());
-  let mut right = Vec::with_capacity(pts.len());
+  out: &mut Vec<(f32, f32)>,
+  right: &mut Vec<(f32, f32)>,
+) {
+  out.clear();
+  right.clear();
   let mut min_y = f32::MAX;
   for &(x, y, z) in pts {
     if x < 1.5 || x > max_x {
@@ -201,16 +205,32 @@ fn build_strip_polygon(
         continue; // Hill crest inversion guard
       }
       min_y = min_y.min(mid_y);
-      left.push(lp);
+      out.push(lp);
       right.push(rp);
     }
   }
-  if left.len() < 2 {
-    return Vec::new();
+  if out.len() < 2 {
+    out.clear();
+    return;
   }
-  right.reverse();
-  left.extend(right);
-  left
+  out.extend(right.iter().rev().copied());
+}
+
+/// Build a 3D->2D strip polygon with hill Y-inversion guard (`minimum.accumulate` on screen Y).
+#[cfg(test)]
+fn build_strip_polygon(
+  m: &Mat3,
+  pts: &[(f32, f32, f32)],
+  half_width: f32,
+  z_off: f32,
+  ox: f32,
+  oy: f32,
+  max_x: f32,
+) -> Vec<(f32, f32)> {
+  let mut out = Vec::with_capacity(pts.len() * 2);
+  let mut right = Vec::with_capacity(pts.len());
+  build_strip_polygon_into(m, pts, half_width, z_off, ox, oy, max_x, &mut out, &mut right);
+  out
 }
 
 fn hsla_to_rgba(h_deg: f32, s: f32, l: f32, a: f32) -> Rgba {
@@ -239,14 +259,23 @@ fn hsla_to_rgba(h_deg: f32, s: f32, l: f32, a: f32) -> Rgba {
   )
 }
 
-fn arc_bar_pts(r_mid: f32, thickness: f32, a0_deg: f32, a1_deg: f32, cx: f32, cy: f32) -> Vec<(f32, f32)> {
+fn arc_bar_pts_into(
+  r_mid: f32,
+  thickness: f32,
+  a0_deg: f32,
+  a1_deg: f32,
+  cx: f32,
+  cy: f32,
+  pts: &mut Vec<(f32, f32)>,
+) {
+  pts.clear();
   let (a0, a1) = if a1_deg < a0_deg { (a1_deg, a0_deg) } else { (a0_deg, a1_deg) };
   let half = thickness * 0.5;
   let cap_r = half.min(7.0); // Fixed max cap radius matching `torque_bar.py:51`
   let span = (a1 - a0).max(0.05);
   let segs = ((r_mid * span.to_radians() / 3.0) as usize).clamp(6, 36);
   let cap_segs = 5usize;
-  let mut pts = Vec::with_capacity((segs + 1) * 2 + cap_segs * 2);
+  pts.reserve((segs + 1) * 2 + cap_segs * 2);
 
   for i in 0..=segs {
     let a = (a0 + span * (i as f32 / segs as f32)).to_radians();
@@ -278,7 +307,6 @@ fn arc_bar_pts(r_mid: f32, thickness: f32, a0_deg: f32, a1_deg: f32, cx: f32, cy
       my0 + phi.cos() * cap_r * ty0 + phi.sin() * half * ny0,
     ));
   }
-  pts
 }
 
 /// Resolve active onroad alert including synthetic watchdog safety alerts
@@ -457,6 +485,112 @@ impl StopPoint {
   }
 }
 
+/// Cache of the converted NV12->RGBA camera background so 60 Hz UI frames reuse
+/// the 20 Hz camera conversion whenever frame, crop, viewport, and saturation are unchanged.
+#[derive(PartialEq, Eq)]
+struct CameraBgKey {
+  is_wide: bool,
+  frame_seq: u64,
+  server_id: u64,
+  width: usize,
+  height: usize,
+  stride: usize,
+  src_rect: [u32; 4],
+  content: [u32; 4],
+  sat_256: i32,
+}
+
+#[derive(Default)]
+struct CameraBgCache {
+  key: Option<CameraBgKey>,
+  dx0: usize,
+  dy0: usize,
+  w: usize,
+  h: usize,
+  buf: Vec<PremultipliedColorU8>,
+}
+
+impl CameraBgCache {
+  fn invalidate(&mut self) {
+    self.key = None;
+  }
+}
+
+/// Pre-rendered 26x26 rounded-black corner masks for the fake viewport border.
+/// Visually identical (<= 1 LSB AA rounding) to `stroke_rounded_rect(content +/- 10, r=32, w=20, BLACK)`
+/// inside `content`, but blits only 2,704 pixels/frame instead of tessellating and rasterizing a full stroked path.
+const VIEWPORT_CORNER_SZ: usize = 26;
+
+struct ViewportCornerCache {
+  x: i32,
+  y: i32,
+  w: u32,
+  h: u32,
+  tl: Pixmap,
+  tr: Pixmap,
+  bl: Pixmap,
+  br: Pixmap,
+}
+
+impl ViewportCornerCache {
+  fn build(x: i32, y: i32, w: u32, h: u32) -> Option<Self> {
+    if x < 0
+      || y < 0
+      || (w as usize) < VIEWPORT_CORNER_SZ * 2
+      || (h as usize) < VIEWPORT_CORNER_SZ * 2
+      || (x as usize) + (w as usize) > LOGICAL_W
+      || (y as usize) + (h as usize) > LOGICAL_H
+    {
+      return None;
+    }
+    let mut tmp = Canvas::new();
+    tmp.clear(Rgba::new(0, 0, 0, 0));
+    let r = RectF::new(x as f32, y as f32, w as f32, h as f32);
+    tmp.push_clip(r);
+    tmp.stroke_rounded_rect(
+      RectF::new(r.x - 10.0, r.y - 10.0, r.w + 20.0, r.h + 20.0),
+      32.0,
+      20.0,
+      Rgba::BLACK,
+    );
+    tmp.pop_clip();
+
+    let extract = |sx0: usize, sy0: usize| -> Option<Pixmap> {
+      let mut pm = Pixmap::new(VIEWPORT_CORNER_SZ as u32, VIEWPORT_CORNER_SZ as u32)?;
+      let src = tmp.pixmap.pixels();
+      let dst = pm.pixels_mut();
+      for row in 0..VIEWPORT_CORNER_SZ {
+        let srow = (sy0 + row) * LOGICAL_W + sx0;
+        let drow = row * VIEWPORT_CORNER_SZ;
+        dst[drow..drow + VIEWPORT_CORNER_SZ].copy_from_slice(&src[srow..srow + VIEWPORT_CORNER_SZ]);
+      }
+      Some(pm)
+    };
+    let xi = x as usize;
+    let yi = y as usize;
+    let wi = w as usize;
+    let hi = h as usize;
+    Some(Self {
+      x,
+      y,
+      w,
+      h,
+      tl: extract(xi, yi)?,
+      tr: extract(xi + wi - VIEWPORT_CORNER_SZ, yi)?,
+      bl: extract(xi, yi + hi - VIEWPORT_CORNER_SZ)?,
+      br: extract(xi + wi - VIEWPORT_CORNER_SZ, yi + hi - VIEWPORT_CORNER_SZ)?,
+    })
+  }
+
+  fn draw(&self, canvas: &mut Canvas) {
+    let cs = VIEWPORT_CORNER_SZ as i32;
+    canvas.draw_pixmap_aligned(&self.tl, self.x, self.y, 1.0);
+    canvas.draw_pixmap_aligned(&self.tr, self.x + self.w as i32 - cs, self.y, 1.0);
+    canvas.draw_pixmap_aligned(&self.bl, self.x, self.y + self.h as i32 - cs, 1.0);
+    canvas.draw_pixmap_aligned(&self.br, self.x + self.w as i32 - cs, self.y + self.h as i32 - cs, 1.0);
+  }
+}
+
 pub struct OnroadRenderer {
   narrow_cam: VisionIpcClient,
   wide_cam: VisionIpcClient,
@@ -467,6 +601,13 @@ pub struct OnroadRenderer {
   was_started: bool,
   y_lut: [u8; 256],
   cabin_lut: [u8; 256],
+  cam_bg_cache: CameraBgCache,
+  viewport_corners: Option<ViewportCornerCache>,
+  scratch_leads: Vec<(f32, f32)>,
+  scratch_path_pts: Vec<(f32, f32, f32)>,
+  scratch_poly: Vec<(f32, f32)>,
+  scratch_right: Vec<(f32, f32)>,
+  scratch_arc: Vec<(f32, f32)>,
 
   // Filters
   status: StatusFade,
@@ -531,6 +672,13 @@ impl OnroadRenderer {
       was_started: false,
       y_lut: build_road_y_lut(),
       cabin_lut: build_cabin_lut(),
+      cam_bg_cache: CameraBgCache::default(),
+      viewport_corners: None,
+      scratch_leads: Vec::with_capacity(8),
+      scratch_path_pts: Vec::with_capacity(40),
+      scratch_poly: Vec::with_capacity(80),
+      scratch_right: Vec::with_capacity(40),
+      scratch_arc: Vec::with_capacity(96),
       status: StatusFade::new(0.1),
       torque_filter: FirstOrderFilter::new(0.0, 0.1, true),
       torque_alpha: FirstOrderFilter::new(0.0, 0.1, true),
@@ -843,21 +991,67 @@ impl OnroadRenderer {
     } else {
       let cam = if self.use_wide { &self.wide_cam } else { &self.narrow_cam };
       if let Some(frame) = cam.latest() {
-        canvas.blit_nv12_src(
-          frame.y_plane(),
-          frame.uv_plane(),
-          frame.width,
-          frame.height,
-          frame.stride,
-          src_rect,
-          content,
-          false,
+        let key = CameraBgKey {
+          is_wide: self.use_wide,
+          frame_seq: cam.frame_seq,
+          server_id: frame.server_id,
+          width: frame.width,
+          height: frame.height,
+          stride: frame.stride,
+          src_rect: [
+            src_rect.x.to_bits(),
+            src_rect.y.to_bits(),
+            src_rect.w.to_bits(),
+            src_rect.h.to_bits(),
+          ],
+          content: [
+            content.x.to_bits(),
+            content.y.to_bits(),
+            content.w.to_bits(),
+            content.h.to_bits(),
+          ],
           sat_256,
-          &self.y_lut,
-        );
+        };
+        if self.cam_bg_cache.key.as_ref() == Some(&key) {
+          canvas.blit_buf_to_rect(
+            self.cam_bg_cache.dx0,
+            self.cam_bg_cache.dy0,
+            self.cam_bg_cache.w,
+            self.cam_bg_cache.h,
+            &self.cam_bg_cache.buf,
+          );
+        } else {
+          canvas.blit_nv12_src(
+            frame.y_plane(),
+            frame.uv_plane(),
+            frame.width,
+            frame.height,
+            frame.stride,
+            src_rect,
+            content,
+            false,
+            sat_256,
+            &self.y_lut,
+          );
+          let dx0 = content.x.floor().max(0.0) as usize;
+          let dy0 = content.y.floor().max(0.0) as usize;
+          let dx1 = (content.x + content.w).ceil().min(LOGICAL_W as f32) as usize;
+          let dy1 = (content.y + content.h).ceil().min(LOGICAL_H as f32) as usize;
+          let bw = dx1.saturating_sub(dx0);
+          let bh = dy1.saturating_sub(dy0);
+          canvas.copy_rect_to_buf(dx0, dy0, bw, bh, &mut self.cam_bg_cache.buf);
+          self.cam_bg_cache.dx0 = dx0;
+          self.cam_bg_cache.dy0 = dy0;
+          self.cam_bg_cache.w = bw;
+          self.cam_bg_cache.h = bh;
+          self.cam_bg_cache.key = Some(key);
+        }
       } else {
+        self.cam_bg_cache.invalidate();
         canvas.fill_rect(content, Rgba::new(14, 16, 20, 255));
       }
+    } else {
+      self.cam_bg_cache.invalidate();
     }
 
     // 2. 3D->2D Model overlays (aligned with blitted frame via shared `model_m`)
@@ -887,13 +1081,44 @@ impl OnroadRenderer {
     // 6. Confidence orb (shown only when engaged/overriding and confidence is low, i.e., not green)
     self.render_confidence_ball(canvas, st, content, show_nav || resolved_alert.is_some(), dt);
 
-    // 7. Fake rounded black viewport border
-    canvas.stroke_rounded_rect(
-      RectF::new(content.x - 10.0, content.y - 10.0, content.w + 20.0, content.h + 20.0),
-      32.0,
-      20.0,
-      Rgba::BLACK,
-    );
+    // 7. Fake rounded black viewport border (cached 4x 26x26 corners for integer viewports)
+    if content.x == content.x.trunc()
+      && content.y == content.y.trunc()
+      && content.w == content.w.trunc()
+      && content.h == content.h.trunc()
+      && content.w >= (VIEWPORT_CORNER_SZ * 2) as f32
+      && content.h >= (VIEWPORT_CORNER_SZ * 2) as f32
+    {
+      let cx = content.x as i32;
+      let cy = content.y as i32;
+      let cw = content.w as u32;
+      let ch = content.h as u32;
+      let needs_rebuild = self
+        .viewport_corners
+        .as_ref()
+        .map(|c| c.x != cx || c.y != cy || c.w != cw || c.h != ch)
+        .unwrap_or(true);
+      if needs_rebuild {
+        self.viewport_corners = ViewportCornerCache::build(cx, cy, cw, ch);
+      }
+      if let Some(corners) = self.viewport_corners.as_ref() {
+        corners.draw(canvas);
+      } else {
+        canvas.stroke_rounded_rect(
+          RectF::new(content.x - 10.0, content.y - 10.0, content.w + 20.0, content.h + 20.0),
+          32.0,
+          20.0,
+          Rgba::BLACK,
+        );
+      }
+    } else {
+      canvas.stroke_rounded_rect(
+        RectF::new(content.x - 10.0, content.y - 10.0, content.w + 20.0, content.h + 20.0),
+        32.0,
+        20.0,
+        Rgba::BLACK,
+      );
+    }
 
     canvas.pop_clip();
 
@@ -920,31 +1145,35 @@ impl OnroadRenderer {
     }
   }
 
-  fn render_model(&self, canvas: &mut Canvas, st: &UiState, rect: RectF, m: &Mat3) {
+  fn render_model(&mut self, canvas: &mut Canvas, st: &UiState, rect: RectF, m: &Mat3) {
     let vis = 1.0 - self.status.weight(UiStatus::Disengaged);
     let z_off = st.calib_height;
 
     // Collect leads first so path can truncate at nearest lead AND lead bars draw even when disengaged
-    let mut leads: Vec<(f32, f32)> = Vec::new();
+    self.scratch_leads.clear();
     if st.has_longitudinal_control() {
       if st.e2e_long_source && !st.model.leads_v3.is_empty() {
         for l in &st.model.leads_v3 {
           if l.0 > 0.5 {
-            if leads.iter().all(|&(d, _)| (d - l.1).abs() >= 3.0) {
-              leads.push((l.1, l.2));
+            if self.scratch_leads.iter().all(|&(d, _)| (d - l.1).abs() >= 3.0) {
+              self.scratch_leads.push((l.1, l.2));
             }
           }
         }
       } else if st.radar_valid {
         if st.lead_one.present {
-          leads.push((st.lead_one.d_rel + RADAR_TO_CAMERA, -st.lead_one.y_rel));
+          self
+            .scratch_leads
+            .push((st.lead_one.d_rel + RADAR_TO_CAMERA, -st.lead_one.y_rel));
         }
         if st.lead_two.present && (!st.lead_one.present || (st.lead_two.d_rel - st.lead_one.d_rel).abs() >= 3.0) {
-          leads.push((st.lead_two.d_rel + RADAR_TO_CAMERA, -st.lead_two.y_rel));
+          self
+            .scratch_leads
+            .push((st.lead_two.d_rel + RADAR_TO_CAMERA, -st.lead_two.y_rel));
         }
       }
     }
-    let nearest_lead_d = leads.iter().map(|&(d, _)| d).fold(f32::MAX, f32::min);
+    let nearest_lead_d = self.scratch_leads.iter().map(|&(d, _)| d).fold(f32::MAX, f32::min);
 
     if vis >= 0.02 && st.model.path_x.len() >= 2 {
       let mut max_x = st.model.path_x.last().copied().unwrap_or(50.0).min(MAX_DRAW_DISTANCE);
@@ -972,8 +1201,18 @@ impl OnroadRenderer {
         }
         let hw = (if i == 0 { 0.12 } else { 0.16 }) * prob.clamp(0.3, 1.0);
         // modelV2.laneLines are already at road surface height (z ~= calib_height); z_off = 0.0 matches model_renderer.py:155
-        let poly = build_strip_polygon(m, &st.model.lane_lines[i], hw, 0.0, rect.x, rect.y, max_x);
-        canvas.fill_polygon(&poly, col);
+        build_strip_polygon_into(
+          m,
+          &st.model.lane_lines[i],
+          hw,
+          0.0,
+          rect.x,
+          rect.y,
+          max_x,
+          &mut self.scratch_poly,
+          &mut self.scratch_right,
+        );
+        canvas.fill_polygon(&self.scratch_poly, col);
       }
 
       // Road edges (2): white for non-adjacent, base_ll (+ orange on high torque) when adjacent
@@ -990,21 +1229,42 @@ impl OnroadRenderer {
           col = Rgba::lerp(col, Rgba::ORANGE.with_alpha(prob), blend);
         }
         // modelV2.roadEdges are already at road surface height; z_off = 0.0 matches model_renderer.py:160
-        let poly = build_strip_polygon(m, &st.model.road_edges[i], 0.16, 0.0, rect.x, rect.y, max_x);
-        canvas.fill_polygon(&poly, col);
+        build_strip_polygon_into(
+          m,
+          &st.model.road_edges[i],
+          0.16,
+          0.0,
+          rect.x,
+          rect.y,
+          max_x,
+          &mut self.scratch_poly,
+          &mut self.scratch_right,
+        );
+        canvas.fill_polygon(&self.scratch_poly, col);
       }
 
       // Driving path polygon (0.9m half-width; acceleration HSLA gradient when openpilot long)
-      let path_pts: Vec<(f32, f32, f32)> = st
-        .model
-        .path_x
-        .iter()
-        .zip(st.model.path_y.iter())
-        .zip(st.model.path_z.iter())
-        .map(|((&x, &y), &z)| (x, y, z))
-        .collect();
-      let poly = build_strip_polygon(m, &path_pts, 0.9, z_off, rect.x, rect.y, max_x);
-      if poly.len() >= 4 {
+      self.scratch_path_pts.clear();
+      self.scratch_path_pts.extend(
+        st.model
+          .path_x
+          .iter()
+          .zip(st.model.path_y.iter())
+          .zip(st.model.path_z.iter())
+          .map(|((&x, &y), &z)| (x, y, z)),
+      );
+      build_strip_polygon_into(
+        m,
+        &self.scratch_path_pts,
+        0.9,
+        z_off,
+        rect.x,
+        rect.y,
+        max_x,
+        &mut self.scratch_poly,
+        &mut self.scratch_right,
+      );
+      if self.scratch_poly.len() >= 4 {
         let (top_col, bot_col) = if st.has_longitudinal_control() && !st.model.accel_x.is_empty() {
           let a_near = st.model.accel_x.first().copied().unwrap_or(0.0);
           let a_far = st.model.accel_x.get(st.model.accel_x.len() / 2).copied().unwrap_or(a_near);
@@ -1021,7 +1281,7 @@ impl OnroadRenderer {
           )
         };
         canvas.fill_polygon_gradient(
-          &poly,
+          &self.scratch_poly,
           (rect.x, rect.y + rect.h * 0.4),
           (rect.x, rect.y + rect.h),
           &[(0.0, top_col), (1.0, bot_col)],
@@ -1067,7 +1327,7 @@ impl OnroadRenderer {
       0.0
     };
     if lead_alpha > 0.01 {
-      for (d_rel, y_rel) in leads {
+      for &(d_rel, y_rel) in &self.scratch_leads {
         if d_rel < 2.0 || d_rel > MAX_DRAW_DISTANCE {
           continue;
         }
@@ -1111,11 +1371,11 @@ impl OnroadRenderer {
     let cy = rect.y + rect.h + radius - y_off;
 
     let bg_alpha = (0.15 + (0.25 + 0.25 * frac - 0.15) * engaged) * line_alpha;
-    let bg_pts = arc_bar_pts(mid_r, thickness, -90.0 - span * 0.5, -90.0 + span * 0.5, cx, cy);
-    canvas.fill_polygon(&bg_pts, Rgba::WHITE.with_alpha(bg_alpha));
+    arc_bar_pts_into(mid_r, thickness, -90.0 - span * 0.5, -90.0 + span * 0.5, cx, cy, &mut self.scratch_arc);
+    canvas.fill_polygon(&self.scratch_arc, Rgba::WHITE.with_alpha(bg_alpha));
 
     let a1 = -90.0 + span * 0.5 * t;
-    let fg_pts = arc_bar_pts(mid_r, thickness, -90.0, a1, cx, cy);
+    arc_bar_pts_into(mid_r, thickness, -90.0, a1, cx, cy, &mut self.scratch_arc);
     let orange_w = ((abs_t - 0.75) * 4.0).clamp(0.0, 1.0);
     let dim = Rgba::WHITE.with_alpha(0.35 * line_alpha);
     let c0 = Rgba::lerp(
@@ -1131,7 +1391,7 @@ impl OnroadRenderer {
     // Gradient spans 65% of actual arc half-width (matches torque_bar.py:224-243)
     let half_w = (mid_r * (span * 0.5).to_radians()) * 0.65;
     let end_x = if t < 0.0 { cx - half_w } else { cx + half_w };
-    canvas.fill_polygon_gradient(&fg_pts, (cx, cy), (end_x, cy), &[(0.0, c0), (1.0, c1)]);
+    canvas.fill_polygon_gradient(&self.scratch_arc, (cx, cy), (end_x, cy), &[(0.0, c0), (1.0, c1)]);
 
     if abs_t < 0.5 {
       let dot_y = rect.y + rect.h - y_off - thickness * 0.5;
@@ -2140,5 +2400,309 @@ mod tests {
     }
     let alert_red = count_matching_pixels(&canvas, 100, 2, 480, 50, |r, g, b| r > 160 && g < 50 && b < 50);
     assert!(alert_red > 2000, "expected red critical alert banner at top, got {alert_red}");
+  }
+
+  #[test]
+  fn cached_viewport_corners_pixel_identical_to_stroke_rounded_rect() {
+    for content in [
+      RectF::new(SIDE_PANEL_WIDTH, 0.0, LOGICAL_W as f32 - SIDE_PANEL_WIDTH, LOGICAL_H as f32),
+      RectF::new(0.0, 0.0, LOGICAL_W as f32 - NAV_PANEL_WIDTH, LOGICAL_H as f32),
+    ] {
+      let mut ref_c = Canvas::new();
+      let mut opt_c = Canvas::new();
+      ref_c.clear(Rgba::new(80, 140, 210, 255));
+      opt_c.clear(Rgba::new(80, 140, 210, 255));
+
+      ref_c.push_clip(content);
+      ref_c.stroke_rounded_rect(
+        RectF::new(content.x - 10.0, content.y - 10.0, content.w + 20.0, content.h + 20.0),
+        32.0,
+        20.0,
+        Rgba::BLACK,
+      );
+      ref_c.pop_clip();
+
+      let corners =
+        ViewportCornerCache::build(content.x as i32, content.y as i32, content.w as u32, content.h as u32)
+          .expect("build corners");
+      opt_c.push_clip(content);
+      corners.draw(&mut opt_c);
+      opt_c.pop_clip();
+
+      let mut mismatches = 0usize;
+      let mut max_diff = 0u8;
+      let mut first_bad = None;
+      for y in 0..LOGICAL_H {
+        for x in 0..LOGICAL_W {
+          let i = (y * LOGICAL_W + x) * 4;
+          let a = &opt_c.data()[i..i + 4];
+          let b = &ref_c.data()[i..i + 4];
+          if a != b {
+            mismatches += 1;
+            let d = (0..4).map(|k| a[k].abs_diff(b[k])).max().unwrap_or(0);
+            if d > max_diff {
+              max_diff = d;
+            }
+            if first_bad.is_none() {
+              first_bad = Some((x, y, [a[0], a[1], a[2], a[3]], [b[0], b[1], b[2], b[3]]));
+            }
+          }
+        }
+      }
+      assert!(
+        max_diff <= 1,
+        "cached viewport corners diverged for {}x{}: {mismatches} pixels, max_diff={max_diff}, first={first_bad:?}",
+        content.w,
+        content.h
+      );
+    }
+  }
+
+  #[test]
+  fn camera_bg_cache_copy_and_blit_roundtrip_bit_exact() {
+    let mut src_c = Canvas::new();
+    let mut dst_c = Canvas::new();
+    let content = RectF::new(SIDE_PANEL_WIDTH, 0.0, LOGICAL_W as f32 - SIDE_PANEL_WIDTH, LOGICAL_H as f32);
+    src_c.clear(Rgba::BLACK);
+    dst_c.clear(Rgba::BLACK);
+
+    let y = vec![160u8; 640 * 360];
+    let uv = vec![110u8; 640 * 180];
+    let lut = build_road_y_lut();
+    let src_rect = RectF::new(10.0, 20.0, 464.0, 240.0);
+    src_c.push_clip(content);
+    src_c.blit_nv12_src(&y, &uv, 640, 360, 640, src_rect, content, false, 51, &lut);
+    src_c.pop_clip();
+
+    let mut buf = Vec::new();
+    let dx0 = content.x as usize;
+    let dy0 = content.y as usize;
+    let bw = content.w as usize;
+    let bh = content.h as usize;
+    src_c.copy_rect_to_buf(dx0, dy0, bw, bh, &mut buf);
+    dst_c.blit_buf_to_rect(dx0, dy0, bw, bh, &buf);
+    assert_eq!(dst_c.data(), src_c.data());
+  }
+
+  #[test]
+  #[ignore]
+  fn bench_onroad_hot_paths() {
+    use crate::canvas::test_helpers::{
+      blit_nv12_reference, draw_icon_old_bilinear_masked, rebuild_clip_mask_uncached,
+    };
+    use crate::display::{blit_portrait_transpose, blit_portrait_transpose_scalar};
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let mut st = route67_state();
+    st.mapd.alive = true;
+    st.mapd.tile_loaded = true;
+    st.mapd.speed_limit = 29.06;
+    st.mapd.next_speed_limit = 20.12;
+    st.mapd.next_speed_limit_dist = 100.0;
+    st.mapd.curve_speed = 18.0;
+    st.mapd.road_name = "I-280 N".into();
+    st.vasm_left = true;
+    st.vasm_right = true;
+    st.cam_speed_limit_mps = 24.59;
+    st.stop_sign_detected = true;
+
+    let fw = 1344usize;
+    let fh = 760usize;
+    let stride = 1344usize;
+    let mut raw_data = vec![0u8; stride * fh * 3 / 2];
+    for i in 0..stride * fh {
+      raw_data[i] = ((i * 17) & 0xFF) as u8;
+    }
+    for i in stride * fh..raw_data.len() {
+      raw_data[i] = ((i * 29 + 64) & 0xFF) as u8;
+    }
+    let raw = RawNv12Frame {
+      width: fw,
+      height: fh,
+      stride,
+      uv_offset: stride * fh,
+      data: raw_data,
+    };
+
+    let content = RectF::new(SIDE_PANEL_WIDTH, 0.0, LOGICAL_W as f32 - SIDE_PANEL_WIDTH, LOGICAL_H as f32);
+    let (src_rect, _) = calc_camera_and_model_transform(content, fw, fh, &st, false);
+    let lut = build_road_y_lut();
+    let mut canvas = Canvas::new();
+    let mut assets = Assets::new(Assets::resolve_assets_dir());
+    let mut renderer = OnroadRenderer::new();
+    let full = RectF::new(0.0, 0.0, LOGICAL_W as f32, LOGICAL_H as f32);
+
+    // Warm caches & filters
+    for _ in 0..60 {
+      renderer.update(&st, 1.0 / 60.0);
+    }
+    renderer.render_with_nv12(&mut canvas, &mut assets, &st, full, 1.0 / 60.0, Some((&raw, false)));
+
+    let bench = |name: &str, iters: usize, f: &mut dyn FnMut()| -> f64 {
+      for _ in 0..10 {
+        f();
+      }
+      let t0 = Instant::now();
+      for _ in 0..iters {
+        f();
+      }
+      let ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+      println!("{name:<44} {ms:7.3} ms/iter");
+      ms
+    };
+
+    println!("\n=== nixpilot-ui micro-benchmark ({}) ===", std::env::consts::ARCH);
+    canvas.push_clip(content);
+    let nv12_old = bench("1a. blit_nv12_src OLD (scalar float)", 200, &mut || {
+      blit_nv12_reference(
+        &mut canvas,
+        raw.y_plane(),
+        raw.uv_plane(),
+        fw,
+        fh,
+        stride,
+        src_rect,
+        content,
+        false,
+        51,
+        &lut,
+      );
+      black_box(canvas.data()[0]);
+    });
+    let nv12_new = bench("1b. blit_nv12_src NEW (x_map+LUT+NEON)", 200, &mut || {
+      canvas.blit_nv12_src(
+        raw.y_plane(),
+        raw.uv_plane(),
+        fw,
+        fh,
+        stride,
+        src_rect,
+        content,
+        false,
+        51,
+        &lut,
+      );
+      black_box(canvas.data()[0]);
+    });
+    let mut bg_buf = Vec::new();
+    let (dx0, dy0, bw, bh) = (content.x as usize, content.y as usize, content.w as usize, content.h as usize);
+    canvas.copy_rect_to_buf(dx0, dy0, bw, bh, &mut bg_buf);
+    let nv12_copy_save = bench("1c. copy_rect_to_buf (on 20Hz miss)", 500, &mut || {
+      canvas.copy_rect_to_buf(dx0, dy0, bw, bh, &mut bg_buf);
+      black_box(bg_buf[0]);
+    });
+    let nv12_hit = bench("1d. blit_buf_to_rect (on 60Hz cache hit)", 500, &mut || {
+      canvas.blit_buf_to_rect(dx0, dy0, bw, bh, &bg_buf);
+      black_box(canvas.data()[0]);
+    });
+    let nv12_amort = (nv12_new + nv12_copy_save + 2.0 * nv12_hit) / 3.0;
+    println!(
+      "    -> NV12 speedup: {:.2}x (miss), {:.2}x (60Hz 20fps-cam amortized: {:.3} -> {:.3} ms)",
+      nv12_old / nv12_new,
+      nv12_old / nv12_amort,
+      nv12_old,
+      nv12_amort
+    );
+
+    let mut fb = vec![0u8; 240 * 536 * 4];
+    let tr_old = bench("2a. portrait_transpose OLD (16x16 scalar)", 400, &mut || {
+      unsafe {
+        blit_portrait_transpose_scalar(
+          canvas.data().as_ptr() as *const u32,
+          fb.as_mut_ptr(),
+          240 * 4,
+          0,
+          0,
+          LOGICAL_W,
+          LOGICAL_H,
+          true,
+          false,
+        );
+      }
+      black_box(fb[0]);
+    });
+    let tr_new = bench("2b. portrait_transpose NEW (4x4 NEON)", 400, &mut || {
+      unsafe {
+        blit_portrait_transpose(canvas.data(), fb.as_mut_ptr(), 240 * 4, 240, 536, true, false);
+      }
+      black_box(fb[0]);
+    });
+    println!("    -> Transpose speedup: {:.2}x", tr_old / tr_new);
+
+    let border_old = bench("3a. viewport border OLD (stroke_rounded)", 200, &mut || {
+      canvas.stroke_rounded_rect(
+        RectF::new(content.x - 10.0, content.y - 10.0, content.w + 20.0, content.h + 20.0),
+        32.0,
+        20.0,
+        Rgba::BLACK,
+      );
+      black_box(canvas.data()[0]);
+    });
+    let corners =
+      ViewportCornerCache::build(content.x as i32, content.y as i32, content.w as u32, content.h as u32).unwrap();
+    let border_new = bench("3b. viewport border NEW (4x26x26 cache)", 2000, &mut || {
+      corners.draw(&mut canvas);
+      black_box(canvas.data()[0]);
+    });
+    println!("    -> Viewport border speedup: {:.1}x", border_old / border_new);
+
+    let fade_old = bench("4a. onroad_fade OLD (Bilinear+Mask+alloc)", 300, &mut || {
+      draw_icon_old_bilinear_masked(
+        &mut canvas,
+        &mut assets,
+        "icons_mici/onroad/onroad_fade.png",
+        content.x,
+        content.y,
+        content.w as u32,
+        content.h as u32,
+        1.0,
+      );
+      black_box(canvas.data()[0]);
+    });
+    let fade_new = bench("4b. onroad_fade NEW (Nearest+NoMask)", 300, &mut || {
+      canvas.draw_icon(
+        &mut assets,
+        "icons_mici/onroad/onroad_fade.png",
+        content.x,
+        content.y,
+        content.w as u32,
+        content.h as u32,
+        1.0,
+      );
+      black_box(canvas.data()[0]);
+    });
+    println!("    -> onroad_fade speedup: {:.2}x", fade_old / fade_new);
+
+    canvas.pop_clip();
+    let clip_old = bench("5a. push_clip OLD (clear+PathBuilder)", 500, &mut || {
+      rebuild_clip_mask_uncached(&mut canvas, content);
+      black_box(canvas.data()[0]);
+    });
+    let clip_new = bench("5b. push_clip NEW (cached O(1))", 10000, &mut || {
+      canvas.push_clip(content);
+      canvas.pop_clip();
+    });
+    println!("    -> push_clip speedup: {:.0}x", clip_old / clip_new);
+
+    let full_miss = bench("6a. Full onroad frame NEW (20Hz cam miss)", 200, &mut || {
+      renderer.render_with_nv12(&mut canvas, &mut assets, &st, full, 1.0 / 60.0, Some((&raw, false)));
+      unsafe {
+        blit_portrait_transpose(canvas.data(), fb.as_mut_ptr(), 240 * 4, 240, 536, true, false);
+      }
+      black_box(fb[0]);
+    });
+    let est_hit = full_miss - nv12_new + nv12_hit;
+    let est_60hz_new = (full_miss + nv12_copy_save + 2.0 * est_hit) / 3.0;
+    let saved_non_cam = (tr_old - tr_new) + (border_old - border_new) + (fade_old - fade_new) + (clip_old - clip_new);
+    let est_60hz_old = (full_miss - nv12_new + nv12_old) + saved_non_cam;
+    println!(
+      "    -> Full onroad+transpose: OLD ~{:.3} ms -> NEW {:.3} ms (miss) / {:.3} ms (hit) / {:.3} ms (60Hz avg, {:.2}x faster)",
+      est_60hz_old,
+      full_miss,
+      est_hit,
+      est_60hz_new,
+      est_60hz_old / est_60hz_new
+    );
   }
 }

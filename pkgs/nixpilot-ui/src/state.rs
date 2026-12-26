@@ -574,9 +574,8 @@ impl UiState {
     self.last_rx.get(topic).map(|&t| self.now - t)
   }
 
-  pub fn refresh_params(&mut self) {
+  pub fn refresh_onroad_params(&mut self) {
     self.is_metric = self.params.get_bool("IsMetric");
-    self.is_release = self.params.get_bool("IsReleaseBranch");
     self.always_on_dm = self.params.get_bool("AlwaysOnDM");
     self.alpha_long_enabled = self.params.get_bool("AlphaLongitudinalEnabled");
     self.record_audio_param = self.params.get_bool("RecordAudio");
@@ -593,27 +592,67 @@ impl UiState {
     self.confirm_nav_turns = self.params.get_bool("EarlyE2EConfirmTurns");
     self.chestnut_active = self.params.get_bool("ChestnutActive");
     self.chestnut_loading = self.params.get_bool("ChestnutLoading");
-    self.prime_type = PrimeType::from_i32(self.params.get_int("PrimeType").unwrap_or(-2));
     self.personality_param = self
       .params
       .get_int("LongitudinalPersonality")
       .unwrap_or(1)
       .clamp(0, 2) as usize;
+    self.always_on_lateral = self.params.get_bool("AlwaysOnLateral");
+
+    self.update_chestnut_state();
+    self.last_params_refresh = self.now;
+  }
+
+  fn update_chestnut_state(&mut self) {
+    let has_chestnut_fail = self
+      .cached_offroad_alerts
+      .iter()
+      .any(|a| a.key.starts_with("Offroad_Chestnut") || a.key == "Offroad_JetlinkUnavailable");
+    self.chestnut_state = if self.model.big || self.chestnut_active {
+      ChestnutState::Active
+    } else if self.chestnut_loading {
+      ChestnutState::Loading
+    } else if has_chestnut_fail && self.chestnut_present {
+      ChestnutState::Failed
+    } else if self.chestnut_present {
+      ChestnutState::Uncompiled
+    } else {
+      ChestnutState::Disconnected
+    };
+  }
+
+  pub fn refresh_params(&mut self) {
+    self.refresh_onroad_params();
+    self.is_release = self.params.get_bool("IsReleaseBranch");
+    self.prime_type = PrimeType::from_i32(self.params.get_int("PrimeType").unwrap_or(-2));
     self.cached_offroad_alerts = self.params.active_offroad_alerts();
 
-    // Cached slow metadata & settings params (refreshed at ~1 Hz)
-    self.version = self.params.get_str("Version").unwrap_or_default();
-    self.git_branch = self.params.get_str("GitBranch").unwrap_or_default();
-    self.git_commit_date = self.params.get_str("GitCommitDate").unwrap_or_default();
-    self.git_commit = self.params.get_str("GitCommit").unwrap_or_default();
-    self.dongle_id = self.params.get_str("DongleId").unwrap_or_default();
-    self.hardware_serial = self.params.get_str("HardwareSerial").unwrap_or_default();
+    // Boot-static metadata (read once once populated; avoids redundant disk reads at 1 Hz)
+    if self.version.is_empty() {
+      self.version = self.params.get_str("Version").unwrap_or_default();
+    }
+    if self.git_branch.is_empty() {
+      self.git_branch = self.params.get_str("GitBranch").unwrap_or_default();
+    }
+    if self.git_commit_date.is_empty() {
+      self.git_commit_date = self.params.get_str("GitCommitDate").unwrap_or_default();
+    }
+    if self.git_commit.is_empty() {
+      self.git_commit = self.params.get_str("GitCommit").unwrap_or_default();
+    }
+    if self.dongle_id.is_empty() {
+      self.dongle_id = self.params.get_str("DongleId").unwrap_or_default();
+    }
+    if self.hardware_serial.is_empty() {
+      self.hardware_serial = self.params.get_str("HardwareSerial").unwrap_or_default();
+    }
+
+    // Offroad settings, updater, and developer params
     self.initial_cruise_speed_kph = self
       .params
       .get_int("InitialCruiseSpeedKph")
       .unwrap_or(40)
       .clamp(40, 145);
-    self.always_on_lateral = self.params.get_bool("AlwaysOnLateral");
     self.always_on_dm_lock = self.params.get_bool("AlwaysOnDMLock");
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled");
     self.openpilot_enabled_toggle = self.params.get_bool("OpenpilotEnabledToggle");
@@ -646,23 +685,7 @@ impl UiState {
     self.longitudinal_maneuver_mode = self.params.get_bool("LongitudinalManeuverMode");
     self.lateral_maneuver_mode = self.params.get_bool("LateralManeuverMode");
 
-    // Update unified Chestnut/Jetlink state
-    let has_chestnut_fail = self
-      .cached_offroad_alerts
-      .iter()
-      .any(|a| a.key.starts_with("Offroad_Chestnut") || a.key == "Offroad_JetlinkUnavailable");
-    self.chestnut_state = if self.model.big || self.chestnut_active {
-      ChestnutState::Active
-    } else if self.chestnut_loading {
-      ChestnutState::Loading
-    } else if has_chestnut_fail && self.chestnut_present {
-      ChestnutState::Failed
-    } else if self.chestnut_present {
-      ChestnutState::Uncompiled
-    } else {
-      ChestnutState::Disconnected
-    };
-
+    self.update_chestnut_state();
     self.last_params_refresh = self.now;
   }
 
@@ -718,7 +741,12 @@ impl UiState {
     let refresh_interval = if self.awake { 1.0 } else { 5.0 };
     if now - self.last_params_refresh >= refresh_interval {
       if self.awake {
-        self.refresh_params();
+        if self.started {
+          // While driving onroad, skip scanning offroad alerts and parsing settings/firehose JSON at 1 Hz.
+          self.refresh_onroad_params();
+        } else {
+          self.refresh_params();
+        }
       } else {
         self.last_params_refresh = now;
       }

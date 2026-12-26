@@ -501,7 +501,7 @@ impl DrmDisplay {
   }
 
   /// Blit 536x240 RGBA8888 logical buffer into either:
-  /// - portrait panel (`mici` 240x536 DSI or any portrait panel, centered) via 16x16 tiled 90° transpose, OR
+  /// - portrait panel (`mici` 240x536 DSI or any portrait panel, centered) via 90° transpose (NEON 4x4 on aarch64), OR
   /// - landscape panel (e.g. QEMU `virtio-gpu` 536x240) via direct centered copy,
   /// and page-flip.
   pub fn present(&mut self, logical_rgba: &[u8]) {
@@ -539,57 +539,18 @@ impl DrmDisplay {
         }
       }
     } else {
-      // Portrait panel (e.g. 240x536 comma four `mici` DSI): 16x16 tiled 90° transpose, centered safely
-      let cw = LOGICAL_W.min(mode_h);
-      let ch = LOGICAL_H.min(mode_w);
-      let ox = (mode_w - ch) / 2;
-      let oy = (mode_h - cw) / 2;
-      const TILE: usize = 16;
-
-      if self.canonical_zero {
-        // Pure 270° CW (90° CCW) rotation for mici (top-down tiny-skia -> portrait):
-        // lx = (cw - 1) - py, ly = px  (matches rcore_comma.c OpenGL Y-up flipped to Y-down)
-        let mut py0 = 0;
-        while py0 < cw {
-          let py1 = (py0 + TILE).min(cw);
-          let mut px0 = 0;
-          while px0 < ch {
-            let px1 = (px0 + TILE).min(ch);
-            for py in py0..py1 {
-              let drow = unsafe { dst_bytes.add((oy + py) * dst_pitch + ox * 4) };
-              let sx = (cw - 1) - py;
-              for px in px0..px1 {
-                let v = Self::maybe_swap_rb(Self::read_px(logical_rgba, px * LOGICAL_W + sx), swap_rb);
-                unsafe { ptr::write_unaligned(drow.add(px * 4) as *mut u32, v) };
-              }
-            }
-            px0 += TILE;
-          }
-          py0 += TILE;
-        }
-      } else {
-        // Pure 90° CW rotation for tizi (top-down tiny-skia -> portrait):
-        // lx = py, ly = (ch - 1) - px
-        let mut py0 = 0;
-        while py0 < cw {
-          let py1 = (py0 + TILE).min(cw);
-          let mut px0 = 0;
-          while px0 < ch {
-            let px1 = (px0 + TILE).min(ch);
-            for py in py0..py1 {
-              let drow = unsafe { dst_bytes.add((oy + py) * dst_pitch + ox * 4) };
-              for px in px0..px1 {
-                let v = Self::maybe_swap_rb(
-                  Self::read_px(logical_rgba, ((ch - 1) - px) * LOGICAL_W + py),
-                  swap_rb,
-                );
-                unsafe { ptr::write_unaligned(drow.add(px * 4) as *mut u32, v) };
-              }
-            }
-            px0 += TILE;
-          }
-          py0 += TILE;
-        }
+      // SAFETY: caller verified `logical_rgba.len() >= LOGICAL_W * LOGICAL_H * 4`,
+      // `dst_pitch >= mode_w * 4`, and `buf.size >= dst_pitch * mode_h`.
+      unsafe {
+        blit_portrait_transpose(
+          logical_rgba,
+          dst_bytes,
+          dst_pitch,
+          mode_w,
+          mode_h,
+          self.canonical_zero,
+          swap_rb,
+        );
       }
     }
 
@@ -616,13 +577,41 @@ impl DrmDisplay {
         events: libc::POLLIN,
         revents: 0,
       };
-      let pr = unsafe { libc::poll(&mut pfd, 1, 100) };
-      if pr > 0 {
+      let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+      loop {
+        let rem_ms = deadline
+          .saturating_duration_since(std::time::Instant::now())
+          .as_millis() as libc::c_int;
+        if rem_ms <= 0 {
+          break;
+        }
+        let pr = unsafe { libc::poll(&mut pfd, 1, rem_ms) };
+        if pr < 0 {
+          if io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+          }
+          break;
+        }
+        if pr == 0 {
+          break;
+        }
         let mut ev_buf = [0u8; 256];
         let n = unsafe { libc::read(self.drm_fd, ev_buf.as_mut_ptr() as *mut libc::c_void, ev_buf.len()) };
-        if n >= std::mem::size_of::<DrmEventHeader>() as isize {
-          let hdr = unsafe { ptr::read_unaligned(ev_buf.as_ptr() as *const DrmEventHeader) };
-          let _ = hdr.ev_type == DRM_EVENT_FLIP_COMPLETE;
+        if n <= 0 {
+          break;
+        }
+        let mut off = 0usize;
+        let mut got_flip = false;
+        while off + std::mem::size_of::<DrmEventHeader>() <= n as usize {
+          let hdr = unsafe { ptr::read_unaligned(ev_buf.as_ptr().add(off) as *const DrmEventHeader) };
+          if hdr.ev_type == DRM_EVENT_FLIP_COMPLETE {
+            got_flip = true;
+          }
+          let step = (hdr.length as usize).max(std::mem::size_of::<DrmEventHeader>());
+          off += step;
+        }
+        if got_flip {
+          break;
         }
       }
     } else {
@@ -711,6 +700,359 @@ impl Backlight {
     let raw = ((clamped as f32 / 100.0) * self.max_brightness).round() as i32;
     if fs::write("/sys/class/backlight/panel0-backlight/brightness", raw.to_string()).is_ok() {
       self.last_pct = clamped;
+    }
+  }
+}
+
+#[inline]
+fn swap_rb_u32(px: u32) -> u32 {
+  let r = px & 0xFF;
+  let g = (px >> 8) & 0xFF;
+  let b = (px >> 16) & 0xFF;
+  0xFF00_0000 | (r << 16) | (g << 8) | b
+}
+
+/// Rotate and blit `LOGICAL_W x LOGICAL_H` RGBA8888 into a portrait DRM framebuffer (`mode_w < mode_h`).
+///
+/// On `aarch64`, uses baseline NEON 4x4 register transposes streaming sequentially along 4 destination
+/// scanlines at a time so ARM write-combining (WC) buffers coalesce full 64-byte bursts to DRAM.
+///
+/// # Safety
+/// Caller must ensure `logical_rgba.len() >= LOGICAL_W * LOGICAL_H * 4`, `dst_pitch >= mode_w * 4`,
+/// and `dst_bytes` is writable for `dst_pitch * mode_h` bytes.
+pub(crate) unsafe fn blit_portrait_transpose(
+  logical_rgba: &[u8],
+  dst_bytes: *mut u8,
+  dst_pitch: usize,
+  mode_w: usize,
+  mode_h: usize,
+  canonical_zero: bool,
+  swap_rb: bool,
+) {
+  let cw = LOGICAL_W.min(mode_h);
+  let ch = LOGICAL_H.min(mode_w);
+  let ox = (mode_w - ch) / 2;
+  let oy = (mode_h - cw) / 2;
+  let src_ptr = logical_rgba.as_ptr() as *const u32;
+
+  #[cfg(target_arch = "aarch64")]
+  {
+    blit_portrait_transpose_neon(src_ptr, dst_bytes, dst_pitch, ox, oy, cw, ch, canonical_zero, swap_rb);
+    return;
+  }
+
+  #[cfg(not(target_arch = "aarch64"))]
+  blit_portrait_transpose_scalar(src_ptr, dst_bytes, dst_pitch, ox, oy, cw, ch, canonical_zero, swap_rb);
+}
+
+#[cfg(any(not(target_arch = "aarch64"), test))]
+pub(crate) unsafe fn blit_portrait_transpose_scalar(
+  src_ptr: *const u32,
+  dst_bytes: *mut u8,
+  dst_pitch: usize,
+  ox: usize,
+  oy: usize,
+  cw: usize,
+  ch: usize,
+  canonical_zero: bool,
+  swap_rb: bool,
+) {
+  const TILE: usize = 16;
+  if canonical_zero {
+    // 90° CCW for mici: lx = (cw - 1) - py, ly = px
+    let mut py0 = 0;
+    while py0 < cw {
+      let py1 = (py0 + TILE).min(cw);
+      let mut px0 = 0;
+      while px0 < ch {
+        let px1 = (px0 + TILE).min(ch);
+        if !swap_rb {
+          for py in py0..py1 {
+            let drow = dst_bytes.add((oy + py) * dst_pitch + ox * 4) as *mut u32;
+            let sx = (cw - 1) - py;
+            for px in px0..px1 {
+              let v = ptr::read_unaligned(src_ptr.add(px * LOGICAL_W + sx));
+              ptr::write_unaligned(drow.add(px), v);
+            }
+          }
+        } else {
+          for py in py0..py1 {
+            let drow = dst_bytes.add((oy + py) * dst_pitch + ox * 4) as *mut u32;
+            let sx = (cw - 1) - py;
+            for px in px0..px1 {
+              let v = swap_rb_u32(ptr::read_unaligned(src_ptr.add(px * LOGICAL_W + sx)));
+              ptr::write_unaligned(drow.add(px), v);
+            }
+          }
+        }
+        px0 += TILE;
+      }
+      py0 += TILE;
+    }
+  } else {
+    // 90° CW for tizi: lx = py, ly = (ch - 1) - px
+    let mut py0 = 0;
+    while py0 < cw {
+      let py1 = (py0 + TILE).min(cw);
+      let mut px0 = 0;
+      while px0 < ch {
+        let px1 = (px0 + TILE).min(ch);
+        if !swap_rb {
+          for py in py0..py1 {
+            let drow = dst_bytes.add((oy + py) * dst_pitch + ox * 4) as *mut u32;
+            for px in px0..px1 {
+              let v = ptr::read_unaligned(src_ptr.add(((ch - 1) - px) * LOGICAL_W + py));
+              ptr::write_unaligned(drow.add(px), v);
+            }
+          }
+        } else {
+          for py in py0..py1 {
+            let drow = dst_bytes.add((oy + py) * dst_pitch + ox * 4) as *mut u32;
+            for px in px0..px1 {
+              let v = swap_rb_u32(ptr::read_unaligned(src_ptr.add(((ch - 1) - px) * LOGICAL_W + py)));
+              ptr::write_unaligned(drow.add(px), v);
+            }
+          }
+        }
+        px0 += TILE;
+      }
+      py0 += TILE;
+    }
+  }
+}
+
+#[cfg(target_arch = "aarch64")]
+unsafe fn blit_portrait_transpose_neon(
+  src_ptr: *const u32,
+  dst_bytes: *mut u8,
+  dst_pitch: usize,
+  ox: usize,
+  oy: usize,
+  cw: usize,
+  ch: usize,
+  canonical_zero: bool,
+  swap_rb: bool,
+) {
+  use std::arch::aarch64::*;
+
+  let cw4 = cw & !3;
+  let ch4 = ch & !3;
+  let rb_idx_bytes: [u8; 16] = [2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15];
+  let rb_idx = vld1q_u8(rb_idx_bytes.as_ptr());
+  let alpha_ff = vdupq_n_u32(0xFF00_0000);
+
+  #[inline(always)]
+  unsafe fn neon_swap_rb(v: uint32x4_t, rb_idx: uint8x16_t, alpha_ff: uint32x4_t) -> uint32x4_t {
+    vorrq_u32(vreinterpretq_u32_u8(vqtbl1q_u8(vreinterpretq_u8_u32(v), rb_idx)), alpha_ff)
+  }
+
+  if canonical_zero {
+    // 90° CCW: dst[oy + py, ox + px] = src[px, (cw - 1) - py]
+    // 16x16 L1D-friendly tiling around the 4x4 NEON transpose micro-kernel:
+    // keeps all 16 source rows hot in L1D (1 KB) while writing full 64-byte (16-px) cache lines per dst row.
+    const TILE: usize = 16;
+    let mut py_tile = 0;
+    while py_tile < cw4 {
+      let py_tile_end = (py_tile + TILE).min(cw4);
+      let mut px_tile = 0;
+      while px_tile < ch4 {
+        let px_tile_end = (px_tile + TILE).min(ch4);
+        let mut py0 = py_tile;
+        while py0 < py_tile_end {
+          let sx_base = (cw - 4) - py0;
+          let d0 = dst_bytes.add((oy + py0) * dst_pitch + ox * 4) as *mut u32;
+          let d1 = dst_bytes.add((oy + py0 + 1) * dst_pitch + ox * 4) as *mut u32;
+          let d2 = dst_bytes.add((oy + py0 + 2) * dst_pitch + ox * 4) as *mut u32;
+          let d3 = dst_bytes.add((oy + py0 + 3) * dst_pitch + ox * 4) as *mut u32;
+
+          let mut px0 = px_tile;
+          while px0 < px_tile_end {
+            let s0 = vld1q_u32(src_ptr.add((px0 + 0) * LOGICAL_W + sx_base));
+            let s1 = vld1q_u32(src_ptr.add((px0 + 1) * LOGICAL_W + sx_base));
+            let s2 = vld1q_u32(src_ptr.add((px0 + 2) * LOGICAL_W + sx_base));
+            let s3 = vld1q_u32(src_ptr.add((px0 + 3) * LOGICAL_W + sx_base));
+
+            let p0 = vtrn1q_u32(s0, s1);
+            let p1 = vtrn2q_u32(s0, s1);
+            let p2 = vtrn1q_u32(s2, s3);
+            let p3 = vtrn2q_u32(s2, s3);
+
+            let mut t0 = vreinterpretq_u32_u64(vtrn1q_u64(vreinterpretq_u64_u32(p0), vreinterpretq_u64_u32(p2)));
+            let mut t1 = vreinterpretq_u32_u64(vtrn1q_u64(vreinterpretq_u64_u32(p1), vreinterpretq_u64_u32(p3)));
+            let mut t2 = vreinterpretq_u32_u64(vtrn2q_u64(vreinterpretq_u64_u32(p0), vreinterpretq_u64_u32(p2)));
+            let mut t3 = vreinterpretq_u32_u64(vtrn2q_u64(vreinterpretq_u64_u32(p1), vreinterpretq_u64_u32(p3)));
+
+            if swap_rb {
+              t0 = neon_swap_rb(t0, rb_idx, alpha_ff);
+              t1 = neon_swap_rb(t1, rb_idx, alpha_ff);
+              t2 = neon_swap_rb(t2, rb_idx, alpha_ff);
+              t3 = neon_swap_rb(t3, rb_idx, alpha_ff);
+            }
+
+            // sx_base + 3 == (cw - 1) - (py0 + 0), so t3 -> d0, t2 -> d1, t1 -> d2, t0 -> d3.
+            vst1q_u32(d0.add(px0), t3);
+            vst1q_u32(d1.add(px0), t2);
+            vst1q_u32(d2.add(px0), t1);
+            vst1q_u32(d3.add(px0), t0);
+            px0 += 4;
+          }
+          py0 += 4;
+        }
+        px_tile += TILE;
+      }
+
+      // Tail columns if ch % 4 != 0
+      for py in py_tile..py_tile_end {
+        let drow = dst_bytes.add((oy + py) * dst_pitch + ox * 4) as *mut u32;
+        let sx = (cw - 1) - py;
+        for px in ch4..ch {
+          let mut v = ptr::read_unaligned(src_ptr.add(px * LOGICAL_W + sx));
+          if swap_rb {
+            v = swap_rb_u32(v);
+          }
+          ptr::write_unaligned(drow.add(px), v);
+        }
+      }
+      py_tile += TILE;
+    }
+
+    // Tail rows if cw % 4 != 0
+    for py in cw4..cw {
+      let drow = dst_bytes.add((oy + py) * dst_pitch + ox * 4) as *mut u32;
+      let sx = (cw - 1) - py;
+      for px in 0..ch {
+        let mut v = ptr::read_unaligned(src_ptr.add(px * LOGICAL_W + sx));
+        if swap_rb {
+          v = swap_rb_u32(v);
+        }
+        ptr::write_unaligned(drow.add(px), v);
+      }
+    }
+  } else {
+    // 90° CW: dst[oy + py, ox + px] = src[(ch - 1) - px, py]
+    const TILE: usize = 16;
+    let mut py_tile = 0;
+    while py_tile < cw4 {
+      let py_tile_end = (py_tile + TILE).min(cw4);
+      let mut px_tile = 0;
+      while px_tile < ch4 {
+        let px_tile_end = (px_tile + TILE).min(ch4);
+        let mut py0 = py_tile;
+        while py0 < py_tile_end {
+          let d0 = dst_bytes.add((oy + py0) * dst_pitch + ox * 4) as *mut u32;
+          let d1 = dst_bytes.add((oy + py0 + 1) * dst_pitch + ox * 4) as *mut u32;
+          let d2 = dst_bytes.add((oy + py0 + 2) * dst_pitch + ox * 4) as *mut u32;
+          let d3 = dst_bytes.add((oy + py0 + 3) * dst_pitch + ox * 4) as *mut u32;
+
+          let mut px0 = px_tile;
+          while px0 < px_tile_end {
+            let s0 = vld1q_u32(src_ptr.add(((ch - 1) - (px0 + 0)) * LOGICAL_W + py0));
+            let s1 = vld1q_u32(src_ptr.add(((ch - 1) - (px0 + 1)) * LOGICAL_W + py0));
+            let s2 = vld1q_u32(src_ptr.add(((ch - 1) - (px0 + 2)) * LOGICAL_W + py0));
+            let s3 = vld1q_u32(src_ptr.add(((ch - 1) - (px0 + 3)) * LOGICAL_W + py0));
+
+            let p0 = vtrn1q_u32(s0, s1);
+            let p1 = vtrn2q_u32(s0, s1);
+            let p2 = vtrn1q_u32(s2, s3);
+            let p3 = vtrn2q_u32(s2, s3);
+
+            let mut t0 = vreinterpretq_u32_u64(vtrn1q_u64(vreinterpretq_u64_u32(p0), vreinterpretq_u64_u32(p2)));
+            let mut t1 = vreinterpretq_u32_u64(vtrn1q_u64(vreinterpretq_u64_u32(p1), vreinterpretq_u64_u32(p3)));
+            let mut t2 = vreinterpretq_u32_u64(vtrn2q_u64(vreinterpretq_u64_u32(p0), vreinterpretq_u64_u32(p2)));
+            let mut t3 = vreinterpretq_u32_u64(vtrn2q_u64(vreinterpretq_u64_u32(p1), vreinterpretq_u64_u32(p3)));
+
+            if swap_rb {
+              t0 = neon_swap_rb(t0, rb_idx, alpha_ff);
+              t1 = neon_swap_rb(t1, rb_idx, alpha_ff);
+              t2 = neon_swap_rb(t2, rb_idx, alpha_ff);
+              t3 = neon_swap_rb(t3, rb_idx, alpha_ff);
+            }
+
+            vst1q_u32(d0.add(px0), t0);
+            vst1q_u32(d1.add(px0), t1);
+            vst1q_u32(d2.add(px0), t2);
+            vst1q_u32(d3.add(px0), t3);
+            px0 += 4;
+          }
+          py0 += 4;
+        }
+        px_tile += TILE;
+      }
+
+      for py in py_tile..py_tile_end {
+        let drow = dst_bytes.add((oy + py) * dst_pitch + ox * 4) as *mut u32;
+        for px in ch4..ch {
+          let mut v = ptr::read_unaligned(src_ptr.add(((ch - 1) - px) * LOGICAL_W + py));
+          if swap_rb {
+            v = swap_rb_u32(v);
+          }
+          ptr::write_unaligned(drow.add(px), v);
+        }
+      }
+      py_tile += TILE;
+    }
+
+    for py in cw4..cw {
+      let drow = dst_bytes.add((oy + py) * dst_pitch + ox * 4) as *mut u32;
+      for px in 0..ch {
+        let mut v = ptr::read_unaligned(src_ptr.add(((ch - 1) - px) * LOGICAL_W + py));
+        if swap_rb {
+          v = swap_rb_u32(v);
+        }
+        ptr::write_unaligned(drow.add(px), v);
+      }
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn blit_portrait_transpose_exact_all_modes() {
+    let mut src = vec![0u8; LOGICAL_W * LOGICAL_H * 4];
+    for y in 0..LOGICAL_H {
+      for x in 0..LOGICAL_W {
+        let off = (y * LOGICAL_W + x) * 4;
+        src[off] = (x & 0xFF) as u8;
+        src[off + 1] = (y & 0xFF) as u8;
+        src[off + 2] = ((x + y) & 0xFF) as u8;
+        src[off + 3] = 0xAA;
+      }
+    }
+
+    // Test both exact mici 240x536 and odd-sized portrait panels (exercises remainder tail loops)
+    for &(mode_w, mode_h, pitch_pad) in &[(240usize, 536usize, 0usize), (240, 536, 64), (235, 531, 16)] {
+      let pitch = mode_w * 4 + pitch_pad;
+      for canonical_zero in [true, false] {
+        for swap_rb in [false, true] {
+          let mut actual = vec![0x55u8; pitch * mode_h];
+          let mut expected = vec![0x55u8; pitch * mode_h];
+          unsafe {
+            blit_portrait_transpose(&src, actual.as_mut_ptr(), pitch, mode_w, mode_h, canonical_zero, swap_rb);
+            let cw = LOGICAL_W.min(mode_h);
+            let ch = LOGICAL_H.min(mode_w);
+            let ox = (mode_w - ch) / 2;
+            let oy = (mode_h - cw) / 2;
+            blit_portrait_transpose_scalar(
+              src.as_ptr() as *const u32,
+              expected.as_mut_ptr(),
+              pitch,
+              ox,
+              oy,
+              cw,
+              ch,
+              canonical_zero,
+              swap_rb,
+            );
+          }
+          assert_eq!(
+            actual, expected,
+            "portrait transpose mismatch mode={mode_w}x{mode_h} canonical_zero={canonical_zero} swap_rb={swap_rb}"
+          );
+        }
+      }
     }
   }
 }

@@ -184,6 +184,7 @@ pub struct VisionIpcClient {
   pub connected: bool,
   pkt_buf: Vec<u8>,
   last_idx: Option<usize>,
+  pub frame_seq: u64,
   pub last_extra: VisionIpcBufExtra,
   pub last_frame_time: Option<std::time::Instant>,
   last_connect_try: Option<std::time::Instant>,
@@ -201,6 +202,7 @@ impl VisionIpcClient {
       connected: false,
       pkt_buf: Vec::with_capacity(64),
       last_idx: None,
+      frame_seq: 0,
       last_extra: VisionIpcBufExtra::default(),
       last_frame_time: None,
       last_connect_try: None,
@@ -215,6 +217,7 @@ impl VisionIpcClient {
       }
     }
     self.last_frame_time = None;
+    self.frame_seq = self.frame_seq.wrapping_add(1);
   }
 
   pub fn try_connect(&mut self) -> bool {
@@ -408,6 +411,7 @@ impl VisionIpcClient {
     }
     self.buffers[pkt.idx].sync_from_device();
     self.last_idx = Some(pkt.idx);
+    self.frame_seq = self.frame_seq.wrapping_add(1);
     self.last_extra = pkt.extra;
     self.last_frame_time = Some(now);
     true
