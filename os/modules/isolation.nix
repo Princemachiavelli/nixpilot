@@ -156,6 +156,7 @@ in
               Slice = "app.slice";
               CPUAffinity = "0-7";
               Nice = 0;
+              LimitRTPRIO = 100;
             };
             path = [
               pkgs.util-linux
