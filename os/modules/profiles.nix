@@ -135,7 +135,12 @@ in
                 cameraCanPll = mkOption {
                   type = types.nullOr types.bool;
                   default = null;
-                  description = "Fix 3: phase-lock camera VBLANK to 100 Hz CAN/carState grid.";
+                  description = "Fix 3 (legacy VBLANK): phase-lock camera VBLANK to 100 Hz CAN/carState grid.";
+                };
+                pandaFsyncPll = mkOption {
+                  type = types.nullOr types.bool;
+                  default = null;
+                  description = "Fix 3b: phase-lock comma four STM32H7 TIM1/TIM8 FSYNC via 0xe9 (50.0..50.8 ms, ARPE-buffered).";
                 };
                 nativeControls = mkOption {
                   type = types.nullOr types.bool;
@@ -218,6 +223,7 @@ in
               p.lowLatency.syncCarControlTx != null
               || p.lowLatency.fusedControls != null
               || p.lowLatency.cameraCanPll != null
+              || p.lowLatency.pandaFsyncPll != null
               || p.lowLatency.nativeControls != null
               || p.lowLatency.nativeSubaruCan != null
               || p.lowLatency.rtMemlock != null
@@ -234,6 +240,9 @@ in
                 }
                 // lib.optionalAttrs (p.lowLatency.cameraCanPll != null) {
                   cameraCanPll = lib.mkForce p.lowLatency.cameraCanPll;
+                }
+                // lib.optionalAttrs (p.lowLatency.pandaFsyncPll != null) {
+                  pandaFsyncPll = lib.mkForce p.lowLatency.pandaFsyncPll;
                 }
                 // lib.optionalAttrs (p.lowLatency.nativeControls != null) {
                   nativeControls = lib.mkForce p.lowLatency.nativeControls;

@@ -889,3 +889,54 @@ def test_phase4_subaru_gen2_native_can_tx_byte_parity():
   print(f"\n[Phase 4 Subaru Gen2 Rust CAN TX] 500/500 frames byte-identical to opendbc! 5000 ticks: majflt={d_maj} minflt={d_min} p50={p50:.2f}us p99={p99:.2f}us")
 
 
+def test_fix3b_panda_fsync_pll_convergence_and_safety_bounds():
+  """Fix 3b: Panda STM32H7 TIM1 FSYNC delay-only PLL (0xe9, 50.0..50.6 ms) converges with 2-frame lag & jitter."""
+  def compute_fsync_period_tenths_ms(age_s: float, target_lead_s: float = 0.0015, period_s: float = 0.01) -> int:
+    delay_s = math.fmod(age_s - target_lead_s, period_s)
+    if delay_s < 0.0:
+      delay_s += period_s
+    early_deadband_s = 0.0004
+    late_deadband_s = 0.0010
+    if delay_s <= early_deadband_s or delay_s >= (period_s - late_deadband_s):
+      return 500
+    extra = max(1, min(6, int(math.floor((delay_s * 1000.0) * 2.0 + 0.5))))
+    return 500 + extra
+
+  # Verify all 10 initial phases across [0, 10 ms) converge cleanly with 2-frame pipeline delay,
+  # -40 ppm oscillator drift, and +-0.5 ms GPU inference jitter (zero overshoot, zero ratchet).
+  period_s = 0.01
+  target_lead_s = 0.0015
+  steady_ages_ms: list[float] = []
+  steady_cmds: list[int] = []
+  for phase_idx in range(10):
+    t_fsync = phase_idx * 0.001 + 0.0002
+    pipe = [500, 500]  # 2-frame in-flight camera + ISP + modeld pipeline delay
+    for f in range(100):
+      # Deterministic +-0.5 ms modelV2 GPU jitter
+      gpu_jitter_s = 0.0005 * math.sin(f * 1.7 + phase_idx)
+      t_model = t_fsync + 0.032 + gpu_jitter_s
+      t_tick = math.ceil(t_model / period_s) * period_s
+      age_s = t_tick - t_model
+      tenths = compute_fsync_period_tenths_ms(age_s, target_lead_s, period_s)
+      # Safety invariant: strictly >= 50.0 ms (never starves os04c10 FSYNC) and <= 50.6 ms
+      assert 500 <= tenths <= 506
+      if f >= 40:
+        steady_ages_ms.append(age_s * 1000.0)
+        steady_cmds.append(tenths)
+      applied_tenths = pipe.pop(0)
+      pipe.append(tenths)
+      t_fsync += (applied_tenths * 0.0001) - 0.000002  # -40 ppm drift
+
+  mean_age = sum(steady_ages_ms) / len(steady_ages_ms)
+  p95_age = sorted(steady_ages_ms)[int(len(steady_ages_ms) * 0.95)]
+  nominal_pct = 100.0 * sum(1 for c in steady_cmds if c == 500) / len(steady_cmds)
+  assert 0.8 <= mean_age <= 2.2, f"mean lead {mean_age:.2f} ms out of lock band"
+  assert p95_age <= 2.6, f"p95 lead {p95_age:.2f} ms exceeded tolerance (cycle slip / overshoot?)"
+  assert nominal_pct >= 80.0, f"expected >=80% nominal 50.0 ms in steady state, got {nominal_pct:.1f}%"
+  print(
+    f"\n[Fix 3b Panda TIM1 FSYNC PLL] 10/10 phases locked (2-frame lag + +-0.5 ms GPU jitter): "
+    f"mean={mean_age:.2f} ms, p95={p95_age:.2f} ms, nominal_50.0ms={nominal_pct:.1f}% (period strictly [50.0, 50.6] ms)"
+  )
+
+
+

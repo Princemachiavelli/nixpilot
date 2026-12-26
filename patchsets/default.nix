@@ -212,7 +212,8 @@ let
     })
   ];
 
-  # Surgical upstream panda fixes (harness orientation tie & permanent fault silent lock).
+  # Surgical upstream panda fixes (harness orientation tie & permanent fault silent lock)
+  # plus hardware-preloaded TIM1/TIM8 0.1 ms FSYNC period control (0xe9) for safe camera-CAN PLL.
   upstreamPandaFixes = [
     # commaai/panda #2540: keep previous orientation on equal SBU voltages
     (githubCommit "commaai/panda" "425e9658b42246035899e07888389468bd84e93d"
@@ -222,6 +223,7 @@ let
     (githubCommit "commaai/panda" "7224856d80d3a831006eed093a7b2071552d8398"
       "sha256-Rb6evOOhlhWKzulIGi+6MpzFYRAg5EP+w2VE435y2r8="
     )
+    ./features/low-latency-controls/panda/0001-clock-source-arpe-tenths-ms.patch
   ];
 
   # Suburbazine Linux 7.3 mainline stack (commaai/openpilot#39649, commaai/msgq#726, tinygrad/tinygrad#19877).
@@ -351,6 +353,7 @@ let
     ./features/low-latency-controls/openpilot/0006-phase2-zero-disk-rt-loops.patch
     ./features/low-latency-controls/openpilot/0007-phase4-rust-subaru-can-fastpath.patch
     ./features/low-latency-controls/openpilot/0008-gold-cpu-max-freq.patch
+    ./features/low-latency-controls/openpilot/0009-pandad-fsync-phase-pll.patch
   ];
 
   ascentOpenpilotPatches =

@@ -164,6 +164,8 @@ in
                 # Disabled on comma four os04c10: external 20 Hz (50.0 ms) FSYNC makes VBLANK phase-shifting
                 # impossible; any VTS > 2360 (>50.0 ms) misses every other FSYNC edge and drops all 3 cameras to 10 FPS.
                 cameraCanPll = false;
+                # Method 2: phase-lock comma four panda STM32H7 TIM1/TIM8 FSYNC via shadow-buffered 0xe9 (50.0..50.6 ms).
+                pandaFsyncPll = true;
                 nativeControls = true;
                 nativeSubaruCan = true;
                 rtMemlock = true;

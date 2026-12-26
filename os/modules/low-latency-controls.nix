@@ -35,7 +35,12 @@ in
     cameraCanPll = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Fix 3: phase-lock camera VBLANK in camerad (CAMSS) so modelV2 lands just before 100 Hz carState.";
+      description = "Fix 3 (legacy VBLANK): phase-lock sensor VBLANK in camerad (do NOT enable on external-FSYNC os04c10).";
+    };
+    pandaFsyncPll = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Fix 3b (cuatro hardware FSYNC): phase-lock STM32H7 TIM1/TIM8 FSYNC via 0xe9 (50.0..50.8 ms, ARPE-buffered).";
     };
     pllTargetLeadMs = lib.mkOption {
       type = lib.types.number;
@@ -89,6 +94,11 @@ in
         NIXPILOT_CAM_CAN_PLL = "1";
         NIXPILOT_CAM_CAN_PLL_LEAD_MS = toString cfg.pllTargetLeadMs;
         NIXPILOT_CAM_CAN_PLL_PERIOD_MS = toString cfg.pllPeriodMs;
+      }
+      // lib.optionalAttrs cfg.pandaFsyncPll {
+        NIXPILOT_PANDA_FSYNC_PLL = "1";
+        NIXPILOT_PANDA_FSYNC_PLL_LEAD_MS = toString cfg.pllTargetLeadMs;
+        NIXPILOT_PANDA_FSYNC_PLL_PERIOD_MS = toString cfg.pllPeriodMs;
       }
       // lib.optionalAttrs cfg.nativeControls {
         NIXPILOT_NATIVE_CONTROLS = "1";
