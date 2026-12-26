@@ -394,7 +394,6 @@ in
       blacklist venus_core
     '';
     boot.kernelModules = [
-      "qcom_wdt"
       "qrtr"
       "qrtr_smd"
       "qrtr_tun"
@@ -405,12 +404,25 @@ in
       "snd_soc_sdm845"
     ];
 
-    # Arm SDM845 APSS hardware watchdog (qcom_wdt @ 17980000.watchdog; 31s max @ 32.768 kHz sleep_clk,
-    # qcom_scm download_mode=off -> clean hard reset on runtime freeze, shutdown/reboot, or kexec hang).
+    # SDM845 APSS hardware watchdog (built-in CONFIG_QCOM_WDT=y @ 17980000.watchdog; 31s HW max @ 32.768 kHz,
+    # armed on probe with CONFIG_WATCHDOG_NOWAYOUT=y and 60s CONFIG_WATCHDOG_OPEN_TIMEOUT boot grace).
+    # PID 1 opens /dev/watchdog0 natively at boot and keeps it armed across runtime, shutdown/reboot, and kexec.
     systemd.settings.Manager = {
       RuntimeWatchdogSec = "30s";
       RebootWatchdogSec = "30s";
       KExecWatchdogSec = "30s";
+    };
+
+    # Auto-recover on kernel oops, soft/hard lockups, RCU stalls, or 120s wedged D-state tasks
+    # (never panic_on_warn, as mainline drivers may emit benign transient warnings).
+    boot.kernel.sysctl = {
+      "kernel.panic" = 5;
+      "kernel.panic_on_oops" = 1;
+      "kernel.softlockup_panic" = 1;
+      "kernel.hardlockup_panic" = 1;
+      "kernel.hung_task_timeout_secs" = 120;
+      "kernel.hung_task_panic" = 1;
+      "kernel.panic_on_rcu_stall" = 1;
     };
 
     system.activationScripts.agnosHardwareMainline = lib.stringAfter [ "agnosHardware" ] ''
@@ -1409,38 +1421,6 @@ in
         script = lib.mkForce ''
           exec ${kexecLoadScript}
         '';
-      };
-
-      # Since qcom_wdt is a loadable module (loaded by systemd-modules-load after PID 1 startup),
-      # PID 1's initial RuntimeWatchdogSec check misses /dev/watchdog0. Nudge RuntimeWatchdogUSec
-      # via D-Bus once /dev/watchdog0 exists so PID 1 opens and starts petting it immediately
-      # without a full daemon-reload.
-      nixpilot-arm-watchdog = {
-        description = "Arm systemd hardware watchdog after qcom_wdt module loads";
-        after = [
-          "systemd-modules-load.service"
-          "dbus.socket"
-        ];
-        wants = [ "dbus.socket" ];
-        wantedBy = [ "multi-user.target" ];
-        unitConfig.ConditionPathExists = "/dev/watchdog0";
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStart = pkgs.writeShellScript "nixpilot-arm-watchdog" ''
-            busctl=${config.systemd.package}/bin/busctl
-            last=$($busctl get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 \
-              org.freedesktop.systemd1.Manager WatchdogLastPingTimestampMonotonic 2>/dev/null || true)
-            case "$last" in
-              *"18446744073709551615"*)
-                $busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 \
-                  org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t 29000000
-                $busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 \
-                  org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t 30000000
-                ;;
-            esac
-          '';
-        };
       };
 
       # Instant NTP burst whenever any interface (wlan0, ECM usb0, eth*, USB tether) installs a default route.

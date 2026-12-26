@@ -155,6 +155,13 @@ let
     "NFT_FIB_IPV4"
     "NFT_FIB_IPV6"
     "QCOM_BOOT_STATS"
+    "QCOM_WDT"
+    "WATCHDOG_NOWAYOUT"
+    "WATCHDOG_SYSFS"
+    "PANIC_ON_OOPS"
+    "SOFTLOCKUP_DETECTOR"
+    "HARDLOCKUP_DETECTOR"
+    "BOOTPARAM_HARDLOCKUP_PANIC"
     "KEXEC"
     "KEXEC_FILE"
     "WLAN_VENDOR_REALTEK"
@@ -350,6 +357,7 @@ in
         ./patches/qcom-sdm845-boot-stats.patch
         ./patches/drm-msm-sdm845-cont-splash.patch
         ./patches/qcom-sdm845-kexec.patch
+        ./patches/qcom-wdt-boot-arm-nowayout.patch
         ./patches/ath10k-qmi-retry-incompatible-state.patch
         ./patches/a6xx-gmu-clamp-mx-dep-votes.patch
         ./patches/fastrpc-sdm845-cap-unsupported.patch
@@ -426,6 +434,11 @@ in
           ); do
             bash scripts/config --disable "$sym"
           done
+          bash scripts/config --set-val WATCHDOG_OPEN_TIMEOUT 60
+          bash scripts/config --set-val PANIC_TIMEOUT 5
+          bash scripts/config --set-val BOOTPARAM_SOFTLOCKUP_PANIC 1
+          bash scripts/config --set-val DEFAULT_HUNG_TASK_TIMEOUT 120
+          bash scripts/config --set-val BOOTPARAM_HUNG_TASK_PANIC 1
           bash scripts/config --set-str EXTRA_FIRMWARE "qcom/a630_sqe.fw qcom/a630_gmu.bin a630_zap.mdt a630_zap.b00 a630_zap.b01 a630_zap.b02"
           bash scripts/config --set-str EXTRA_FIRMWARE_DIR "${adrenoBuiltinFirmware}"
         ''
@@ -448,6 +461,10 @@ in
               SERIAL_QCOM_GENI_CONSOLE=y I2C_QCOM_GENI=y SPI_QCOM_GENI=y SPI_SPIDEV=y \
               TOUCHSCREEN_EDT_FT5X06=y LEDS_QCOM_FLASH=y \
               QCOM_TSENS=y QCOM_LMH=y QCOM_LLCC=y QCOM_OCMEM=y QCOM_BOOT_STATS=y KEXEC=y KEXEC_FILE=y ARM_QCOM_CPUFREQ_HW=y \
+              QCOM_WDT=y WATCHDOG_NOWAYOUT=y WATCHDOG_HANDLE_BOOT_ENABLED=y WATCHDOG_OPEN_TIMEOUT=60 WATCHDOG_SYSFS=y \
+              PANIC_ON_OOPS=y PANIC_TIMEOUT=5 SOFTLOCKUP_DETECTOR=y BOOTPARAM_SOFTLOCKUP_PANIC=1 \
+              HARDLOCKUP_DETECTOR=y HARDLOCKUP_DETECTOR_BUDDY=y BOOTPARAM_HARDLOCKUP_PANIC=y \
+              DETECT_HUNG_TASK=y DEFAULT_HUNG_TASK_TIMEOUT=120 BOOTPARAM_HUNG_TASK_PANIC=1 \
               NFT_FIB=y NFT_FIB_IPV4=y NFT_FIB_IPV6=y \
               QCOM_Q6V5_MSS=m QCOM_Q6V5_PAS=m QCOM_FASTRPC=m SND_SOC_SDM845=m \
               ATH10K_SNOC=m ATH_USER_REGD=y BT_HCIUART_QCA=y \

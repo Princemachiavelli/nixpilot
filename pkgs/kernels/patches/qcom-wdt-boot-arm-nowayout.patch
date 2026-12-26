@@ -1,0 +1,38 @@
+diff --git a/drivers/watchdog/qcom-wdt.c b/drivers/watchdog/qcom-wdt.c
+--- a/drivers/watchdog/qcom-wdt.c
++++ b/drivers/watchdog/qcom-wdt.c
+@@ -23,6 +23,10 @@ enum wdt_reg {
+ 
+ #define QCOM_WDT_ENABLE		BIT(0)
+ 
++static bool start_on_boot = true;
++module_param(start_on_boot, bool, 0444);
++MODULE_PARM_DESC(start_on_boot, "Arm hardware watchdog during probe (default: true)");
++
+ static const u32 reg_offset_data_apcs_tmr[] = {
+ 	[WDT_RST] = 0x38,
+ 	[WDT_EN] = 0x40,
+@@ -338,16 +342,18 @@ static int qcom_wdt_probe(struct platform_device *pdev)
+ 	 */
+ 	wdt->wdd.timeout = min(wdt->wdd.max_timeout, 30U);
+ 	watchdog_init_timeout(&wdt->wdd, 0, dev);
++	watchdog_set_nowayout(&wdt->wdd, WATCHDOG_NOWAYOUT);
+ 
+ 	/*
+-	 * If WDT is already running, call WDT start which
+-	 * will stop the WDT, set timeouts as bootloader
+-	 * might use different ones and set running bit
+-	 * to inform the WDT subsystem to ping the WDT
++	 * Arm hardware watchdog immediately on boot (or adopt bootloader-running WDT)
++	 * and mark WDOG_HW_RUNNING so watchdog_core pings it until userspace opens
++	 * /dev/watchdog0 (bounded by CONFIG_WATCHDOG_OPEN_TIMEOUT).
+ 	 */
+-	if (qcom_wdt_is_running(&wdt->wdd)) {
++	if (qcom_wdt_is_running(&wdt->wdd) || start_on_boot) {
+ 		qcom_wdt_start(&wdt->wdd);
+ 		set_bit(WDOG_HW_RUNNING, &wdt->wdd.status);
++		dev_info(dev, "armed hardware watchdog on boot (timeout=%us, nowayout=%d)\n",
++			 wdt->wdd.timeout, WATCHDOG_NOWAYOUT);
+ 	}
+ 
+ 	ret = devm_watchdog_register_device(dev, &wdt->wdd);
