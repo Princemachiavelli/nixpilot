@@ -87,8 +87,10 @@ let
         + " earlycon=msm_geni_serial,0xA84000 androidboot.hardware=qcom androidboot.console=ttyMSM0 ehci-hcd.park=3 lpm_levels.sleep_disabled=1 service_locator.enable=1 androidboot.selinux=permissive net.ifnames=0";
       # From commaai/agnos-builder#779 build_kernel.sh plus irqaffinity=0-1 for isolation.nix
       # and driver_async_probe=* for parallel platform/USB/UFS probing (ABL passes rootwait).
+      # isolcpus=4,5,6,7 isolates all four Kryo Gold cores from the kernel CFS load balancer so
+      # unpinned threads never leak onto controls (4), UI (5), camerad/plannerd (6), or modeld (7).
       # (module blacklists live in /etc/modprobe.d via boot.blacklistedKernelModules to avoid KERN_ERR logs).
-      agnos-mainline = "${mainlineConsole} driver_async_probe=* isolcpus=6,7 irqaffinity=0-1 firmware_class.path=/firmware/image net.ifnames=0";
+      agnos-mainline = "${mainlineConsole} driver_async_probe=* isolcpus=4,5,6,7 irqaffinity=0-1 firmware_class.path=/firmware/image net.ifnames=0";
     }
     .${kernelType};
 

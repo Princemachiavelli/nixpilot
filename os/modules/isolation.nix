@@ -20,8 +20,10 @@
 # daemon has the app placement, in AGNOS only its sessions.
 #
 # The app units of AGNOS have Slice=app.slice already (only a cgroup there, on 4.9 no CPU controller).
-# nixpilot.cgroupCpus (the vamOS mainline kernel, cgroup2 with the cpuset controller): also AllowedCPUs=0,1 on
-# system.slice, enforced by the kernel; sshd in app.slice too, which has all CPUs.
+# nixpilot.cgroupCpus (the mainline kernels, cgroup2 with the cpuset controller): also AllowedCPUs=0,1 on
+# system.slice, enforced by the kernel; sshd in app.slice too, which has all CPUs. On agnos-mainline,
+# isolcpus=4,5,6,7 keeps unpinned threads off all four Kryo Gold cores (4: pandad/controls, 5: UI,
+# 6: camerad/plannerd/radard, 7: modeld).
 {
   config,
   lib,

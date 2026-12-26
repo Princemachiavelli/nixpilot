@@ -41,7 +41,8 @@ fn pin_core5_rt() {
     libc::CPU_SET(5, &mut set);
     let _ = libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
 
-    let param = libc::sched_param { sched_priority: 53 };
+    // RT 40: isolated on Gold Core 5, strictly below all driving/vision RT priorities (51-55).
+    let param = libc::sched_param { sched_priority: 40 };
     let _ = libc::sched_setscheduler(0, libc::SCHED_FIFO | libc::SCHED_RESET_ON_FORK, &param);
   }
 }
@@ -173,6 +174,10 @@ fn main() {
     if frame_start.duration_since(last_wd) >= Duration::from_secs(5) {
       sd_notify("WATCHDOG=1");
       last_wd = frame_start;
+      // Re-pin Core 5 after waking from parked powersave (kernel clears affinity when CPU 5 offlines).
+      if st.awake && unsafe { libc::sched_getcpu() } != 5 {
+        pin_core5_rt();
+      }
     }
 
     touch.poll(now, &mut events);

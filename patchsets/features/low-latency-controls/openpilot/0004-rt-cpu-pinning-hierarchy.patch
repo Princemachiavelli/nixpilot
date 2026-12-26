@@ -1,0 +1,252 @@
+diff --git a/openpilot/common/realtime.py b/openpilot/common/realtime.py
+--- a/openpilot/common/realtime.py
++++ b/openpilot/common/realtime.py
+@@ -18,13 +18,15 @@ DT_DMON = 0.1  # driver monitoring (10 Hz decimated on mainline Adreno 630)
+ 
+ 
+ class Priority:
+-  # CORE 2
+-  # - modeld = 55
+-  # - camerad = 54
+-  CTRL_LOW = 51 # plannerd & radard
++  # Isolated Kryo Gold cores (isolcpus=4,5,6,7 on mainline):
++  # - Core 4: pandad = 55, fused_controlsd / card / selfdrived / controlsd = 53
++  # - Core 5: nixpilot-ui = 40
++  # - Core 6: camerad = 54, plannerd & radard = 51
++  # - Core 7: modeld = 54
++  # Silver cores 0-1: IRQs (irqaffinity=0-1) + system.slice; Silver cores 2-3: CFS estimators & encoderd
++  CTRL_LOW = 51  # plannerd & radard
+ 
+-  # CORE 3
+-  # - pandad = 55
++  # Core 4 control loop
+   CTRL_HIGH = 53
+ 
+ 
+@@ -40,7 +42,10 @@ def set_core_affinity(cores: list[int]) -> None:
+ def config_realtime_process(cores: int | list[int], priority: int) -> None:
+   gc.disable()
+   if sys.platform == 'linux' and not PC:
+-    os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(priority))
++    if priority > 0:
++      os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(priority))
++    else:
++      os.sched_setscheduler(0, os.SCHED_OTHER, os.sched_param(0))
+   c = cores if isinstance(cores, list) else [cores, ]
+   set_core_affinity(c)
+ 
+diff --git a/openpilot/selfdrive/pandad/main.cc b/openpilot/selfdrive/pandad/main.cc
+--- a/openpilot/selfdrive/pandad/main.cc
++++ b/openpilot/selfdrive/pandad/main.cc
+@@ -10,10 +10,14 @@ int main(int argc, char *argv[]) {
+ 
+   if (!Hardware::PC()) {
+     int err;
+-    err = util::set_realtime_priority(54);
++    err = util::set_realtime_priority(55);
+     assert(err == 0);
+-    err = util::set_core_affinity({3});
+-    assert(err == 0);
++    // Prefer isolated Gold Core 4 (co-located with fused_controlsd/card for L2 cache locality);
++    // fall back to Silver Core 3 when starting offroad while big cores 4-7 are offlined.
++    if (util::set_core_affinity({4}) != 0) {
++      err = util::set_core_affinity({3});
++      assert(err == 0);
++    }
+   }
+ 
+   std::string serial = (argc > 1) ? argv[1] : "";
+diff --git a/openpilot/selfdrive/pandad/pandad.cc b/openpilot/selfdrive/pandad/pandad.cc
+--- a/openpilot/selfdrive/pandad/pandad.cc
++++ b/openpilot/selfdrive/pandad/pandad.cc
+@@ -10,6 +10,10 @@
+ #include <thread>
+ #include <utility>
+ 
++#ifdef __linux__
++#include <pthread.h>
++#include <sched.h>
++#endif
+ #include "openpilot/cereal/gen/cpp/car.capnp.h"
+ #include "openpilot/cereal/messaging/messaging.h"
+ #include "openpilot/cereal/services.h"
+@@ -367,6 +371,19 @@ void pandad_run(Panda *panda) {
+   PandaSafety panda_safety(panda);
+   bool engaged = false;
+   bool is_onroad = false;
++  bool pinned_core4 = false;
++  auto pin_pandad_core = [&](int core) -> bool {
++    if (util::set_core_affinity({core}) != 0) {
++      return false;
++    }
++#ifdef __linux__
++    cpu_set_t set;
++    CPU_ZERO(&set);
++    CPU_SET(core, &set);
++    pthread_setaffinity_np(send_thread.native_handle(), sizeof(set), &set);
++#endif
++    return true;
++  };
+   constexpr double kModelTargetOffsetS = 0.0015;  // fire ~1.5 ms after modelV2 so plannerd finishes longitudinalPlan
+   constexpr double kCtrlPeriodS = 0.01;
+ 
+@@ -403,6 +420,14 @@ void pandad_run(Panda *panda) {
+       if (sm.updated("deviceState")) {
+         is_onroad = sm["deviceState"].getDeviceState().getStarted();
+       }
++      if (!Hardware::PC()) {
++        if (is_onroad && !pinned_core4) {
++          pinned_core4 = pin_pandad_core(4);
++        } else if (!is_onroad && pinned_core4) {
++          pin_pandad_core(3);
++          pinned_core4 = false;
++        }
++      }
+       process_panda_state(panda, &pm, engaged, is_onroad, spoofing_started);
+       panda_safety.configureSafetyMode(is_onroad);
+     }
+diff --git a/openpilot/system/camerad/cameras/camera_camss.cc b/openpilot/system/camerad/cameras/camera_camss.cc
+--- a/openpilot/system/camerad/cameras/camera_camss.cc
++++ b/openpilot/system/camerad/cameras/camera_camss.cc
+@@ -1543,9 +1543,10 @@ private:
+   void worker_loop(std::atomic<uint64_t> &base_sof_ns) {
+     util::set_thread_name(util::string_format("camss-%d", cc.camera_num).c_str());
+-    // Move lightweight V4L2 poll threads (HW PIX, GPU ISP, and Cam 2 fallback) off Gold
+-    // cores 5-6 onto Silver cores 0-3; keep CPU NEON debayer on its dedicated Gold worker_core (Cam 2 -> Core 6).
++    // Pin HW PIX and GPU ISP V4L2 poll threads onto isolated Gold Core 6 (SCHED_FIFO 54,
++    // above plannerd/radard RT 51 and off busy Silver IRQ cores 0-3). Keep CPU NEON
++    // fallback on its dedicated Gold worker_core.
+     if (pipeline == ActivePipeline::HW_PIX || pipeline == ActivePipeline::GPU_ISP) {
+-      util::set_core_affinity({0, 1, 2, 3});
++      util::set_core_affinity({6});
+     } else {
+       util::set_core_affinity({cc.worker_core});
+     }
+@@ -1751,7 +1752,7 @@ void camerad_thread() {
+   graph.reset_mutable_links();
+ 
+   // Keep CPU NEON road fallbacks off controls (core 4) and models (core 7): wide uses core 6, narrow uses core 5.
+-  // HW PIX, GPU ISP, and Cam 2 fallback run on Silver cores 0-3 (SCHED_FIFO 54).
++  // HW PIX and GPU ISP run on isolated Gold Core 6 (SCHED_FIFO 54).
+   const std::array<CamssCameraConfig, NUM_CAMERAS> configs = {{
+     {
+       .camera_num = 0,
+@@ -1844,7 +1845,7 @@ void camerad_thread() {
+   }
+ 
+   if (!any_gold_worker) {
+-    util::set_core_affinity({0, 1, 2, 3});
++    util::set_core_affinity({6});
+   }
+ 
+   LOGW("CAMSS camerad running (%zu threads: %s)", workers.size(), summary.c_str());
+diff --git a/openpilot/system/loggerd/encoderd.cc b/openpilot/system/loggerd/encoderd.cc
+--- a/openpilot/system/loggerd/encoderd.cc
++++ b/openpilot/system/loggerd/encoderd.cc
+@@ -1,4 +1,5 @@
+ #include <cassert>
++#include <sys/resource.h>
+ #ifdef __COMMA_HARDWARE__
+ #include <exception>
+ #include <stdexcept>
+@@ -221,10 +222,10 @@ int main(int argc, char *argv[]) {
+   }
+ #endif
+   if (!Hardware::PC()) {
+-    int ret;
+-    ret = util::set_realtime_priority(52);
+-    assert(ret == 0);
+-    ret = util::set_core_affinity({3});
++    // Demote encoderd from RT 52 to CFS nice +5 on Silver cores 2-3 (off IRQ cores 0-1):
++    // Venus HW encoder has generous V4L2 frame queues and must not preempt critical RT/IRQ paths.
++    setpriority(PRIO_PROCESS, 0, 5);
++    int ret = util::set_core_affinity({2, 3});
+     assert(ret == 0);
+   }
+   if (argc > 1) {
+diff --git a/openpilot/selfdrive/locationd/locationd.py b/openpilot/selfdrive/locationd/locationd.py
+--- a/openpilot/selfdrive/locationd/locationd.py
++++ b/openpilot/selfdrive/locationd/locationd.py
+@@ -261,7 +261,7 @@ def sensor_all_valid(sensor_valid: dict[str, bool], sensor_alive: dict[str, boo
+ 
+ 
+ def main():
+-  config_realtime_process([0, 1, 2, 3], 5)
++  config_realtime_process([2, 3], 0)
+ 
+   DEBUG = bool(int(os.getenv("DEBUG", "0")))
+   SIMULATION = bool(int(os.getenv("SIMULATION", "0")))
+diff --git a/openpilot/selfdrive/locationd/lagd.py b/openpilot/selfdrive/locationd/lagd.py
+--- a/openpilot/selfdrive/locationd/lagd.py
++++ b/openpilot/selfdrive/locationd/lagd.py
+@@ -385,7 +385,7 @@ def handle_log(t: float, msg: str, *args):
+ 
+ 
+ def main():
+-  config_realtime_process([0, 1, 2, 3], 5)
++  config_realtime_process([2, 3], 0)
+ 
+   DEBUG = bool(int(os.getenv("DEBUG", "0")))
+ 
+diff --git a/openpilot/selfdrive/locationd/paramsd.py b/openpilot/selfdrive/locationd/paramsd.py
+--- a/openpilot/selfdrive/locationd/paramsd.py
++++ b/openpilot/selfdrive/locationd/paramsd.py
+@@ -242,7 +242,7 @@ def retrieve_initial_params(params: Params) -> tuple[float, float, float, np.nd
+ 
+ 
+ def main():
+-  config_realtime_process([0, 1, 2, 3], 5)
++  config_realtime_process([2, 3], 0)
+ 
+   DEBUG = bool(int(os.getenv("DEBUG", "0")))
+   REPLAY = bool(int(os.getenv("REPLAY", "0")))
+diff --git a/openpilot/selfdrive/locationd/torqued.py b/openpilot/selfdrive/locationd/torqued.py
+--- a/openpilot/selfdrive/locationd/torqued.py
++++ b/openpilot/selfdrive/locationd/torqued.py
+@@ -245,7 +245,7 @@ def main():
+ 
+ 
+ def main():
+-  config_realtime_process([0, 1, 2, 3], 5)
++  config_realtime_process([2, 3], 0)
+ 
+   DEBUG = bool(int(os.getenv("DEBUG", "0")))
+ 
+diff --git a/openpilot/selfdrive/locationd/calibrationd.py b/openpilot/selfdrive/locationd/calibrationd.py
+--- a/openpilot/selfdrive/locationd/calibrationd.py
++++ b/openpilot/selfdrive/locationd/calibrationd.py
+@@ -266,7 +266,7 @@ class Calibration:
+ 
+ 
+ def main() -> NoReturn:
+-  config_realtime_process([0, 1, 2, 3], 5)
++  config_realtime_process([2, 3], 0)
+ 
+   pm = messaging.PubMaster(['extrinsicsCalibration'])
+   sm = messaging.SubMaster(['cameraOdometry', 'carState'], poll='cameraOdometry')
+diff --git a/openpilot/selfdrive/monitoring/dmonitoringd.py b/openpilot/selfdrive/monitoring/dmonitoringd.py
+--- a/openpilot/selfdrive/monitoring/dmonitoringd.py
++++ b/openpilot/selfdrive/monitoring/dmonitoringd.py
+@@ -6,7 +6,7 @@ from openpilot.selfdrive.monitoring.policy import DriverMonitoring
+ 
+ 
+ def dmonitoringd_thread():
+-  config_realtime_process([0, 1, 2, 3], 5)
++  config_realtime_process([2, 3], 0)
+ 
+   params = Params()
+   pm = messaging.PubMaster(['driverMonitoringState'])
+diff --git a/openpilot/selfdrive/modeld/dmonitoringmodeld.py b/openpilot/selfdrive/modeld/dmonitoringmodeld.py
+--- a/openpilot/selfdrive/modeld/dmonitoringmodeld.py
++++ b/openpilot/selfdrive/modeld/dmonitoringmodeld.py
+@@ -174,8 +174,8 @@ def main():
+ 
+ 
+ def main():
+-  # Keep dmonitoringmodeld off Gold Core 7 (reserved exclusively for modeld SCHED_FIFO 54)
+-  config_realtime_process([0, 1, 2, 3], 5)
++  # Keep dmonitoringmodeld off Gold Core 7 and Silver IRQ cores 0-1 (CFS on Silver 2-3)
++  config_realtime_process([2, 3], 0)
+   gc.disable()
+ 
+   cloudlog.warning("connecting to cabin stream")

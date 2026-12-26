@@ -336,12 +336,15 @@ let
   #   0001: Fix 1 — card.py same-tick carControl wait (NIXPILOT_CARD_SYNC_TX=1)
   #   0002: Fix 2 + Fix 4 — fused_controlsd + native Rust engine (NIXPILOT_FUSED_CONTROLS=1 / NIXPILOT_NATIVE_CONTROLS=1)
   #   0003: Fix 3 — camerad CAMSS VBLANK phase-lock to 100 Hz CAN (NIXPILOT_CAM_CAN_PLL=1)
+  #   0004: Mainline CPU isolation & RT priority hierarchy (pandad Core 4 RT 55, camerad Core 6 RT 54,
+  #         encoderd & Silver estimators demoted to CFS on Silver 2-3 off IRQ cores 0-1)
   lowLatencyControlsPatches = [
     ./features/low-latency-controls/openpilot/0001-card-same-tick-carcontrol-wait.patch
     ./features/low-latency-controls/openpilot/0002-fused-controls-and-native-engine.patch
   ];
   lowLatencyCameraPllPatch = [
     ./features/low-latency-controls/openpilot/0003-camerad-can-phase-pll.patch
+    ./features/low-latency-controls/openpilot/0004-rt-cpu-pinning-hierarchy.patch
   ];
 
   ascentOpenpilotPatches =
