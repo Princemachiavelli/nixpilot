@@ -41,7 +41,7 @@ diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c b/drivers/gpu/
 index 2ac517d..83c3f30 100644
 --- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_vid.c
-@@ -460,11 +460,45 @@ static void dpu_encoder_phys_vid_enable(struct dpu_encoder_phys *phys_enc)
+@@ -460,11 +460,75 @@ static void dpu_encoder_phys_vid_enable(struct dpu_encoder_phys *phys_enc)
  	if (WARN_ON(!phys_enc->hw_intf->ops.enable_timing))
  		return;
  
@@ -74,21 +74,51 @@ index 2ac517d..83c3f30 100644
 +			intf_cfg.merge_3d = phys_enc->hw_pp->merge_3d->idx;
 +
 +		spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
++		if (phys_enc->dpu_kms->rm.has_legacy_ctls) {
++			struct dpu_rm *rm = &phys_enc->dpu_kms->rm;
++
++			for (int i = 0; i < ARRAY_SIZE(rm->ctl_blks); i++) {
++				struct dpu_hw_ctl *other_ctl;
++				struct dpu_hw_intf_cfg zero_cfg = { 0 };
++
++				if (!rm->ctl_blks[i])
++					continue;
++				other_ctl = to_dpu_hw_ctl(rm->ctl_blks[i]);
++				if (other_ctl == phys_enc->hw_ctl ||
++				    !other_ctl->ops.get_active_intf ||
++				    other_ctl->ops.get_active_intf(other_ctl) != phys_enc->hw_intf->idx)
++					continue;
++				if (other_ctl->ops.clear_all_blendstages)
++					other_ctl->ops.clear_all_blendstages(other_ctl);
++				zero_cfg.intf_mode_sel = DPU_CTL_MODE_SEL_VID;
++				if (other_ctl->ops.setup_intf_cfg)
++					other_ctl->ops.setup_intf_cfg(other_ctl, &zero_cfg);
++				other_ctl->ops.clear_pending_flush(other_ctl);
++				if (other_ctl->ops.update_pending_flush_intf)
++					other_ctl->ops.update_pending_flush_intf(other_ctl,
++										 phys_enc->hw_intf->idx);
++				other_ctl->ops.update_pending_flush(other_ctl, BIT(17));
++				other_ctl->ops.trigger_flush(other_ctl);
++				dev_info(phys_enc->dpu_kms->dev->dev,
++					 "DPU INTF_%d tearing down stale bootloader CTL_%d\n",
++					 phys_enc->hw_intf->idx - INTF_0, other_ctl->idx - CTL_0);
++			}
++		}
 +		phys_enc->hw_ctl->ops.setup_intf_cfg(phys_enc->hw_ctl, &intf_cfg);
 +		if (phys_enc->hw_intf->ops.bind_pingpong_blk)
 +			phys_enc->hw_intf->ops.bind_pingpong_blk(phys_enc->hw_intf,
 +								 phys_enc->hw_pp->idx);
 +		spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
 +		dev_info(phys_enc->dpu_kms->dev->dev,
-+			 "DPU INTF_%d adopting live continuous splash timing\n",
-+			 phys_enc->hw_intf->idx - INTF_0);
++			 "DPU INTF_%d adopting live continuous splash timing on CTL_%d\n",
++			 phys_enc->hw_intf->idx - INTF_0, phys_enc->hw_ctl->idx - CTL_0);
 +	} else {
 +		dpu_encoder_phys_vid_setup_timing_engine(phys_enc);
 +	}
  
  	/*
  	 * For single flush cases (dual-ctl or pp-split), skip setting the
-@@ -499,7 +533,7 @@ skip_flush:
+@@ -499,7 +562,7 @@ skip_flush:
  
  	/* ctl_flush & timing engine enable will be triggered by framework */
  	if (phys_enc->enable_state == DPU_ENC_DISABLED)
@@ -97,16 +127,115 @@ index 2ac517d..83c3f30 100644
  }
  
  static int dpu_encoder_phys_vid_wait_for_tx_complete(
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c
+index 1111111..2222222 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.c
+@@ -655,6 +655,16 @@ static void dpu_hw_ctl_intf_cfg(struct dpu_hw_ctl *ctx,
+ 	DPU_REG_WRITE(c, CTL_TOP, intf_cfg);
+ }
+ 
++static enum dpu_intf dpu_hw_ctl_get_active_intf(struct dpu_hw_ctl *ctx)
++{
++	u32 intf = (DPU_REG_READ(&ctx->hw, CTL_TOP) >> 4) & 0xF;
++
++	if (intf > INTF_NONE && intf < INTF_MAX)
++		return intf;
++
++	return INTF_NONE;
++}
++
+ static void dpu_hw_ctl_reset_intf_cfg_v1(struct dpu_hw_ctl *ctx,
+ 		struct dpu_hw_intf_cfg *cfg)
+ {
+@@ -835,6 +845,7 @@ struct dpu_hw_ctl *dpu_hw_ctl_init(struct drm_device *dev,
+ 	} else {
+ 		c->ops.trigger_flush = dpu_hw_ctl_trigger_flush;
+ 		c->ops.setup_intf_cfg = dpu_hw_ctl_intf_cfg;
++		c->ops.get_active_intf = dpu_hw_ctl_get_active_intf;
+ 		c->ops.update_pending_flush_intf =
+ 			dpu_hw_ctl_update_pending_flush_intf;
+ 		c->ops.update_pending_flush_wb = dpu_hw_ctl_update_pending_flush_wb;
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.h
+index 1111111..2222222 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_ctl.h
+@@ -231,6 +231,13 @@ struct dpu_hw_ctl_ops {
+ 	void (*setup_intf_cfg)(struct dpu_hw_ctl *ctx,
+ 		struct dpu_hw_intf_cfg *cfg);
+ 
++	/**
++	 * @get_active_intf: Read legacy CTL_TOP interface index (pre-v5 DPU)
++	 * @ctx: ctl path ctx pointer
++	 * @Return: active enum dpu_intf (INTF_NONE if unbound)
++	 */
++	enum dpu_intf (*get_active_intf)(struct dpu_hw_ctl *ctx);
++
+ 	/**
+ 	 * @reset_intf_cfg: reset ctl_path interface config
+ 	 * @ctx    : ctl path ctx pointer
 diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
 index da3556e..812c06d 100644
 --- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
 +++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
-@@ -486,6 +486,12 @@ static void dpu_kms_complete_commit(struct msm_kms *kms, unsigned crtc_mask)
+@@ -12,6 +12,7 @@
+ 
+ #include <linux/debugfs.h>
+ #include <linux/dma-buf.h>
++#include <linux/of_address.h>
+ #include <linux/of_irq.h>
+ #include <linux/pm_opp.h>
+ 
+@@ -476,16 +477,56 @@ static void dpu_kms_flush_commit(struct msm_kms *kms, unsigned crtc_mask)
+ 	}
+ }
+ 
++static void dpu_kms_unmap_splash_region(struct dpu_kms *dpu_kms)
++{
++	struct device *mdss_dev = dpu_kms->dev->dev->parent;
++	struct device_node *np;
++	struct resource r;
++	struct msm_mmu *mmu;
++	size_t sz;
++
++	if (!mdss_dev || !mdss_dev->of_node || !dpu_kms->base.vm)
++		return;
++
++	np = of_parse_phandle(mdss_dev->of_node, "memory-region", 0);
++	if (!np)
++		return;
++
++	if (of_node_name_prefix(np, "splash_region") &&
++	    of_address_to_resource(np, 0, &r) == 0) {
++		sz = PAGE_ALIGN(resource_size(&r));
++		mmu = to_msm_vm(dpu_kms->base.vm)->mmu;
++		if (mmu && mmu->funcs && mmu->funcs->unmap) {
++			mmu->funcs->unmap(mmu, r.start, sz);
++			dev_info(dpu_kms->dev->dev,
++				 "cont_splash post-handoff unmapped %pR\n", &r);
++		}
++	}
++	of_node_put(np);
++}
++
+ static void dpu_kms_complete_commit(struct msm_kms *kms, unsigned crtc_mask)
+ {
+ 	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
+ 	struct drm_crtc *crtc;
+ 
+ 	DPU_ATRACE_BEGIN("kms_complete_commit");
+ 
  	for_each_crtc_mask(dpu_kms->dev, crtc, crtc_mask)
  		dpu_crtc_complete_commit(crtc);
  
 +	if (dpu_kms->cont_splash_active && crtc_mask) {
++		for_each_crtc_mask(dpu_kms->dev, crtc, crtc_mask) {
++			if (crtc->state && crtc->state->active)
++				drm_crtc_wait_one_vblank(crtc);
++		}
++		dpu_kms_unmap_splash_region(dpu_kms);
 +		dpu_kms->cont_splash_active = false;
++		dpu_kms->rm.cont_splash_ctl_idx = -1;
 +		pm_runtime_put(&dpu_kms->pdev->dev);
 +		dev_info(dpu_kms->dev->dev, "DPU continuous splash handoff complete\n");
 +	}
@@ -114,7 +243,7 @@ index da3556e..812c06d 100644
  	DPU_ATRACE_END("kms_complete_commit");
  }
  
-@@ -1279,7 +1285,26 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
+@@ -1279,7 +1320,41 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
  
  	dpu_vbif_init_memtypes(dpu_kms);
  
@@ -128,9 +257,24 @@ index da3556e..812c06d 100644
 +		hw_intf->ops.get_status(hw_intf, &s);
 +		if (s.is_en) {
 +			dpu_kms->cont_splash_active = true;
++			if (dpu_kms->rm.has_legacy_ctls) {
++				for (int j = 0; j < ARRAY_SIZE(dpu_kms->rm.ctl_blks); j++) {
++					struct dpu_hw_ctl *ctl;
++
++					if (!dpu_kms->rm.ctl_blks[j])
++						continue;
++					ctl = to_dpu_hw_ctl(dpu_kms->rm.ctl_blks[j]);
++					if (ctl->ops.get_active_intf &&
++					    ctl->ops.get_active_intf(ctl) == hw_intf->idx) {
++						dpu_kms->rm.cont_splash_ctl_idx = j;
++						break;
++					}
++				}
++			}
 +			dev_info(dev->dev,
-+				 "DPU continuous splash active on INTF_%d (frame=%u line=%u)\n",
-+				 hw_intf->idx - INTF_0, s.frame_count, s.line_count);
++				 "DPU continuous splash active on INTF_%d (ctl=%d frame=%u line=%u)\n",
++				 hw_intf->idx - INTF_0, dpu_kms->rm.cont_splash_ctl_idx,
++				 s.frame_count, s.line_count);
 +			break;
 +		}
 +	}
@@ -141,6 +285,51 @@ index da3556e..812c06d 100644
 +	}
  
  	return 0;
+ 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
+index 1111111..2222222 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.c
+@@ -53,6 +53,7 @@ int dpu_rm_init(struct drm_device *dev,
+ 	memset(rm, 0, sizeof(*rm));
+ 
+ 	rm->has_legacy_ctls = (cat->mdss_ver->core_major_ver < 5);
++	rm->cont_splash_ctl_idx = -1;
+ 
+ 	/* Interrogate HW catalog and create tracking items for hw blocks */
+ 	for (i = 0; i < cat->mixer_count; i++) {
+@@ -453,7 +454,18 @@ static int _dpu_rm_reserve_ctls(
+ 		needs_split_display = false;
+ 	}
+ 
+-	for (j = 0; j < ARRAY_SIZE(rm->ctl_blks); j++) {
++	if (rm->has_legacy_ctls && num_ctls == 1 &&
++	    rm->cont_splash_ctl_idx >= 0 &&
++	    rm->cont_splash_ctl_idx < ARRAY_SIZE(rm->ctl_blks) &&
++	    rm->ctl_blks[rm->cont_splash_ctl_idx] &&
++	    !reserved_by_other(global_state->ctl_to_crtc_id,
++			       rm->cont_splash_ctl_idx, crtc_id)) {
++		ctl_idx[0] = rm->cont_splash_ctl_idx;
++		i = 1;
++		DPU_DEBUG("CTL_%d adopted from continuous splash\n", ctl_idx[0]);
++	}
++
++	for (j = 0; i < num_ctls && j < ARRAY_SIZE(rm->ctl_blks); j++) {
+ 		const struct dpu_hw_ctl *ctl;
+ 		unsigned long features;
+ 		bool has_split_display;
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h
+index 1111111..2222222 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_rm.h
+@@ -40,7 +40,8 @@ struct dpu_rm {
+ 	struct dpu_hw_sspp *hw_sspp[SSPP_MAX - SSPP_NONE];
+ 	struct dpu_hw_blk *cdm_blk;
+ 	bool has_legacy_ctls;
++	int cont_splash_ctl_idx;
+ };
+ 
+ struct dpu_rm_sspp_requirements {
  
 diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.h
 index e39831a..9ff6e58 100644
