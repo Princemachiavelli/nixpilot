@@ -649,3 +649,96 @@ def test_fix2_fused_controlsd_real_msgq_daemons(monkeypatch):
     assert obs.seen[topic], f"fused_controlsd failed to publish real msgq topic: {topic}"
   print("\n[Integration Fix 2+4] Real Car + SelfdriveD + Controls + Rust engine over real msgq: ALL 6 TOPICS LIVE")
 
+
+def test_poc_rt_memory_hardening_and_zero_fault_steady_state():
+  """Verify harden_realtime_memory() configures glibc mallopt + stack prefault and holds 0 major/minor faults in steady state."""
+  import ctypes
+  import gc
+  import resource
+  import time
+  import numpy as np
+  from opendbc.car.subaru.interface import CarInterface
+  from opendbc.car.subaru.values import CAR
+  from openpilot.common.realtime import harden_realtime_memory
+  from openpilot.selfdrive.controls.native_controls import NativeControlsEngine
+
+  res = harden_realtime_memory(prefault_stack_kb=128)
+  assert res["mallopt"] is True, f"glibc mallopt hardening must succeed on Linux, got {res}"
+  assert res["prefault"] is True, f"stack prefault must succeed, got {res}"
+
+  CP = CarInterface.get_non_essential_params(CAR.SUBARU_ASCENT_2023)
+  eng = NativeControlsEngine(CP, early_e2e_nav=True, mads_override_torque=150.0)
+  gc.disable()
+  try:
+    # Warm up arena & ctypes structures
+    for _ in range(200):
+      eng._lib.nixpilot_controls_step(eng._handle, ctypes.byref(eng._inp), ctypes.byref(eng._out))
+
+    r0 = resource.getrusage(resource.RUSAGE_SELF)
+    dts_us = np.empty(5000, dtype=np.float64)
+    for i in range(5000):
+      t0 = time.perf_counter_ns()
+      eng._lib.nixpilot_controls_step(eng._handle, ctypes.byref(eng._inp), ctypes.byref(eng._out))
+      dts_us[i] = (time.perf_counter_ns() - t0) * 1e-3
+    r1 = resource.getrusage(resource.RUSAGE_SELF)
+  finally:
+    gc.enable()
+
+  d_maj = r1.ru_majflt - r0.ru_majflt
+  d_min = r1.ru_minflt - r0.ru_minflt
+  p50 = float(np.percentile(dts_us, 50))
+  p99 = float(np.percentile(dts_us, 99))
+  p999 = float(np.percentile(dts_us, 99.9))
+  mx = float(np.max(dts_us))
+  print(f"\n[PoC RT Hardening] 5000 Rust 100Hz ticks: majflt={d_maj} minflt={d_min} p50={p50:.2f}us p99={p99:.2f}us p99.9={p999:.2f}us max={mx:.2f}us")
+  assert d_maj == 0, f"expected 0 major page faults in steady state, got {d_maj}"
+  assert d_min == 0, f"expected 0 minor page faults in steady state, got {d_min}"
+  assert p99 < 50.0, f"expected p99 < 50us, got {p99:.2f}us"
+
+
+def test_poc_dm_gpu_tdma_phase_lock():
+  """Verify dmonitoringmodeld GPU TDMA phase-lock schedules strictly inside the post-modelV2 idle window."""
+  import ast
+  import pathlib
+  import time
+  import openpilot.selfdrive.modeld as modeld_pkg
+
+  dm_src = (pathlib.Path(modeld_pkg.__file__).parent / "dmonitoringmodeld.py").read_text()
+  tree = ast.parse(dm_src)
+  fn_node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "wait_for_modeld_gpu_idle_window")
+  ns = {"time": time}
+  exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "dmonitoringmodeld.py", "exec"), ns)
+  wait_for_modeld_gpu_idle_window = ns["wait_for_modeld_gpu_idle_window"]
+
+  class _FakeSM:
+    def __init__(self, fire_on_update: int | None = None):
+      self.updated = {"modelV2": False}
+      self.calls = 0
+      self.fire_on_update = fire_on_update
+
+    def update(self, timeout_ms: int):
+      self.calls += 1
+      time.sleep(min(timeout_ms, 2) / 1000.0)
+      if self.fire_on_update is not None and self.calls >= self.fire_on_update:
+        self.updated["modelV2"] = True
+
+  # 1. modelV2 arrived 3 ms ago -> right inside post-modelV2 idle window -> 0 ms wait
+  sm1 = _FakeSM()
+  t_recent = time.monotonic() - 0.003
+  waited, rx = wait_for_modeld_gpu_idle_window(sm1, t_recent, max_wait_s=0.055, fresh_window_s=0.012)
+  assert waited is False and sm1.calls == 0 and rx == t_recent
+
+  # 2. modelV2 arrived 35 ms ago (modeld about to run!) -> waits until next modelV2 arrives
+  sm2 = _FakeSM(fire_on_update=3)
+  t_old = time.monotonic() - 0.035
+  waited, rx = wait_for_modeld_gpu_idle_window(sm2, t_old, max_wait_s=0.055, fresh_window_s=0.012)
+  assert waited is True and sm2.calls == 3 and rx > t_old
+
+  # 3. modelV2 absent/stale (>0.5s) -> instant fallback (0 ms delay, never stalls DM)
+  sm3 = _FakeSM()
+  waited, _ = wait_for_modeld_gpu_idle_window(sm3, 0.0, max_wait_s=0.055)
+  assert waited is False and sm3.calls == 0
+  waited_stale, _ = wait_for_modeld_gpu_idle_window(sm3, time.monotonic() - 1.0, max_wait_s=0.055, stale_s=0.5)
+  assert waited_stale is False and sm3.calls == 0
+  print("\n[PoC GPU TDMA] post-modelV2 idle window dispatch, collision avoidance, and stale fallback: PASS")
+

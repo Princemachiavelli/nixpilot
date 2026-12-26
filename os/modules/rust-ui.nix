@@ -60,11 +60,13 @@ in
         Group = "comma";
         Slice = "app.slice";
         LimitRTPRIO = 100;
+        LimitMEMLOCK = "infinity";
         OOMScoreAdjust = -400;
         Environment = [
           "NIXPILOT_UI_ASSETS=${cfg.openpilot}/openpilot/selfdrive/assets"
           "PARAMS_ROOT=/data/params/d"
-        ];
+        ]
+        ++ lib.optional (cfg.lowLatency.rtMemlock or false) "NIXPILOT_RT_MEMLOCK=1";
         ExecStart = "${cfg.rustUi.package}/bin/nixpilot-ui";
       };
     };

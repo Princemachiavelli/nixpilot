@@ -160,6 +160,8 @@ in
                 fusedControls = true;
                 cameraCanPll = true;
                 nativeControls = true;
+                rtMemlock = true;
+                dmGpuPhaseLock = true;
               };
             };
             mainline-pix-sng-e2e-stock = sngE2eBase;

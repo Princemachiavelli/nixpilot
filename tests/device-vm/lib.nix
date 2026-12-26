@@ -45,11 +45,14 @@
     }:
     let
       maxIters = builtins.div (timeoutSec + pollIntervalSec - 1) pollIntervalSec;
-      cleanCmd = lib.strings.trim qemuCmd;
+      # Avoid lib.strings.trim (uses builtins.match, which strips Nix string context from
+      # ${kernel} and ${systemImg} and causes missing /nix/store inputs in sandboxed builds).
     in
     ''
       : > ${logFile}
-      ${cleanCmd} < /dev/null > ${logFile} 2>&1 &
+      (
+      ${qemuCmd}
+      ) < /dev/null > ${logFile} 2>&1 &
       _qemu_pid=$!
       ${lib.optionalString streamOutput ''
         tail -f --pid=$_qemu_pid ${logFile} &

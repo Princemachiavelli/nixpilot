@@ -52,6 +52,16 @@ in
       default = false;
       description = "Fix 4: accelerate 100 Hz controlsd/fused_controlsd math via native Rust libnixpilot_controls.so.";
     };
+    rtMemlock = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Constant-time PoC: mlockall + glibc mallopt arena lock + stack prefault on RT daemons and nixpilot-ui.";
+    };
+    dmGpuPhaseLock = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Constant-time PoC: TDMA phase-lock dmonitoringmodeld GPU submits right after modelV2 completion.";
+    };
   };
 
   config = {
@@ -73,6 +83,12 @@ in
       // lib.optionalAttrs cfg.nativeControls {
         NIXPILOT_NATIVE_CONTROLS = "1";
         NIXPILOT_CONTROLS_LIB = "${npPkgs.nixpilot-controls}/lib/libnixpilot_controls.so";
+      }
+      // lib.optionalAttrs cfg.rtMemlock {
+        NIXPILOT_RT_MEMLOCK = "1";
+      }
+      // lib.optionalAttrs cfg.dmGpuPhaseLock {
+        NIXPILOT_DM_PHASE_LOCK = "1";
       };
   };
 }

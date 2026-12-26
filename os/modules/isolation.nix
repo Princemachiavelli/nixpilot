@@ -121,6 +121,7 @@ in
           Nice = 0;
           IOSchedulingClass = "best-effort";
           IOSchedulingPriority = 4;
+          LimitMEMLOCK = "infinity";
         };
       });
     }
@@ -130,9 +131,74 @@ in
         description = "openpilot and the comma units of AGNOS' app group";
         unitConfig.DefaultDependencies = false;
       };
-      systemd.services = lib.genAttrs appUnits (_: {
-        serviceConfig.Slice = "app.slice";
-      });
+      systemd.services =
+        (lib.genAttrs appUnits (_: {
+          serviceConfig.Slice = "app.slice";
+        }))
+        // {
+          # Constant-time RT IRQ & kernel-thread tuning on mainline SDM845:
+          # - Promotes `spi0` pump kthread from FF 1 -> FF 56 (above pandad FF 55 and FF 50
+          #   thermal/USB/modem IRQ threads) to eliminate SPI priority inversion.
+          # - Promotes `drm_sched` / `msm` GPU kthreads (if present) to FF 54 (matching modeld).
+          # - Separates Panda SPI (`880000.spi`) & camera (`camss`) IRQs onto CPU 1 while keeping
+          #   UFS flash writeback (`ufshcd`) isolated on CPU 0.
+          nixpilot-rt-irq = {
+            description = "Tune RT priorities for Panda SPI, DRM GPU schedulers, and sensor IRQs";
+            wantedBy = [ "multi-user.target" ];
+            after = [
+              "systemd-udevd.service"
+              "local-fs.target"
+            ];
+            before = [ "comma.service" ];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              Slice = "app.slice";
+              CPUAffinity = "0-7";
+              Nice = 0;
+            };
+            path = [
+              pkgs.util-linux
+              pkgs.procps
+              pkgs.gawk
+              pkgs.gnugrep
+            ];
+            script = ''
+              set -u
+              # 1. Promote spi0 pump kthread (default SCHED_FIFO 1) above pandad (55) & irq/* (50)
+              for pid in $(pgrep -x spi0 2>/dev/null || true); do
+                chrt -f -p 56 "$pid" 2>/dev/null || true
+                taskset -pc 3 "$pid" 2>/dev/null || true
+              done
+
+              # 2. Promote drm_sched / msm GPU submit kthreads (if present) to match modeld (FF 54)
+              for pid in $(pgrep -f '^(drm_sched|msm_gpu|gfx)' 2>/dev/null || true); do
+                chrt -f -p 54 "$pid" 2>/dev/null || true
+                taskset -pc 2-3 "$pid" 2>/dev/null || true
+              done
+
+              # 3. Isolate UFS flash IRQs on CPU 0; steer Panda SPI & CAMSS sensor IRQs to CPU 1
+              if [ -r /proc/interrupts ]; then
+                while read -r irq rest; do
+                  irq="''${irq%:}"
+                  case "$irq" in
+                    *[!0-9]*|"") continue ;;
+                  esac
+                  aff="/proc/irq/$irq/smp_affinity_list"
+                  [ -w "$aff" ] || continue
+                  case "$rest" in
+                    *ufshcd*)
+                      echo 0 > "$aff" 2>/dev/null || true
+                      ;;
+                    *880000.spi*|*camss*)
+                      echo 1 > "$aff" 2>/dev/null || true
+                      ;;
+                  esac
+                done < /proc/interrupts
+              fi
+            '';
+          };
+        };
     })
   ];
 }

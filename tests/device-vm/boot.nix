@@ -181,7 +181,7 @@ let
     "irqaffinity=0-1"
     # a generated unit has systemd's default PATH (/usr/bin, /bin): on NixOS only /bin/sh is there
     # udev makes the link of the check disk
-    "systemd.run=\"/bin/sh -c 'until [ -e /dev/disk/by-id/virtio-nixpilot-check ]; do sleep 1; done; exec /bin/sh /dev/disk/by-id/virtio-nixpilot-check'\""
+    "systemd.run=\"/bin/sh -c 'PATH=/run/current-system/sw/bin:\$PATH; until [ -e /dev/disk/by-id/virtio-nixpilot-check ]; do sleep 1; done; exec /bin/sh /dev/disk/by-id/virtio-nixpilot-check'\""
     "systemd.run_success_action=poweroff"
     "systemd.run_failure_action=poweroff"
     # the run generator links default.target to kernel-command-line.target in /run/systemd/generator, but the

@@ -137,6 +137,16 @@ in
                   default = null;
                   description = "Fix 4: native Rust libnixpilot_controls.so 100 Hz control kernel.";
                 };
+                rtMemlock = mkOption {
+                  type = types.nullOr types.bool;
+                  default = null;
+                  description = "Constant-time PoC: mlockall + glibc mallopt arena lock + stack prefault.";
+                };
+                dmGpuPhaseLock = mkOption {
+                  type = types.nullOr types.bool;
+                  default = null;
+                  description = "Constant-time PoC: TDMA phase-lock dmonitoringmodeld GPU submits after modelV2.";
+                };
               };
             };
             default = { };
@@ -188,6 +198,8 @@ in
               || p.lowLatency.fusedControls != null
               || p.lowLatency.cameraCanPll != null
               || p.lowLatency.nativeControls != null
+              || p.lowLatency.rtMemlock != null
+              || p.lowLatency.dmGpuPhaseLock != null
             )
             {
               lowLatency =
@@ -202,6 +214,12 @@ in
                 }
                 // lib.optionalAttrs (p.lowLatency.nativeControls != null) {
                   nativeControls = lib.mkForce p.lowLatency.nativeControls;
+                }
+                // lib.optionalAttrs (p.lowLatency.rtMemlock != null) {
+                  rtMemlock = lib.mkForce p.lowLatency.rtMemlock;
+                }
+                // lib.optionalAttrs (p.lowLatency.dmGpuPhaseLock != null) {
+                  dmGpuPhaseLock = lib.mkForce p.lowLatency.dmGpuPhaseLock;
                 };
             };
         }

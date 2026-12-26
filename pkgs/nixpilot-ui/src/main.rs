@@ -44,6 +44,27 @@ fn pin_core5_rt() {
     // RT 40: isolated on Gold Core 5, strictly below all driving/vision RT priorities (51-55).
     let param = libc::sched_param { sched_priority: 40 };
     let _ = libc::sched_setscheduler(0, libc::SCHED_FIFO | libc::SCHED_RESET_ON_FORK, &param);
+
+    if std::env::var("NIXPILOT_RT_MEMLOCK").as_deref() == Ok("1") {
+      // Suppress glibc mmap/trim churn (prevents mmap_lock + cross-core TLB shootdowns) and lock pages.
+      #[cfg(target_env = "gnu")]
+      {
+        extern "C" {
+          fn mallopt(param: libc::c_int, value: libc::c_int) -> libc::c_int;
+        }
+        const M_TRIM_THRESHOLD: libc::c_int = -1;
+        const M_TOP_PAD: libc::c_int = -2;
+        const M_MMAP_THRESHOLD: libc::c_int = -3;
+        let _ = mallopt(M_TRIM_THRESHOLD, -1);
+        let _ = mallopt(M_TOP_PAD, 1024 * 1024);
+        let _ = mallopt(M_MMAP_THRESHOLD, 256 * 1024);
+      }
+      let _ = libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE);
+      let mut stack_touch = [0u8; 128 * 1024];
+      for i in (0..stack_touch.len()).step_by(4096) {
+        std::ptr::write_volatile(&mut stack_touch[i], 0);
+      }
+    }
   }
 }
 
