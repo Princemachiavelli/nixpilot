@@ -52,6 +52,11 @@ in
       default = false;
       description = "Fix 4: accelerate 100 Hz controlsd/fused_controlsd math via native Rust libnixpilot_controls.so.";
     };
+    nativeSubaruCan = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Phase 4: native zero-alloc Rust Subaru Gen2 100 Hz angle controller & 0x124/0x3C4 CAN TX fast path.";
+    };
     rtMemlock = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -65,7 +70,7 @@ in
   };
 
   config = {
-    environment.systemPackages = lib.optionals cfg.nativeControls [ npPkgs.nixpilot-controls ];
+    environment.systemPackages = lib.optionals (cfg.nativeControls || cfg.nativeSubaruCan) [ npPkgs.nixpilot-controls ];
 
     nixpilot.extraEnv =
       lib.optionalAttrs cfg.syncCarControlTx {
@@ -82,6 +87,10 @@ in
       }
       // lib.optionalAttrs cfg.nativeControls {
         NIXPILOT_NATIVE_CONTROLS = "1";
+        NIXPILOT_CONTROLS_LIB = "${npPkgs.nixpilot-controls}/lib/libnixpilot_controls.so";
+      }
+      // lib.optionalAttrs cfg.nativeSubaruCan {
+        NIXPILOT_NATIVE_SUBARU_CAN = "1";
         NIXPILOT_CONTROLS_LIB = "${npPkgs.nixpilot-controls}/lib/libnixpilot_controls.so";
       }
       // lib.optionalAttrs cfg.rtMemlock {

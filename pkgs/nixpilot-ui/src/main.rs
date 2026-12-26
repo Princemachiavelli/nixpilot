@@ -1,5 +1,6 @@
 pub use nixpilot_cereal::{car_capnp, custom_capnp, deprecated_capnp, log_capnp};
 
+mod bg_params;
 mod canvas;
 mod display;
 mod headless;

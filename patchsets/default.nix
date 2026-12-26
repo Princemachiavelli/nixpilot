@@ -348,6 +348,8 @@ let
     ./features/low-latency-controls/openpilot/0003-camerad-can-phase-pll.patch
     ./features/low-latency-controls/openpilot/0004-rt-cpu-pinning-hierarchy.patch
     ./features/low-latency-controls/openpilot/0005-constant-time-rt-hardening-and-gpu-tdma.patch
+    ./features/low-latency-controls/openpilot/0006-phase2-zero-disk-rt-loops.patch
+    ./features/low-latency-controls/openpilot/0007-phase4-rust-subaru-can-fastpath.patch
   ];
 
   ascentOpenpilotPatches =

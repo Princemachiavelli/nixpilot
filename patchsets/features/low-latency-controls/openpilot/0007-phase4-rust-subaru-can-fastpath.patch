@@ -1,0 +1,315 @@
+diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdrive/controls/native_controls.py
+--- a/openpilot/selfdrive/controls/native_controls.py
++++ b/openpilot/selfdrive/controls/native_controls.py
+@@ -108,6 +108,56 @@ class ControlsOutputC(ctypes.Structure):
+   ]
+ 
+ 
++class SubaruAngleConfigC(ctypes.Structure):
++  _fields_ = [
++    ("wheelbase", ctypes.c_double),
++    ("center_to_front", ctypes.c_double),
++    ("tire_stiffness_front_per_mass", ctypes.c_double),
++    ("tire_stiffness_rear_per_mass", ctypes.c_double),
++    ("steer_ratio", ctypes.c_double),
++    ("steer_step", ctypes.c_uint32),
++    ("steer_angle_max", ctypes.c_double),
++    ("max_angle_rate", ctypes.c_double),
++    ("max_active_angle_deg", ctypes.c_double),
++    ("max_lateral_accel", ctypes.c_double),
++    ("max_lateral_jerk", ctypes.c_double),
++  ]
++
++
++class SubaruAngleInputC(ctypes.Structure):
++  _fields_ = [
++    ("v_ego", ctypes.c_double),
++    ("steering_angle_deg", ctypes.c_double),
++    ("steering_angle_des_deg", ctypes.c_double),
++    ("steering_pressed", ctypes.c_uint8),
++    ("lat_active", ctypes.c_uint8),
++    ("suppress_lkas_alert", ctypes.c_uint8),
++    ("visual_alert_is_steer_required", ctypes.c_uint8),
++    ("has_es_lkas_alert", ctypes.c_uint8),
++    ("es_lkas_alert_counter", ctypes.c_uint8),
++    ("es_lkas_alert_signal1", ctypes.c_uint8),
++    ("es_lkas_alert", ctypes.c_uint8),
++    ("es_lkas_alert_msg", ctypes.c_uint8),
++    ("es_lkas_hud_lights", ctypes.c_uint8),
++    ("es_acc_lead_led", ctypes.c_uint8),
++    ("es_lkas_alert_signal2", ctypes.c_uint16),
++  ]
++
++
++class SubaruAngleOutputC(ctypes.Structure):
++  _fields_ = [
++    ("frame", ctypes.c_uint64),
++    ("apply_angle_last", ctypes.c_double),
++    ("angle_filter_x", ctypes.c_double),
++    ("lat_active_last", ctypes.c_uint8),
++    ("send_lkas_angle", ctypes.c_uint8),
++    ("lkas_angle_counter_next", ctypes.c_uint8),
++    ("lkas_angle_data", ctypes.c_uint8 * 8),
++    ("send_lkas_alert", ctypes.c_uint8),
++    ("lkas_alert_data", ctypes.c_uint8 * 8),
++  ]
++
++
+ def _load_library() -> ctypes.CDLL:
+   candidates: list[str] = []
+   env_path = os.getenv("NIXPILOT_CONTROLS_LIB")
+@@ -134,6 +184,17 @@ def _load_library() -> ctypes.CDLL:
+         ctypes.POINTER(ControlsOutputC),
+       ]
+       lib.nixpilot_controls_step.restype = ctypes.c_int
++      if hasattr(lib, "nixpilot_subaru_angle_new"):
++        lib.nixpilot_subaru_angle_new.argtypes = [ctypes.POINTER(SubaruAngleConfigC)]
++        lib.nixpilot_subaru_angle_new.restype = ctypes.c_void_p
++        lib.nixpilot_subaru_angle_free.argtypes = [ctypes.c_void_p]
++        lib.nixpilot_subaru_angle_free.restype = None
++        lib.nixpilot_subaru_angle_step.argtypes = [
++          ctypes.c_void_p,
++          ctypes.POINTER(SubaruAngleInputC),
++          ctypes.POINTER(SubaruAngleOutputC),
++        ]
++        lib.nixpilot_subaru_angle_step.restype = ctypes.c_int
+       return lib
+     except OSError as e:
+       last_err = e
+@@ -284,3 +345,169 @@ class NativeControlsEngine:
+     angle_log.steeringAngleDeg = float(CS.steeringAngleDeg)
+     angle_log.steeringAngleDesiredDeg = float(out.steering_angle_deg)
+     return CC, angle_log
++
++
++class NativeSubaruAngleController:
++  """Zero-alloc Rust fast path for Subaru Global Gen2 `LKAS_ANGLE` 100 Hz CAN TX (`0x124` + `0x3C4`).
++
++  Mirrors `opendbc/car/subaru/carcontroller.py` bit-for-bit on the 50/100 Hz steering & alert frames
++  and delegates only 10 Hz dash/infotainment/cancel/SNG messages to `subarucan`.
++  """
++
++  def __init__(self, CI) -> None:
++    from opendbc.car import structs
++    from opendbc.car.subaru import subarucan
++    from opendbc.car.subaru.carcontroller import MAX_ACTIVE_ANGLE_DEG
++    from opendbc.car.subaru.values import CanBus, SubaruFlags
++
++    self._CI = CI
++    self._CC = CI.CC
++    self._CP = CI.CP
++    self._subarucan = subarucan
++    self._CanBus = CanBus
++    self._SubaruFlags = SubaruFlags
++    self._gear_drive = structs.CarState.GearShifter.drive
++    self._visual_steer_req = car.CarControl.HUDControl.VisualAlert.steerRequired
++    self._lib = _load_library()
++    if not hasattr(self._lib, "nixpilot_subaru_angle_new"):
++      raise RuntimeError("libnixpilot_controls.so missing nixpilot_subaru_angle_new")
++
++    vm = self._CC.VM
++    p = self._CC.p
++    cfg = SubaruAngleConfigC()
++    cfg.wheelbase = float(vm.l)
++    cfg.center_to_front = float(vm.aF)
++    cfg.tire_stiffness_front_per_mass = float(vm.cF_orig)
++    cfg.tire_stiffness_rear_per_mass = float(vm.cR_orig)
++    cfg.steer_ratio = float(vm.sR)
++    cfg.steer_step = int(p.STEER_STEP)
++    cfg.steer_angle_max = float(p.ANGLE_LIMITS.STEER_ANGLE_MAX)
++    cfg.max_angle_rate = float(p.ANGLE_LIMITS.MAX_ANGLE_RATE)
++    cfg.max_active_angle_deg = float(MAX_ACTIVE_ANGLE_DEG)
++    cfg.max_lateral_accel = float(p.ANGLE_LIMITS.MAX_LATERAL_ACCEL)
++    cfg.max_lateral_jerk = float(p.ANGLE_LIMITS.MAX_LATERAL_JERK)
++
++    self._handle = self._lib.nixpilot_subaru_angle_new(ctypes.byref(cfg))
++    if not self._handle:
++      raise RuntimeError("nixpilot_subaru_angle_new returned NULL")
++    self._inp = SubaruAngleInputC()
++    self._out = SubaruAngleOutputC()
++    self._ascent_lkas_alert = bool(self._CP.flags & SubaruFlags.ASCENT_LKAS_ALERT)
++    self._send_infotainment = bool(self._CP.flags & SubaruFlags.SEND_INFOTAINMENT)
++    self._hybrid = bool(self._CP.flags & SubaruFlags.HYBRID)
++    self._gen2 = bool(self._CP.flags & SubaruFlags.GLOBAL_GEN2)
++    sng_flag = getattr(SubaruFlags, "SNG", 0)
++    self._sng = bool(sng_flag and (self._CP.flags & sng_flag) and hasattr(self._CC, "sng_burst"))
++
++  def __del__(self) -> None:
++    h = getattr(self, "_handle", None)
++    lib = getattr(self, "_lib", None)
++    if h and lib:
++      lib.nixpilot_subaru_angle_free(h)
++      self._handle = None
++
++  @staticmethod
++  def is_supported(CP: car.CarParams, CC) -> bool:
++    if CP.brand != "subaru" or CC is None or CP.openpilotLongitudinalControl:
++      return False
++    try:
++      from opendbc.car.subaru.values import SubaruFlags
++    except Exception:
++      return False
++    flags = int(CP.flags)
++    return bool(flags & SubaruFlags.LKAS_ANGLE) and not bool(flags & SubaruFlags.PREGLOBAL) and not bool(flags & SubaruFlags.DISABLE_EYESIGHT)
++
++  def apply(self, CC: car.CarControl, now_nanos: int):
++    CS_obj = self._CI.CS
++    CS_out = CS_obj.out
++    actuators = CC.actuators
++    hud_control = CC.hudControl
++
++    inp = self._inp
++    inp.v_ego = float(CS_out.vEgo)
++    inp.steering_angle_deg = float(CS_out.steeringAngleDeg)
++    inp.steering_angle_des_deg = float(actuators.steeringAngleDeg)
++    inp.steering_pressed = 1 if CS_out.steeringPressed else 0
++    inp.lat_active = 1 if CC.latActive else 0
++    inp.suppress_lkas_alert = 1 if CC.enabled else 0
++    inp.visual_alert_is_steer_required = 1 if hud_control.visualAlert == self._visual_steer_req else 0
++
++    alert_msg = CS_obj.es_lkas_alert_msg if self._ascent_lkas_alert else None
++    if alert_msg is not None:
++      inp.has_es_lkas_alert = 1
++      inp.es_lkas_alert_counter = int(alert_msg["COUNTER"]) & 0x0F
++      inp.es_lkas_alert_signal1 = int(alert_msg["Signal1"]) & 0x0F
++      inp.es_lkas_alert = int(alert_msg["LKAS_Alert"]) & 0xFF
++      inp.es_lkas_alert_msg = int(alert_msg["LKAS_Alert_Msg"]) & 0xFF
++      inp.es_lkas_hud_lights = int(alert_msg["LKAS_HUD_Lights"]) & 0xFF
++      inp.es_acc_lead_led = int(alert_msg["ACC_Lead_LED"]) & 0xFF
++      inp.es_lkas_alert_signal2 = int(alert_msg["Signal2"]) & 0xFFFF
++    else:
++      inp.has_es_lkas_alert = 0
++
++    rc = self._lib.nixpilot_subaru_angle_step(self._handle, ctypes.byref(inp), ctypes.byref(self._out))
++    if rc != 0:
++      return self._CI.apply(CC, now_nanos)
++
++    out = self._out
++    frame = int(out.frame)
++    # Mirror state back onto Python CarController so diagnostics & fallback remain 100% synchronized.
++    self._CC.apply_angle_last = float(out.apply_angle_last)
++    self._CC.angle_filter.x = float(out.angle_filter_x)
++    self._CC.lat_active_last = bool(out.lat_active_last)
++    self._CC.frame = frame + 1
++    if out.send_lkas_angle:
++      self._CC.packer.counters[0x124] = int(out.lkas_angle_counter_next)
++
++    can_sends = []
++    if out.send_lkas_angle:
++      can_sends.append((0x124, bytes(out.lkas_angle_data), 0))
++    if out.send_lkas_alert:
++      can_sends.append((0x3C4, bytes(out.lkas_alert_data), 0))
++
++    # Slow 10 Hz EyeSight dash/infotainment/cancel/SNG frames
++    if frame % 10 == 0:
++      can_sends.append(self._subarucan.create_es_dashstatus(
++        self._CC.packer, frame // 10, CS_obj.es_dashstatus_msg, CC.enabled,
++        self._CP.openpilotLongitudinalControl, CC.longActive, hud_control.leadVisible))
++      can_sends.append(self._subarucan.create_es_lkas_state(
++        self._CC.packer, frame // 10, CS_obj.es_lkas_state_msg, CC.enabled, hud_control.visualAlert,
++        hud_control.leftLaneVisible, hud_control.rightLaneVisible,
++        hud_control.leftLaneDepart, hud_control.rightLaneDepart))
++      if self._send_infotainment:
++        can_sends.append(self._subarucan.create_es_infotainment(
++          self._CC.packer, frame // 10, CS_obj.es_infotainment_msg, hud_control.visualAlert))
++
++    if CC.cruiseControl.cancel and not self._hybrid:
++      bus = self._CanBus.alt if self._gen2 else self._CanBus.main
++      can_sends.append(self._subarucan.create_es_distance(
++        self._CC.packer, CS_obj.es_distance_msg["COUNTER"] + 1, CS_obj.es_distance_msg, bus, True))
++
++    if self._sng:
++      if self._CC.sng_cooldown > 0:
++        self._CC.sng_cooldown -= 1
++      sng_armed = (
++        CC.enabled and CS_out.cruiseState.enabled and CS_out.standstill and
++        not CS_out.gasPressed and not CS_out.brakePressed and
++        CS_out.gearShifter == self._gear_drive and
++        CS_obj.es_dashstatus_msg.get("Cruise_State") == 3
++      )
++      close_dist = float(CS_obj.es_distance_msg.get("Close_Distance", 0.0))
++      if not sng_armed:
++        self._CC.sng_burst = 0
++        self._CC.sng_prev_close_dist = 0.0
++      else:
++        if (self._CC.sng_burst == 0 and self._CC.sng_cooldown == 0 and
++            0.5 < self._CC.sng_prev_close_dist < close_dist - 0.04 and 2.5 < close_dist < 4.7):
++          self._CC.sng_burst = 15
++          self._CC.sng_cooldown = 300
++        self._CC.sng_prev_close_dist = close_dist
++        if self._CC.sng_burst > 0:
++          can_sends.append(self._subarucan.create_sng_throttle(self._CC.packer, CS_obj.throttle_msg, 15))
++          self._CC.sng_burst -= 1
++
++    new_actuators = actuators.as_builder() if hasattr(actuators, "as_builder") else actuators
++    new_actuators.steeringAngleDeg = float(out.apply_angle_last)
++    new_actuators.torque = self._CC.apply_torque_last / self._CC.p.STEER_MAX
++    new_actuators.torqueOutputCan = self._CC.apply_torque_last
++    return new_actuators, can_sends
+diff --git a/openpilot/selfdrive/controls/fused_controlsd.py b/openpilot/selfdrive/controls/fused_controlsd.py
+--- a/openpilot/selfdrive/controls/fused_controlsd.py
++++ b/openpilot/selfdrive/controls/fused_controlsd.py
+@@ -11,12 +11,14 @@
+ - Composes directly with `NIXPILOT_NATIVE_CONTROLS=1` (Fix 4 Rust control kernel).
+ """
+ 
++import os
+ import threading
++import time
+ 
+ from openpilot.cereal import log
+ from openpilot.common.realtime import config_realtime_process, Priority
+ from openpilot.common.swaglog import cloudlog
+-from openpilot.selfdrive.car.card import Car
++from openpilot.selfdrive.car.card import Car, REPLAY, can_list_to_can_capnp
+ from openpilot.selfdrive.controls.controlsd import Controls
+ from openpilot.selfdrive.locationd.helpers import Pose
+ from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
+@@ -31,6 +33,26 @@ class FusedControlsDaemon:
+     self.sd = sd_inst if sd_inst is not None else SelfdriveD()
+     self.ctrl = ctrl_inst if ctrl_inst is not None else Controls()
+     self.ticks = 0
++    self.native_subaru_cc = None
++    if os.getenv("NIXPILOT_NATIVE_SUBARU_CAN") == "1":
++      try:
++        from openpilot.selfdrive.controls.native_controls import NativeSubaruAngleController
++        if NativeSubaruAngleController.is_supported(self.car.CP, getattr(self.car.CI, "CC", None)):
++          self.native_subaru_cc = NativeSubaruAngleController(self.car.CI)
++          cloudlog.info("fused_controlsd: Phase 4 native Rust Subaru Gen2 angle CAN TX active")
++      except Exception as e:
++        cloudlog.warning(f"fused_controlsd: native Rust Subaru CAN TX unavailable, using Python fallback: {e}")
++        self.native_subaru_cc = None
++
++  def _controls_update_fast(self, CS, CC):
++    if not self.car.initialized_prev:
++      self.car.CI.init(self.car.CP, *self.car.can_callbacks)
++      self.car.params.put_bool("ControlsReady", True)
++    if self.car.sm.all_alive(['carControl']):
++      now_nanos = self.car.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
++      self.car.last_actuators_output, can_sends = self.native_subaru_cc.apply(CC, now_nanos)
++      self.car.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
++      self.car.CC_prev = CC
+ 
+   def step(self):
+     """Execute one complete 100 Hz cycle: CAN RX -> carState -> selfdrived -> controlsd -> CAN TX."""
+@@ -62,7 +84,10 @@ class FusedControlsDaemon:
+     )
+     if not self.car.CP.passive and initialized:
+       cc_tx = self.car.sm['carControl'] if self.car.sm.seen['carControl'] else CC
+-      self.car.controls_update(CS, cc_tx)
++      if self.native_subaru_cc is not None:
++        self._controls_update_fast(CS, cc_tx)
++      else:
++        self.car.controls_update(CS, cc_tx)
+ 
+     self.car.initialized_prev = initialized
+     self.car.CS_prev = CS
+@@ -74,7 +99,7 @@ class FusedControlsDaemon:
+     t_car = threading.Thread(target=self.car.params_thread, args=(evt,), daemon=True)
+     t_sd = threading.Thread(target=self.sd.params_thread, args=(evt,), daemon=True)
+     cloudlog.info(
+-      f"fused_controlsd: starting single-process 100 Hz control loop (native_engine={self.ctrl.native_engine is not None})"
++      f"fused_controlsd: starting single-process 100 Hz control loop (native_engine={self.ctrl.native_engine is not None}, native_subaru_cc={self.native_subaru_cc is not None})"
+     )
+     try:
+       t_car.start()

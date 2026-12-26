@@ -773,6 +773,325 @@ pub extern "C" fn nixpilot_cam_pll_step(
   target_vts - vts_default
 }
 
+/// Subaru Global Gen2 (`LKAS_ANGLE`, e.g. 2023 Ascent) native 100 Hz steering controller + zero-alloc
+/// CAN frame packer (`0x124` `ES_LKAS_ANGLE`, `0x3C4` `ES_LKAS_Alert`).
+///
+/// Bit-exact parity with:
+/// - `opendbc/car/subaru/carcontroller.py` (`update_angle_steering`, `MAX_ACTIVE_ANGLE_DEG=198.0`)
+/// - `opendbc/car/lateral.py` (`apply_steer_angle_limits_vm`)
+/// - `opendbc/car/subaru/subarucan.py` (`create_steering_control_angle`, `create_es_lkas_alert`, `subaru_checksum`)
+const SUBARU_AVERAGE_ROAD_ROLL: f64 = 0.06;
+const SUBARU_VM_MAX_LATERAL_ACCEL: f64 = 3.0 + ACCELERATION_DUE_TO_GRAVITY * SUBARU_AVERAGE_ROAD_ROLL;
+const SUBARU_VM_MAX_LATERAL_JERK: f64 = 3.0 + ACCELERATION_DUE_TO_GRAVITY * SUBARU_AVERAGE_ROAD_ROLL;
+const SUBARU_MAX_ACTIVE_ANGLE_DEG: f64 = 198.0;
+const SUBARU_STEER_ANGLE_MAX_DEG: f64 = 450.0;
+const SUBARU_MAX_ANGLE_RATE_DEG: f64 = 5.0;
+
+#[inline]
+pub fn subaru_checksum_bytes(addr: u32, data: &[u8]) -> u8 {
+  let mut s: u32 = 0;
+  let mut a = addr;
+  while a != 0 {
+    s += a & 0xFF;
+    a >>= 8;
+  }
+  for &b in data.iter().skip(1) {
+    s += b as u32;
+  }
+  (s & 0xFF) as u8
+}
+
+#[no_mangle]
+pub extern "C" fn nixpilot_subaru_checksum(addr: u32, data: *const u8, len: usize) -> u8 {
+  if data.is_null() || len == 0 {
+    return 0;
+  }
+  let slice = unsafe { std::slice::from_raw_parts(data, len) };
+  subaru_checksum_bytes(addr, slice)
+}
+
+#[no_mangle]
+pub extern "C" fn nixpilot_subaru_checksum_ok(addr: u32, data: *const u8, len: usize) -> u8 {
+  if data.is_null() || len < 2 {
+    return 0;
+  }
+  let slice = unsafe { std::slice::from_raw_parts(data, len) };
+  (slice[0] == subaru_checksum_bytes(addr, slice)) as u8
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SubaruAngleConfig {
+  pub wheelbase: f64,
+  pub center_to_front: f64,
+  pub tire_stiffness_front_per_mass: f64,
+  pub tire_stiffness_rear_per_mass: f64,
+  pub steer_ratio: f64,
+  pub steer_step: u32,
+  pub steer_angle_max: f64,
+  pub max_angle_rate: f64,
+  pub max_active_angle_deg: f64,
+  pub max_lateral_accel: f64,
+  pub max_lateral_jerk: f64,
+}
+
+impl Default for SubaruAngleConfig {
+  fn default() -> Self {
+    Self {
+      wheelbase: 2.89,
+      center_to_front: 2.89 * 0.45,
+      tire_stiffness_front_per_mass: 64.0,
+      tire_stiffness_rear_per_mass: 78.0,
+      steer_ratio: 16.5,
+      steer_step: 2,
+      steer_angle_max: SUBARU_STEER_ANGLE_MAX_DEG,
+      max_angle_rate: SUBARU_MAX_ANGLE_RATE_DEG,
+      max_active_angle_deg: SUBARU_MAX_ACTIVE_ANGLE_DEG,
+      max_lateral_accel: SUBARU_VM_MAX_LATERAL_ACCEL,
+      max_lateral_jerk: SUBARU_VM_MAX_LATERAL_JERK,
+    }
+  }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SubaruAngleInput {
+  pub v_ego: f64,
+  pub steering_angle_deg: f64,
+  pub steering_angle_des_deg: f64,
+  pub steering_pressed: u8,
+  pub lat_active: u8,
+  pub suppress_lkas_alert: u8,
+  pub visual_alert_is_steer_required: u8,
+  pub has_es_lkas_alert: u8,
+  pub es_lkas_alert_counter: u8,
+  pub es_lkas_alert_signal1: u8,
+  pub es_lkas_alert: u8,
+  pub es_lkas_alert_msg: u8,
+  pub es_lkas_hud_lights: u8,
+  pub es_acc_lead_led: u8,
+  pub es_lkas_alert_signal2: u16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SubaruAngleOutput {
+  pub frame: u64,
+  pub apply_angle_last: f64,
+  pub angle_filter_x: f64,
+  pub lat_active_last: u8,
+  pub send_lkas_angle: u8,
+  pub lkas_angle_counter_next: u8,
+  pub lkas_angle_data: [u8; 8],
+  pub send_lkas_alert: u8,
+  pub lkas_alert_data: [u8; 8],
+}
+
+pub struct SubaruAngleController {
+  cfg: SubaruAngleConfig,
+  vm: VehicleModel,
+  frame: u64,
+  apply_angle_last: f64,
+  angle_filter_x: f64,
+  lat_active_last: bool,
+  lkas_angle_counter: u8,
+}
+
+impl SubaruAngleController {
+  pub fn new(cfg: SubaruAngleConfig) -> Self {
+    let vm_cfg = ControlsConfig {
+      wheelbase: cfg.wheelbase,
+      center_to_front: cfg.center_to_front,
+      tire_stiffness_front_per_mass: cfg.tire_stiffness_front_per_mass,
+      tire_stiffness_rear_per_mass: cfg.tire_stiffness_rear_per_mass,
+      steer_ratio: cfg.steer_ratio,
+      ..Default::default()
+    };
+    Self {
+      cfg,
+      vm: VehicleModel::new(&vm_cfg),
+      frame: 0,
+      apply_angle_last: 0.0,
+      angle_filter_x: 0.0,
+      lat_active_last: false,
+      lkas_angle_counter: 0,
+    }
+  }
+
+  #[inline]
+  fn apply_steer_angle_limits_vm(&self, apply_angle: f64, v_ego_raw: f64, steering_angle: f64, lat_active: bool) -> f64 {
+    let v = v_ego_raw.max(1.0);
+    let max_curv_rate = self.cfg.max_lateral_jerk / (v * v);
+    let max_angle_rate_sec = self.vm.get_steer_from_curvature(max_curv_rate, v, 0.0).to_degrees();
+    let max_angle_delta = (max_angle_rate_sec * (DT_CTRL * self.cfg.steer_step.max(1) as f64))
+      .min(self.cfg.max_angle_rate);
+    let mut new_angle = apply_angle.clamp(
+      self.apply_angle_last - max_angle_delta,
+      self.apply_angle_last + max_angle_delta,
+    );
+
+    let max_curv = self.cfg.max_lateral_accel / (v * v);
+    let max_angle = self.vm.get_steer_from_curvature(max_curv, v, 0.0).to_degrees();
+    new_angle = new_angle.clamp(-max_angle, max_angle);
+
+    if !lat_active {
+      new_angle = steering_angle;
+    }
+    new_angle.clamp(-self.cfg.steer_angle_max, self.cfg.steer_angle_max)
+  }
+
+  pub fn step(&mut self, inp: &SubaruAngleInput) -> SubaruAngleOutput {
+    let mut out = SubaruAngleOutput::default();
+    let v_ego = if inp.v_ego.is_finite() { inp.v_ego } else { 0.0 };
+    let inputs_finite = inp.steering_angle_deg.is_finite() && inp.steering_angle_des_deg.is_finite();
+    let steer_deg = if inp.steering_angle_deg.is_finite() { inp.steering_angle_deg } else { 0.0 };
+    let steer_des = if inp.steering_angle_des_deg.is_finite() {
+      inp.steering_angle_des_deg
+    } else {
+      steer_deg
+    };
+    if !self.angle_filter_x.is_finite() {
+      self.angle_filter_x = steer_deg;
+    }
+    if !self.apply_angle_last.is_finite() {
+      self.apply_angle_last = steer_deg;
+    }
+
+    // 1. Adaptive first-order filter at 100 Hz (including non-TX odd frames)
+    if inp.lat_active != 0 && inputs_finite {
+      let base_rc = lerp_table(v_ego, &[5.0, 10.0, 20.0], &[0.16, 0.08, 0.0]);
+      let turn_demand = steer_des.abs().max((steer_des - steer_deg).abs() * 2.5);
+      let turn_scale = lerp_table(turn_demand, &[15.0, 40.0], &[1.0, 0.65]);
+      let rc = base_rc * turn_scale;
+      let alpha = DT_CTRL / (rc + DT_CTRL);
+      self.angle_filter_x = (1.0 - alpha) * self.angle_filter_x + alpha * steer_des;
+    } else {
+      self.angle_filter_x = steer_deg;
+    }
+
+    // 2. 50 Hz ES_LKAS_ANGLE (0x124) emission
+    let steer_step = self.cfg.steer_step.max(1) as u64;
+    if (self.frame % steer_step) == 0 {
+      let max_active = self.cfg.max_active_angle_deg;
+      let lat_active = (inp.lat_active != 0)
+        && inputs_finite
+        && (self.lat_active_last
+          || (inp.steering_pressed == 0
+            && steer_deg.abs() <= max_active
+            && self.apply_angle_last.abs() <= max_active));
+      self.lat_active_last = lat_active;
+
+      let angle_target = if lat_active {
+        self.angle_filter_x.clamp(-max_active, max_active)
+      } else {
+        self.angle_filter_x = steer_deg;
+        steer_deg
+      };
+
+      let mut apply_angle = self.apply_steer_angle_limits_vm(angle_target, v_ego, steer_deg, lat_active);
+      if !apply_angle.is_finite() {
+        apply_angle = steer_deg;
+      }
+      self.apply_angle_last = apply_angle;
+
+      // Pack ES_LKAS_ANGLE (0x124): CHECKSUM(0|8), COUNTER(8|4), LKAS_Request(12|1), LKAS_Output(40|17@-0.01), SET_3(60|2=3)
+      let ival = ((apply_angle / -0.01) + 0.5).floor() as i64;
+      let raw = (ival as u64) & 0x1FFFF;
+      let mut dat = [0u8; 8];
+      dat[1] = (self.lkas_angle_counter & 0x0F) | ((lat_active as u8) << 4);
+      dat[5] = (raw & 0xFF) as u8;
+      dat[6] = ((raw >> 8) & 0xFF) as u8;
+      dat[7] = (((raw >> 16) & 0x01) as u8) | (3u8 << 4);
+      dat[0] = subaru_checksum_bytes(0x124, &dat);
+      self.lkas_angle_counter = (self.lkas_angle_counter + 1) & 0x0F;
+
+      out.send_lkas_angle = 1;
+      out.lkas_angle_data = dat;
+    }
+
+    // 3. ES_LKAS_Alert (0x3C4) passthrough + hands-on nag suppression
+    if inp.has_es_lkas_alert != 0 {
+      let mut alert = inp.es_lkas_alert;
+      let mut alert_msg = inp.es_lkas_alert_msg;
+      let mut hud_lights = inp.es_lkas_hud_lights;
+      if inp.suppress_lkas_alert != 0 && inp.visual_alert_is_steer_required == 0 {
+        if alert_msg == 1 || alert_msg == 7 {
+          alert_msg = 0;
+          if matches!(hud_lights, 1 | 2 | 4 | 48) {
+            hud_lights = 0;
+          }
+          if matches!(alert, 24 | 27 | 28 | 30) {
+            alert = 0;
+          }
+        } else if alert_msg == 0 {
+          if alert == 27 || alert == 30 {
+            alert = 0;
+            if matches!(hud_lights, 1 | 2 | 4 | 48) {
+              hud_lights = 0;
+            }
+          } else if alert == 0 && hud_lights == 2 {
+            hud_lights = 0;
+          }
+        }
+      }
+      let mut adat = [0u8; 8];
+      adat[1] = (inp.es_lkas_alert_counter & 0x0F) | ((inp.es_lkas_alert_signal1 & 0x0F) << 4);
+      adat[2] = alert;
+      adat[3] = alert_msg;
+      adat[4] = hud_lights;
+      adat[5] = inp.es_acc_lead_led;
+      adat[6] = (inp.es_lkas_alert_signal2 & 0xFF) as u8;
+      adat[7] = ((inp.es_lkas_alert_signal2 >> 8) & 0xFF) as u8;
+      adat[0] = subaru_checksum_bytes(0x3C4, &adat);
+      out.send_lkas_alert = 1;
+      out.lkas_alert_data = adat;
+    }
+
+    out.frame = self.frame;
+    out.apply_angle_last = self.apply_angle_last;
+    out.angle_filter_x = self.angle_filter_x;
+    out.lat_active_last = self.lat_active_last as u8;
+    out.lkas_angle_counter_next = self.lkas_angle_counter;
+    self.frame += 1;
+    out
+  }
+}
+
+#[no_mangle]
+pub extern "C" fn nixpilot_subaru_angle_new(cfg: *const SubaruAngleConfig) -> *mut SubaruAngleController {
+  if cfg.is_null() {
+    return std::ptr::null_mut();
+  }
+  let c = unsafe { *cfg };
+  Box::into_raw(Box::new(SubaruAngleController::new(c)))
+}
+
+#[no_mangle]
+pub extern "C" fn nixpilot_subaru_angle_free(ptr: *mut SubaruAngleController) {
+  if !ptr.is_null() {
+    unsafe {
+      drop(Box::from_raw(ptr));
+    }
+  }
+}
+
+#[no_mangle]
+pub extern "C" fn nixpilot_subaru_angle_step(
+  ptr: *mut SubaruAngleController,
+  inp: *const SubaruAngleInput,
+  out: *mut SubaruAngleOutput,
+) -> c_int {
+  if ptr.is_null() || inp.is_null() || out.is_null() {
+    return -1;
+  }
+  let ctrl = unsafe { &mut *ptr };
+  let res = ctrl.step(unsafe { &*inp });
+  unsafe {
+    *out = res;
+  }
+  0
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -883,5 +1202,62 @@ mod tests {
         "PLL failed to converge for exp={exp_lines} init={init_offset_ns}: wait={final_wait_ms:.2} ms"
       );
     }
+  }
+
+  #[test]
+  fn subaru_angle_controller_can_packing_and_ceiling() {
+    let cfg = SubaruAngleConfig::default();
+    let mut ctrl = SubaruAngleController::new(cfg);
+
+    // Frame 0 (even): emits 0x124 ES_LKAS_ANGLE with counter=0, SET_3=3, valid Subaru checksum
+    let inp = SubaruAngleInput {
+      v_ego: 12.0,
+      steering_angle_deg: 0.0,
+      steering_angle_des_deg: 25.0,
+      steering_pressed: 0,
+      lat_active: 1,
+      suppress_lkas_alert: 1,
+      visual_alert_is_steer_required: 0,
+      has_es_lkas_alert: 1,
+      es_lkas_alert_counter: 5,
+      es_lkas_alert_signal1: 2,
+      es_lkas_alert: 28,
+      es_lkas_alert_msg: 7,
+      es_lkas_hud_lights: 2,
+      es_acc_lead_led: 1,
+      es_lkas_alert_signal2: 0x1234,
+    };
+    let out0 = ctrl.step(&inp);
+    assert_eq!(out0.frame, 0);
+    assert_eq!(out0.send_lkas_angle, 1);
+    assert_eq!(out0.lat_active_last, 1);
+    assert_eq!(out0.lkas_angle_counter_next, 1);
+    assert_eq!(out0.lkas_angle_data[1], 0x10); // counter=0, LKAS_Request=1
+    assert_eq!(out0.lkas_angle_data[7] & 0x30, 0x30); // SET_3 = 3
+    assert_eq!(nixpilot_subaru_checksum_ok(0x124, out0.lkas_angle_data.as_ptr(), 8), 1);
+
+    // 0x3C4 hands-on nag (msg=7, alert=28, hud_lights=2) must be suppressed when lat_active & !steerRequired
+    assert_eq!(out0.send_lkas_alert, 1);
+    assert_eq!(out0.lkas_alert_data[1], 0x25); // signal1=2, counter=5
+    assert_eq!(out0.lkas_alert_data[2], 0); // LKAS_Alert suppressed
+    assert_eq!(out0.lkas_alert_data[3], 0); // LKAS_Alert_Msg suppressed
+    assert_eq!(out0.lkas_alert_data[4], 0); // LKAS_HUD_Lights suppressed
+    assert_eq!(out0.lkas_alert_data[5], 1); // ACC_Lead_LED preserved
+    assert_eq!(nixpilot_subaru_checksum_ok(0x3C4, out0.lkas_alert_data.as_ptr(), 8), 1);
+
+    // Frame 1 (odd): no 0x124 emitted, filter still updates
+    let out1 = ctrl.step(&inp);
+    assert_eq!(out1.frame, 1);
+    assert_eq!(out1.send_lkas_angle, 0);
+    assert!(out1.angle_filter_x > out0.angle_filter_x);
+
+    // Ceiling guard: refusing initial engagement when steering_angle_deg > 198 deg
+    let mut ctrl2 = SubaruAngleController::new(cfg);
+    let mut over = inp;
+    over.steering_angle_deg = 205.0;
+    over.steering_angle_des_deg = 210.0;
+    let out_over = ctrl2.step(&over);
+    assert_eq!(out_over.lat_active_last, 0);
+    assert_eq!(out_over.lkas_angle_data[1] & 0x10, 0); // LKAS_Request=0
   }
 }

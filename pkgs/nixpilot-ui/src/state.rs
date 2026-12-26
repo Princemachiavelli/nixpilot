@@ -1,6 +1,7 @@
 //! Live openpilot Cereal (`msgq` + Cap'n Proto) UI state, `CarParamsPersistent`,
 //! CIE 1931 backlight control, interactive wake timeout, and `uiDebug`/bookmark publishing.
 
+use crate::bg_params::{BgParamsWorker, ParamsSnapshot};
 use crate::car_capnp;
 use crate::display::Backlight;
 use crate::log_capnp::{self, event};
@@ -226,6 +227,8 @@ pub struct CarParamsSnap {
 
 pub struct UiState {
   pub params: Params,
+  bg_params: Option<BgParamsWorker>,
+  bg_params_gen: u64,
   subs: HashMap<&'static str, SubSocket>,
   pub_ui_debug: Option<PubSocket>,
   pub_bookmark: Option<PubSocket>,
@@ -413,6 +416,8 @@ impl UiState {
     st.last_params_refresh = -10.0;
     st.refresh_params();
     st.load_persistent_car_params();
+    // Spawn Silver-core CFS params worker after initial boot read so Core 5 RT loop never blocks on ext4.
+    st.bg_params = Some(BgParamsWorker::spawn());
     st
   }
 
@@ -421,6 +426,8 @@ impl UiState {
   pub fn new_headless(now: f64) -> Self {
     Self {
       params: Params::new(),
+      bg_params: None,
+      bg_params_gen: 0,
       subs: HashMap::new(),
       pub_ui_debug: None,
       pub_bookmark: None,
@@ -596,7 +603,98 @@ impl UiState {
     self.last_rx.get(topic).map(|&t| self.now - t)
   }
 
+  fn apply_bg_snapshot(&mut self, snap: ParamsSnapshot) {
+    let o = snap.onroad;
+    self.is_metric = o.is_metric;
+    self.always_on_dm = o.always_on_dm;
+    self.alpha_long_enabled = o.alpha_long_enabled;
+    self.record_audio_param = o.record_audio_param;
+    self.recording_audio = self.record_audio_param && self.started;
+    self.navigation_enabled = o.navigation_enabled;
+    self.nav_destination_set = o.nav_destination_set;
+    self.show_debug_info = o.show_debug_info;
+    self.early_e2e_nav = o.early_e2e_nav;
+    self.confirm_nav_turns = o.confirm_nav_turns;
+    self.chestnut_active = o.chestnut_active;
+    self.chestnut_loading = o.chestnut_loading;
+    self.personality_param = o.personality_param;
+    self.always_on_lateral = o.always_on_lateral;
+
+    if let Some(off) = snap.offroad {
+      self.is_release = off.is_release;
+      self.prime_type = off.prime_type;
+      self.cached_offroad_alerts = off.cached_offroad_alerts;
+      if self.version.is_empty() && !off.version.is_empty() {
+        self.version = off.version;
+      }
+      if self.git_branch.is_empty() && !off.git_branch.is_empty() {
+        self.git_branch = off.git_branch;
+      }
+      if self.git_commit_date.is_empty() && !off.git_commit_date.is_empty() {
+        self.git_commit_date = off.git_commit_date;
+      }
+      if self.git_commit.is_empty() && !off.git_commit.is_empty() {
+        self.git_commit = off.git_commit;
+      }
+      if self.dongle_id.is_empty() && !off.dongle_id.is_empty() {
+        self.dongle_id = off.dongle_id;
+      }
+      if self.hardware_serial.is_empty() && !off.hardware_serial.is_empty() {
+        self.hardware_serial = off.hardware_serial;
+      }
+      self.initial_cruise_speed_kph = off.initial_cruise_speed_kph;
+      self.always_on_dm_lock = off.always_on_dm_lock;
+      self.is_ldw_enabled = off.is_ldw_enabled;
+      self.openpilot_enabled_toggle = off.openpilot_enabled_toggle;
+      self.gsm_roaming = off.gsm_roaming;
+      self.gsm_metered = off.gsm_metered;
+      self.record_front = off.record_front;
+      self.record_front_lock = off.record_front_lock;
+      self.updater_current_desc = off.updater_current_desc;
+      self.updater_state = off.updater_state;
+      self.updater_fetch_available = off.updater_fetch_available;
+      self.update_failed_count = off.update_failed_count;
+      self.update_available = off.update_available;
+      self.updater_new_desc = off.updater_new_desc;
+      self.updater_target_branch = off.updater_target_branch;
+      self.updater_available_branches = off.updater_available_branches;
+      self.firehose_count = off.firehose_count;
+      self.github_username = off.github_username;
+      self.jetlink_link = off.jetlink_link;
+      self.adb_enabled = off.adb_enabled;
+      self.ssh_enabled = off.ssh_enabled;
+      self.joystick_debug_mode = off.joystick_debug_mode;
+      self.longitudinal_maneuver_mode = off.longitudinal_maneuver_mode;
+      self.lateral_maneuver_mode = off.lateral_maneuver_mode;
+    }
+
+    self.update_chestnut_state();
+    self.last_params_refresh = self.now;
+  }
+
+  /// Non-blocking check for a fresh snapshot from the Silver-core `BgParamsWorker`.
+  fn poll_bg_params(&mut self) {
+    let cur_gen = match self.bg_params.as_ref() {
+      Some(bg) => bg.generation(),
+      None => return,
+    };
+    if cur_gen == self.bg_params_gen {
+      return;
+    }
+    let snap = self.bg_params.as_ref().and_then(|bg| bg.try_take());
+    if let Some(s) = snap {
+      self.bg_params_gen = cur_gen;
+      self.apply_bg_snapshot(s);
+    }
+  }
+
   pub fn refresh_onroad_params(&mut self) {
+    if self.started {
+      if let Some(bg) = self.bg_params.as_ref() {
+        bg.kick(false);
+        return;
+      }
+    }
     self.is_metric = self.params.get_bool("IsMetric");
     self.always_on_dm = self.params.get_bool("AlwaysOnDM");
     self.alpha_long_enabled = self.params.get_bool("AlphaLongitudinalEnabled");
@@ -644,6 +742,12 @@ impl UiState {
   }
 
   pub fn refresh_params(&mut self) {
+    if self.started {
+      if let Some(bg) = self.bg_params.as_ref() {
+        bg.kick(true);
+        return;
+      }
+    }
     self.refresh_onroad_params();
     self.is_release = self.params.get_bool("IsReleaseBranch");
     self.prime_type = PrimeType::from_i32(self.params.get_int("PrimeType").unwrap_or(-2));
@@ -740,7 +844,11 @@ impl UiState {
     }
     // Clear stale AlphaLongitudinalEnabled when unavailable or on release branch (matches developer.py)
     if (!self.cp.alpha_long_available || self.is_release) && self.alpha_long_enabled {
-      self.params.remove("AlphaLongitudinalEnabled");
+      if let Some(bg) = self.bg_params.as_ref() {
+        bg.enqueue_remove("AlphaLongitudinalEnabled");
+      } else {
+        self.params.remove("AlphaLongitudinalEnabled");
+      }
       self.alpha_long_enabled = false;
     }
   }
@@ -766,14 +874,24 @@ impl UiState {
       self.last_live_switch_poll = now;
     }
 
+    // Sync Silver-core params worker & apply any fresh snapshot non-blockingly (`try_lock` only).
+    if let Some(bg) = self.bg_params.as_ref() {
+      bg.sync_mode(self.awake, self.started);
+    }
+    self.poll_bg_params();
+
     let refresh_interval = if self.awake { 1.0 } else { 5.0 };
     if now - self.last_params_refresh >= refresh_interval {
-      if self.awake {
-        if self.started {
-          // While driving onroad, skip scanning offroad alerts and parsing settings/firehose JSON at 1 Hz.
-          self.refresh_onroad_params();
+      if self.bg_params.is_none() {
+        if self.awake {
+          if self.started {
+            // While driving onroad, skip scanning offroad alerts and parsing settings/firehose JSON at 1 Hz.
+            self.refresh_onroad_params();
+          } else {
+            self.refresh_params();
+          }
         } else {
-          self.refresh_params();
+          self.last_params_refresh = now;
         }
       } else {
         self.last_params_refresh = now;
@@ -1536,10 +1654,28 @@ mod tests {
         ys.set(0, 0.0);
         ys.set(1, 0.1);
         ys.set(2, 0.4);
-        let mut zs = pos.init_z(3);
+        let mut zs = pos.reborrow().init_z(3);
         zs.set(0, 0.0);
         zs.set(1, 0.0);
         zs.set(2, 0.0);
+        let mut ts = pos.init_t(3);
+        ts.set(0, 0.0);
+        ts.set(1, 1.0);
+        ts.set(2, 4.0);
+      }
+      {
+        let vel = m.reborrow().init_velocity();
+        let mut vx = vel.init_x(3);
+        vx.set(0, 25.0);
+        vx.set(1, 25.0);
+        vx.set(2, 25.0);
+      }
+      {
+        let ori = m.reborrow().init_orientation_rate();
+        let mut oz = ori.init_z(3);
+        oz.set(0, 0.50); // t=0.0 ignored (<0.2s)
+        oz.set(1, 0.05); // k=0.002
+        oz.set(2, -0.15); // k=0.006 -> peak
       }
       {
         let mut lls = m.reborrow().init_lane_lines(4);

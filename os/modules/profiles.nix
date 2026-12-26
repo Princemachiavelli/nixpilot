@@ -137,6 +137,11 @@ in
                   default = null;
                   description = "Fix 4: native Rust libnixpilot_controls.so 100 Hz control kernel.";
                 };
+                nativeSubaruCan = mkOption {
+                  type = types.nullOr types.bool;
+                  default = null;
+                  description = "Phase 4: native zero-alloc Rust Subaru Gen2 100 Hz angle CAN TX fast path.";
+                };
                 rtMemlock = mkOption {
                   type = types.nullOr types.bool;
                   default = null;
@@ -198,6 +203,7 @@ in
               || p.lowLatency.fusedControls != null
               || p.lowLatency.cameraCanPll != null
               || p.lowLatency.nativeControls != null
+              || p.lowLatency.nativeSubaruCan != null
               || p.lowLatency.rtMemlock != null
               || p.lowLatency.dmGpuPhaseLock != null
             )
@@ -214,6 +220,9 @@ in
                 }
                 // lib.optionalAttrs (p.lowLatency.nativeControls != null) {
                   nativeControls = lib.mkForce p.lowLatency.nativeControls;
+                }
+                // lib.optionalAttrs (p.lowLatency.nativeSubaruCan != null) {
+                  nativeSubaruCan = lib.mkForce p.lowLatency.nativeSubaruCan;
                 }
                 // lib.optionalAttrs (p.lowLatency.rtMemlock != null) {
                   rtMemlock = lib.mkForce p.lowLatency.rtMemlock;

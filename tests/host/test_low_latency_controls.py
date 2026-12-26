@@ -586,6 +586,7 @@ def test_fix2_fused_controlsd_real_msgq_daemons(monkeypatch):
   os.makedirs(shm_dir, exist_ok=True)
   monkeypatch.setenv("OPENPILOT_PREFIX", prefix)
   monkeypatch.setenv("NIXPILOT_NATIVE_CONTROLS", "1")
+  monkeypatch.setenv("NIXPILOT_NATIVE_SUBARU_CAN", "1")
   monkeypatch.setattr(sd_mod, "SIMULATION", True)
   monkeypatch.setattr(sd_mod.VisionIpcClient, "available_streams", staticmethod(lambda *a, **kw: set()))
 
@@ -741,4 +742,150 @@ def test_poc_dm_gpu_tdma_phase_lock():
   waited_stale, _ = wait_for_modeld_gpu_idle_window(sm3, time.monotonic() - 1.0, max_wait_s=0.055, stale_s=0.5)
   assert waited_stale is False and sm3.calls == 0
   print("\n[PoC GPU TDMA] post-modelV2 idle window dispatch, collision avoidance, and stale fallback: PASS")
+
+
+def test_phase2_background_thread_demotion_and_zero_disk_helpers():
+  """Phase 2: verify demote_to_background_cores() and selfdrived off-thread param write queue."""
+  import inspect
+  from openpilot.common.realtime import demote_to_background_cores
+  from openpilot.selfdrive.car.card import Car
+  from openpilot.selfdrive.selfdrived.selfdrived import SelfdriveD
+
+  # Callable safely on host/CI without raising
+  demote_to_background_cores()
+
+  card_src = inspect.getsource(Car.params_thread)
+  sd_src = inspect.getsource(SelfdriveD.params_thread)
+  sd_events_src = inspect.getsource(SelfdriveD.update_events)
+  assert "demote_to_background_cores" in card_src
+  assert "demote_to_background_cores" in sd_src
+  assert "_param_write_queue" in sd_src and "_param_write_queue" in sd_events_src
+  assert 'self.params.get("PrimeType")' not in sd_events_src
+  print("\n[Phase 2 Zero-Disk RT] Silver-core params_thread demotion + off-thread param queue: PASS")
+
+
+def test_phase4_subaru_gen2_native_can_tx_byte_parity():
+  """Phase 4: 500-frame byte-for-byte CAN TX parity between Rust SubaruAngleController and Python opendbc."""
+  import gc
+  import resource
+  import types
+  import numpy as np
+  from opendbc.car import Bus
+  from opendbc.car.subaru.carcontroller import CarController as SubaruCarController
+  from opendbc.car.subaru.interface import CarInterface as SubaruCarInterface
+  from opendbc.car.subaru.values import CAR, DBC, SubaruFlags
+
+  CP = SubaruCarInterface.get_non_essential_params(CAR.SUBARU_ASCENT_2023)
+  CP.flags |= int(SubaruFlags.ASCENT_LKAS_ALERT) | int(SubaruFlags.SEND_INFOTAINMENT) | int(getattr(SubaruFlags, "SNG", 0))
+
+  cc_py = SubaruCarController(DBC[CAR.SUBARU_ASCENT_2023], CP)
+  cc_rs_backing = SubaruCarController(DBC[CAR.SUBARU_ASCENT_2023], CP)
+
+  def _make_cs_holder():
+    cs = types.SimpleNamespace()
+    cs.out = car.CarState.new_message()
+    cs.es_lkas_alert_msg = None
+    cs.es_dashstatus_msg = {k: 0 for k in [
+      "CHECKSUM", "PCB_Off", "LDW_Off", "Signal1", "Cruise_State_Msg", "LKAS_State_Msg",
+      "Signal2", "Cruise_Soft_Disable", "Cruise_Status_Msg", "Signal3", "Cruise_Distance",
+      "Signal4", "Conventional_Cruise", "Signal5", "Cruise_Disengaged_Dash", "Cruise_Activated_Dash",
+      "Signal6", "Cruise_Set_Speed", "Cruise_Fault", "Cruise_On", "Display_Own_Car",
+      "Brake_Lights", "Car_Follow", "Signal7", "Far_Distance", "Cruise_State",
+    ]}
+    cs.es_lkas_state_msg = {k: 0 for k in [
+      "CHECKSUM", "LKAS_Alert_Msg", "Signal1", "LKAS_ACTIVE", "LKAS_Dash_State", "Signal2",
+      "Backward_Speed_Limit_Menu", "LKAS_Left_Line_Enable", "LKAS_Left_Line_Light_Blink",
+      "LKAS_Right_Line_Enable", "LKAS_Right_Line_Light_Blink", "LKAS_Left_Line_Visible",
+      "LKAS_Right_Line_Visible", "LKAS_Alert", "Signal3",
+    ]}
+    cs.es_infotainment_msg = {k: 0 for k in [
+      "CHECKSUM", "LKAS_State_Infotainment", "LKAS_Blue_Lines", "Signal1", "Signal2",
+    ]}
+    cs.es_distance_msg = {k: 0 for k in [
+      "COUNTER", "CHECKSUM", "Signal1", "Cruise_Fault", "Cruise_Throttle", "Signal2",
+      "Car_Follow", "Low_Speed_Follow", "Cruise_Soft_Disable", "Signal7", "Cruise_Brake_Active",
+      "Distance_Swap", "Cruise_EPB", "Signal4", "Close_Distance", "Signal5",
+      "Cruise_Cancel", "Cruise_Set", "Cruise_Resume", "Signal6",
+    ]}
+    return cs
+
+  cs_py = _make_cs_holder()
+  cs_rs = _make_cs_holder()
+  fake_ci = types.SimpleNamespace(CP=CP, CC=cc_rs_backing, CS=cs_rs)
+  assert native_controls.NativeSubaruAngleController.is_supported(CP, cc_rs_backing)
+  native_cc = native_controls.NativeSubaruAngleController(fake_ci)
+
+  alert_cases = [
+    {"COUNTER": 3, "Signal1": 1, "LKAS_Alert": 28, "LKAS_Alert_Msg": 7, "LKAS_HUD_Lights": 2, "ACC_Lead_LED": 1, "Signal2": 0x0401},
+    {"COUNTER": 4, "Signal1": 2, "LKAS_Alert": 27, "LKAS_Alert_Msg": 0, "LKAS_HUD_Lights": 48, "ACC_Lead_LED": 0, "Signal2": 0x1234},
+    {"COUNTER": 5, "Signal1": 0, "LKAS_Alert": 0, "LKAS_Alert_Msg": 0, "LKAS_HUD_Lights": 2, "ACC_Lead_LED": 1, "Signal2": 0x00FF},
+    {"COUNTER": 6, "Signal1": 3, "LKAS_Alert": 1, "LKAS_Alert_Msg": 1, "LKAS_HUD_Lights": 4, "ACC_Lead_LED": 0, "Signal2": 0x0000},
+  ]
+
+  for i in range(500):
+    v_ego = 2.0 + 28.0 * (0.5 + 0.5 * math.sin(i * 0.03))
+    if 180 <= i < 200:
+      # Exercise >198 deg EPS ceiling guard and re-entry
+      steer_deg = 205.0
+      des_deg = 215.0
+      lat_active = True
+      pressed = False
+    elif 200 <= i < 220:
+      steer_deg = 10.0
+      des_deg = 12.0
+      lat_active = False
+      pressed = True
+    else:
+      steer_deg = 45.0 * math.sin(i * 0.05)
+      des_deg = steer_deg + 35.0 * math.cos(i * 0.07)
+      lat_active = (i >= 10)
+      pressed = (i % 73 == 0)
+
+    for holder in (cs_py, cs_rs):
+      holder.out.vEgo = float(v_ego)
+      holder.out.steeringAngleDeg = float(steer_deg)
+      holder.out.steeringPressed = bool(pressed)
+      holder.es_lkas_alert_msg = dict(alert_cases[i % len(alert_cases)]) if (i % 2 == 0) else None
+
+    CC = car.CarControl.new_message()
+    CC.enabled = bool(lat_active)
+    CC.latActive = bool(lat_active)
+    CC.actuators.steeringAngleDeg = float(des_deg)
+    CC.cruiseControl.cancel = (i == 350)
+    if i % 97 == 0:
+      CC.hudControl.visualAlert = car.CarControl.HUDControl.VisualAlert.steerRequired
+
+    cc_reader = CC.as_reader()
+    act_py, sends_py = cc_py.update(cc_reader, cs_py, i * 10_000_000)
+    act_rs, sends_rs = native_cc.apply(cc_reader, i * 10_000_000)
+
+    assert float(act_rs.steeringAngleDeg) == pytest.approx(float(act_py.steeringAngleDeg), abs=1e-9), f"frame {i}"
+    assert sends_rs == sends_py, f"CAN TX mismatch on frame {i}:\n  rs={sends_rs}\n  py={sends_py}"
+    assert cc_rs_backing.frame == cc_py.frame
+    assert cc_rs_backing.lat_active_last == cc_py.lat_active_last
+    assert cc_rs_backing.apply_angle_last == pytest.approx(cc_py.apply_angle_last, abs=1e-9)
+
+  # Steady-state zero-fault latency benchmark on raw Rust 0x124+0x3C4 step
+  for _ in range(200):
+    native_cc._lib.nixpilot_subaru_angle_step(native_cc._handle, ctypes.byref(native_cc._inp), ctypes.byref(native_cc._out))
+  dts_us = np.empty(5000, dtype=np.float64)
+  gc.disable()
+  try:
+    r0 = resource.getrusage(resource.RUSAGE_SELF)
+    for i in range(5000):
+      t0 = time.perf_counter_ns()
+      native_cc._lib.nixpilot_subaru_angle_step(native_cc._handle, ctypes.byref(native_cc._inp), ctypes.byref(native_cc._out))
+      dts_us[i] = (time.perf_counter_ns() - t0) * 1e-3
+    r1 = resource.getrusage(resource.RUSAGE_SELF)
+  finally:
+    gc.enable()
+
+  d_maj = r1.ru_majflt - r0.ru_majflt
+  d_min = r1.ru_minflt - r0.ru_minflt
+  p50 = float(np.percentile(dts_us, 50))
+  p99 = float(np.percentile(dts_us, 99))
+  assert d_maj == 0 and d_min == 0
+  assert p99 < 50.0
+  print(f"\n[Phase 4 Subaru Gen2 Rust CAN TX] 500/500 frames byte-identical to opendbc! 5000 ticks: majflt={d_maj} minflt={d_min} p50={p50:.2f}us p99={p99:.2f}us")
+
 

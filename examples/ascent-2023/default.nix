@@ -132,9 +132,11 @@ in
         earlyE2e = false;
 
         # Mainline-only NixOS closure on Linux 7.3 `agnos-mainline` + CAMSS PIX (no legacy AGNOS 4.9):
-        # - `mainline-pix-sng-e2e`: default active spec with all low-latency flags enabled
-        #   (Fixes 1+2+3+4: same-tick CAN TX, fused core-4 control loop, Camera-CAN VBLANK PLL, native Rust controls)
-        # - `mainline-pix-sng-e2e-stock`: instant-switch baseline spec (all low-latency flags off) for A/B fallback
+        # - `mainline-pix-sng-e2e`: default active spec — full Phases 1-4 constant-time stack
+        #   (Fixes 1-4 + Phase 4 Rust Subaru Gen2 CAN TX + mlockall/mallopt + Adreno GPU TDMA)
+        # - `mainline-pix-sng-e2e-rust`: backup #1 — proven Fixes 1-4 Rust controlsd + fused + camera PLL
+        #   (Python CarController, no Phase 1/4 RT memlock/GPU TDMA/Rust Subaru CAN TX)
+        # - `mainline-pix-sng-e2e-stock`: backup #2 — stock Python openpilot controls baseline (all flags off)
         profiles =
           let
             sngE2eBase = {
@@ -160,8 +162,20 @@ in
                 fusedControls = true;
                 cameraCanPll = true;
                 nativeControls = true;
+                nativeSubaruCan = true;
                 rtMemlock = true;
                 dmGpuPhaseLock = true;
+              };
+            };
+            mainline-pix-sng-e2e-rust = sngE2eBase // {
+              lowLatency = {
+                syncCarControlTx = true;
+                fusedControls = true;
+                cameraCanPll = true;
+                nativeControls = true;
+                nativeSubaruCan = false;
+                rtMemlock = false;
+                dmGpuPhaseLock = false;
               };
             };
             mainline-pix-sng-e2e-stock = sngE2eBase;

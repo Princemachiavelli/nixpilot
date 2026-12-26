@@ -31,6 +31,13 @@
   - Raise `spi0` pump kthread (`FF 1` → `FF 56`), raise `drm_sched` kthreads (`FF 54`), and split `880000.spi` + `camss` IRQs off the `ufshcd` flash I/O core.
   - Only reconsider `CONFIG_PREEMPT_RT` if post-Phase-3 live histograms still show kernel spinlock stalls `> 2 ms` at p99.99.
 
+### Should we replace the glibc allocator (`jemalloc` / `mimalloc` / `tcmalloc`)?
+- **No global replacement** (do NOT `LD_PRELOAD` `jemalloc`/`mimalloc`/`tcmalloc` across Python/C++ daemons).
+  1. **Hot paths barely touch glibc in steady state**: `libnixpilot_controls.so` is zero-alloc on the 100 Hz tick; `msgq`/VisionIPC use pre-allocated ring/dmabuf pools; `modeld` runs a static tinygrad GPU graph; CPython's `pymalloc` handles all objects `<= 512 B` in fixed-size pools inside 256 KiB arenas. With `mallopt` (`M_TRIM_THRESHOLD=-1`, `M_MMAP_THRESHOLD=256 KiB`, `M_TOP_PAD=1 MiB`) + `mlockall`, glibc steady-state `mmap`/`munmap` + TLB shootdowns are already eliminated.
+  2. **`jemalloc` / `mimalloc` can regress RT determinism under `mlockall` unless carefully tuned**: Both default to purging idle pages via `madvise(MADV_DONTNEED)` (causing fresh minor page faults when re-touched). Disabling purge (`MIMALLOC_PURGE_DELAY=-1` / `dirty_decay_ms:-1`) avoids faults, but combined with `mlockall(MCL_FUTURE)` their per-thread slab caches & segment pre-reservations inflate locked RSS on the 4 GB SDM845.
+  3. **No general-purpose allocator is hard-RT `O(1)`**: True `O(1)` comes from zero-allocation hot paths (or per-frame resettable arenas), not swapping general-purpose allocators.
+- **Decision for `nixpilot-ui` (Rust)**: Keep tuned glibc + `mallopt` + `mlockall` for now, and **wait for live comma four frame-time / `minflt` benchmarks** before introducing a per-frame arena (`bumpalo`) or `#[global_allocator]` (`mimalloc`).
+
 ---
 
 ## 2. Live Hardware Audit (`7.3.9-mici`, SDM845, `100.102.238.81`)
@@ -75,7 +82,7 @@ Measured directly on the live comma four before this plan:
 
 ## 4. Phased Implementation Plan
 
-### Phase 1 — Userspace Memory/Allocator Lock + GPU TDMA + `spi0`/IRQ Hierarchy (**Implemented in PoC below**)
+### Phase 1 — Userspace Memory/Allocator Lock + GPU TDMA + `spi0`/IRQ Hierarchy (**Implemented & verified**)
 **Goal**: Eliminate every multi-millisecond userspace, allocator, page-fault, SPI-inversion, and GPU-collision tail hazard with zero kernel rebuild risk.
 
 1. **RT Process Memory & Allocator Hardening (`NIXPILOT_RT_MEMLOCK=1`)**:
@@ -103,24 +110,23 @@ Measured directly on the live comma four before this plan:
      - Route `880000.spi` (Panda) and `acb3000.camss_*` IRQs to **CPU 1**, keeping `ufshcd` (flash writeback) isolated on **CPU 0**.
    - **Expected impact**: Eliminates 2–15 ms SPI transfer stalls and camera IRQ queuing behind UFS flush bursts.
 
-### Phase 2 — Zero-Disk-I/O RT Loops (UI + `pandad` + `fused_controlsd`)
-1. **`nixpilot-ui` background params thread**:
-   - Move `refresh_onroad_params()` and `refresh_params()` onto a Silver-core (`CPUs 2–3`, CFS) background thread publishing a snapshot via `Arc<Mutex<ParamsSnapshot>>`; Core 5 `FF 40` render thread only calls `try_lock()`.
-   - Pre-allocate `ActiveAlert` / formatted speed strings (fixed `ArrayString` / reusable `String` buffers) to eliminate remaining per-frame heap allocs.
-2. **`pandad` & `fused_controlsd` zero-disk hot path**:
-   - Audit `pandad.cc:process_peripheral_state` (`params.get("DriverCameraIrMaxPercent")` every 100 frames) and move it off the 100 Hz CAN loop into an async thread or `/dev/shm` tmpfs mirror.
-   - Verify `fused_controlsd` never touches `/data/params` outside its background `params_thread`.
+### Phase 2 — Zero-Disk-I/O RT Loops (UI + `pandad` + `fused_controlsd`) (**Implemented**)
+1. **`nixpilot-ui` Silver-core background params thread (`pkgs/nixpilot-ui/src/bg_params.rs`)**:
+   - Moves periodic `/data/params` polling and `AlphaLongitudinalEnabled` cleanup onto a `SCHED_OTHER` thread pinned to Silver CPUs 2–3; Core 5 `FF 40` render loop consumes snapshots via non-blocking `try_lock()`.
+   - *Allocator/arena note*: Per-frame arena / `mimalloc` changes are intentionally deferred until live comma four benchmarks measure whether any allocator jitter remains.
+2. **`pandad` & `fused_controlsd` zero-disk hot path (`0006-phase2-zero-disk-rt-loops.patch`)**:
+   - `pandad.cc`: `PandadParamsCache` Silver-core CFS thread maintains lock-free atomics for `IsDriverViewEnabled`, `DisableDriverCameraIR`, `DriverCameraIrMaxPercent`, and `CarParams.notCar`; `process_peripheral_state()` does zero disk I/O on the 100 Hz Core 4 `FF 55` loop.
+   - `card.py` & `selfdrived.py`: `demote_to_background_cores()` explicitly drops `params_thread()` off Core 4 `SCHED_FIFO` onto Silver CPUs 2–3 `SCHED_OTHER`, caches `PrimeType`, and queues `DriverTooDistracted` / `LongitudinalPersonality` writes off the 100 Hz tick.
 
-### Phase 3 — Kernel Tickless Isolation (`NO_HZ_FULL` + `RCU_NOCB_CPU`, still `CONFIG_PREEMPT=y`)
-1. Enable `CONFIG_NO_HZ_FULL=y` and `CONFIG_RCU_NOCB_CPU=y` in `pkgs/kernels/` mainline SDM845 config.
-2. Add `nohz_full=4-7 rcu_nocbs=4-7` to `agnos-mainline` cmdline in [os/default.nix](file:///home/jhoffer/srcs/openpilot_branches/openpilot-nix/os/default.nix).
-   - Eliminates periodic 250 Hz/1000 Hz scheduler timer ticks on Core 7 (`modeld`, single runnable task) and Core 5 (`nixpilot-ui`, single runnable task), and offloads all RCU callbacks off Gold cores 4–7 onto Silver cores 0–1.
-3. Verify on aarch64 boot VM (`vms.device-tcg.example-ascent-2023-mainline-pix-sng.boot`) + live `cyclictest` / `ftrace` `sched_switch` + `irq_handler_entry` histograms on Cores 4–7.
+### Phase 3 — Kernel Tickless Isolation (`NO_HZ_FULL` + `RCU_NOCB_CPU`, still `CONFIG_PREEMPT=y`) (**Implemented**)
+1. Enabled `CONFIG_NO_HZ_FULL=y` and `CONFIG_RCU_NOCB_CPU=y` (disabling `CONFIG_NO_HZ_IDLE`) in [agnos-mainline.nix](file:///home/jhoffer/srcs/openpilot_branches/openpilot-nix/pkgs/kernels/agnos-mainline.nix).
+2. Added `nohz_full=4-7 rcu_nocbs=4-7` to `agnos-mainline` cmdline in [os/default.nix](file:///home/jhoffer/srcs/openpilot_branches/openpilot-nix/os/default.nix).
+   - Eliminates periodic scheduler timer ticks on single-task isolated Gold cores (Core 7 `modeld`, Core 5 `nixpilot-ui`) and offloads RCU callbacks off Gold cores 4–7 onto Silver cores 0–1.
+3. Verified via aarch64 boot VM (`vms.device-tcg.example-ascent-2023-mainline-pix-sng.boot`).
 
-### Phase 4 — Optional Final Mile: Zero-Python 100 Hz Control Loop (Rust `card` Fast Path)
-Only pursue if Phase 1–3 telemetry shows `fused_controlsd` Python/Cap'n Proto jitter (`~1.5–2.5 ms`) still exceeds target:
-- Move steady-state Subaru Gen2 `CANParser` (50/100 Hz messages: `0x119`, `0x139`, `0x13a`, `0x13b`, `0x13c`, `0x140`, `0x221`, `0x240`, `0x322`) + `CarController` (`0x124`, `0x3c4`, `0x221` CRC/counter) + fixed-buffer Cap'n Proto serialization into `pkgs/nixpilot-controls` (Rust).
-- Python runs only at startup for fingerprinting and off-path alert/event handling; steady-state 100 Hz tick runs in **< 0.15 ms with 0 heap allocations**.
+### Phase 4 — Zero-Alloc Rust 100 Hz Subaru Gen2 Angle Controller & CAN TX Fast Path (**Implemented**)
+- Implemented `SubaruAngleController` (`nixpilot_subaru_angle_new/step/free` + `nixpilot_subaru_checksum[_ok]`) in [pkgs/nixpilot-controls/src/lib.rs](file:///home/jhoffer/srcs/openpilot_branches/openpilot-nix/pkgs/nixpilot-controls/src/lib.rs) and wired into `FusedControlsDaemon` via `0007-phase4-rust-subaru-can-fastpath.patch` (`NIXPILOT_NATIVE_CONTROLS=1`).
+- Runs the 100 Hz adaptive angle filter, 198° Ascent EPS ceiling guard, VM jerk/accel rate limiter, and bit-exact `0x124` (`ES_LKAS_ANGLE`) + `0x3C4` (`ES_LKAS_Alert` hands-on nag suppression) CAN frame packing in zero-alloc Rust (`< 1 µs`), delegating only 10 Hz dash/infotainment/cancel frames to `subarucan`.
 
 ---
 
