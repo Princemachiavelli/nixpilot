@@ -28,9 +28,11 @@ _spec.loader.exec_module(_mod)
 HistoryStore = _mod.HistoryStore
 ParamStore = _mod.ParamStore
 TelemetryReader = _mod.TelemetryReader
+_extract_model_plan = _mod._extract_model_plan
 _parse_mapbox_reverse = _mod._parse_mapbox_reverse
 _parse_nominatim_reverse = _mod._parse_nominatim_reverse
 compute_e2e_badge = _mod.compute_e2e_badge
+compute_e2e_debug = _mod.compute_e2e_debug
 make_handler = _mod.make_handler
 parse_coords_from_url = _mod.parse_coords_from_url
 parse_destination_payload = _mod.parse_destination_payload
@@ -159,6 +161,10 @@ class TestNavBridgeHttp(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn(b"nixpilot E2E HUD", body)
         self.assertIn(b"EventSource('/events')", body)
+        self.assertIn(b"MODEL / PLAN / E2E DEBUG", body)
+        self.assertIn(b"id=\"debugPanel\"", body)
+        self.assertIn(b"id=\"btnDebug\"", body)
+        self.assertIn(b"id=\"btnCopyDbg\"", body)
 
         code, body = self._req("GET", "/manifest.webmanifest")
         self.assertEqual(code, 200)
@@ -172,11 +178,16 @@ class TestNavBridgeHttp(unittest.TestCase):
         frame = json.loads(body[len(b"data: ") :].strip())
         self.assertIn("e2e_badge", frame)
         self.assertEqual(frame["e2e_badge"]["label"], "MADS OFF")
+        self.assertIn("e2e_debug", frame)
+        self.assertIn("model_plan", frame)
+        self.assertIn("controls_plan", frame)
+        self.assertEqual(frame["e2e_debug"]["turn_gate"]["blocker"], "E2E_OFF")
 
         code, body = self._req("GET", "/status?full=1")
         self.assertEqual(code, 200)
         full = json.loads(body)
         self.assertIn("e2e_badge", full)
+        self.assertIn("e2e_debug", full)
         self.assertIn("lane_prep", full)
 
     def test_compute_e2e_badge_states(self) -> None:
@@ -411,6 +422,198 @@ class TestNavBridgeHttp(unittest.TestCase):
             _parse_nominatim_reverse(nom_addr),
             ("1234 Cover St", "Long Beach, California"),
         )
+
+    def test_compute_e2e_debug_turn_gates(self) -> None:
+        nav_l = {
+            "maneuver_type": "turn",
+            "maneuver_modifier": "left",
+            "maneuver_distance_m": 26.8,
+        }
+        car_ok = {
+            "v_ms": 3.2,
+            "v_mph": 7.2,
+            "lat_active": True,
+            "enabled": True,
+            "left_blinker": True,
+            "right_blinker": False,
+            "steering_pressed": False,
+            "steer_torque": 0.0,
+            "steer_act_deg": 5.0,
+            "standstill": False,
+        }
+        mp_pred = {
+            "desire_state": {"turnL": 0.05, "turnR": 0.0},
+            "desire_pred": {"turnL": 0.94, "turnR": 0.01},
+            "lane_change_state": "off",
+            "action_curv": -0.006,
+            "plan_curv_peak": -0.010,
+        }
+
+        # Disabled E2E
+        dbg = compute_e2e_debug(
+            car_ok, nav_l, mp_pred, None, early_e2e_enabled=False, confirm_turns=True
+        )
+        self.assertEqual(dbg["turn_gate"]["blocker"], "E2E_OFF")
+
+        # Distance outside 18.0m desire_helper gate while model already predicts turnL=94%
+        dbg = compute_e2e_debug(
+            car_ok, nav_l, mp_pred, None, early_e2e_enabled=True, confirm_turns=True
+        )
+        g = dbg["turn_gate"]
+        self.assertEqual(g["blocker"], "DIST_OUTSIDE_WIN")
+        self.assertEqual(g["gate_win_m"], 18.0)
+        self.assertFalse(g["dist_ok"])
+        self.assertIn("94%", g["summary"])
+
+        # Inside 18.0m gate, blinker off with confirm_turns=True -> NEED_SIGNAL
+        nav_l_near = {**nav_l, "maneuver_distance_m": 14.0}
+        dbg = compute_e2e_debug(
+            {**car_ok, "left_blinker": False},
+            nav_l_near,
+            mp_pred,
+            None,
+            early_e2e_enabled=True,
+            confirm_turns=True,
+        )
+        self.assertEqual(dbg["turn_gate"]["blocker"], "NEED_SIGNAL")
+        self.assertFalse(dbg["turn_gate"]["signal_ok"])
+
+        # Inside gate, speed > 25 mph -> SPEED_TOO_HIGH
+        dbg = compute_e2e_debug(
+            {**car_ok, "v_ms": 13.0, "v_mph": 29.1},
+            nav_l_near,
+            mp_pred,
+            None,
+            early_e2e_enabled=True,
+            confirm_turns=True,
+        )
+        self.assertEqual(dbg["turn_gate"]["blocker"], "SPEED_TOO_HIGH")
+
+        # MADS paused at standstill
+        dbg = compute_e2e_debug(
+            {**car_ok, "lat_active": False, "v_ms": 0.0, "v_mph": 0.0, "standstill": True},
+            nav_l_near,
+            mp_pred,
+            {"panda_allowed": True},
+            early_e2e_enabled=True,
+            confirm_turns=True,
+        )
+        self.assertEqual(dbg["turn_gate"]["blocker"], "MADS_PAUSED")
+        self.assertEqual(dbg["turn_gate"]["mads_pause_hint"], "STANDSTILL")
+
+        # Firing with strong curvature -> FIRING / NONE
+        mp_firing = {
+            **mp_pred,
+            "desire_state": {"turnL": 1.0, "turnR": 0.0},
+            "action_curv": -0.045,
+            "plan_curv_peak": -0.082,
+        }
+        dbg = compute_e2e_debug(
+            car_ok,
+            nav_l_near,
+            mp_firing,
+            {"panda_allowed": True},
+            early_e2e_enabled=True,
+            confirm_turns=True,
+        )
+        self.assertEqual(dbg["turn_gate"]["status"], "FIRING")
+        self.assertEqual(dbg["turn_gate"]["blocker"], "NONE")
+
+        # Firing but model stays straight -> MODEL_NO_CURV warning
+        mp_straight = {
+            **mp_pred,
+            "desire_state": {"turnL": 1.0, "turnR": 0.0},
+            "action_curv": -0.001,
+            "plan_curv_peak": 0.001,
+        }
+        dbg = compute_e2e_debug(
+            car_ok,
+            nav_l_near,
+            mp_straight,
+            {"panda_allowed": True},
+            early_e2e_enabled=True,
+            confirm_turns=True,
+        )
+        self.assertEqual(dbg["turn_gate"]["status"], "FIRING")
+        self.assertEqual(dbg["turn_gate"]["blocker"], "MODEL_NO_CURV")
+
+        # Opposing torque blocks turn
+        dbg = compute_e2e_debug(
+            {**car_ok, "steering_pressed": True, "steer_torque": -120.0},
+            nav_l_near,
+            mp_pred,
+            None,
+            early_e2e_enabled=True,
+            confirm_turns=True,
+        )
+        self.assertEqual(dbg["turn_gate"]["blocker"], "OPPOSING_STEER")
+
+        # No nav route: blinker < 15 mph fires blinker turn; >= 15 mph blocked as lane-change band
+        dbg = compute_e2e_debug(
+            car_ok, None, mp_firing, None, early_e2e_enabled=True, confirm_turns=True
+        )
+        self.assertEqual(dbg["turn_gate"]["status"], "FIRING")
+        self.assertEqual(dbg["turn_gate"]["target_desire"], "turnL")
+        dbg_fast = compute_e2e_debug(
+            {**car_ok, "v_ms": 9.0, "v_mph": 20.1},
+            None,
+            mp_firing,
+            None,
+            early_e2e_enabled=True,
+            confirm_turns=True,
+        )
+        self.assertEqual(dbg_fast["turn_gate"]["blocker"], "SPEED_TOO_HIGH")
+
+    def test_extract_model_plan(self) -> None:
+        from types import SimpleNamespace
+
+        xs = [float(i * 2) for i in range(20)]
+        ys = [0.0 if x < 10 else (x - 10) * 0.25 for x in xs]
+        vel_x = [4.0] * 20
+        or_z = [0.02 if i < 6 else 0.32 for i in range(20)]
+        dp = [0.0] * 32
+        dp[1 * 8 + 2] = 0.85  # turnR predicted at t=2s
+        m = SimpleNamespace(
+            meta=SimpleNamespace(
+                desireState=[0.0, 0.0, 0.95, 0.0, 0.0, 0.0, 0.0, 0.0],
+                desirePrediction=dp,
+                engagedProb=0.92,
+                hardBrakePredicted=False,
+                laneChangeState="off",
+                laneChangeDirection="none",
+                disengagePredictions=SimpleNamespace(
+                    gasDisengageProbs=[0.02, 0.05],
+                    brakeDisengageProbs=[0.01, 0.12],
+                    steerOverrideProbs=[0.03, 0.28],
+                ),
+            ),
+            action=SimpleNamespace(
+                desiredCurvature=0.042, desiredAcceleration=-0.35, shouldStop=False
+            ),
+            position=SimpleNamespace(x=xs, y=ys),
+            velocity=SimpleNamespace(x=vel_x),
+            orientationRate=SimpleNamespace(z=or_z),
+            roadEdges=[
+                SimpleNamespace(x=[0.0, 5.0, 10.0], y=[-3.0, -3.1, -3.2]),
+                SimpleNamespace(x=[0.0, 5.0, 10.0], y=[3.8, 3.85, 4.0]),
+            ],
+            leadsV3=[SimpleNamespace(prob=0.88, x=[24.5], v=[-1.2])],
+            modelExecutionTime=0.0294,
+            frameDropPerc=0.5,
+            confidence="green",
+        )
+        mp = _extract_model_plan(m, v_ms=4.0)
+        self.assertAlmostEqual(mp["action_curv"], 0.042, places=4)
+        self.assertAlmostEqual(mp["plan_curv_near"], 0.005, places=4)
+        self.assertAlmostEqual(mp["plan_curv_peak"], 0.08, places=4)
+        self.assertAlmostEqual(mp["path_y_15m"], 1.25, places=2)
+        self.assertAlmostEqual(mp["right_edge_5m"], 3.85, places=2)
+        self.assertEqual(mp["desire_state"]["turnR"], 0.95)
+        self.assertEqual(mp["desire_pred"]["turnR"], 0.85)
+        self.assertGreater(mp["turn_plan_weight"], 0.2)
+        self.assertEqual(mp["exec_ms"], 29.4)
+        self.assertEqual(mp["lead"]["d_rel"], 24.5)
+        self.assertEqual(mp["disengage"]["steer"], 0.28)
 
 
 if __name__ == "__main__":

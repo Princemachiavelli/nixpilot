@@ -545,6 +545,549 @@ def compute_e2e_badge(
     return {"label": "E2E", "tone": "slate"}
 
 
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    return f if math.isfinite(f) else default
+
+
+def _interp_y_at_x(xs: Any, ys: Any, target_x: float) -> float | None:
+    try:
+        n = min(len(xs), len(ys))
+    except TypeError:
+        return None
+    if n < 2:
+        return None
+    prev_x: float | None = None
+    prev_y: float = 0.0
+    for i in range(n):
+        x = _safe_float(xs[i], float("nan"))
+        y = _safe_float(ys[i], float("nan"))
+        if not (math.isfinite(x) and math.isfinite(y)):
+            continue
+        if prev_x is None:
+            if target_x <= x:
+                return y
+            prev_x, prev_y = x, y
+            continue
+        if x >= target_x:
+            dx = x - prev_x
+            if abs(dx) < 1e-6:
+                return y
+            frac = (target_x - prev_x) / dx
+            return prev_y + frac * (y - prev_y)
+        prev_x, prev_y = x, y
+    return prev_y if prev_x is not None else None
+
+
+# Exact Early E2E desire_helper.py / modeld.py thresholds (mirrored for live turn-gate diagnostics)
+_NAV_TURN_TYPES = frozenset({"turn", "end of road", "continue"})
+_NAV_TURN_MODS = frozenset({"left", "sharp left", "right", "sharp right"})
+_NAV_KEEP_TYPES = frozenset({"off ramp", "fork", "on ramp", "merge"})
+_NAV_KEEP_MODS = frozenset({"slight left", "slight right"})
+_NAV_TURN_MAX_SPEED_MS = 25.0 * 0.44704
+_NAV_KEEP_MAX_SPEED_MS = 75.0 * 0.44704
+_BLINKER_TURN_MAX_SPEED_MS = 15.0 * 0.44704
+_NAV_LEFT_TURN_DIST_MIN = 18.0
+_NAV_LEFT_TURN_DIST_TIME = 2.0
+_NAV_RIGHT_TURN_DIST_MIN = 15.0
+_NAV_RIGHT_TURN_DIST_TIME = 1.6
+_NAV_RIGHT_TURN_BLINKER_DIST_MIN = 20.0
+_NAV_RIGHT_TURN_BLINKER_DIST_TIME = 2.0
+_NAV_RIGHT_TURN_BLINKER_MIN_SPEED = 1.5
+_NAV_TURN_DIST_MAX = 32.0
+_NAV_KEEP_DIST_MIN = 60.0
+_NAV_KEEP_DIST_MAX = 220.0
+_NAV_KEEP_DIST_TIME = 5.0
+_NAV_PAST_MANEUVER_MIN = -15.0
+_OPPOSING_STEER_TORQUE_MIN = 80.0
+
+
+def _mads_pause_hint(
+    car: dict[str, Any] | None, controls_plan: dict[str, Any] | None
+) -> str:
+    if not car:
+        return "OFFROAD"
+    if car.get("lat_active"):
+        return ""
+    if controls_plan and controls_plan.get("panda_allowed") is False:
+        return "PANDA NO CTRL"
+    if car.get("standstill") or _safe_float(car.get("v_ms")) < 0.35:
+        return "STANDSTILL"
+    if abs(_safe_float(car.get("steer_act_deg"))) > 180.0:
+        return "STEER > 180°"
+    if car.get("steering_pressed"):
+        return "DRIVER STEER"
+    if car.get("enabled") is False:
+        return "DISENGAGED"
+    return "OVERRIDE / RESUME WAIT"
+
+
+def compute_e2e_debug(
+    car: dict[str, Any] | None,
+    instruction: dict[str, Any] | None,
+    model_plan: dict[str, Any] | None,
+    controls_plan: dict[str, Any] | None,
+    *,
+    early_e2e_enabled: bool = False,
+    confirm_turns: bool = False,
+    experimental_mode: bool = False,
+) -> dict[str, Any]:
+    """Compute live Early E2E turn-gate diagnostics mirroring desire_helper.py & modeld.py."""
+    mads_hint = _mads_pause_hint(car, controls_plan)
+    mp = model_plan or {}
+    ds = mp.get("desire_state") or {}
+    dp = mp.get("desire_pred") or {}
+    lc_state = str(mp.get("lane_change_state") or "off")
+    act_k = _safe_float(mp.get("action_curv"))
+    pln_k = _safe_float(mp.get("plan_curv_peak"))
+
+    base_gate: dict[str, Any] = {
+        "status": "IDLE",
+        "tone": "slate",
+        "blocker": "NONE",
+        "summary": "Idle",
+        "target_desire": "none",
+        "nav_type": "",
+        "nav_mod": "",
+        "nav_dist_m": None,
+        "gate_win_m": None,
+        "max_speed_mph": None,
+        "dist_ok": False,
+        "speed_ok": False,
+        "signal_ok": False,
+        "lat_ok": bool(car and car.get("lat_active")),
+        "model_desire_prob": 0.0,
+        "model_pred_prob": 0.0,
+        "mads_pause_hint": mads_hint,
+    }
+
+    if not early_e2e_enabled:
+        base_gate.update(
+            {
+                "status": "BLOCKED",
+                "tone": "muted",
+                "blocker": "E2E_OFF",
+                "summary": "EarlyE2ENavEnabled=0",
+            }
+        )
+        return {
+            "early_e2e_enabled": early_e2e_enabled,
+            "confirm_nav_turns": confirm_turns,
+            "experimental_mode": experimental_mode,
+            "turn_gate": base_gate,
+        }
+
+    if not car:
+        base_gate.update(
+            {
+                "status": "IDLE",
+                "tone": "muted",
+                "blocker": "OFFROAD",
+                "summary": "Offroad / waiting for carState",
+            }
+        )
+        return {
+            "early_e2e_enabled": early_e2e_enabled,
+            "confirm_nav_turns": confirm_turns,
+            "experimental_mode": experimental_mode,
+            "turn_gate": base_gate,
+        }
+
+    v_ms = _safe_float(car.get("v_ms"))
+    v_mph = _safe_float(car.get("v_mph"), v_ms * 2.23694)
+    lblk = bool(car.get("left_blinker"))
+    rblk = bool(car.get("right_blinker"))
+    one_blk = lblk != rblk
+    lat_active = bool(car.get("lat_active"))
+    steer_pressed = bool(car.get("steering_pressed"))
+    steer_tq = _safe_float(car.get("steer_torque"))
+
+    has_nav = bool(instruction and str(instruction.get("maneuver_type") or "").strip())
+    if has_nav and instruction is not None:
+        mtype = str(instruction.get("maneuver_type") or "").strip().lower()
+        mmod = str(instruction.get("maneuver_modifier") or "").strip().lower()
+        dist = _safe_float(instruction.get("maneuver_distance_m"), float("nan"))
+        base_gate["nav_type"] = mtype
+        base_gate["nav_mod"] = mmod
+        base_gate["nav_dist_m"] = round(dist, 1) if math.isfinite(dist) else None
+
+        is_left = "left" in mmod and "right" not in mmod and "uturn" not in mmod
+        is_right = "right" in mmod and "left" not in mmod and "uturn" not in mmod
+        is_turn_step = (is_left or is_right) and (
+            mtype in _NAV_TURN_TYPES and mmod in _NAV_TURN_MODS
+        )
+        is_keep_step = (is_left or is_right) and (
+            not is_turn_step and (mtype in _NAV_KEEP_TYPES or mmod in _NAV_KEEP_MODS)
+        )
+
+        if not is_turn_step and not is_keep_step:
+            base_gate.update(
+                {
+                    "status": "IDLE",
+                    "tone": "slate",
+                    "blocker": "NON_TURN_MOD",
+                    "summary": f"Nav {mtype}/{mmod or 'straight'} (no E2E turn)",
+                }
+            )
+            return {
+                "early_e2e_enabled": early_e2e_enabled,
+                "confirm_nav_turns": confirm_turns,
+                "experimental_mode": experimental_mode,
+                "turn_gate": base_gate,
+            }
+
+        target = (
+            ("turnL" if is_left else "turnR")
+            if is_turn_step
+            else ("keepL" if is_left else "keepR")
+        )
+        if is_turn_step:
+            if is_left:
+                d_min, d_time = _NAV_LEFT_TURN_DIST_MIN, _NAV_LEFT_TURN_DIST_TIME
+            elif rblk and v_ms >= _NAV_RIGHT_TURN_BLINKER_MIN_SPEED:
+                d_min, d_time = (
+                    _NAV_RIGHT_TURN_BLINKER_DIST_MIN,
+                    _NAV_RIGHT_TURN_BLINKER_DIST_TIME,
+                )
+            else:
+                d_min, d_time = _NAV_RIGHT_TURN_DIST_MIN, _NAV_RIGHT_TURN_DIST_TIME
+            win = max(d_min, min(_NAV_TURN_DIST_MAX, v_ms * d_time))
+            max_v_ms = _NAV_TURN_MAX_SPEED_MS
+            max_v_mph = 25.0
+        else:
+            win = max(
+                _NAV_KEEP_DIST_MIN,
+                min(_NAV_KEEP_DIST_MAX, v_ms * _NAV_KEEP_DIST_TIME),
+            )
+            max_v_ms = _NAV_KEEP_MAX_SPEED_MS
+            max_v_mph = 75.0
+
+        dist_ok = math.isfinite(dist) and _NAV_PAST_MANEUVER_MIN <= dist <= win
+        speed_ok = v_ms <= max_v_ms
+        matching_blk = (is_left and lblk and not rblk) or (
+            is_right and rblk and not lblk
+        )
+        opposite_blk = (is_left and rblk and not lblk) or (
+            is_right and lblk and not rblk
+        )
+        signal_ok = (not is_turn_step) or (not confirm_turns) or matching_blk
+        opposing_steer = steer_pressed and (
+            (is_left and steer_tq <= -_OPPOSING_STEER_TORQUE_MIN)
+            or (is_right and steer_tq >= _OPPOSING_STEER_TORQUE_MIN)
+        )
+        m_prob = _safe_float(ds.get(target))
+        p_prob = _safe_float(dp.get(target))
+        base_gate.update(
+            {
+                "target_desire": target,
+                "gate_win_m": round(win, 1),
+                "max_speed_mph": max_v_mph,
+                "dist_ok": dist_ok,
+                "speed_ok": speed_ok,
+                "signal_ok": signal_ok,
+                "lat_ok": lat_active,
+                "model_desire_prob": round(m_prob, 2),
+                "model_pred_prob": round(p_prob, 2),
+            }
+        )
+
+        # Far away from maneuver: stay calm/idle unless lane change or close approach (<120m)
+        if math.isfinite(dist) and dist > max(win * 3.0, 120.0):
+            base_gate.update(
+                {
+                    "status": "IDLE",
+                    "tone": "slate",
+                    "blocker": "NONE",
+                    "summary": f"Next {target} in {dist:.0f}m (gate <= {win:.0f}m)",
+                }
+            )
+        elif lc_state == "laneChangeStarting":
+            base_gate.update(
+                {
+                    "status": "BLOCKED",
+                    "tone": "amber",
+                    "blocker": "LANE_CHANGE",
+                    "summary": f"LANE CHANGE active (holding {target}, d={dist:.0f}m)",
+                }
+            )
+        elif not lat_active:
+            base_gate.update(
+                {
+                    "status": "BLOCKED",
+                    "tone": "red" if dist <= win + 15.0 else "amber",
+                    "blocker": "MADS_PAUSED",
+                    "summary": f"MADS PAUSED ({mads_hint}) · {target} d={dist:.1f}m",
+                }
+            )
+        elif not dist_ok:
+            pred_note = f" · model pred {int(p_prob * 100)}%!" if p_prob >= 0.4 else ""
+            base_gate.update(
+                {
+                    "status": "APPROACH" if dist > win else "BLOCKED",
+                    "tone": "amber" if (dist <= win + 18.0 and p_prob >= 0.4) else "blue",
+                    "blocker": "DIST_OUTSIDE_WIN",
+                    "summary": f"DIST {dist:.1f}m > gate {win:.1f}m{pred_note}",
+                }
+            )
+        elif not speed_ok:
+            base_gate.update(
+                {
+                    "status": "BLOCKED",
+                    "tone": "red",
+                    "blocker": "SPEED_TOO_HIGH",
+                    "summary": f"SPEED {v_mph:.0f} > {max_v_mph:.0f} mph for {target}",
+                }
+            )
+        elif opposite_blk:
+            base_gate.update(
+                {
+                    "status": "BLOCKED",
+                    "tone": "red",
+                    "blocker": "OPPOSITE_BLINKER",
+                    "summary": f"OPPOSITE BLINKER suppresses {target}",
+                }
+            )
+        elif opposing_steer:
+            base_gate.update(
+                {
+                    "status": "BLOCKED",
+                    "tone": "red",
+                    "blocker": "OPPOSING_STEER",
+                    "summary": f"OPPOSING STEER (tq {steer_tq:+.0f}) blocks {target}",
+                }
+            )
+        elif not signal_ok:
+            base_gate.update(
+                {
+                    "status": "BLOCKED",
+                    "tone": "amber",
+                    "blocker": "NEED_SIGNAL",
+                    "summary": f"NEED SIGNAL {'L' if is_left else 'R'} (confirm=1, d={dist:.1f}m)",
+                }
+            )
+        else:
+            # All desire_helper gates pass! Check whether model is actually responding with curvature.
+            weak_response = (
+                is_turn_step
+                and m_prob >= 0.5
+                and v_mph >= 2.5
+                and dist <= win
+                and abs(act_k) < 0.004
+                and abs(pln_k) < 0.008
+            )
+            if weak_response:
+                base_gate.update(
+                    {
+                        "status": "FIRING",
+                        "tone": "amber",
+                        "blocker": "MODEL_NO_CURV",
+                        "summary": f"{target} FIRED ({int(m_prob * 100)}%) but model straight (actK {act_k:+.4f}, plnK {pln_k:+.4f})",
+                    }
+                )
+            else:
+                base_gate.update(
+                    {
+                        "status": "FIRING",
+                        "tone": "green" if is_turn_step else "teal",
+                        "blocker": "NONE",
+                        "summary": f"FIRING {target} (d={dist:.1f}m <= {win:.1f}m · model {int(m_prob * 100)}%)",
+                    }
+                )
+    else:
+        # No active nav route -> low-speed blinker turn mode (< 15 mph)
+        if one_blk:
+            target = "turnL" if lblk else "turnR"
+            speed_ok = v_ms < _BLINKER_TURN_MAX_SPEED_MS
+            m_prob = _safe_float(ds.get(target))
+            p_prob = _safe_float(dp.get(target))
+            base_gate.update(
+                {
+                    "target_desire": target,
+                    "max_speed_mph": 15.0,
+                    "dist_ok": True,
+                    "speed_ok": speed_ok,
+                    "signal_ok": True,
+                    "lat_ok": lat_active,
+                    "model_desire_prob": round(m_prob, 2),
+                    "model_pred_prob": round(p_prob, 2),
+                }
+            )
+            if not lat_active:
+                base_gate.update(
+                    {
+                        "status": "BLOCKED",
+                        "tone": "red",
+                        "blocker": "MADS_PAUSED",
+                        "summary": f"MADS PAUSED ({mads_hint}) · blinker {target}",
+                    }
+                )
+            elif not speed_ok:
+                base_gate.update(
+                    {
+                        "status": "BLOCKED",
+                        "tone": "blue",
+                        "blocker": "SPEED_TOO_HIGH",
+                        "summary": f"No nav · {v_mph:.0f} >= 15 mph (lane-change band)",
+                    }
+                )
+            else:
+                base_gate.update(
+                    {
+                        "status": "FIRING",
+                        "tone": "green",
+                        "blocker": "NONE",
+                        "summary": f"BLINKER {target} (no nav · model {int(m_prob * 100)}%)",
+                    }
+                )
+        else:
+            base_gate.update(
+                {
+                    "status": "IDLE",
+                    "tone": "slate",
+                    "blocker": "NO_NAV_TURN",
+                    "summary": "No nav route · blinker <15 mph arms turn",
+                }
+            )
+
+    return {
+        "early_e2e_enabled": early_e2e_enabled,
+        "confirm_nav_turns": confirm_turns,
+        "experimental_mode": experimental_mode,
+        "turn_gate": base_gate,
+    }
+
+
+def _extract_model_plan(m_raw: Any, v_ms: float) -> dict[str, Any]:
+    """Extract live model plan, curvature, desire predictions, and diagnostics from modelV2."""
+    ds_raw = list(getattr(m_raw.meta, "desireState", ()))
+    desire_state = {
+        _DESIRE_NAMES[i]: round(_safe_float(ds_raw[i]), 2)
+        for i in range(min(len(ds_raw), len(_DESIRE_NAMES)))
+    }
+    dp_raw = list(getattr(m_raw.meta, "desirePrediction", ()))
+    desire_pred: dict[str, float] = {}
+    if len(dp_raw) >= 8:
+        steps = len(dp_raw) // 8
+        for i in range(1, min(7, len(_DESIRE_NAMES))):
+            peak = max(_safe_float(dp_raw[s * 8 + i]) for s in range(steps))
+            desire_pred[_DESIRE_NAMES[i]] = round(peak, 2)
+
+    action = getattr(m_raw, "action", None)
+    act_k = _safe_float(getattr(action, "desiredCurvature", 0.0))
+    act_a = _safe_float(getattr(action, "desiredAcceleration", 0.0))
+    act_stop = bool(getattr(action, "shouldStop", False))
+
+    # Compute near (t~0.5s, idx 4) and peak-ahead (t~0.5..3.0s, idx 4..18) plan curvature
+    vel_x = getattr(getattr(m_raw, "velocity", None), "x", ())
+    or_z = getattr(getattr(m_raw, "orientationRate", None), "z", ())
+    n_k = min(len(vel_x), len(or_z))
+    plan_k_near = 0.0
+    plan_k_peak = 0.0
+    if n_k > 4:
+        vx4 = _safe_float(vel_x[4])
+        wz4 = _safe_float(or_z[4])
+        if abs(vx4) > 0.5:
+            plan_k_near = max(-0.5, min(0.5, wz4 / vx4))
+        for idx in range(4, min(19, n_k)):
+            vxi = _safe_float(vel_x[idx])
+            wzi = _safe_float(or_z[idx])
+            if abs(vxi) > 0.5:
+                ki = max(-0.5, min(0.5, wzi / vxi))
+                if abs(ki) > abs(plan_k_peak):
+                    plan_k_peak = ki
+
+    pos = getattr(m_raw, "position", None)
+    pos_x = getattr(pos, "x", ())
+    pos_y = getattr(pos, "y", ())
+    path_y_15 = _interp_y_at_x(pos_x, pos_y, 15.0)
+    path_y_30 = _interp_y_at_x(pos_x, pos_y, 30.0)
+
+    re_list = getattr(m_raw, "roadEdges", ())
+    left_edge_5 = None
+    right_edge_5 = None
+    right_edge_9 = None
+    if len(re_list) >= 2:
+        left_edge_5 = _interp_y_at_x(
+            getattr(re_list[0], "x", ()), getattr(re_list[0], "y", ()), 5.0
+        )
+        right_edge_5 = _interp_y_at_x(
+            getattr(re_list[1], "x", ()), getattr(re_list[1], "y", ()), 5.0
+        )
+        right_edge_9 = _interp_y_at_x(
+            getattr(re_list[1], "x", ()), getattr(re_list[1], "y", ()), 9.0
+        )
+
+    # Mirror modeld.py compute_turn_plan_weight for live blend visibility
+    t_l = desire_state.get("turnL", 0.0)
+    t_r = desire_state.get("turnR", 0.0)
+    speed_scale = max(0.0, min(1.0, (v_ms - 1.2) / (3.0 - 1.2)))
+    curb_scale = 1.0
+    turn_plan_w = 0.0
+    if v_ms <= _NAV_TURN_MAX_SPEED_MS and max(t_l, t_r) > 0.15:
+        is_r = t_r > t_l
+        dir_prob = t_r if is_r else t_l
+        prob_w = max(0.0, min(1.0, (dir_prob - 0.15) / 0.35))
+        turn_plan_w = prob_w * speed_scale
+        if is_r:
+            turn_plan_w *= 0.65
+            if right_edge_5 is not None and right_edge_9 is not None:
+                re_eff = max(right_edge_5, 0.90 * right_edge_9)
+                curb_scale = max(0.15, min(1.0, (re_eff - 3.2) / (4.5 - 3.2)))
+                turn_plan_w *= curb_scale
+
+    dis = getattr(m_raw.meta, "disengagePredictions", None)
+    dis_gas = max((_safe_float(v) for v in getattr(dis, "gasDisengageProbs", ())), default=0.0)
+    dis_brk = max((_safe_float(v) for v in getattr(dis, "brakeDisengageProbs", ())), default=0.0)
+    dis_str = max((_safe_float(v) for v in getattr(dis, "steerOverrideProbs", ())), default=0.0)
+
+    lead_info = None
+    leads = getattr(m_raw, "leadsV3", ())
+    if leads:
+        l0 = leads[0]
+        lprob = _safe_float(getattr(l0, "prob", 0.0))
+        if lprob >= 0.25:
+            lx = getattr(l0, "x", ())
+            lv = getattr(l0, "v", ())
+            lead_info = {
+                "prob": round(lprob, 2),
+                "d_rel": round(_safe_float(lx[0]), 1) if len(lx) > 0 else None,
+                "v_rel": round(_safe_float(lv[0]), 1) if len(lv) > 0 else None,
+            }
+
+    return {
+        "action_curv": round(act_k, 5),
+        "action_accel": round(act_a, 2),
+        "should_stop": act_stop,
+        "plan_curv_near": round(plan_k_near, 5),
+        "plan_curv_peak": round(plan_k_peak, 5),
+        "path_y_15m": round(path_y_15, 2) if path_y_15 is not None else None,
+        "path_y_30m": round(path_y_30, 2) if path_y_30 is not None else None,
+        "left_edge_5m": round(left_edge_5, 2) if left_edge_5 is not None else None,
+        "right_edge_5m": round(right_edge_5, 2) if right_edge_5 is not None else None,
+        "turn_plan_weight": round(turn_plan_w, 2),
+        "turn_speed_scale": round(speed_scale, 2),
+        "turn_curb_scale": round(curb_scale, 2),
+        "exec_ms": round(_safe_float(getattr(m_raw, "modelExecutionTime", 0.0)) * 1000.0, 1),
+        "frame_drop_pct": round(_safe_float(getattr(m_raw, "frameDropPerc", 0.0)), 1),
+        "confidence": str(getattr(m_raw, "confidence", "")),
+        "engaged_prob": round(_safe_float(getattr(m_raw.meta, "engagedProb", 0.0)), 2),
+        "hard_brake_pred": bool(getattr(m_raw.meta, "hardBrakePredicted", False)),
+        "lane_change_state": str(getattr(m_raw.meta, "laneChangeState", "off")),
+        "lane_change_dir": str(getattr(m_raw.meta, "laneChangeDirection", "none")),
+        "desire_state": desire_state,
+        "desire_pred": desire_pred,
+        "disengage": {
+            "gas": round(dis_gas, 2),
+            "brake": round(dis_brk, 2),
+            "steer": round(dis_str, 2),
+        },
+        "lead": lead_info,
+    }
+
+
 class ParamStore:
     """Thin wrapper around openpilot Params with lazy init and a file-backed fallback."""
 
@@ -649,7 +1192,12 @@ class TelemetryReader:
                     "navInstruction",
                     "carState",
                     "carControl",
+                    "carOutput",
+                    "controlsState",
+                    "selfdriveState",
+                    "longitudinalPlan",
                     "modelV2",
+                    "pandaStates",
                 ]
             )
         except (ImportError, OSError, RuntimeError):
@@ -674,6 +1222,8 @@ class TelemetryReader:
                             "car": None,
                             "desires": None,
                             "model": None,
+                            "model_plan": None,
+                            "controls_plan": None,
                             "lane_prep": ["", 0.0],
                         }
                     )
@@ -722,41 +1272,147 @@ class TelemetryReader:
 
             car = None
             cs_raw = None
+            v_ms = 0.0
             if self._sm.alive["carState"]:
                 cs_raw = self._sm["carState"]
-                cc_alive = self._sm.alive["carControl"]
-                cc = self._sm["carControl"] if cc_alive else None
+                v_ms = _safe_float(cs_raw.vEgo)
+                cc = self._sm["carControl"] if self._sm.alive["carControl"] else None
+                co = self._sm["carOutput"] if self._sm.alive["carOutput"] else None
+                act_deg = _safe_float(cs_raw.steeringAngleDeg)
+                cmd_deg = (
+                    _safe_float(cc.actuators.steeringAngleDeg) if cc is not None else 0.0
+                )
+                out_deg = (
+                    _safe_float(co.actuatorsOutput.steeringAngleDeg)
+                    if co is not None
+                    else cmd_deg
+                )
                 car = {
-                    "v_ms": round(float(cs_raw.vEgo), 2),
-                    "v_mph": round(float(cs_raw.vEgo) * 2.23694, 1),
-                    "steer_act_deg": round(float(cs_raw.steeringAngleDeg), 1),
-                    "steer_cmd_deg": round(float(cc.actuators.steeringAngleDeg), 1)
-                    if cc is not None
-                    else 0.0,
+                    "v_ms": round(v_ms, 2),
+                    "v_mph": round(v_ms * 2.23694, 1),
+                    "steer_act_deg": round(act_deg, 1),
+                    "steer_cmd_deg": round(cmd_deg, 1),
+                    "steer_out_deg": round(out_deg, 1),
+                    "steer_err_deg": round(cmd_deg - act_deg, 1),
+                    "steer_rate_deg": round(_safe_float(cs_raw.steeringRateDeg), 1),
+                    "steer_torque": round(_safe_float(cs_raw.steeringTorque), 0),
+                    "enabled": bool(cc.enabled) if cc is not None else False,
                     "lat_active": bool(cc.latActive) if cc is not None else False,
+                    "long_active": bool(cc.longActive) if cc is not None else False,
                     "left_blinker": bool(cs_raw.leftBlinker),
                     "right_blinker": bool(cs_raw.rightBlinker),
+                    "left_blindspot": bool(cs_raw.leftBlindspot),
+                    "right_blindspot": bool(cs_raw.rightBlindspot),
                     "steering_pressed": bool(cs_raw.steeringPressed),
+                    "standstill": bool(cs_raw.standstill),
+                    "gas_pressed": bool(cs_raw.gasPressed),
+                    "brake_pressed": bool(cs_raw.brakePressed),
                     "cruise_enabled": bool(cs_raw.cruiseState.enabled),
+                    "steer_fault": bool(
+                        cs_raw.steerFaultTemporary or cs_raw.steerFaultPermanent
+                    ),
                 }
 
             desires = None
             model = None
+            model_plan = None
             m_raw = None
             if self._sm.alive["modelV2"]:
                 m_raw = self._sm["modelV2"]
                 ds = list(m_raw.meta.desireState)
                 desires = {
-                    _DESIRE_NAMES[i]: round(float(ds[i]), 2)
+                    _DESIRE_NAMES[i]: round(_safe_float(ds[i]), 2)
                     for i in range(1, min(len(ds), len(_DESIRE_NAMES)))
-                    if float(ds[i]) >= 0.05
+                    if _safe_float(ds[i]) >= 0.05
                 }
                 model = {
                     "path": _sample_xy(m_raw.position),
                     "lane_lines": [_sample_xy(ll) for ll in m_raw.laneLines],
-                    "lane_probs": [round(float(p), 2) for p in m_raw.laneLineProbs],
+                    "lane_probs": [round(_safe_float(p), 2) for p in m_raw.laneLineProbs],
                     "road_edges": [_sample_xy(re) for re in m_raw.roadEdges],
                 }
+                model_plan = _extract_model_plan(m_raw, v_ms)
+
+            controls_plan: dict[str, Any] = {
+                "topics_alive": {
+                    "model": bool(self._sm.alive["modelV2"]),
+                    "car": bool(self._sm.alive["carState"]),
+                    "ctrl": bool(self._sm.alive["controlsState"]),
+                    "long": bool(self._sm.alive["longitudinalPlan"]),
+                    "sd": bool(self._sm.alive["selfdriveState"]),
+                    "nav": bool(
+                        self._sm.valid["navInstruction"]
+                        and self._sm.alive["navInstruction"]
+                    ),
+                    "panda": bool(self._sm.alive["pandaStates"]),
+                }
+            }
+            if self._sm.alive["controlsState"]:
+                ct = self._sm["controlsState"]
+                controls_plan.update(
+                    {
+                        "curv_actual": round(_safe_float(ct.curvature), 5),
+                        "curv_desired": round(_safe_float(ct.desiredCurvature), 5),
+                        "force_decel": bool(ct.forceDecel),
+                        "long_state": str(ct.longControlState),
+                    }
+                )
+                try:
+                    if ct.lateralControlState.which() == "angleState":
+                        ang = ct.lateralControlState.angleState
+                        controls_plan.update(
+                            {
+                                "angle_des_deg": round(
+                                    _safe_float(ang.steeringAngleDesiredDeg), 1
+                                ),
+                                "angle_saturated": bool(ang.saturated),
+                                "angle_active": bool(ang.active),
+                            }
+                        )
+                except (AttributeError, RuntimeError):
+                    pass
+
+            if self._sm.alive["longitudinalPlan"]:
+                lp = self._sm["longitudinalPlan"]
+                speeds = list(getattr(lp, "speeds", ()))
+                controls_plan.update(
+                    {
+                        "long_source": str(lp.longitudinalPlanSource),
+                        "a_target": round(_safe_float(lp.aTarget), 2),
+                        "long_should_stop": bool(lp.shouldStop),
+                        "has_lead": bool(lp.hasLead),
+                        "v_now_plan_mph": round(_safe_float(speeds[0]) * 2.23694, 1)
+                        if speeds
+                        else None,
+                        "v_target_mph": round(_safe_float(speeds[-1]) * 2.23694, 1)
+                        if speeds
+                        else None,
+                    }
+                )
+
+            if self._sm.alive["selfdriveState"]:
+                sd = self._sm["selfdriveState"]
+                controls_plan.update(
+                    {
+                        "sd_state": str(sd.state),
+                        "sd_enabled": bool(sd.enabled),
+                        "sd_engageable": bool(sd.engageable),
+                        "personality": str(sd.personality),
+                        "alert1": str(sd.alertText1),
+                        "alert2": str(sd.alertText2),
+                    }
+                )
+
+            if self._sm.alive["pandaStates"]:
+                pstates = list(self._sm["pandaStates"])
+                controls_plan.update(
+                    {
+                        "panda_allowed": any(bool(ps.controlsAllowed) for ps in pstates),
+                        "safety_tx_blocked": sum(
+                            int(getattr(ps, "safetyTxBlocked", 0)) for ps in pstates
+                        ),
+                    }
+                )
 
             lane_prep: tuple[str, float] = ("", 0.0)
             if (
@@ -772,6 +1428,8 @@ class TelemetryReader:
                     "car": car,
                     "desires": desires,
                     "model": model,
+                    "model_plan": model_plan,
+                    "controls_plan": controls_plan,
                     "lane_prep": [lane_prep[0], round(float(lane_prep[1]), 1)],
                 }
             )
@@ -1018,14 +1676,62 @@ canvas{width:100%;height:100%;display:block}
 .tone-amber{background:#f59e0b;color:#111}
 .tone-blue{background:#2563eb;color:#fff}
 .tone-indigo{background:#4f46e5;color:#fff}
+.tone-red{background:#dc2626;color:#fff}
 .tone-slate{background:#1e3a5f;color:#e2e8f0}
 .tone-muted{background:#334155;color:#cbd5e1}
 .speed-box{text-align:right;background:rgba(15,23,42,.78);padding:6px 12px;border-radius:12px;border:1px solid #243040}
 .speed-val{font-size:32px;font-weight:800;line-height:1}
 .speed-sub{font-size:12px;color:var(--muted)}
+.stage-foot{position:absolute;left:8px;right:8px;bottom:8px;background:rgba(11,15,20,.86);border:1px solid #243040;border-radius:10px;padding:6px 10px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;display:none;align-items:center;justify-content:space-between;gap:8px;backdrop-filter:blur(6px);pointer-events:none}
+.stage-foot.show{display:flex}
+.sf-tag{font-weight:800;padding:2px 6px;border-radius:6px;flex-shrink:0;font-size:10.5px}
+.sf-msg{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#e2e8f0}
+.sf-k{flex-shrink:0;color:#94a3b8;font-variant-numeric:tabular-nums}
+.debug-panel{display:none;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:10px 11px;overflow-y:auto;-webkit-overflow-scrolling:touch;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;font-variant-numeric:tabular-nums;gap:8px;flex-direction:column}
+.app.debug-open .debug-panel{display:flex;flex:1.15;min-height:190px}
+.app.debug-open .stage{flex:0.85;min-height:130px}
+.dbg-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.dbg-title{font-weight:800;font-size:11px;letter-spacing:.05em;color:#94a3b8}
+.dbg-dots{display:flex;gap:4px;align-items:center}
+.dot{padding:1px 5px;border-radius:4px;font-size:10px;font-weight:800;background:#1e293b;color:#64748b;border:1px solid #334155}
+.dot.on{background:#064e3b;color:#6ee7b7;border-color:#059669}
+.dbg-actions{display:flex;gap:5px}
+.dbg-btn{padding:3px 7px;border-radius:6px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:10.5px;font-weight:700;cursor:pointer}
+.gate-box{background:#0b0f14;border:1px solid #243040;border-radius:10px;padding:7px 9px;display:flex;flex-direction:column;gap:5px}
+.gate-top{display:flex;align-items:center;gap:7px}
+.gate-pill{padding:2px 7px;border-radius:6px;font-size:10.5px;font-weight:800;flex-shrink:0}
+.gate-sum{color:#f1f5f9;font-weight:600;font-size:11.5px;line-height:1.25;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.gate-chips{display:flex;gap:5px;flex-wrap:wrap;align-items:center}
+.chip{padding:2px 6px;border-radius:5px;font-size:10px;font-weight:700;background:#1e293b;color:#94a3b8;border:1px solid #334155}
+.chip.ok{background:#052e16;color:#86efac;border-color:#15803d}
+.chip.bad{background:#450a0a;color:#fca5a5;border-color:#b91c1c}
+.chip.warn{background:#451a03;color:#fcd34d;border-color:#b45309}
+.dbg-sec{background:#0b0f14;border:1px solid #243040;border-radius:10px;padding:7px 9px;display:flex;flex-direction:column;gap:4px}
+.dbg-sec-h{display:flex;justify-content:space-between;color:#64748b;font-size:10px;font-weight:800;letter-spacing:.04em}
+.desire-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:4px 10px}
+.d-row{display:flex;align-items:center;gap:5px}
+.d-lbl{width:38px;color:#94a3b8;font-size:10.5px;flex-shrink:0}
+.d-bar{flex:1;height:9px;background:#1e293b;border-radius:4px;position:relative;overflow:hidden}
+.d-fill{position:absolute;left:0;top:0;bottom:0;background:#22c55e;border-radius:4px;width:0%}
+.d-pred{position:absolute;left:0;bottom:0;height:3px;background:#38bdf8;width:0%}
+.d-val{width:46px;text-align:right;font-size:10px;color:#cbd5e1;flex-shrink:0}
+.kv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 10px}
+.kv{display:flex;justify-content:space-between;gap:4px;white-space:nowrap;overflow:hidden}
+.kv span:first-child{color:#64748b}
+.kv span:last-child{color:#e2e8f0;font-weight:700;overflow:hidden;text-overflow:ellipsis}
+.kv.hi span:last-child{color:#fbbf24}
+.kv.err span:last-child{color:#f87171}
+.kv.ok span:last-child{color:#4ade80}
+.alert-bar{background:#451a03;border:1px solid #b45309;color:#fde68a;border-radius:7px;padding:4px 7px;font-size:11px;font-weight:700;display:none}
+.alert-bar.show{display:block}
+.ev-log{display:flex;flex-direction:column;gap:2px;max-height:110px;overflow-y:auto;font-size:10.5px;color:#cbd5e1}
+.ev-row{display:flex;gap:6px;line-height:1.25}
+.ev-ts{color:#64748b;flex-shrink:0}
+.ev-txt{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bar{display:flex;gap:8px}
-.bar button{flex:1;padding:12px;border-radius:12px;border:1px solid var(--border);background:var(--card);color:var(--text);font-size:15px;font-weight:700;cursor:pointer}
+.bar button{flex:1;padding:12px 8px;border-radius:12px;border:1px solid var(--border);background:var(--card);color:var(--text);font-size:14px;font-weight:700;cursor:pointer}
 .bar button.primary{background:#1d4ed8;border-color:#2563eb}
+.bar button.debug-on{background:#0f766e;border-color:#14b8a6;color:#f0fdfa}
 .bar button.danger{background:#7f1d1d;border-color:#991b1b}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.72);display:none;align-items:flex-end;justify-content:center;padding:16px;z-index:20}
 .modal.open{display:flex}
@@ -1057,15 +1763,18 @@ canvas{width:100%;height:100%;display:block}
 .gmaps-btns button{background:#334155;color:#e2e8f0;padding:11px 14px}
 .conn{font-size:12px;color:var(--muted);text-align:center}
 @media (orientation:landscape){
-  .app{display:grid;grid-template-columns:340px 1fr;grid-template-rows:1fr auto}
+  .app{display:grid;grid-template-columns:330px 1fr;grid-template-rows:1fr auto}
   .nav-card{grid-column:1;grid-row:1;flex-direction:column;align-items:flex-start}
   .stage{grid-column:2;grid-row:1/3}
   .bar{grid-column:1;grid-row:2}
+  .app.debug-open{grid-template-columns:300px 1fr 340px}
+  .app.debug-open .stage{grid-column:2;grid-row:1/3;min-height:0}
+  .app.debug-open .debug-panel{grid-column:3;grid-row:1/3;min-height:0}
 }
 </style>
 </head>
 <body>
-<div class="app">
+<div class="app" id="app">
   <div class="nav-card">
     <div class="arrow" id="arrow">↑</div>
     <div class="nav-main">
@@ -1088,10 +1797,78 @@ canvas{width:100%;height:100%;display:block}
         <div class="speed-sub" id="steer">mph · steer --°</div>
       </div>
     </div>
+    <div class="stage-foot" id="stageFoot">
+      <span class="sf-tag tone-slate" id="sfTag">IDLE</span>
+      <span class="sf-msg" id="sfMsg">Waiting for telemetry</span>
+      <span class="sf-k" id="sfCurv"></span>
+    </div>
+  </div>
+
+  <div class="debug-panel" id="debugPanel">
+    <div class="dbg-head">
+      <span class="dbg-title">MODEL / PLAN / E2E DEBUG</span>
+      <div class="dbg-dots" id="dbgDots">
+        <span class="dot" id="dotM" title="modelV2">M</span>
+        <span class="dot" id="dotC" title="controlsState">C</span>
+        <span class="dot" id="dotL" title="longitudinalPlan">L</span>
+        <span class="dot" id="dotS" title="selfdriveState">S</span>
+        <span class="dot" id="dotN" title="navInstruction">N</span>
+        <span class="dot" id="dotP" title="pandaStates">P</span>
+      </div>
+      <div class="dbg-actions">
+        <button type="button" class="dbg-btn" id="btnCopyDbg">Copy JSON</button>
+        <button type="button" class="dbg-btn" id="btnClearLog">Clear</button>
+      </div>
+    </div>
+
+    <div class="gate-box">
+      <div class="gate-top">
+        <span class="gate-pill tone-slate" id="gatePill">IDLE</span>
+        <span class="gate-sum" id="gateSum">Waiting for openpilot…</span>
+      </div>
+      <div class="gate-chips" id="gateChips">
+        <span class="chip" id="chLat">LAT</span>
+        <span class="chip" id="chDist">DIST</span>
+        <span class="chip" id="chSpd">SPD</span>
+        <span class="chip" id="chSig">SIG</span>
+        <span class="chip" id="chFlags">E2E:?</span>
+      </div>
+    </div>
+
+    <div class="alert-bar" id="dbgAlert"></div>
+
+    <div class="dbg-sec">
+      <div class="dbg-sec-h"><span>DESIRE STATE (green) / PRED 4s (blue)</span><span id="dbgLc">LC: off</span></div>
+      <div class="desire-grid" id="desireGrid"></div>
+    </div>
+
+    <div class="dbg-sec">
+      <div class="dbg-sec-h"><span>MODEL PLAN vs CONTROLS</span><span id="dbgModelMeta">-- ms</span></div>
+      <div class="kv-grid">
+        <div class="kv" id="kvActK"><span>actK</span><span>--</span></div>
+        <div class="kv" id="kvPlnK"><span>plnK near/pk</span><span>--</span></div>
+        <div class="kv" id="kvCtrlK"><span>ctrlK act/des</span><span>--</span></div>
+        <div class="kv" id="kvPathY"><span>pathY 15/30m</span><span>--</span></div>
+        <div class="kv" id="kvSteer"><span>ang act/cmd/out</span><span>--</span></div>
+        <div class="kv" id="kvTq"><span>err / tq / sat</span><span>--</span></div>
+        <div class="kv" id="kvBlend"><span>planW / curb</span><span>--</span></div>
+        <div class="kv" id="kvEdge"><span>edges L/R@5m</span><span>--</span></div>
+        <div class="kv" id="kvLong"><span>long src/aTgt</span><span>--</span></div>
+        <div class="kv" id="kvVPlan"><span>vPlan / stop</span><span>--</span></div>
+        <div class="kv" id="kvDis"><span>diseng G/B/S</span><span>--</span></div>
+        <div class="kv" id="kvSd"><span>sd / panda</span><span>--</span></div>
+      </div>
+    </div>
+
+    <div class="dbg-sec">
+      <div class="dbg-sec-h"><span>E2E EVENT LOG (latest 20)</span><span id="evCount">0</span></div>
+      <div class="ev-log" id="evLog"><div class="ev-row"><span class="ev-ts">--:--:--</span><span class="ev-txt">Listening for E2E &amp; MADS transitions…</span></div></div>
+    </div>
   </div>
 
   <div class="bar">
-    <button class="primary" id="btnSet">Set Destination</button>
+    <button class="primary" id="btnSet">Set Dest</button>
+    <button id="btnDebug">Model Debug</button>
     <button class="danger" id="btnClear">Clear</button>
   </div>
 </div>
@@ -1124,6 +1901,242 @@ const DIR_SYM = {left:'↰', slightLeft:'↖', straight:'↑', slightRight:'↗'
 const $ = id => document.getElementById(id);
 const canvas = $('road');
 const ctx = canvas.getContext('2d');
+const DESIRE_KEYS = ['turnL', 'turnR', 'lcL', 'lcR', 'keepL', 'keepR'];
+let debugOpen = false;
+try { debugOpen = localStorage.getItem('nixpilot_hud_debug') === '1'; } catch(e) {}
+let lastFrame = null;
+const e2eEvents = [];
+const prevTrack = {gate:'', lat:null, step:'', activeDes:''};
+
+function setDebugOpen(open){
+  debugOpen = !!open;
+  $('app').classList.toggle('debug-open', debugOpen);
+  $('btnDebug').classList.toggle('debug-on', debugOpen);
+  $('btnDebug').textContent = debugOpen ? 'Hide Debug' : 'Model Debug';
+  try { localStorage.setItem('nixpilot_hud_debug', debugOpen ? '1' : '0'); } catch(e) {}
+  if(lastFrame) renderDebug(lastFrame);
+}
+$('btnDebug').onclick = () => setDebugOpen(!debugOpen);
+setDebugOpen(debugOpen);
+
+// Build desire bar rows once
+(function initDesireBars(){
+  const g = $('desireGrid');
+  DESIRE_KEYS.forEach(k => {
+    const row = document.createElement('div');
+    row.className = 'd-row';
+    row.innerHTML = `<span class="d-lbl">${k}</span><div class="d-bar"><div class="d-fill" id="df_${k}"></div><div class="d-pred" id="dp_${k}"></div></div><span class="d-val" id="dv_${k}">0/0</span>`;
+    g.appendChild(row);
+  });
+})();
+
+function fmtCurv(k){
+  if(k == null || !isFinite(k)) return '--';
+  if(Math.abs(k) < 0.0005) return '0.000';
+  return (k < 0 ? 'L' : 'R') + Math.abs(k).toFixed(3);
+}
+function fmtY(y){
+  if(y == null || !isFinite(y)) return '--';
+  if(Math.abs(y) < 0.05) return '0.0';
+  return (y < 0 ? 'L' : 'R') + Math.abs(y).toFixed(1);
+}
+function setKv(id, val, cls){
+  const el = $(id);
+  if(!el) return;
+  el.className = 'kv' + (cls ? ' ' + cls : '');
+  el.lastElementChild.textContent = val;
+}
+function pushEvent(txt){
+  const now = new Date();
+  const ts = now.toTimeString().slice(0, 8);
+  e2eEvents.unshift({ts, txt});
+  if(e2eEvents.length > 20) e2eEvents.length = 20;
+  $('evCount').textContent = String(e2eEvents.length);
+  const logEl = $('evLog');
+  logEl.innerHTML = '';
+  for(const ev of e2eEvents){
+    const r = document.createElement('div');
+    r.className = 'ev-row';
+    const t = document.createElement('span'); t.className = 'ev-ts'; t.textContent = ev.ts;
+    const m = document.createElement('span'); m.className = 'ev-txt'; m.textContent = ev.txt;
+    r.append(t, m);
+    logEl.appendChild(r);
+  }
+}
+$('btnClearLog').onclick = () => { e2eEvents.length = 0; $('evCount').textContent = '0'; $('evLog').innerHTML = ''; };
+$('btnCopyDbg').onclick = async () => {
+  const txt = JSON.stringify({ts: new Date().toISOString(), frame: lastFrame, events: e2eEvents}, null, 2);
+  try {
+    await navigator.clipboard.writeText(txt);
+    $('btnCopyDbg').textContent = 'Copied!';
+    setTimeout(() => { $('btnCopyDbg').textContent = 'Copy JSON'; }, 1200);
+  } catch(e) {
+    prompt('Copy telemetry JSON:', txt);
+  }
+};
+
+function trackEvents(d){
+  const dbg = d.e2e_debug || {};
+  const g = dbg.turn_gate || {};
+  const car = d.car;
+  const ni = d.instruction;
+  const mp = d.model_plan || {};
+  const ds = mp.desire_state || {};
+
+  const stepKey = ni && ni.maneuver_type ? `${ni.maneuver_type}/${ni.maneuver_modifier || ''} ${ni.primary_text || ''}`.trim() : '';
+  if(stepKey && stepKey !== prevTrack.step){
+    prevTrack.step = stepKey;
+    const dm = ni.maneuver_distance_m != null ? ` (${Math.round(ni.maneuver_distance_m)}m)` : '';
+    pushEvent(`NAV -> ${stepKey}${dm}`);
+  } else if(!stepKey && prevTrack.step){
+    prevTrack.step = '';
+    pushEvent('NAV cleared');
+  }
+
+  const lat = car ? !!car.lat_active : null;
+  if(lat !== null && prevTrack.lat !== null && lat !== prevTrack.lat){
+    const hint = !lat && g.mads_pause_hint ? ` [${g.mads_pause_hint}]` : '';
+    pushEvent(`MADS ${lat ? 'RESUMED' : 'PAUSED'}${hint} @ ${Math.round(car.v_mph)}mph ang ${car.steer_act_deg}°`);
+  }
+  prevTrack.lat = lat;
+
+  const gateKey = `${g.status || ''}:${g.blocker || ''}:${g.target_desire || ''}`;
+  if(gateKey !== prevTrack.gate && (g.status && g.status !== 'IDLE' || prevTrack.gate)){
+    prevTrack.gate = gateKey;
+    pushEvent(`GATE ${g.status}: ${g.summary || g.blocker}`);
+  }
+
+  const activeDes = DESIRE_KEYS.filter(k => (ds[k] || 0) >= 0.25).map(k => `${k}:${Math.round(ds[k]*100)}%`).join(' ');
+  if(activeDes !== prevTrack.activeDes){
+    prevTrack.activeDes = activeDes;
+    if(activeDes) pushEvent(`DESIRE ${activeDes} (actK ${fmtCurv(mp.action_curv)} plnK ${fmtCurv(mp.plan_curv_peak)})`);
+    else pushEvent('DESIRE cleared');
+  }
+}
+
+function renderDebug(d){
+  const dbg = d.e2e_debug || {};
+  const g = dbg.turn_gate || {};
+  const mp = d.model_plan || null;
+  const cp = d.controls_plan || null;
+  const car = d.car || null;
+
+  // Compact bottom banner on road stage (shown when debug open OR near turn OR firing)
+  const nearTurn = g.nav_dist_m != null && g.nav_dist_m <= 80;
+  const showFoot = debugOpen || g.status === 'FIRING' || (g.status === 'BLOCKED' && nearTurn) || (g.status === 'APPROACH' && nearTurn);
+  const foot = $('stageFoot');
+  foot.classList.toggle('show', !!showFoot);
+  if(showFoot){
+    $('sfTag').textContent = g.status || 'IDLE';
+    $('sfTag').className = 'sf-tag tone-' + (g.tone || 'slate');
+    $('sfMsg').textContent = g.summary || 'Idle';
+    $('sfCurv').textContent = mp ? `a:${fmtCurv(mp.action_curv)} p:${fmtCurv(mp.plan_curv_peak)}` : '';
+  }
+
+  if(!debugOpen) return;
+
+  // Topic alive dots
+  const ta = (cp && cp.topics_alive) || {};
+  [['dotM','model'],['dotC','ctrl'],['dotL','long'],['dotS','sd'],['dotN','nav'],['dotP','panda']].forEach(([id,k]) => {
+    $(id).classList.toggle('on', !!ta[k]);
+  });
+
+  // Turn gate box
+  $('gatePill').textContent = g.status || 'IDLE';
+  $('gatePill').className = 'gate-pill tone-' + (g.tone || 'slate');
+  $('gateSum').textContent = g.summary || 'Idle';
+
+  const setChip = (id, label, state) => {
+    const el = $(id);
+    el.textContent = label;
+    el.className = 'chip' + (state ? ' ' + state : '');
+  };
+  setChip('chLat', g.lat_ok ? 'LAT OK' : `LAT OFF${g.mads_pause_hint ? ' ('+g.mads_pause_hint+')' : ''}`, g.lat_ok ? 'ok' : 'bad');
+  if(g.nav_dist_m != null && g.gate_win_m != null){
+    setChip('chDist', `DIST ${g.nav_dist_m}m/${g.gate_win_m}m`, g.dist_ok ? 'ok' : 'warn');
+  } else {
+    setChip('chDist', 'DIST --', '');
+  }
+  if(g.max_speed_mph != null && car){
+    setChip('chSpd', `SPD ${Math.round(car.v_mph)}/${Math.round(g.max_speed_mph)}`, g.speed_ok ? 'ok' : 'bad');
+  } else {
+    setChip('chSpd', 'SPD --', '');
+  }
+  if(g.target_desire && g.target_desire !== 'none'){
+    setChip('chSig', g.signal_ok ? 'SIG OK' : 'NEED SIG', g.signal_ok ? 'ok' : 'warn');
+  } else {
+    setChip('chSig', 'SIG --', '');
+  }
+  setChip('chFlags', `E2E:${dbg.early_e2e_enabled?1:0} CFM:${dbg.confirm_nav_turns?1:0} EXP:${dbg.experimental_mode?1:0}`, dbg.early_e2e_enabled ? 'ok' : 'bad');
+
+  // Alert banner
+  const alertTxt = [cp && cp.alert1, cp && cp.alert2].filter(Boolean).join(' · ');
+  const ab = $('dbgAlert');
+  ab.textContent = alertTxt;
+  ab.classList.toggle('show', !!alertTxt);
+
+  // Desire state + 4s prediction bars
+  const ds = (mp && mp.desire_state) || {};
+  const dp = (mp && mp.desire_pred) || {};
+  $('dbgLc').textContent = mp ? `LC: ${mp.lane_change_state}${mp.lane_change_dir && mp.lane_change_dir !== 'none' ? ' ('+mp.lane_change_dir+')' : ''}` : 'LC: --';
+  DESIRE_KEYS.forEach(k => {
+    const s = Math.max(0, Math.min(1, ds[k] || 0));
+    const p = Math.max(0, Math.min(1, dp[k] || 0));
+    $(`df_${k}`).style.width = `${Math.round(s * 100)}%`;
+    $(`dp_${k}`).style.width = `${Math.round(p * 100)}%`;
+    $(`dv_${k}`).textContent = `${Math.round(s*100)}/${Math.round(p*100)}`;
+  });
+
+  // Model plan vs controls grid
+  if(mp){
+    $('dbgModelMeta').textContent = `${mp.exec_ms}ms · drop ${mp.frame_drop_pct}% · ${mp.confidence || '?'}`;
+    setKv('kvActK', `${fmtCurv(mp.action_curv)} (${mp.action_accel >= 0 ? '+' : ''}${mp.action_accel}m/s²)`);
+    const diverge = Math.abs(mp.plan_curv_peak - mp.action_curv) > 0.015;
+    setKv('kvPlnK', `${fmtCurv(mp.plan_curv_near)} / ${fmtCurv(mp.plan_curv_peak)}`, diverge ? 'hi' : '');
+    setKv('kvPathY', `${fmtY(mp.path_y_15m)}m / ${fmtY(mp.path_y_30m)}m`);
+    setKv('kvBlend', `w=${mp.turn_plan_weight} spd=${mp.turn_speed_scale} cb=${mp.turn_curb_scale}`, mp.turn_plan_weight > 0 ? 'ok' : '');
+    setKv('kvEdge', `${mp.left_edge_5m != null ? mp.left_edge_5m.toFixed(1) : '--'} / ${mp.right_edge_5m != null ? mp.right_edge_5m.toFixed(1) : '--'}m`);
+    const dis = mp.disengage || {};
+    const maxDis = Math.max(dis.gas||0, dis.brake||0, dis.steer||0);
+    setKv('kvDis', `${Math.round((dis.gas||0)*100)}/${Math.round((dis.brake||0)*100)}/${Math.round((dis.steer||0)*100)}%${mp.hard_brake_pred?' HB!':''}`, maxDis >= 0.4 || mp.hard_brake_pred ? 'hi' : '');
+  } else {
+    $('dbgModelMeta').textContent = 'modelV2 off';
+    ['kvActK','kvPlnK','kvPathY','kvBlend','kvEdge','kvDis'].forEach(id => setKv(id, '--'));
+  }
+
+  if(cp && cp.curv_actual != null){
+    setKv('kvCtrlK', `${fmtCurv(cp.curv_actual)} / ${fmtCurv(cp.curv_desired)}`);
+  } else {
+    setKv('kvCtrlK', '--');
+  }
+
+  if(car){
+    setKv('kvSteer', `${car.steer_act_deg}° / ${car.steer_cmd_deg}° / ${car.steer_out_deg ?? car.steer_cmd_deg}°`, car.steer_fault ? 'err' : '');
+    const sat = cp && cp.angle_saturated ? ' SAT!' : '';
+    const prs = car.steering_pressed ? ' PRS' : '';
+    setKv('kvTq', `${car.steer_err_deg > 0 ? '+' : ''}${car.steer_err_deg ?? 0}° / ${Math.round(car.steer_torque || 0)}${prs}${sat}`, (cp && cp.angle_saturated) || Math.abs(car.steer_err_deg || 0) > 15 ? 'hi' : '');
+  } else {
+    setKv('kvSteer', '--');
+    setKv('kvTq', '--');
+  }
+
+  if(cp && cp.long_source){
+    setKv('kvLong', `${cp.long_source} · ${cp.a_target >= 0 ? '+' : ''}${cp.a_target}m/s²`, cp.long_source === 'e2e' ? 'ok' : '');
+    const stopStr = cp.long_should_stop || (mp && mp.should_stop) ? ' STOP' : '';
+    setKv('kvVPlan', `${cp.v_now_plan_mph ?? '--'}→${cp.v_target_mph ?? '--'}mph${stopStr}`, stopStr ? 'hi' : '');
+  } else {
+    setKv('kvLong', '--');
+    setKv('kvVPlan', '--');
+  }
+
+  if(cp){
+    const pOk = cp.panda_allowed;
+    const txBlk = cp.safety_tx_blocked ? ` blk:${cp.safety_tx_blocked}` : '';
+    setKv('kvSd', `${cp.sd_state || '--'} · P:${pOk == null ? '?' : (pOk ? 'OK' : 'NO')}${txBlk}`, pOk === false ? 'err' : (cp.sd_enabled ? 'ok' : ''));
+  } else {
+    setKv('kvSd', '--');
+  }
+}
 
 function fmtDist(m){
   if(m == null || !isFinite(m)) return '';
@@ -1257,6 +2270,9 @@ function renderState(d){
     $('steer').textContent = 'mph · offroad';
   }
   drawRoad(d.model, car);
+  lastFrame = d;
+  trackEvents(d);
+  renderDebug(d);
 }
 
 let es = null;
@@ -1449,11 +2465,15 @@ def make_handler(
             }
             if include_hud:
                 lp = snap.get("lane_prep") or ["", 0.0]
+                early_e2e = store.get_bool("EarlyE2ENavEnabled")
+                exp_mode = store.get_bool("ExperimentalMode")
                 payload.update(
                     {
                         "car": snap.get("car"),
                         "desires": snap.get("desires"),
                         "model": snap.get("model"),
+                        "model_plan": snap.get("model_plan"),
+                        "controls_plan": snap.get("controls_plan"),
                         "lane_prep": lp,
                         "e2e_badge": compute_e2e_badge(
                             snap.get("car"),
@@ -1461,6 +2481,15 @@ def make_handler(
                             snap.get("desires"),
                             (str(lp[0]), float(lp[1])),
                             confirm_turns,
+                        ),
+                        "e2e_debug": compute_e2e_debug(
+                            snap.get("car"),
+                            snap.get("instruction"),
+                            snap.get("model_plan"),
+                            snap.get("controls_plan"),
+                            early_e2e_enabled=early_e2e,
+                            confirm_turns=confirm_turns,
+                            experimental_mode=exp_mode,
                         ),
                     }
                 )
