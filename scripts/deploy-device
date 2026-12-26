@@ -139,14 +139,20 @@ wait_ssh() {
 ONROAD_MOVING=0
 LIVE_SWITCH_ARM_FILE="/dev/shm/nixpilot-live-switch-armed"
 LIVE_SWITCH_CP_FILE="/dev/shm/nixpilot-live-switch-car-params"
+LIVE_SWITCH_NAV_FILE="/dev/shm/nixpilot-live-switch-nav-dest"
+LIVE_SWITCH_COMPLETED=0
 clear_live_switch_banner() {
+  # Keep short-lived `state=done` confirmation banner visible after a successful live switch.
+  if [ "$LIVE_SWITCH_COMPLETED" -eq 1 ]; then
+    return 0
+  fi
   "${SSH_CMD[@]}" "rm -f '${LIVE_SWITCH_ARM_FILE}' '${LIVE_SWITCH_ARM_FILE}.tmp'" >/dev/null 2>&1 || true
 }
 run_device_safety_gate() {
   local mode=$1 wait_secs=${2:-0} target_spec=${3:-} boot_changed=${4:-0} kernel_changed=${5:-0}
   local out rc=0
-  out=$("${SSH_CMD[@]}" "GATE_MODE='$mode' WAIT_DISENGAGED='$wait_secs' TARGET_SPEC='$target_spec' BOOT_CHANGED='$boot_changed' KERNEL_CHANGED='$kernel_changed' LIVE_SWITCH_PROFILE='$PROFILE' LIVE_SWITCH_ARM_FILE='$LIVE_SWITCH_ARM_FILE' LIVE_SWITCH_CP_FILE='$LIVE_SWITCH_CP_FILE' nixpilot-python -" <<'PY'
-import os, subprocess, sys, time
+  out=$("${SSH_CMD[@]}" "GATE_MODE='$mode' WAIT_DISENGAGED='$wait_secs' TARGET_SPEC='$target_spec' BOOT_CHANGED='$boot_changed' KERNEL_CHANGED='$kernel_changed' LIVE_SWITCH_PROFILE='$PROFILE' LIVE_SWITCH_ARM_FILE='$LIVE_SWITCH_ARM_FILE' LIVE_SWITCH_CP_FILE='$LIVE_SWITCH_CP_FILE' LIVE_SWITCH_NAV_FILE='$LIVE_SWITCH_NAV_FILE' nixpilot-python -" <<'PY'
+import json, os, subprocess, sys, time
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 
@@ -158,23 +164,36 @@ kernel_changed = os.environ.get("KERNEL_CHANGED", "0") == "1"
 profile = os.environ.get("LIVE_SWITCH_PROFILE", "")
 arm_file = os.environ.get("LIVE_SWITCH_ARM_FILE", "/dev/shm/nixpilot-live-switch-armed")
 cp_file = os.environ.get("LIVE_SWITCH_CP_FILE", "/dev/shm/nixpilot-live-switch-car-params")
+nav_file = os.environ.get("LIVE_SWITCH_NAV_FILE", "/dev/shm/nixpilot-live-switch-nav-dest")
 deadline = time.monotonic() + max(0.0, wait_secs)
+total_wait = int(max(1.0, wait_secs))
 arm_written = False
+keep_terminal_banner = False
 last_arm_write = 0.0
+last_detail_written = ""
 
-def write_banner(state: str, ttl_s: float, force: bool = False):
-  global arm_written, last_arm_write
+def write_banner(state: str, ttl_s: float, detail: str = "", nav_saved: bool = False, force: bool = False):
+  global arm_written, last_arm_write, last_detail_written
   now_m = time.monotonic()
-  if not force and arm_written and (now_m - last_arm_write) < 1.0:
+  if not force and arm_written and (now_m - last_arm_write) < 0.5 and detail == last_detail_written:
     return
   tmp = f"{arm_file}.tmp"
   exp = int(time.time() + max(2.0, ttl_s))
   try:
     with open(tmp, "w") as f:
-      f.write(f"state={state}\nprofile={profile}\nexpires={exp}\n")
+      f.write(
+        f"state={state}\n"
+        f"profile={profile}\n"
+        f"detail={detail}\n"
+        f"nav_saved={'1' if nav_saved else '0'}\n"
+        f"total={total_wait}\n"
+        f"expires={exp}\n"
+      )
+    os.chmod(tmp, 0o644)
     os.replace(tmp, arm_file)
     arm_written = True
     last_arm_write = now_m
+    last_detail_written = detail
   except OSError:
     pass
 
@@ -187,28 +206,47 @@ def clear_banner():
     except OSError:
       pass
 
-def snapshot_car_params():
+def snapshot_live_switch_state(save_cp: bool) -> bool:
+  nav_saved = False
   try:
     p = Params()
-    raw = p.get("CarParamsCache") or p.get("CarParamsPersistent")
-    if raw:
-      tmp = f"{cp_file}.tmp"
-      with open(tmp, "wb") as f:
-        f.write(raw)
+    if save_cp:
+      raw = p.get("CarParamsCache") or p.get("CarParamsPersistent")
+      if raw:
+        tmp = f"{cp_file}.tmp"
+        with open(tmp, "wb") as f:
+          f.write(raw)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, cp_file)
+    nav = p.get("NavDestination")
+    if isinstance(nav, dict) and nav:
+      tmp = f"{nav_file}.tmp"
+      with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(nav, f)
       os.chmod(tmp, 0o644)
-      os.replace(tmp, cp_file)
-      return True
+      os.replace(tmp, nav_file)
+      nav_saved = True
   except Exception as e:
-    print(f"warning: failed snapshotting CarParams cache: {e}", file=sys.stderr)
-  return False
+    print(f"warning: failed snapshotting live-switch state: {e}", file=sys.stderr)
+  return nav_saved
+
+def format_blocker_detail(blockers: list[str]) -> str:
+  if any("cruiseActive=ON" in b for b in blockers):
+    return "Turn ACC & Main CC OFF"
+  if any("cruiseMain=ON" in b for b in blockers):
+    return "Turn Main CC OFF"
+  if any("controlsAllowed=True" in b or "selfdrive=" in b or "carControl=" in b for b in blockers):
+    return "Disengage openpilot"
+  return "Waiting for controls idle"
 
 def do_switch(moving: bool):
+  global keep_terminal_banner
   stopped_comma = False
+  nav_saved = snapshot_live_switch_state(save_cp=moving)
   try:
     if moving:
-      # Keep banner visible continuously (no gap where driver might re-enable Main CC)
-      write_banner("switching", 45.0, force=True)
-      snapshot_car_params()
+      # Keep banner visible continuously across Home/Onroad (zero gap where driver might re-enable Main CC)
+      write_banner("switching", 45.0, detail="Keep Main CC OFF", nav_saved=nav_saved, force=True)
       # Stop comma.service IMMEDIATELY on-device while engaged=False & controlsAllowed=False,
       # so pandad cleanly sets SAFETY_NOOUTPUT (closes relay) with zero TOCTOU race window.
       subprocess.run(["sudo", "systemctl", "stop", "comma.service"], check=True)
@@ -224,12 +262,23 @@ def do_switch(moving: bool):
        f"{target_spec}/bin/switch-to-configuration", "switch"],
       check=True,
     )
-  except BaseException:
+    if moving:
+      write_banner(
+        "done",
+        6.0,
+        detail="Nav route restored" if nav_saved else (profile or "Update active"),
+        nav_saved=nav_saved,
+        force=True,
+      )
+      keep_terminal_banner = True
+  except BaseException as exc:
     if stopped_comma:
       # Never leave comma.service stopped if switch-to-configuration failed
+      write_banner("failed", 8.0, detail="Restarting previous stack", nav_saved=nav_saved, force=True)
+      keep_terminal_banner = True
       subprocess.run(["sudo", "systemctl", "start", "--no-block", "comma.service"],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    raise
+    raise exc
 
 sm = messaging.SubMaster(["carState", "deviceState", "selfdriveState", "carControl", "pandaStates"])
 for _ in range(15):
@@ -260,6 +309,8 @@ if not sm.updated["carState"]:
 
 stable_disengaged = 0
 last_reason = ""
+blockers = []
+_params_for_nav = Params()
 try:
   while True:
     v = float(sm["carState"].vEgo)
@@ -321,10 +372,12 @@ try:
     if rem <= 0.0:
       clear_banner()
       sys.exit(f"REFUSING ONROAD SWITCH (vEgo={v:.2f} m/s): {last_reason} — turn Cruise Main / openpilot OFF to switch")
-    write_banner("armed", rem + 2.0)
+    has_nav = bool(_params_for_nav.get("NavDestination"))
+    write_banner("armed", rem + 2.0, detail=format_blocker_detail(blockers), nav_saved=has_nav)
     sm.update(100)
 except BaseException:
-  clear_banner()
+  if not keep_terminal_banner:
+    clear_banner()
   raise
 PY
   ) || rc=$?
@@ -472,11 +525,14 @@ if [[ "$GATE_OUT" == STATE=*_boot_arm* ]]; then
   exit 0
 fi
 
-if [[ "$GATE_OUT" == STATE=onroad_switched* ]] && [ "$BOOT_CHANGED" -eq 1 ]; then
-  echo "Onroad live switch completed with updated same-kernel boot.img: arming boot.img (--no-reboot; 2-try rollback active on next boot)..."
-  DEFER_BOOT_ARM=1
-  DEFER_GC=1
-  "${SSH_CMD[@]}" "sudo nixpilot-bootctl arm --no-reboot '$TARGET_SPEC' '$CUR_SPEC'"
+if [[ "$GATE_OUT" == STATE=onroad_switched* ]]; then
+  LIVE_SWITCH_COMPLETED=1
+  if [ "$BOOT_CHANGED" -eq 1 ]; then
+    echo "Onroad live switch completed with updated same-kernel boot.img: arming boot.img (--no-reboot; 2-try rollback active on next boot)..."
+    DEFER_BOOT_ARM=1
+    DEFER_GC=1
+    "${SSH_CMD[@]}" "sudo nixpilot-bootctl arm --no-reboot '$TARGET_SPEC' '$CUR_SPEC'"
+  fi
 fi
 clear_live_switch_banner
 if ! "${SSH_CMD[@]}" 'systemctl is-enabled --quiet nixpilot-wifi-ap.service' 2>/dev/null; then

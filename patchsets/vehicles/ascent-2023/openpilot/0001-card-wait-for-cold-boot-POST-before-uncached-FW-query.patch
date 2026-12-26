@@ -1,7 +1,7 @@
 diff --git a/openpilot/selfdrive/car/card.py b/openpilot/selfdrive/car/card.py
 --- a/openpilot/selfdrive/car/card.py
 +++ b/openpilot/selfdrive/car/card.py
-@@ -98,7 +98,51 @@ class Car:
+@@ -98,7 +98,71 @@ class Car:
          with car.CarParams.from_bytes(cached_params_raw) as _cached_params:
            cached_params = _cached_params
  
@@ -23,6 +23,26 @@ diff --git a/openpilot/selfdrive/car/card.py b/openpilot/selfdrive/car/card.py
 +        finally:
 +          try:
 +            os.unlink(live_switch_cp_path)
++          except OSError:
++            pass
++
++      live_switch_nav_path = "/dev/shm/nixpilot-live-switch-nav-dest"
++      if os.path.exists(live_switch_nav_path):
++        try:
++          age = time.time() - os.path.getmtime(live_switch_nav_path)
++          with open(live_switch_nav_path, "r", encoding="utf-8") as f:
++            nav_text = f.read()
++          if 0.0 <= age <= 120.0 and nav_text.strip() and self.params.get("NavDestination") is None:
++            import json
++            nav_obj = json.loads(nav_text)
++            if isinstance(nav_obj, dict):
++              self.params.put("NavDestination", nav_obj)
++              cloudlog.warning(f"Restored NavDestination after live switch (age={age:.1f}s)")
++        except Exception as e:
++          cloudlog.warning(f"Failed restoring live-switch NavDestination: {e}")
++        finally:
++          try:
++            os.unlink(live_switch_nav_path)
 +          except OSError:
 +            pass
 +

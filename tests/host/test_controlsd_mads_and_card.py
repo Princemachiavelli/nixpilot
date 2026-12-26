@@ -503,19 +503,25 @@ class TestCardColdBootPostWait:
         from openpilot.selfdrive.car import card
 
         ls_path = "/dev/shm/nixpilot-live-switch-car-params"
+        ls_nav_path = "/dev/shm/nixpilot-live-switch-nav-dest"
         cached_cp = CarInterface.get_non_essential_params(CAR.SUBARU_ASCENT_2023)
         cached_cp.carVin = VIN_UNKNOWN
         fw = cached_cp.init("carFw", 1)
         fw[0].ecu = "eps"
         fw[0].fwVersion = b"test"
+        saved_nav = {"latitude": 37.3349, "longitude": -122.0090, "place_name": "Work"}
 
-        # 1. Verify card.Car() consumes and unlinks the one-shot file, skips the 6.5s
-        #    cold-boot wait, and sets NIXPILOT_LIVE_SWITCH_CACHE=1 ONLY during get_car().
+        # 1. Verify card.Car() consumes and unlinks both one-shot files, skips the 6.5s
+        #    cold-boot wait, restores NavDestination, and sets NIXPILOT_LIVE_SWITCH_CACHE=1
+        #    ONLY during get_car().
         seen_env = []
-        orig_get_car = card.get_car
+        created_params = []
         try:
             with open(ls_path, "wb") as f:
                 f.write(cached_cp.to_bytes())
+            with open(ls_nav_path, "w", encoding="utf-8") as f:
+                import json
+                json.dump(saved_nav, f)
 
             fake_now = [100.0]
             drained = [0]
@@ -529,11 +535,13 @@ class TestCardColdBootPostWait:
                 def __init__(self):
                     self._store = {
                         "CarParamsCache": None,
+                        "NavDestination": None,
                         "AlphaLongitudinalEnabled": False,
                         "IsReleaseBranch": False,
                         "AlwaysOnLateral": True,
                         "OpenpilotEnabledToggle": True,
                     }
+                    created_params.append(self)
 
                 def get(self, k, *args, **kwargs):
                     return self._store.get(k)
@@ -590,9 +598,12 @@ class TestCardColdBootPostWait:
             assert seen_env == ["1"], "NIXPILOT_LIVE_SWITCH_CACHE=1 must be set during get_car()"
             assert "NIXPILOT_LIVE_SWITCH_CACHE" not in os.environ, "env var must be cleared after get_car()"
             assert not os.path.exists(ls_path), "live switch cache file must be unlinked after one-shot read"
+            assert not os.path.exists(ls_nav_path), "live switch nav file must be unlinked after one-shot read"
+            assert created_params[0]._store["NavDestination"] == saved_nav, "NavDestination must be restored after live switch"
         finally:
-            if os.path.exists(ls_path):
-                os.unlink(ls_path)
+            for p in (ls_path, ls_nav_path):
+                if os.path.exists(p):
+                    os.unlink(p)
 
         # 2. Verify opendbc car_helpers.fingerprint() honors NIXPILOT_LIVE_SWITCH_CACHE=1
         #    with VIN_UNKNOWN and NEVER calls set_obd_multiplexing().

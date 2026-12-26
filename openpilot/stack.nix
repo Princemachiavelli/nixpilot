@@ -689,17 +689,23 @@ in
               if [ -d "$out/tinygrad/runtime/autogen" ]; then
                 (
                   cd "$out/tinygrad/runtime/autogen"
+                  # Keep kgsl, msm_drm, adreno, qcom_dsp, mesa (ops_qcom & renderer/nir),
+                  # io_uring (ops_disk), pci/vfio/libusb (ops_cpu -> runtime/support/system), libc, llvm, opencl.
                   rm -rf am amd nv_regs \
                     nv.py nv_*.py nvjitlink.py nvrtc.py nvme.py \
                     cuda.py hip.py hsa.py kfd.py \
                     amd_gpu.py amdgpu_*.py comgr.py comgr_*.py rocprof.py sqtt.py \
-                    mlx5.py mesa.py metal.py iokit.py corefoundation.py webgpu.py \
-                    bnxt.py avcodec.py vfio.py pci.py libusb.py io_uring.py \
+                    mlx5.py metal.py iokit.py corefoundation.py webgpu.py \
+                    bnxt.py avcodec.py \
                     ggml_common.py libclang.py
                 )
+                # Disable runtime network-fetching autogen regeneration on device:
+                # an empty __init__.py lets Python import kept submodules directly and
+                # fail fast with ImportError for pruned desktop-GPU bindings.
+                : > "$out/tinygrad/runtime/autogen/__init__.py"
               fi
               python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' "$out" || true
-              # Guard: verify every tinygrad import used by modeld, dmabuf_qcom, and jetlink succeeds
+              # Guard: verify every tinygrad runtime & modeld import succeeds 100% offline
               test -f "$out/examples/openpilot/helpers.py"
               PYTHONPATH="$out" DEV=CPU python3 - <<'PY'
               import tinygrad
@@ -710,8 +716,10 @@ in
               from tinygrad.helpers import PARALLEL, round_up
               from tinygrad.uop.ops import UOp
               from tinygrad.nn.onnx import OnnxPBParser
-              from tinygrad.runtime.autogen import msm_drm
+              from tinygrad.runtime import ops_cpu, ops_disk, ops_qcom
+              from tinygrad.runtime.autogen import msm_drm, kgsl, mesa, libc, io_uring
               from examples.openpilot.helpers import load_artifact, retarget
+              assert Device["CPU"] is not None
               PY
             ''
         else
