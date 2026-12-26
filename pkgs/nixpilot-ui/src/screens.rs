@@ -12,21 +12,23 @@ use crate::canvas::{AlignH, AlignV, Assets, Canvas, FontWeight, RectF, Rgba};
 use crate::display::{LOGICAL_H, LOGICAL_W};
 use crate::input::TouchEvent;
 use crate::network::{
-  fetch_github_ssh_keys_async, fetch_pair_qr_url_async, iface_ipv4, normalize_ssid,
-  read_modem_snapshot, request_profile_switch, signal_updater, NetworkController,
+  decode_qr_from_luma, fetch_github_ssh_keys_async, fetch_pair_qr_url_async, iface_ipv4,
+  normalize_ssid, parse_wifi_qr, read_modem_snapshot, request_profile_switch, signal_updater,
+  NetworkController, WifiQrCreds,
 };
-use crate::onroad::OnroadRenderer;
+use crate::onroad::{OnroadRenderer, NAV_PANEL_WIDTH, SIDE_PANEL_WIDTH};
 use crate::params::{
   list_nixpilot_profiles, read_last_working, read_nixpilot_build, read_profile_meta,
   read_trial_state, read_uname_release, system_time_valid, LastWorking,
 };
-use crate::state::{ChestnutState, NetType, PrimeType, UiState};
+use crate::state::{AlertStatus, ChestnutState, LiveSwitchBanner, LiveSwitchPhase, NetType, PrimeType, UiState};
 use crate::widgets::{
   draw_big_button_ex, draw_big_circle_button, draw_info_panel, draw_scanning_button,
   draw_wifi_button, split_description_cards, wifi_forget_rect, ConfirmSlider, HScroller,
   InputDialog, NavChrome, VScroller,
 };
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const HOME_PAD: f32 = 8.0;
@@ -2092,6 +2094,12 @@ impl App {
       self.render_screen_idx(len - 1, canvas, assets, st, dt);
     }
 
+    // 2.5 Global Live Switch HUD overlay (persists across Onroad <-> Home during comma.service restart,
+    // keeps navigation panel visible while armed, and yields to critical driving takeover alerts).
+    if let Some(ls) = st.live_switch.as_ref() {
+      self.render_live_switch_overlay(canvas, assets, st, ls);
+    }
+
     // 3. Software night-dim overlay below 30% backlight
     if st.screen_dim_alpha > 0.01 {
       canvas.fill_rect(
@@ -2107,6 +2115,231 @@ impl App {
       canvas.draw_text_line(assets, FontWeight::SemiBold, 16.0, 10.0, 6.0, &fps_s, Rgba::GREEN, 0.0, false);
       for &(tx, ty) in &self.active_touches {
         canvas.fill_circle(tx, ty, 12.0, Rgba::new(0, 220, 255, 160));
+      }
+    }
+  }
+
+  fn format_live_switch_countdown(secs: u64) -> String {
+    if secs >= 60 {
+      format!("{}:{:02}", secs / 60, secs % 60)
+    } else {
+      format!("{}s", secs)
+    }
+  }
+
+  fn render_live_switch_overlay(
+    &self,
+    canvas: &mut Canvas,
+    assets: &mut Assets,
+    st: &UiState,
+    ls: &LiveSwitchBanner,
+  ) {
+    let critical_driving_alert = st.started
+      && st
+        .alert
+        .as_ref()
+        .map(|a| a.status_enum() == AlertStatus::Critical)
+        .unwrap_or(false);
+    if critical_driving_alert && ls.phase != LiveSwitchPhase::Switching {
+      return;
+    }
+
+    let on_onroad = self.stack.is_empty() && self.root_scroller.offset > LOGICAL_W as f32 * 0.5;
+    let show_nav = on_onroad && st.started && st.navigation_enabled && st.nav_destination_set;
+
+    match ls.phase {
+      LiveSwitchPhase::Switching => {
+        // High-visibility centered card that stays rock-solid even while comma.service stops/restarts
+        canvas.fill_rect(
+          RectF::new(0.0, 0.0, LOGICAL_W as f32, LOGICAL_H as f32),
+          Rgba::BLACK.with_alpha(0.38),
+        );
+        let card_w = 404.0f32;
+        let card_h = 112.0f32;
+        let card = RectF::new(
+          (LOGICAL_W as f32 - card_w) * 0.5,
+          (LOGICAL_H as f32 - card_h) * 0.5,
+          card_w,
+          card_h,
+        );
+        let accent = Rgba::new(0, 212, 255, 245);
+        canvas.fill_rounded_rect(card, 18.0, Rgba::new(12, 20, 32, 244));
+        canvas.stroke_rounded_rect(card, 18.0, 2.5, accent);
+
+        canvas.draw_text_box(
+          assets,
+          RectF::new(card.x + 14.0, card.y + 12.0, card.w - 28.0, 28.0),
+          "LIVE SWITCHING…",
+          FontWeight::Bold,
+          22.0,
+          accent,
+          AlignH::Center,
+          AlignV::Middle,
+          false,
+          1.0,
+          0.0,
+          false,
+        );
+        canvas.draw_text_box(
+          assets,
+          RectF::new(card.x + 14.0, card.y + 42.0, card.w - 28.0, 26.0),
+          &ls.detail.to_uppercase(),
+          FontWeight::Bold,
+          20.0,
+          Rgba::new(255, 208, 64, 255),
+          AlignH::Center,
+          AlignV::Middle,
+          false,
+          1.0,
+          0.0,
+          false,
+        );
+
+        let sub = match (ls.profile.is_empty(), ls.nav_saved) {
+          (false, true) => format!("{}  •  Nav route preserved", ls.profile),
+          (false, false) => ls.profile.clone(),
+          (true, true) => "Nav route preserved".to_string(),
+          (true, false) => "Applying NixOS generation".to_string(),
+        };
+        canvas.draw_text_box(
+          assets,
+          RectF::new(card.x + 14.0, card.y + 72.0, card.w - 28.0, 20.0),
+          &sub,
+          FontWeight::Medium,
+          13.0,
+          Rgba::WHITE.with_alpha(0.78),
+          AlignH::Center,
+          AlignV::Middle,
+          false,
+          1.0,
+          0.0,
+          false,
+        );
+
+        // Smooth indeterminate sweep bar along bottom edge
+        let track = RectF::new(card.x + 18.0, card.y + card.h - 11.0, card.w - 36.0, 4.0);
+        canvas.fill_rounded_rect(track, 2.0, Rgba::WHITE.with_alpha(0.14));
+        let sweep_w = track.w * 0.34;
+        let phase = ((st.now * 1.4).sin() * 0.5 + 0.5) as f32;
+        let bar = RectF::new(track.x + (track.w - sweep_w) * phase, track.y, sweep_w, track.h);
+        canvas.fill_rounded_rect(bar, 2.0, accent);
+      }
+      LiveSwitchPhase::Armed | LiveSwitchPhase::Done | LiveSwitchPhase::Failed => {
+        // Compact floating top pill: avoids left side panel AND avoids right nav panel when active
+        let (pill_x, pill_w) = if show_nav {
+          let avail = (LOGICAL_W as f32 - NAV_PANEL_WIDTH - 12.0).max(220.0);
+          (8.0, avail.min(258.0))
+        } else if on_onroad {
+          let w = 344.0f32;
+          (SIDE_PANEL_WIDTH + (LOGICAL_W as f32 - SIDE_PANEL_WIDTH - w) * 0.5, w)
+        } else {
+          let w = 360.0f32;
+          ((LOGICAL_W as f32 - w) * 0.5, w)
+        };
+        let pill_h = if ls.phase == LiveSwitchPhase::Armed { 54.0 } else { 48.0 };
+        let pill = RectF::new(pill_x, 8.0, pill_w, pill_h);
+
+        let (accent, title, dot_alpha) = match ls.phase {
+          LiveSwitchPhase::Armed => {
+            let pulse = (0.58 + 0.42 * (st.now * 3.8).sin().abs()) as f32;
+            (Rgba::new(255, 184, 0, 240), "LIVE SWITCH ARMED", pulse)
+          }
+          LiveSwitchPhase::Done => (Rgba::new(48, 224, 118, 242), "LIVE SWITCH COMPLETE", 1.0),
+          LiveSwitchPhase::Failed => (Rgba::new(255, 82, 82, 242), "LIVE SWITCH FAILED", 1.0),
+          LiveSwitchPhase::Switching => unreachable!(),
+        };
+
+        canvas.fill_rounded_rect(pill, 14.0, Rgba::new(14, 20, 30, 232));
+        canvas.stroke_rounded_rect(pill, 14.0, 2.0, accent);
+
+        // Status indicator dot
+        canvas.fill_circle(pill.x + 16.0, pill.y + 17.0, 4.8, accent.with_alpha(dot_alpha));
+
+        // Title + optional countdown on row 1
+        let right_reserve = if ls.phase == LiveSwitchPhase::Armed { 56.0 } else { 12.0 };
+        canvas.draw_text_box(
+          assets,
+          RectF::new(pill.x + 27.0, pill.y + 6.0, pill.w - 27.0 - right_reserve, 20.0),
+          title,
+          FontWeight::Bold,
+          if show_nav { 14.0 } else { 15.0 },
+          accent,
+          AlignH::Left,
+          AlignV::Middle,
+          false,
+          1.0,
+          0.0,
+          false,
+        );
+
+        if ls.phase == LiveSwitchPhase::Armed {
+          let timer = Self::format_live_switch_countdown(ls.remaining_secs);
+          canvas.draw_text_box(
+            assets,
+            RectF::new(pill.x + pill.w - 58.0, pill.y + 6.0, 48.0, 20.0),
+            &timer,
+            FontWeight::SemiBold,
+            14.0,
+            Rgba::WHITE.with_alpha(0.95),
+            AlignH::Right,
+            AlignV::Middle,
+            false,
+            1.0,
+            0.0,
+            false,
+          );
+        }
+
+        // Row 2: action hint + optional NAV badge
+        let nav_reserve = if ls.nav_saved { 42.0 } else { 10.0 };
+        canvas.draw_text_box(
+          assets,
+          RectF::new(pill.x + 27.0, pill.y + 25.0, pill.w - 27.0 - nav_reserve, 18.0),
+          &ls.detail,
+          FontWeight::Medium,
+          if show_nav { 12.5 } else { 13.5 },
+          Rgba::WHITE.with_alpha(0.92),
+          AlignH::Left,
+          AlignV::Middle,
+          false,
+          1.0,
+          0.0,
+          false,
+        );
+
+        if ls.nav_saved {
+          let badge = RectF::new(pill.x + pill.w - 42.0, pill.y + 27.0, 32.0, 14.0);
+          canvas.fill_rounded_rect(badge, 4.0, Rgba::new(0, 200, 255, 55));
+          canvas.stroke_rounded_rect(badge, 4.0, 1.0, Rgba::new(0, 212, 255, 190));
+          canvas.draw_text_box(
+            assets,
+            badge,
+            "NAV",
+            FontWeight::Bold,
+            9.5,
+            Rgba::new(140, 235, 255, 255),
+            AlignH::Center,
+            AlignV::Middle,
+            false,
+            1.0,
+            0.0,
+            false,
+          );
+        }
+
+        // Bottom countdown progress bar when Armed
+        if ls.phase == LiveSwitchPhase::Armed {
+          let track = RectF::new(pill.x + 12.0, pill.y + pill.h - 7.0, pill.w - 24.0, 3.0);
+          canvas.fill_rounded_rect(track, 1.5, Rgba::WHITE.with_alpha(0.15));
+          let frac = (ls.remaining_secs as f32 / ls.total_secs.max(1) as f32).clamp(0.0, 1.0);
+          if frac > 0.01 {
+            canvas.fill_rounded_rect(
+              RectF::new(track.x, track.y, (track.w * frac).max(3.0), track.h),
+              1.5,
+              accent,
+            );
+          }
+        }
       }
     }
   }
@@ -2651,5 +2884,113 @@ fn profile_desc(name: &str, needs_reboot: bool, kernel: Option<&str>) -> String 
         "NixOS specialisation".into()
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod live_switch_tests {
+  use super::*;
+  use crate::state::ActiveAlert;
+
+  fn count_color_pixels<F: Fn(u8, u8, u8) -> bool>(
+    canvas: &Canvas,
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+    pred: F,
+  ) -> usize {
+    let data = canvas.data();
+    let mut n = 0usize;
+    for y in y0..y1.min(LOGICAL_H) {
+      for x in x0..x1.min(LOGICAL_W) {
+        let i = (y * LOGICAL_W + x) * 4;
+        if pred(data[i], data[i + 1], data[i + 2]) {
+          n += 1;
+        }
+      }
+    }
+    n
+  }
+
+  #[test]
+  fn countdown_formatting() {
+    assert_eq!(App::format_live_switch_countdown(9), "9s");
+    assert_eq!(App::format_live_switch_countdown(59), "59s");
+    assert_eq!(App::format_live_switch_countdown(60), "1:00");
+    assert_eq!(App::format_live_switch_countdown(582), "9:42");
+  }
+
+  #[test]
+  fn live_switch_overlay_renders_armed_switching_done_and_respects_nav_and_critical_alert() {
+    let mut assets = Assets::new(Assets::resolve_assets_dir());
+    let mut canvas = Canvas::new();
+    let mut app = App::new(0.0);
+    app.open_screen_for_demo("onroad", 10.0);
+
+    let mut st = UiState::new_headless(10.0);
+    st.awake = true;
+    st.started = true;
+    st.navigation_enabled = true;
+    st.nav_destination_set = true;
+
+    // 1. Armed while nav is active: amber pill stays inside left viewport (x < 275), leaving nav panel clear
+    st.live_switch = Some(LiveSwitchBanner {
+      phase: LiveSwitchPhase::Armed,
+      profile: "mainline-pix-sng-e2e".into(),
+      detail: "Turn Main CC OFF".into(),
+      remaining_secs: 45,
+      total_secs: 600,
+      nav_saved: true,
+    });
+    app.render(&mut canvas, &mut assets, &st, 1.0 / 60.0);
+    let amber_left = count_color_pixels(&canvas, 0, 0, 275, 70, |r, g, b| r > 200 && g > 140 && b < 40);
+    let amber_nav = count_color_pixels(&canvas, 280, 0, LOGICAL_W, 70, |r, g, b| r > 200 && g > 140 && b < 40);
+    assert!(amber_left > 100, "armed amber pill must render in left viewport, got {amber_left}");
+    assert_eq!(amber_nav, 0, "armed pill must not overlap right nav panel, got {amber_nav}");
+
+    // 2. Critical driving alert must suppress non-critical Armed pill
+    st.alert = Some(ActiveAlert {
+      text1: "TAKE CONTROL IMMEDIATELY".into(),
+      text2: "Steering unavailable".into(),
+      alert_type: "steerUnavailable".into(),
+      status: 2, // Critical
+      size: 3,
+      hud_visual: 2,
+    });
+    canvas.clear(Rgba::BLACK);
+    app.render_live_switch_overlay(&mut canvas, &mut assets, &st, st.live_switch.as_ref().unwrap());
+    let suppressed = count_color_pixels(&canvas, 0, 0, LOGICAL_W, LOGICAL_H, |r, g, b| r > 50 || g > 50 || b > 50);
+    assert_eq!(suppressed, 0, "critical driving alert must suppress Armed pill");
+    st.alert = None;
+
+    // 3. Switching card persists even on Home (offroad during comma.service restart)
+    app.open_screen_for_demo("home", 10.0);
+    st.started = false;
+    st.live_switch = Some(LiveSwitchBanner {
+      phase: LiveSwitchPhase::Switching,
+      profile: "mainline-pix-sng-e2e".into(),
+      detail: "Keep Main CC OFF".into(),
+      remaining_secs: 30,
+      total_secs: 45,
+      nav_saved: true,
+    });
+    app.render(&mut canvas, &mut assets, &st, 1.0 / 60.0);
+    let cyan_card = count_color_pixels(&canvas, 60, 60, 480, 190, |r, g, b| r < 40 && g > 180 && b > 210);
+    assert!(cyan_card > 200, "switching cyan modal card must render on Home/offroad too, got {cyan_card}");
+
+    // 4. Done pill renders emerald green accent
+    st.live_switch = Some(LiveSwitchBanner {
+      phase: LiveSwitchPhase::Done,
+      profile: "mainline-pix-sng-e2e".into(),
+      detail: "Nav route restored".into(),
+      remaining_secs: 5,
+      total_secs: 6,
+      nav_saved: true,
+    });
+    canvas.clear(Rgba::BLACK);
+    app.render_live_switch_overlay(&mut canvas, &mut assets, &st, st.live_switch.as_ref().unwrap());
+    let green_pill = count_color_pixels(&canvas, 80, 0, 460, 65, |r, g, b| r < 80 && g > 190 && b > 90);
+    assert!(green_pill > 100, "done pill must render emerald green accent, got {green_pill}");
   }
 }

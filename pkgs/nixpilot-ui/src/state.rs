@@ -83,6 +83,24 @@ impl PrimeType {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveSwitchPhase {
+  Armed,
+  Switching,
+  Done,
+  Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveSwitchBanner {
+  pub phase: LiveSwitchPhase,
+  pub profile: String,
+  pub detail: String,
+  pub remaining_secs: u64,
+  pub total_secs: u64,
+  pub nav_saved: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChestnutState {
   Disconnected,
   Loading,
@@ -241,7 +259,8 @@ pub struct UiState {
   pub confirm_nav_turns: bool,
   pub prime_type: PrimeType,
   pub cached_offroad_alerts: Vec<OffroadAlertItem>,
-  pub live_switch_alert: Option<ActiveAlert>,
+  pub live_switch: Option<LiveSwitchBanner>,
+  last_live_switch_poll: f64,
 
   // Cached slow params (refreshed at ~1 Hz to avoid per-frame disk I/O on RT thread)
   pub version: String,
@@ -434,7 +453,8 @@ impl UiState {
       confirm_nav_turns: false,
       prime_type: PrimeType::Unknown,
       cached_offroad_alerts: Vec::new(),
-      live_switch_alert: None,
+      live_switch: None,
+      last_live_switch_poll: -10.0,
       version: String::new(),
       git_branch: String::new(),
       git_commit_date: String::new(),
@@ -621,7 +641,6 @@ impl UiState {
     } else {
       ChestnutState::Disconnected
     };
-    self.live_switch_alert = read_live_switch_banner();
   }
 
   pub fn refresh_params(&mut self) {
@@ -740,6 +759,12 @@ impl UiState {
     self.now = now;
     self.model.updated = false;
     self.interactive_timed_out = false;
+
+    let ls_poll_interval = if self.awake || self.live_switch.is_some() { 0.25 } else { 1.0 };
+    if now - self.last_live_switch_poll >= ls_poll_interval {
+      self.live_switch = read_live_switch_banner();
+      self.last_live_switch_poll = now;
+    }
 
     let refresh_interval = if self.awake { 1.0 } else { 5.0 };
     if now - self.last_params_refresh >= refresh_interval {
@@ -1321,16 +1346,28 @@ impl UiState {
 }
 
 /// Parse `/dev/shm/nixpilot-live-switch-armed` written by `scripts/deploy-device --wait-disengaged`.
-/// Format (key=value lines): `state=armed|switching`, `profile=<name>`, `expires=<unix_epoch_s>`.
-fn parse_live_switch_banner(raw: &str, now_unix: u64) -> Option<ActiveAlert> {
+/// Format (key=value lines):
+///   `state=armed|switching|done|failed`
+///   `profile=<name>`
+///   `detail=<human hint>`
+///   `nav_saved=0|1`
+///   `total=<total_wait_secs>`
+///   `expires=<unix_epoch_s>`
+pub(crate) fn parse_live_switch_banner(raw: &str, now_unix: u64) -> Option<LiveSwitchBanner> {
   let mut state = "";
   let mut profile = "";
+  let mut detail = "";
+  let mut nav_saved = false;
+  let mut total: u64 = 0;
   let mut expires: u64 = 0;
   for line in raw.lines() {
     if let Some((k, v)) = line.split_once('=') {
       match k.trim() {
         "state" => state = v.trim(),
         "profile" => profile = v.trim(),
+        "detail" => detail = v.trim(),
+        "nav_saved" => nav_saved = matches!(v.trim(), "1" | "true" | "yes"),
+        "total" => total = v.trim().parse().unwrap_or(0),
         "expires" => expires = v.trim().parse().unwrap_or(0),
         _ => {}
       }
@@ -1340,32 +1377,42 @@ fn parse_live_switch_banner(raw: &str, now_unix: u64) -> Option<ActiveAlert> {
     return None;
   }
   let rem = expires.saturating_sub(now_unix);
-  match state {
-    "armed" => Some(ActiveAlert {
-      text1: "Live Switch Armed".into(),
-      text2: format!("Turn Main CC OFF ({}s)", rem),
-      alert_type: "liveSwitchArmed".into(),
-      status: 1, // UserPrompt
-      size: 2,   // Mid
-      hud_visual: 0,
-    }),
-    "switching" => Some(ActiveAlert {
-      text1: "Live Switching…".into(),
-      text2: if profile.is_empty() {
-        "Keep Main CC OFF".into()
+  let phase = match state {
+    "armed" => LiveSwitchPhase::Armed,
+    "switching" => LiveSwitchPhase::Switching,
+    "done" => LiveSwitchPhase::Done,
+    "failed" => LiveSwitchPhase::Failed,
+    _ => return None,
+  };
+  let default_detail = match phase {
+    LiveSwitchPhase::Armed => "Turn Main CC OFF",
+    LiveSwitchPhase::Switching => "Keep Main CC OFF",
+    LiveSwitchPhase::Done => {
+      if nav_saved {
+        "Nav route restored"
+      } else if !profile.is_empty() {
+        profile
       } else {
-        format!("Keep Main CC OFF ({})", profile)
-      },
-      alert_type: "liveSwitchActive".into(),
-      status: 1,
-      size: 2,
-      hud_visual: 0,
-    }),
-    _ => None,
-  }
+        "Update active"
+      }
+    }
+    LiveSwitchPhase::Failed => "Switch aborted",
+  };
+  Some(LiveSwitchBanner {
+    phase,
+    profile: profile.to_string(),
+    detail: if detail.is_empty() {
+      default_detail.to_string()
+    } else {
+      detail.to_string()
+    },
+    remaining_secs: rem,
+    total_secs: total.max(rem).max(1),
+    nav_saved,
+  })
 }
 
-fn read_live_switch_banner() -> Option<ActiveAlert> {
+fn read_live_switch_banner() -> Option<LiveSwitchBanner> {
   let raw = std::fs::read_to_string("/dev/shm/nixpilot-live-switch-armed").ok()?;
   let now_unix = std::time::SystemTime::now()
     .duration_since(std::time::UNIX_EPOCH)
@@ -1631,19 +1678,33 @@ mod tests {
 
   #[test]
   fn live_switch_armed_banner_parsing_and_expiry() {
-    let raw_armed = "state=armed\nprofile=mainline-pix-sng-e2e\nexpires=2000\n";
+    let raw_armed = "state=armed\nprofile=mainline-pix-sng-e2e\ndetail=Turn ACC & Main CC OFF\nnav_saved=1\ntotal=600\nexpires=2000\n";
     let a = parse_live_switch_banner(raw_armed, 1955).expect("armed banner must parse");
-    assert_eq!(a.text1, "Live Switch Armed");
-    assert_eq!(a.text2, "Turn Main CC OFF (45s)");
-    assert_eq!(a.status_enum(), AlertStatus::UserPrompt);
+    assert_eq!(a.phase, LiveSwitchPhase::Armed);
+    assert_eq!(a.detail, "Turn ACC & Main CC OFF");
+    assert_eq!(a.remaining_secs, 45);
+    assert_eq!(a.total_secs, 600);
+    assert!(a.nav_saved);
 
     // Expired timestamp must auto-clear banner
     assert!(parse_live_switch_banner(raw_armed, 2000).is_none());
     assert!(parse_live_switch_banner(raw_armed, 2050).is_none());
 
-    let raw_sw = "state=switching\nprofile=mainline-pix-sng-e2e\nexpires=2025\n";
+    let raw_sw = "state=switching\nprofile=mainline-pix-sng-e2e\nnav_saved=1\nexpires=2025\n";
     let s = parse_live_switch_banner(raw_sw, 2005).expect("switching banner must parse");
-    assert_eq!(s.text1, "Live Switching…");
-    assert_eq!(s.text2, "Keep Main CC OFF (mainline-pix-sng-e2e)");
+    assert_eq!(s.phase, LiveSwitchPhase::Switching);
+    assert_eq!(s.detail, "Keep Main CC OFF");
+    assert_eq!(s.profile, "mainline-pix-sng-e2e");
+    assert!(s.nav_saved);
+
+    let raw_done = "state=done\nprofile=mainline-pix-sng-e2e\nnav_saved=1\nexpires=2010\n";
+    let d = parse_live_switch_banner(raw_done, 2005).expect("done banner must parse");
+    assert_eq!(d.phase, LiveSwitchPhase::Done);
+    assert_eq!(d.detail, "Nav route restored");
+
+    let raw_fail = "state=failed\ndetail=Restarting previous stack\nexpires=2010\n";
+    let f = parse_live_switch_banner(raw_fail, 2005).expect("failed banner must parse");
+    assert_eq!(f.phase, LiveSwitchPhase::Failed);
+    assert_eq!(f.detail, "Restarting previous stack");
   }
 }
