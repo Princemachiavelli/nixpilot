@@ -131,8 +131,7 @@ in
         experimentalLongitudinal = false;
         earlyE2e = false;
 
-        # Active NixOS specialisations on Linux 7.3 `agnos-mainline` + CAMSS PIX
-        # (`base` remains the AGNOS 4.9 root fallback):
+        # Mainline-only NixOS closure on Linux 7.3 `agnos-mainline` + CAMSS PIX (no legacy AGNOS 4.9):
         # - `mainline-pix-sng-e2e`: default active spec with all low-latency flags enabled
         #   (Fixes 1+2+3+4: same-tick CAN TX, fused core-4 control loop, Camera-CAN VBLANK PLL, native Rust controls)
         # - `mainline-pix-sng-e2e-stock`: instant-switch baseline spec (all low-latency flags off) for A/B fallback

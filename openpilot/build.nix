@@ -37,6 +37,9 @@
   buildPlatformBuild ? null,
   # arm-none-eabi-gcc for the panda firmware (passed from nixpilotPkgs scope)
   armGcc ? buildPackages.gcc-arm-embedded,
+  # Optional standalone pruned tinygrad_repo derivation (symlinked on device builds so tinygrad
+  # stays out of openpilot-device deltas when editing openpilot Python/C++ sources).
+  deviceTinygrad ? null,
   # LFS files: path in the tree -> fetched file. Replaces the pointer files.
   lfsFiles ? { },
 }:
@@ -105,11 +108,20 @@ stdenv.mkDerivation {
     patchShebangs --build .
 
     # Hydrate Git LFS pointer files while preserving fork-customized assets:
-    # Symlink directly to the fixed-output Nix store paths so unchanged LFS blobs (.onnx models,
-    # fonts, icons, updater) remain part of the closure but are deduplicated across patchsets and
-    # skipped (0 bytes) on incremental deploys when Python/C++ sources change.
+    # - On device builds (`device = true`), skip raw *.onnx models (74 MiB): precompiled QCOM:IR3
+    #   safetensors from qcom-models are used at runtime (and qcom-models fetches ONNX independently).
+    # - Symlink all other LFS assets (fonts, icons, updater) directly to their immutable fixed-output
+    #   Nix store paths so they stay in the closure, deduplicate, and cost 0 bytes on incremental deploys.
     while IFS=$'\t' read -r relpath oid srcfile; do
       [ -n "$relpath" ] || continue
+      ${lib.optionalString device ''
+        case "$relpath" in
+          *.onnx)
+            rm -f "$relpath"
+            continue
+            ;;
+        esac
+      ''}
       if [ ! -e "$relpath" ]; then
         mkdir -p "$(dirname "$relpath")"
         ln -sfn "$srcfile" "$relpath"
@@ -237,27 +249,33 @@ stdenv.mkDerivation {
     done
     # Pre-compile deterministic hash-checked Python 3.12 bytecode (.pyc) for fast cold boot on the
     # read-only /nix/store (checked-hash survives Nix's epoch-1 mtime reset and stays safe with overlays).
+    ${lib.optionalString (device && deviceTinygrad != null) ''
+      rm -rf $out/tinygrad_repo
+      ln -s ${deviceTinygrad} $out/tinygrad_repo
+    ''}
     for d in $out/openpilot $out/msgq_repo $out/opendbc_repo $out/rednose_repo $out/teleoprtc_repo $out/panda/python; do
       if [ -d "$d" ]; then
         python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' "$d"
       fi
     done
-    for d in $out/tinygrad_repo $out/jetlink_repo; do
+    for d in ${lib.optionalString (!(device && deviceTinygrad != null)) "$out/tinygrad_repo"} $out/jetlink_repo; do
       if [ -d "$d" ]; then
         python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' "$d" || true
       fi
     done
-    # Strip intermediate build artifacts and DWARF debug info on device builds:
-    # - Panda firmware .o/.elf debug objects (pandad only flashes signed .bin; DWARF pulls arm-none-eabi-gcc)
-    # - SCons intermediate .o/.os/.a files (~82 MiB per tree) and compile_commands.json
-    # - Unused tinygrad examples/tests/docs/extra (~25 MiB per tree)
-    # - DWARF debug symbols from ELF executables & .so libraries (keeps $ORIGIN RPATHs intact; no patchelf)
+    # Strip intermediate build artifacts, build-only C/C++ sources/headers, PC tools, and DWARF debug info
+    # on device builds (keeping *.capnp and panda/board/{health,can}.h for runtime & overlay ABI guards):
     ${lib.optionalString device ''
       rm -rf $out/panda/board/board/obj $out/panda/board/body/board/obj $out/panda/board/crypto/board/obj
       find $out/panda/board/obj -name '*.elf' -delete 2>/dev/null || true
       find $out -type f \( -name '*.o' -o -name '*.os' -o -name '*.a' \) -delete
+      find $out -type f \( -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' -o -name '*.pyx' -o -name '*.pxd' \) \
+        ! -path "$out/panda/board/health.h" ! -path "$out/panda/board/can.h" ! -path "$out/openpilot/common/version.h" -delete
       rm -f $out/compile_commands.json
-      rm -rf $out/tinygrad_repo/extra $out/tinygrad_repo/examples $out/tinygrad_repo/test $out/tinygrad_repo/docs
+      rm -rf $out/openpilot/tools $out/docs
+      ${lib.optionalString (deviceTinygrad == null) ''
+        rm -rf $out/tinygrad_repo/extra $out/tinygrad_repo/examples $out/tinygrad_repo/test $out/tinygrad_repo/docs $out/tinygrad_repo/slopkernels
+      ''}
       find $out -type f \( -name '*.so' -o -name '*.so.*' \) \
         -exec ${stdenv.cc.bintools.targetPrefix}strip --strip-unneeded {} +
       find $out -type f -perm -u+x -exec sh -c '

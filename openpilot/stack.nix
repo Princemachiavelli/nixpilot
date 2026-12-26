@@ -669,6 +669,35 @@ in
         }
         .${ps.deviceKernel};
 
+      # Standalone pruned tinygrad_repo for device builds: strips unused desktop GPU autogen
+      # (NVIDIA/AMD/Apple/Mesa/MLX5), tests, docs, examples, and slopkernels (~47 MiB -> ~4 MiB),
+      # pre-compiles .pyc once, and stays content-addressed independently of openpilot patches
+      # so Python/C++ edits cost 0 bytes for tinygrad on incremental deploys.
+      tinygrad-device =
+        if !(ps.vendored or false) && (srcs ? tinygrad) then
+          pkgs.runCommand "openpilot-tinygrad-device-${shortRev comps.tinygrad.src}"
+            { nativeBuildInputs = [ pkgs.python312 ]; }
+            ''
+              cp -r ${srcs.tinygrad} $out
+              chmod -R u+w $out
+              rm -rf $out/extra $out/examples $out/test $out/docs $out/slopkernels
+              if [ -d "$out/tinygrad/runtime/autogen" ]; then
+                (
+                  cd "$out/tinygrad/runtime/autogen"
+                  rm -rf am amd nv_regs \
+                    nv.py nv_*.py nvjitlink.py nvrtc.py nvme.py \
+                    cuda.py hip.py hsa.py kfd.py \
+                    amd_gpu.py amdgpu_*.py comgr.py comgr_*.py rocprof.py sqtt.py \
+                    mlx5.py mesa.py metal.py iokit.py corefoundation.py webgpu.py \
+                    bnxt.py avcodec.py vfio.py pci.py libusb.py io_uring.py \
+                    ggml_common.py libclang.py
+                )
+              fi
+              python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' "$out" || true
+            ''
+        else
+          null;
+
       # openpilot for the comma device (comma_arm64), cross-compiled. Without the models (step 4).
       # When baseDevicePatchset is set (car/safety-only variants), reuse the base openpilot-device
       # tree via a thin overlay swapping only opendbc_repo + panda/board/obj (~8.8 MB vs ~371 MB).
@@ -689,6 +718,7 @@ in
               buildPlatformBuild = openpilot-host { };
               agnosKernelHeaders = deviceKernelHeaders;
               mainlineKernel = ps.deviceKernel != "agnos";
+              deviceTinygrad = tinygrad-device;
             }
           )).overrideAttrs
             (

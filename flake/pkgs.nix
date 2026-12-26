@@ -168,12 +168,24 @@
             else
               [ ];
 
-          nixosFor = b: osFor.${b.name}.nixosWith b.openpilot-device (extraModulesFor b false);
+          nixosFor =
+            b:
+            if b.name == "example-ascent-2023" then
+              osFor.example-ascent-2023-mainline-pix-sng.nixosWith
+                stacks.example-ascent-2023-mainline-pix-sng.openpilot-device
+                (extraModulesFor b false)
+            else
+              osFor.${b.name}.nixosWith b.openpilot-device (extraModulesFor b false);
           nixosWithModelsFor =
             b:
-            osFor.${b.name}.nixosWith (b.openpilot-device-with-models or b.openpilot-device) (
-              extraModulesFor b true
-            );
+            if b.name == "example-ascent-2023" then
+              osFor.example-ascent-2023-mainline-pix-sng.nixosWith
+                stacks.example-ascent-2023-mainline-pix-sng.openpilot-device-with-models
+                (extraModulesFor b true)
+            else
+              osFor.${b.name}.nixosWith (b.openpilot-device-with-models or b.openpilot-device) (
+                extraModulesFor b true
+              );
 
           # Public helper for downstream flakes: build a Native NixOS comma system from any patchset + custom NixOS modules.
           mkCommaSystem =
