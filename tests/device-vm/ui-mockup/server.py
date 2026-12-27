@@ -452,6 +452,13 @@ class ThreadingHttpServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 def make_handler(vm: VmController, novnc_dir: Path, ui_dir: Path):
+    novnc_root = novnc_dir.resolve()
+    novnc_files: dict[str, Path] = {
+        p.relative_to(novnc_root).as_posix(): p
+        for p in novnc_root.rglob("*")
+        if p.is_file() and p.resolve().is_relative_to(novnc_root)
+    }
+
     class Handler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -603,10 +610,9 @@ def make_handler(vm: VmController, novnc_dir: Path, ui_dir: Path):
                 self._serve_file(ui_dir / "index.html")
                 return
             if path.startswith("/novnc/"):
-                rel = Path(path[len("/novnc/") :].lstrip("/"))
-                novnc_root = novnc_dir.resolve()
-                target = (novnc_root / rel).resolve()
-                if target.is_relative_to(novnc_root):
+                rel_key = path[len("/novnc/") :].lstrip("/")
+                target = novnc_files.get(rel_key)
+                if target is not None:
                     self._serve_file(target)
                     return
             self.send_error(404)

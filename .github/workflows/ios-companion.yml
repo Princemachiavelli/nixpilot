@@ -11,6 +11,8 @@ on:
     paths:
       - "apps/ios/NixPilotCompanion/**"
       - ".github/workflows/ios-companion.yml"
+  schedule:
+    - cron: "30 11 * * 3"
   workflow_dispatch:
     inputs:
       upload_testflight:
@@ -26,7 +28,51 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
+  codeql-swift:
+    name: CodeQL (swift via XcodeGen)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    defaults:
+      run:
+        working-directory: apps/ios/NixPilotCompanion
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: swift
+          build-mode: manual
+
+      - name: Build iOS target for CodeQL
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project NixPilotCompanion.xcodeproj \
+            -scheme NixPilotCompanion \
+            -configuration Debug \
+            -destination "generic/platform=iOS" \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:swift"
+
   build-and-test:
     name: iOS build & XCTest (macos-latest)
     runs-on: macos-latest

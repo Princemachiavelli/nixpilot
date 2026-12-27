@@ -2,11 +2,11 @@
 //! - `wpa_supplicant` Unix datagram control socket (`/run/wpa_supplicant/wlan0`)
 //! - `nixpilot-tetherd` Unix stream JSON (`/run/nixpilot-tetherd/sock`)
 //! - `nixpilot-profiled` Unix stream JSON (`/run/nixpilot-profiled/sock`)
-//! - Zero-subprocess `getifaddrs` IPv4 lookup (`wlan0`, `usb0`, `tailscale0`)
+//! - Zero-subprocess `SIOCGIFADDR` IPv4 lookup (`wlan0`, `usb0`, `tailscale0`)
 //! - `/dev/shm/modem` JSON reader & `/proc` signal helper for `updated`
 
 use serde_json::{json, Value};
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::net::{UnixDatagram, UnixStream};
@@ -191,28 +191,30 @@ pub struct ModemSnapshot {
 }
 
 pub fn iface_ipv4(iface: &str) -> String {
+  let bytes = iface.as_bytes();
+  if bytes.is_empty() || bytes.len() >= libc::IFNAMSIZ {
+    return "offline".to_string();
+  }
   unsafe {
-    let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
-    if libc::getifaddrs(&mut ifap) != 0 {
+    let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
+    if fd < 0 {
       return "offline".to_string();
     }
-    let mut cur = ifap;
-    let mut result = None;
-    while !cur.is_null() {
-      let ifa = &*cur;
-      if !ifa.ifa_name.is_null() && !ifa.ifa_addr.is_null() {
-        let name = CStr::from_ptr(ifa.ifa_name).to_string_lossy();
-        if name == iface && (*ifa.ifa_addr).sa_family as i32 == libc::AF_INET {
-          let sin = &*(ifa.ifa_addr as *const libc::sockaddr_in);
-          let b = sin.sin_addr.s_addr.to_ne_bytes();
-          result = Some(format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]));
-          break;
-        }
-      }
-      cur = ifa.ifa_next;
+    let mut ifr: libc::ifreq = std::mem::zeroed();
+    for (dst, &src) in ifr.ifr_name.iter_mut().zip(bytes.iter()) {
+      *dst = src as libc::c_char;
     }
-    libc::freeifaddrs(ifap);
-    result.unwrap_or_else(|| "offline".to_string())
+    let rc = libc::ioctl(fd, libc::SIOCGIFADDR as _, &mut ifr);
+    libc::close(fd);
+    if rc != 0 {
+      return "offline".to_string();
+    }
+    let sa = ifr.ifr_ifru.ifru_addr;
+    if sa.sa_family as i32 != libc::AF_INET {
+      return "offline".to_string();
+    }
+    let d = sa.sa_data;
+    format!("{}.{}.{}.{}", d[2] as u8, d[3] as u8, d[4] as u8, d[5] as u8)
   }
 }
 

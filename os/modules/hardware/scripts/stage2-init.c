@@ -136,9 +136,8 @@ static void write_sysfs_if_exists(const char *path, const char *data, size_t len
 }
 
 static int touch_if_missing(const char *path, mode_t mode) {
-  if (access(path, F_OK) == 0) return 0;
-  int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, mode);
-  if (fd < 0) return -1;
+  int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+  if (fd < 0) return (errno == EEXIST) ? 0 : -1;
   close(fd);
   return 0;
 }
