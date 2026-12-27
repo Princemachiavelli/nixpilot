@@ -863,14 +863,15 @@ in
 
       # NixOS profile & specialisation check for Ascent 2023:
       # - Unused specialisations (`sng`, `long`, `mainline-pix`, `mainline-pix-sng`, `mainline-pix-long`) are removed
-      # - Active profile (`mainline-pix-sng-e2e`) enables Jetlink (`ios`), disables competing `usbGadget`,
-      #   and installs dnsmasq + iptables; standalone `example-ascent-2023-mainline-pix-sng` keeps usbGadget enabled.
+      # - Active profiles (`e2e-rt`, `e2e-rust`, `e2e-stock`) enable Jetlink (`ios`), disable competing `usbGadget`,
+      #   and install dnsmasq + iptables; standalone `example-ascent-2023-mainline-pix-sng` keeps usbGadget enabled.
       jetlinkNixosCheck =
         let
           ascentSys = nixosFor stacks.example-ascent-2023;
           specs = ascentSys.config.specialisation;
-          e2eCfg = specs.mainline-pix-sng-e2e.configuration;
-          e2eStockCfg = specs.mainline-pix-sng-e2e-stock.configuration;
+          e2eRtCfg = specs.e2e-rt.configuration;
+          e2eRustCfg = specs.e2e-rust.configuration;
+          e2eStockCfg = specs.e2e-stock.configuration;
           sngCfg = (nixosFor stacks.example-ascent-2023-mainline-pix-sng).config;
         in
         assert !(specs ? sng);
@@ -878,33 +879,49 @@ in
         assert !(specs ? mainline-pix);
         assert !(specs ? mainline-pix-sng);
         assert !(specs ? mainline-pix-long);
-        assert specs ? mainline-pix-sng-e2e;
-        assert specs ? mainline-pix-sng-e2e-stock;
-        assert e2eCfg.nixpilot.jetlink.enable;
-        assert e2eCfg.nixpilot.jetlink.mode == "ios";
-        assert !e2eCfg.nixpilot.usbGadget.enable;
-        assert e2eCfg.nixpilot.params.force.JetlinkLink == 2;
-        assert e2eCfg.systemd.services ? nixpilot-jetlink-prep;
-        assert e2eCfg.nixpilot.lowLatency.syncCarControlTx;
-        assert e2eCfg.nixpilot.lowLatency.fusedControls;
-        assert e2eCfg.nixpilot.lowLatency.cameraCanPll;
-        assert e2eCfg.nixpilot.lowLatency.nativeControls;
-        assert e2eCfg.nixpilot.extraEnv.NIXPILOT_CARD_SYNC_TX == "1";
-        assert e2eCfg.nixpilot.extraEnv.NIXPILOT_FUSED_CONTROLS == "1";
-        assert e2eCfg.nixpilot.extraEnv.NIXPILOT_CAM_CAN_PLL == "1";
-        assert e2eCfg.nixpilot.extraEnv.NIXPILOT_NATIVE_CONTROLS == "1";
+        assert specs ? e2e-rt;
+        assert specs ? e2e-rust;
+        assert specs ? e2e-stock;
+        assert e2eRtCfg.nixpilot.jetlink.enable;
+        assert e2eRtCfg.nixpilot.jetlink.mode == "ios";
+        assert !e2eRtCfg.nixpilot.usbGadget.enable;
+        assert e2eRtCfg.nixpilot.params.force.JetlinkLink == 2;
+        assert e2eRtCfg.systemd.services ? nixpilot-jetlink-prep;
+        assert e2eRtCfg.nixpilot.lowLatency.syncCarControlTx;
+        assert e2eRtCfg.nixpilot.lowLatency.fusedControls;
+        assert !e2eRtCfg.nixpilot.lowLatency.cameraCanPll;
+        assert e2eRtCfg.nixpilot.lowLatency.pandaFsyncPll;
+        assert e2eRtCfg.nixpilot.lowLatency.nativeControls;
+        assert e2eRtCfg.nixpilot.lowLatency.nativeSubaruCan;
+        assert e2eRtCfg.nixpilot.lowLatency.rtMemlock;
+        assert e2eRtCfg.nixpilot.lowLatency.dmGpuPhaseLock;
+        assert e2eRtCfg.nixpilot.extraEnv.NIXPILOT_CARD_SYNC_TX == "1";
+        assert e2eRtCfg.nixpilot.extraEnv.NIXPILOT_FUSED_CONTROLS == "1";
+        assert !(e2eRtCfg.nixpilot.extraEnv ? NIXPILOT_CAM_CAN_PLL);
+        assert e2eRtCfg.nixpilot.extraEnv.NIXPILOT_PANDA_FSYNC_PLL == "1";
+        assert e2eRtCfg.nixpilot.extraEnv.NIXPILOT_NATIVE_CONTROLS == "1";
+        assert e2eRtCfg.nixpilot.extraEnv.NIXPILOT_NATIVE_SUBARU_CAN == "1";
+        assert e2eRtCfg.nixpilot.extraEnv.NIXPILOT_RT_MEMLOCK == "1";
+        assert e2eRtCfg.nixpilot.extraEnv.NIXPILOT_DM_PHASE_LOCK == "1";
+        assert e2eRustCfg.nixpilot.lowLatency.syncCarControlTx;
+        assert e2eRustCfg.nixpilot.lowLatency.fusedControls;
+        assert !e2eRustCfg.nixpilot.lowLatency.cameraCanPll;
+        assert e2eRustCfg.nixpilot.lowLatency.nativeControls;
+        assert !e2eRustCfg.nixpilot.lowLatency.nativeSubaruCan;
         assert !e2eStockCfg.nixpilot.lowLatency.syncCarControlTx;
         assert !e2eStockCfg.nixpilot.lowLatency.fusedControls;
         assert !e2eStockCfg.nixpilot.lowLatency.cameraCanPll;
+        assert !e2eStockCfg.nixpilot.lowLatency.pandaFsyncPll;
         assert !e2eStockCfg.nixpilot.lowLatency.nativeControls;
         assert !sngCfg.nixpilot.jetlink.enable;
         assert sngCfg.nixpilot.usbGadget.enable;
         pkgs.runCommand "jetlink-nixos-check" { } ''
           cat <<'EOF' > $out
           specialisations: ${lib.concatStringsSep ", " (lib.sort lib.lessThan (lib.attrNames specs))}
-          mainline-pix-sng-e2e:       jetlink=${lib.boolToString e2eCfg.nixpilot.jetlink.enable} mode=${e2eCfg.nixpilot.jetlink.mode} lowLat=sync+fused+pll+native
-          mainline-pix-sng-e2e-stock: jetlink=${lib.boolToString e2eStockCfg.nixpilot.jetlink.enable} mode=${e2eStockCfg.nixpilot.jetlink.mode} lowLat=off
-          mainline-pix-sng:           jetlink=${lib.boolToString sngCfg.nixpilot.jetlink.enable} usbGadget=${lib.boolToString sngCfg.nixpilot.usbGadget.enable}
+          e2e-rt:           jetlink=${lib.boolToString e2eRtCfg.nixpilot.jetlink.enable} mode=${e2eRtCfg.nixpilot.jetlink.mode} lowLat=sync+fused+fsync-pll+native+subaru-can+rt-memlock+tdma
+          e2e-rust:         jetlink=${lib.boolToString e2eRustCfg.nixpilot.jetlink.enable} mode=${e2eRustCfg.nixpilot.jetlink.mode} lowLat=sync+fused+native
+          e2e-stock:        jetlink=${lib.boolToString e2eStockCfg.nixpilot.jetlink.enable} mode=${e2eStockCfg.nixpilot.jetlink.mode} lowLat=off
+          mainline-pix-sng: jetlink=${lib.boolToString sngCfg.nixpilot.jetlink.enable} usbGadget=${lib.boolToString sngCfg.nixpilot.usbGadget.enable}
           EOF
           cat $out
         '';
