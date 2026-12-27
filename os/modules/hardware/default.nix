@@ -297,6 +297,11 @@ in
         adb-param-watcher = "multi-user.target";
       };
       systemd.paths.adb-param-watcher.wantedBy = [ "multi-user.target" ];
+      # Retry adbd if USB gadget/FunctionFS setup races during boot (agnos-builder#807).
+      systemd.services.adbd.serviceConfig = {
+        Restart = "on-failure";
+        RestartSec = 2;
+      };
 
       environment.systemPackages = [
         alsaUtils

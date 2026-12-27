@@ -28,7 +28,7 @@
      power_button
      until is_online; do
        reset
-@@ -143,6 +153,20 @@
+@@ -143,10 +153,25 @@
      done
  
      ;;
@@ -48,4 +48,11 @@
 +    ;;
    stop)
      echo "Stopping LTE..."
+ 
+-    if is_online; then
++    # no waiting during shutdown: if the modem isn't up now, the next start resets it (agnos-builder#800)
++    if is_modem_up; then
+       power_button
+     fi
+
  
