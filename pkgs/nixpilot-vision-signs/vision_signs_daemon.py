@@ -53,6 +53,9 @@ class VisionSignsConfig:
     require_onroad: bool = True
     require_forward_gear: bool = True
     filter_truck_speed_signs: bool = True
+    higher_speed_window_seconds: float = 180.0
+    block_stop_on_motorway: bool = True
+    max_stop_speed_mph: float = 55.0
 
 
 def parse_config(doc: dict[str, Any]) -> VisionSignsConfig:
@@ -71,22 +74,35 @@ def parse_config(doc: dict[str, Any]) -> VisionSignsConfig:
         require_onroad=bool(doc.get("requireOnroad", True)),
         require_forward_gear=bool(doc.get("requireForwardGear", True)),
         filter_truck_speed_signs=bool(doc.get("filterTruckSpeedSigns", True)),
+        higher_speed_window_seconds=max(
+            0.0, float(doc.get("higherSpeedWindowSeconds", 180.0))
+        ),
+        block_stop_on_motorway=bool(doc.get("blockStopOnMotorway", True)),
+        max_stop_speed_mph=max(0.0, float(doc.get("maxStopSpeedMph", 55.0))),
     )
 
 
 def is_likely_truck_towing_speed_sign(
     detected_mph: int,
     mapd_limit_mph: float,
+    *,
+    recent_higher_speed: bool = False,
 ) -> bool:
     """Reject California/US white 'AUTOS WITH TRAILERS / TRUCKS 55 MAXIMUM' signs on 65+ mph highways.
 
     StarPilot's DSP numeric classifier reads only digits (not header text), so white regulatory
     55 mph truck/trailer signs posted along 65/70 mph freeways look identical to a normal 55 sign.
-    When mapd confirms the passenger-car highway limit is >= 65 mph, suppress 55 mph vision reads
-    while preserving legitimate 55 mph roads (where mapd is <= 60 mph or unavailable) and all
-    other speed values.
+    Suppress 55 mph vision reads when mapd confirms the highway limit is >= 65 mph OR when a
+    higher speed limit (> 55 mph) was seen recently (the passenger 65/70 and truck 55 signs are
+    almost always posted near each other, even on stretches where OSM has no maxspeed tag).
     """
-    return detected_mph == 55 and mapd_limit_mph >= 64.5
+    if detected_mph != 55:
+        return False
+    if mapd_limit_mph >= 64.5:
+        return True
+    if 0.0 < mapd_limit_mph <= 60.0:
+        return False
+    return recent_higher_speed
 
 
 def nv12_to_bgr(
@@ -175,6 +191,7 @@ class VisionSignsService:
         self._speed_mph: int = 0
         self._speed_conf: float = 0.0
         self._speed_expiry: float = 0.0
+        self._last_higher_speed_time: float | None = None
         self._stop_conf: float = 0.0
         self._stop_bbox: tuple[int, int, int, int] = (0, 0, 0, 0)
         self._stop_expiry: float = 0.0
@@ -184,6 +201,7 @@ class VisionSignsService:
         self._speed_mph = 0
         self._speed_conf = 0.0
         self._speed_expiry = 0.0
+        self._last_higher_speed_time = None
         self._stop_conf = 0.0
         self._stop_bbox = (0, 0, 0, 0)
         self._stop_expiry = 0.0
@@ -206,6 +224,30 @@ class VisionSignsService:
             return 0.0
         mps = float(getattr(mp, "speedLimit", 0.0) or 0.0)
         return (mps / MPH_TO_MS) if mps > 0.0 else 0.0
+
+    def _is_motorway(self) -> bool:
+        if self._sm is None or not self._sm.alive.get("mapdOut", False):
+            return False
+        mp = self._sm["mapdOut"]
+        if not bool(getattr(mp, "tileLoaded", True)):
+            return False
+        return str(getattr(mp, "highwayClass", "")).lower() == "motorway"
+
+    def _ego_speed_mph(self) -> float:
+        if self._sm is None or not self._sm.alive.get("carState", False):
+            return 0.0
+        v_ego = float(getattr(self._sm["carState"], "vEgo", 0.0) or 0.0)
+        return (v_ego / MPH_TO_MS) if v_ego > 0.0 else 0.0
+
+    def _stop_sign_blocked(self) -> bool:
+        if self.config.block_stop_on_motorway and self._is_motorway():
+            return True
+        if (
+            self.config.max_stop_speed_mph > 0.0
+            and self._ego_speed_mph() > self.config.max_stop_speed_mph
+        ):
+            return True
+        return False
 
     def _authority_ready(self) -> tuple[bool, str]:
         if self._sm is None:
@@ -377,40 +419,60 @@ class VisionSignsService:
         inference_ms = max(0.0, (t1 - t0) * 1000.0)
         used_dsp = bool(getattr(self.core, "last_inference_used_dsp", False))
 
+        mapd_mph = self._mapd_speed_limit_mph()
+        if mapd_mph > 55.5:
+            self._last_higher_speed_time = t1
+        elif 0.0 < mapd_mph <= 55.5:
+            self._last_higher_speed_time = None
+
         if self.config.speed_limit_enabled and detection is not None:
             conf = float(getattr(detection, "confidence", 0.0))
             strong = bool(getattr(detection, "strong_consensus", False))
             mph = int(getattr(detection, "speed_limit_mph", 0))
             if mph > 0 and (conf >= self.config.min_speed_confidence or strong):
-                mapd_mph = self._mapd_speed_limit_mph()
+                recent_higher = (
+                    self._last_higher_speed_time is not None
+                    and (t1 - self._last_higher_speed_time)
+                    <= self.config.higher_speed_window_seconds
+                )
                 if self.config.filter_truck_speed_signs and is_likely_truck_towing_speed_sign(
-                    mph, mapd_mph
+                    mph, mapd_mph, recent_higher_speed=recent_higher
                 ):
                     LOG.debug(
-                        "Filtered likely truck/towing %d mph sign (mapd limit=%.1f mph)",
+                        "Filtered likely truck/towing %d mph sign (mapd=%.1f mph, recent_higher=%s)",
                         mph,
                         mapd_mph,
+                        recent_higher,
                     )
                 else:
+                    if mph > 55:
+                        self._last_higher_speed_time = t1
+                    elif mph < 55 and not self._is_motorway():
+                        self._last_higher_speed_time = None
                     self._speed_mph = mph
                     self._speed_conf = conf
                     self._speed_expiry = t1 + self.config.speed_hold_seconds
                     self._last_candidate = t1
 
         if self.config.stop_sign_enabled:
-            stops = getattr(self.core, "stop_detections", None) or ()
-            best = max(
-                stops, key=lambda s: float(getattr(s, "confidence", 0.0)), default=None
-            )
-            if (
-                best is not None
-                and float(best.confidence) >= self.config.min_stop_confidence
-            ):
-                self._stop_conf = float(best.confidence)
-                bbox = getattr(best, "bbox", (0, 0, 0, 0))
-                self._stop_bbox = tuple(int(v) for v in bbox[:4])  # type: ignore[assignment]
-                self._stop_expiry = t1 + self.config.stop_hold_seconds
-                self._last_candidate = t1
+            if self._stop_sign_blocked():
+                self._stop_conf = 0.0
+                self._stop_bbox = (0, 0, 0, 0)
+                self._stop_expiry = 0.0
+            else:
+                stops = getattr(self.core, "stop_detections", None) or ()
+                best = max(
+                    stops, key=lambda s: float(getattr(s, "confidence", 0.0)), default=None
+                )
+                if (
+                    best is not None
+                    and float(best.confidence) >= self.config.min_stop_confidence
+                ):
+                    self._stop_conf = float(best.confidence)
+                    bbox = getattr(best, "bbox", (0, 0, 0, 0))
+                    self._stop_bbox = tuple(int(v) for v in bbox[:4])  # type: ignore[assignment]
+                    self._stop_expiry = t1 + self.config.stop_hold_seconds
+                    self._last_candidate = t1
 
         return self._emit(
             status="valid",

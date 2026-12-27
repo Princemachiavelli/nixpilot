@@ -97,7 +97,9 @@ let
     done
     for opt in \
       driving_fused_1344x760_tinygrad.safetensors \
-      dm_fused_1344x760_tinygrad.safetensors; do
+      dm_fused_1344x760_tinygrad.safetensors \
+      dm_fused_1344x760_p1_tinygrad.safetensors \
+      dm_fused_1344x760_p2_tinygrad.safetensors; do
       if [ -f "$workdir/openpilot/selfdrive/modeld/models/$opt" ]; then
         cp "$workdir/openpilot/selfdrive/modeld/models/$opt" "$out/$opt"
       fi

@@ -1,0 +1,149 @@
+diff --git a/examples/openpilot/compile_onnx.py b/examples/openpilot/compile_onnx.py
+--- a/examples/openpilot/compile_onnx.py
++++ b/examples/openpilot/compile_onnx.py
+@@ -1,5 +1,5 @@
+ """Compile an ONNX model into a TinyJit artifact."""
+-import argparse, copy
++import argparse, copy, math
+ from pathlib import Path
+ import numpy as np
+ from tinygrad import Tensor, Device, TinyJit, Context, dtypes
+@@ -42,6 +42,76 @@ def rewrite_ring_state_img(runner: OnnxRunner, output_shapes: dict):
+   }
+   return r, {k: v for k, v in output_shapes.items() if k != "next_state_img_q"}
+ 
++def split_dm_onnx(runner: OnnxRunner, part: int, target_flop_frac: float = 0.55):
++  """Split dmonitoring_model.onnx into 2 balanced GPU-chunk subgraphs at a single activation cut.
++
++  Part 1 takes `input_img` and outputs the midpoint activation tensor (`mid`, ~55% of Conv2D FLOPs,
++  staying GPU-resident between submits). Part 2 takes (`mid`, `calib`) and outputs `outputs`.
++  """
++  assert part in (1, 2), f"invalid --split-dm-part {part}"
++  # Partition calib-only preprocessing nodes (no dependency on input_img) into Part 2
++  calib_reachable = {k for k in runner.graph_inputs if k != "input_img"} | set(runner.graph_values.keys())
++  calib_only_nodes, vision_nodes = [], []
++  for n in runner.graph_nodes:
++    if all((inp == "" or inp in calib_reachable) for inp in n.inputs):
++      calib_only_nodes.append(n)
++      calib_reachable.update(n.outputs)
++    else:
++      vision_nodes.append(n)
++
++  # Lazy symbolic shape/FLOP trace on a fresh copy so runner.graph_values is untouched
++  tr = copy.copy(runner)
++  tr.graph_values = dict(runner.graph_values)
++  dummy_in = {k: Tensor.empty(*v.shape, dtype=v.dtype) for k, v in runner.graph_inputs.items()}
++  tr(dummy_in)
++
++  node_flops = []
++  for n in vision_nodes:
++    f = 0
++    if n.op == "Conv" and len(n.inputs) >= 2 and n.outputs[0] in tr.graph_values and n.inputs[1] in tr.graph_values:
++      f = math.prod(tr.graph_values[n.outputs[0]].shape) * math.prod(tr.graph_values[n.inputs[1]].shape[1:]) * 2
++    elif n.op == "Gemm" and len(n.inputs) >= 2 and n.outputs[0] in tr.graph_values and n.inputs[1] in tr.graph_values:
++      f = math.prod(tr.graph_values[n.outputs[0]].shape) * tr.graph_values[n.inputs[1]].shape[-1] * 2
++    node_flops.append(f)
++  tot_flops = max(1, sum(node_flops))
++
++  best = None
++  cum = 0
++  for i in range(1, len(vision_nodes)):
++    cum += node_flops[i - 1]
++    produced_before = {o for n in vision_nodes[:i] for o in n.outputs}
++    needed_after = {inp for n in vision_nodes[i:] for inp in n.inputs if inp in produced_before}
++    if len(needed_after) != 1:
++      continue
++    if vision_nodes[i - 1].op not in ("Conv", "Add"):
++      continue
++    # Avoid splitting immediately before an elementwise activation that fuses into Conv
++    if vision_nodes[i].op in ("Gelu", "Relu", "Sigmoid", "Tanh", "HardSigmoid", "Mul"):
++      continue
++    cut_name = next(iter(needed_after))
++    t = tr.graph_values[cut_name]
++    frac = cum / tot_flops
++    score = abs(frac - target_flop_frac)
++    if best is None or score < best[0]:
++      best = (score, i, cut_name, t.shape, t.dtype, frac)
++
++  if best is None:
++    raise RuntimeError("split_dm_onnx: could not find a single-activation midpoint cut in ONNX graph")
++  _, cut_i, cut_name, cut_shape, cut_dtype, frac = best
++
++  sub = copy.copy(runner)
++  sub.graph_values = dict(runner.graph_values)
++  if part == 1:
++    sub.graph_nodes = tuple(vision_nodes[:cut_i])
++    sub.graph_inputs = {"input_img": runner.graph_inputs["input_img"]}
++    sub.graph_outputs = (cut_name,)
++  else:
++    sub.graph_nodes = tuple(calib_only_nodes) + tuple(vision_nodes[cut_i:])
++    sub.graph_inputs = ({k: v for k, v in runner.graph_inputs.items() if k != "input_img"}
++                        | {cut_name: OnnxValue(cut_shape, cut_dtype, False, False)})
++    sub.graph_outputs = runner.graph_outputs
++  return sub, cut_name, cut_shape, cut_dtype, frac
++
+ if __name__ == '__main__':
+   parser = argparse.ArgumentParser(description=__doc__)
+   parser.add_argument('onnx')
+@@ -54,15 +124,23 @@ if __name__ == '__main__':
+   parser.add_argument('--fused-warp', type=parse_frame, help='fuse narrow+wide NV12 perspective warps (width,height,stride,y_height,uv_height,size)')
+   parser.add_argument('--fused-dm-warp', type=parse_frame, help='fuse static affine cabin luma warp into dmonitoring_model')
+   parser.add_argument('--dm-affine', type=lambda s: tuple(map(float, s.split(','))), help='sx,tx,sy,ty for --fused-dm-warp')
+   parser.add_argument('--border-fill', type=int, default=16, help='border fill value for --fused-dm-warp (default 16)')
++  parser.add_argument('--split-dm-part', type=int, choices=(1, 2), help='compile Part 1 or Part 2 of 2-chunk GPU TDMA dmonitoring model')
++  parser.add_argument('--split-dm-flop-frac', type=float, default=0.55, help='target Conv/Gemm FLOP fraction for --split-dm-part cut (default 0.55)')
+   parser.add_argument('--warp-to', type=parse_size, default=(512, 256), help='warped image WxH for --fused-warp / --fused-dm-warp (default 512x256)')
+   parser.add_argument('--bilinear', action='store_true', help='use bilinear warp sampling with --fused-warp / --fused-dm-warp')
+   args = parser.parse_args()
+   assert not (args.fused_warp is not None and args.fused_dm_warp is not None), "cannot combine --fused-warp and --fused-dm-warp"
++  assert args.split_dm_part is None or args.fused_dm_warp is not None, "--split-dm-part requires --fused-dm-warp"
+   path = fetch(args.onnx) if '://' in args.onnx else Path(args.onnx)
+ 
+   runner = OnnxRunner(path)
+   properties, output_shapes = onnx_metadata(path)
++  dm_split_cut = None
++  if args.split_dm_part is not None:
++    runner, dm_cut_name, dm_cut_shape, dm_cut_dtype, dm_cut_frac = split_dm_onnx(runner, args.split_dm_part, args.split_dm_flop_frac)
++    dm_split_cut = {'part': args.split_dm_part, 'tensor': dm_cut_name, 'shape': tuple(dm_cut_shape), 'flop_frac': round(dm_cut_frac, 4)}
++    print(f"split_dm_onnx: part={args.split_dm_part} cut={dm_cut_name} shape={dm_cut_shape} dtype={dm_cut_dtype} flops={dm_cut_frac*100:.1f}%")
+   ring_mode = args.ring_state_img or (args.fused_warp is not None)
+   if ring_mode:
+     runner, output_shapes = rewrite_ring_state_img(runner, output_shapes)
+@@ -89,6 +168,15 @@ if __name__ == '__main__':
+       'tfm': ((2, 3, 3), np.dtype(np.float32).name, Device.DEFAULT),
+       'old_img': ((2, 6, 128, 256), np.dtype(np.uint8).name, Device.DEFAULT),
+     } | get_specs(base_inputs)
++  elif args.split_dm_part == 1:
++    specs = {
++      'input_frame': ((args.fused_dm_warp.size,), np.dtype(np.uint8).name, Device.DEFAULT),
++    }
++  elif args.split_dm_part == 2:
++    base_inputs = {k: v for k, v in runner.graph_inputs.items() if k != dm_cut_name}
++    specs = {
++      'mid': (dm_cut_shape, np.dtype(_to_np_dtype(dm_cut_dtype)).name, Device.DEFAULT),
++    } | get_specs(base_inputs)
+   elif args.fused_dm_warp is not None:
+     base_inputs = {k: v for k, v in runner.graph_inputs.items() if k != 'input_img'}
+     specs = {
+@@ -115,6 +202,13 @@ if __name__ == '__main__':
+       outputs = runner(model_in)
+       outputs['warped_img'] = new_img
+       return outputs
++    if args.split_dm_part == 1:
++      outs = runner({'input_img': dm_warp_fn(inputs['input_frame'])})
++      return {'mid': outs[dm_cut_name]}
++    if args.split_dm_part == 2:
++      model_in = {k: v.to(Device.DEFAULT) for k, v in inputs.items() if k != 'mid'}
++      model_in[dm_cut_name] = inputs['mid'].to(Device.DEFAULT)
++      return runner(model_in)
+     if args.fused_dm_warp is not None:
+       model_in = {k: v.to(Device.DEFAULT) for k, v in inputs.items() if k != 'input_frame'}
+       model_in['input_img'] = dm_warp_fn(inputs['input_frame'])
+@@ -134,6 +228,7 @@ if __name__ == '__main__':
+     'ring_state_img': ring_mode,
+     'fused_warp': args.fused_warp is not None,
+     'fused_dm_warp': args.fused_dm_warp is not None,
++    'dm_split': dm_split_cut,
+     'bilinear': args.bilinear,
+   }
+ 

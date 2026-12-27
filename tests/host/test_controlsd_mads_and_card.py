@@ -695,3 +695,109 @@ class TestDriveHelpersLatAccelTaper:
         assert curv * (v**2) == pytest.approx(
             MAX_LATERAL_ACCEL_NO_ROLL + roll * ACCELERATION_DUE_TO_GRAVITY, abs=1e-4
         )
+
+
+class TestMadsSoftDisableAndPigeond:
+    """Verify MADS stock-long softDisable never spams pcm_cancel and holds re-enable cooldown,
+    and verify pigeond gracefully disables unsupported live almanac backup."""
+
+    def test_mads_stock_long_does_not_cancel_pcm_when_disabled(self):
+        from opendbc.car.structs import car
+        from openpilot.cereal import log
+        from openpilot.selfdrive.controls.controlsd import Controls
+
+        ctrl = object.__new__(Controls)
+        cp = car.CarParams.new_message()
+        cp.pcmCruise = True
+        cp.openpilotLongitudinalControl = False
+        cp.steerControlType = car.CarParams.SteerControlType.angle
+        cp.alternativeExperience = 4  # MADS always-on lateral
+        ctrl.CP = cp.as_reader()
+        ctrl.curvature = 0.0
+        ctrl.desired_curvature = 0.0
+        ctrl.calibrated_pose = None
+        ctrl.steer_limited_by_safety = False
+        ctrl.LoC = SimpleNamespace(
+            long_control_state=car.CarControl.Actuators.LongControlState.off,
+            pid=SimpleNamespace(p=0.0, i=0.0, f=0.0),
+        )
+
+        cs = car.CarState.new_message()
+        cs.cruiseState.enabled = True
+        cs.cruiseState.available = True
+        cs.vCruiseCluster = 100.0
+        ss = log.SelfdriveState.new_message()
+        ss.active = False
+        lp = log.LongitudinalPlan.new_message()
+        co = car.CarOutput.new_message()
+        dm = log.DriverMonitoringState.new_message()
+
+        class _FakeSM:
+            def __init__(self):
+                self._d = {
+                    "carState": cs.as_reader(),
+                    "selfdriveState": ss.as_reader(),
+                    "longitudinalPlan": lp.as_reader(),
+                    "carOutput": co.as_reader(),
+                    "driverMonitoringState": dm.as_reader(),
+                }
+                self.valid = {"driverAssistance": False}
+                self.logMonoTime = {
+                    "longitudinalPlan": 0,
+                    "lateralManeuverPlan": 0,
+                    "modelV2": 0,
+                }
+
+            def __getitem__(self, k):
+                return self._d[k]
+
+        sent = {}
+
+        class _FakePM:
+            def send(self, k, msg):
+                sent[k] = msg
+
+        ctrl.sm = _FakeSM()
+        ctrl.pm = _FakePM()
+
+        cc_msg = car.CarControl.new_message()
+        cc_msg.enabled = False
+        lac_log = log.ControlsState.LateralAngleState.new_message()
+        ctrl.publish(cc_msg, lac_log)
+        assert sent["carControl"].carControl.cruiseControl.cancel is False
+
+        # Non-MADS stock-longitudinal mode still sets cruiseControl.cancel = True
+        cp2 = car.CarParams.new_message()
+        cp2.pcmCruise = True
+        cp2.openpilotLongitudinalControl = False
+        cp2.steerControlType = car.CarParams.SteerControlType.angle
+        cp2.alternativeExperience = 0
+        ctrl.CP = cp2.as_reader()
+        cc_msg2 = car.CarControl.new_message()
+        cc_msg2.enabled = False
+        ctrl.publish(cc_msg2, lac_log)
+        assert sent["carControl"].carControl.cruiseControl.cancel is True
+
+    def test_pigeond_save_almanac_returns_false_on_sos_nack(self):
+        from openpilot.system.ubloxd import pigeond
+
+        class _FakePigeon:
+            def __init__(self, resp):
+                self.resp = resp
+                self.sent = []
+                self.log_nack_args = []
+
+            def send(self, dat):
+                self.sent.append(dat)
+
+            def wait_for_ack(self, ack=None, nack=None, timeout=0.5, log_nack=True):
+                self.log_nack_args.append(log_nack)
+                return self.resp
+
+        p_nack = _FakePigeon(False)
+        assert pigeond.save_almanac(p_nack) is False
+        assert p_nack.log_nack_args == [False]
+
+        p_ack = _FakePigeon(True)
+        assert pigeond.save_almanac(p_ack) is True
+        assert p_ack.log_nack_args == [False]

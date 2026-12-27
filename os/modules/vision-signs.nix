@@ -41,6 +41,9 @@ let
       inherit (cfg) requireOnroad;
       inherit (cfg) requireForwardGear;
       inherit (cfg) filterTruckSpeedSigns;
+      inherit (cfg) higherSpeedWindowSeconds;
+      inherit (cfg) blockStopOnMotorway;
+      inherit (cfg) maxStopSpeedMph;
     }
   );
 
@@ -134,7 +137,25 @@ in
     filterTruckSpeedSigns = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Ignore 55 mph vision sign reads on 65+ mph highways (California truck/towing 55 MAXIMUM signs).";
+      description = "Ignore 55 mph vision sign reads on 65+ mph highways or shortly after seeing a >55 mph speed limit (California truck/towing 55 MAXIMUM signs).";
+    };
+
+    higherSpeedWindowSeconds = lib.mkOption {
+      type = lib.types.float;
+      default = 180.0;
+      description = "Window in seconds after seeing a >55 mph speed limit during which 55 mph vision reads are suppressed as likely truck/towing signs when mapd has no <=60 mph limit.";
+    };
+
+    blockStopOnMotorway = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Suppress STOP sign detections while mapd reports highwayClass == motorway.";
+    };
+
+    maxStopSpeedMph = lib.mkOption {
+      type = lib.types.float;
+      default = 55.0;
+      description = "Suppress STOP sign detections while vehicle speed exceeds this threshold in mph (0 disables speed gating).";
     };
   };
 

@@ -76,7 +76,7 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
        return lib
      except OSError as e:
        last_err = e
-@@ -284,3 +345,169 @@ class NativeControlsEngine:
+@@ -284,3 +345,176 @@ class NativeControlsEngine:
      angle_log.steeringAngleDeg = float(CS.steeringAngleDeg)
      angle_log.steeringAngleDesiredDeg = float(out.steering_angle_deg)
      return CC, angle_log
@@ -92,7 +92,7 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
 +  def __init__(self, CI) -> None:
 +    from opendbc.car import structs
 +    from opendbc.car.subaru import subarucan
-+    from opendbc.car.subaru.carcontroller import MAX_ACTIVE_ANGLE_DEG
++    from opendbc.car.subaru.carcontroller import MAX_ACTIVE_ANGLE_DEG, MAX_PCM_CANCEL_FRAMES, PCM_CANCEL_STEP
 +    from opendbc.car.subaru.values import CanBus, SubaruFlags
 +
 +    self._CI = CI
@@ -101,6 +101,8 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
 +    self._subarucan = subarucan
 +    self._CanBus = CanBus
 +    self._SubaruFlags = SubaruFlags
++    self._pcm_cancel_step = PCM_CANCEL_STEP
++    self._max_pcm_cancel_frames = MAX_PCM_CANCEL_FRAMES
 +    self._gear_drive = structs.CarState.GearShifter.drive
 +    self._visual_steer_req = car.CarControl.HUDControl.VisualAlert.steerRequired
 +    self._lib = _load_library()
@@ -213,10 +215,15 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
 +        can_sends.append(self._subarucan.create_es_infotainment(
 +          self._CC.packer, frame // 10, CS_obj.es_infotainment_msg, hud_control.visualAlert))
 +
-+    if CC.cruiseControl.cancel and not self._hybrid:
-+      bus = self._CanBus.alt if self._gen2 else self._CanBus.main
-+      can_sends.append(self._subarucan.create_es_distance(
-+        self._CC.packer, CS_obj.es_distance_msg["COUNTER"] + 1, CS_obj.es_distance_msg, bus, True))
++    if CC.cruiseControl.cancel:
++      if not self._hybrid:
++        if frame % self._pcm_cancel_step == 0 and self._CC.pcm_cancel_sent < self._max_pcm_cancel_frames:
++          bus = self._CanBus.alt if self._gen2 else self._CanBus.main
++          can_sends.append(self._subarucan.create_es_distance(
++            self._CC.packer, CS_obj.es_distance_msg["COUNTER"] + 1, CS_obj.es_distance_msg, bus, True))
++          self._CC.pcm_cancel_sent += 1
++    else:
++      self._CC.pcm_cancel_sent = 0
 +
 +    if self._sng:
 +      if self._CC.sng_cooldown > 0:

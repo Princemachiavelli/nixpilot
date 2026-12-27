@@ -224,6 +224,7 @@ let
       "sha256-Rb6evOOhlhWKzulIGi+6MpzFYRAg5EP+w2VE435y2r8="
     )
     ./features/low-latency-controls/panda/0001-clock-source-arpe-tenths-ms.patch
+    ./features/low-latency-controls/panda/0002-recover-transient-can-irq-rate-fault.patch
   ];
 
   # Suburbazine Linux 7.3 mainline stack (commaai/openpilot#39649, commaai/msgq#726, tinygrad/tinygrad#19877).

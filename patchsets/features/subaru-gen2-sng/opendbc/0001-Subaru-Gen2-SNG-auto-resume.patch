@@ -10,7 +10,7 @@ index b1c673f..e4d0bcc 100644
  from opendbc.car.common.filter_simple import FirstOrderFilter
  from opendbc.car.lateral import apply_driver_steer_torque_limits, apply_steer_angle_limits_vm, common_fault_avoidance
  from opendbc.car.interfaces import CarControllerBase
-@@ -26,6 +26,9 @@ class CarController(CarControllerBase):
+@@ -33,6 +33,9 @@ class CarController(CarControllerBase):
      self.apply_torque_last = 0
      self.apply_angle_last = 0
      self.lat_active_last = False
@@ -20,9 +20,9 @@ index b1c673f..e4d0bcc 100644
  
      self.cruise_button_prev = 0
      self.steer_rate_counter = 0
-@@ -164,6 +167,27 @@ class CarController(CarControllerBase):
-             bus = CanBus.alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else CanBus.main
-             can_sends.append(subarucan.create_es_distance(self.packer, CS.es_distance_msg["COUNTER"] + 1, CS.es_distance_msg, bus, pcm_cancel_cmd))
+@@ -207,6 +210,27 @@ class CarController(CarControllerBase):
+         else:
+           self.pcm_cancel_sent = 0
  
 +        # Gen2 SNG auto-resume: brief bus-2 Throttle pulse to EyeSight when lead departs from HOLD
 +        if self.CP.flags & SubaruFlags.SNG:

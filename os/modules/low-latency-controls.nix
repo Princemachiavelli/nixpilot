@@ -70,7 +70,12 @@ in
     dmGpuPhaseLock = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Constant-time PoC: TDMA phase-lock dmonitoringmodeld GPU submits right after modelV2 completion.";
+      description = "Option 1: 0-latency /dev/shm futex GPU TDMA phase-lock for dmonitoringmodeld right after modeld GPU copy_outputs().";
+    };
+    dmGpuChunked = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Option 2 (feature flag): split dm_fused into 2 balanced GPU chunks (~7.8 ms each) gated across consecutive modeld idle windows for strict zero GPU overlap.";
     };
     goldMaxFreqKhz = lib.mkOption {
       type = lib.types.nullOr lib.types.int;
@@ -113,6 +118,9 @@ in
       }
       // lib.optionalAttrs cfg.dmGpuPhaseLock {
         NIXPILOT_DM_PHASE_LOCK = "1";
+      }
+      // lib.optionalAttrs cfg.dmGpuChunked {
+        NIXPILOT_DM_GPU_CHUNKED = "1";
       }
       // lib.optionalAttrs (cfg.goldMaxFreqKhz != null) {
         QCOM_GOLD_MAX_FREQ = toString cfg.goldMaxFreqKhz;

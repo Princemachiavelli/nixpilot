@@ -397,6 +397,129 @@ class TestVisionSignsDaemon(unittest.TestCase):
         res3 = svc.tick()
         self.assertEqual(res3["speedLimitMph"], 55)
 
+    def test_truck_55_mph_blocked_after_recent_higher_speed_without_mapd_limit(self):
+        now = [300.0]
+        boot_ns = [300_000_000_000]
+        cfg = SIGNS_MOD.parse_config(
+            {
+                "speedHoldSeconds": 10.0,
+                "intervalSeconds": 0.20,
+                "higherSpeedWindowSeconds": 120.0,
+            }
+        )
+        det_55 = SimpleNamespace(speed_limit_mph=55, confidence=0.95, strong_consensus=True)
+        det_65 = SimpleNamespace(speed_limit_mph=65, confidence=0.94, strong_consensus=True)
+        core = FakeSignCore(detection=det_65, stops=[], used_dsp=True)
+        sm = FakeSubMaster(started=True, gear="drive")
+        # mapd has motorway tile loaded but no OSM maxspeed tag (speedLimit == 0, like CA-14 seg 16/17)
+        sm.alive["mapdOut"] = True
+        sm.data["mapdOut"] = SimpleNamespace(
+            tileLoaded=True, speedLimit=0.0, highwayClass="motorway"
+        )
+        buf = FakeVisionBuf(320, 240)
+        client = FakeVisionClient(buf, frame_id=10, eof_boot_ns=boot_ns[0])
+
+        svc = SIGNS_MOD.VisionSignsService(
+            config=cfg,
+            core_factory=lambda: core,
+            client_factory=lambda: client,
+            submaster=sm,
+            frame_converter=lambda raw, **kw: np.zeros((240, 320, 3), dtype=np.uint8),
+            mono_clock=lambda: now[0],
+            boot_clock=lambda: boot_ns[0],
+        )
+
+        # See 65 mph passenger sign
+        now[0] += 0.25
+        res = svc.tick()
+        self.assertEqual(res["speedLimitMph"], 65)
+
+        # 30s later (even after 10s HUD hold expired), adjacent 55 mph truck sign is blocked
+        core.detection = det_55
+        now[0] += 30.0
+        boot_ns[0] += 30_000_000_000
+        client.timestamp_eof = boot_ns[0]
+        res2 = svc.tick()
+        self.assertFalse(res2["speedLimitValid"])
+        self.assertEqual(res2["speedLimitMph"], 0)
+
+        # After the higher-speed window expires (>120s), a 55 mph reading IS accepted
+        now[0] += 100.0
+        boot_ns[0] += 100_000_000_000
+        client.timestamp_eof = boot_ns[0]
+        res3 = svc.tick()
+        self.assertTrue(res3["speedLimitValid"])
+        self.assertEqual(res3["speedLimitMph"], 55)
+
+    def test_stop_sign_blocked_on_motorway_and_above_55_mph(self):
+        now = [400.0]
+        boot_ns = [400_000_000_000]
+        cfg = SIGNS_MOD.parse_config(
+            {
+                "stopHoldSeconds": 3.0,
+                "intervalSeconds": 0.20,
+                "blockStopOnMotorway": True,
+                "maxStopSpeedMph": 55.0,
+            }
+        )
+        stop = SimpleNamespace(confidence=0.82, bbox=(10, 20, 60, 80))
+        core = FakeSignCore(detection=None, stops=[stop], used_dsp=True)
+        sm = FakeSubMaster(started=True, gear="drive")
+        sm.alive["mapdOut"] = True
+        buf = FakeVisionBuf(320, 240)
+        client = FakeVisionClient(buf, frame_id=10, eof_boot_ns=boot_ns[0])
+
+        svc = SIGNS_MOD.VisionSignsService(
+            config=cfg,
+            core_factory=lambda: core,
+            client_factory=lambda: client,
+            submaster=sm,
+            frame_converter=lambda raw, **kw: np.zeros((240, 320, 3), dtype=np.uint8),
+            mono_clock=lambda: now[0],
+            boot_clock=lambda: boot_ns[0],
+        )
+
+        # 1) On motorway even at 25 mph (traffic jam on I-405) -> blocked
+        sm.data["carState"] = SimpleNamespace(gearShifter="drive", vEgo=25.0 * 0.44704)
+        sm.data["mapdOut"] = SimpleNamespace(
+            tileLoaded=True, speedLimit=65.0 * 0.44704, highwayClass="motorway"
+        )
+        now[0] += 0.25
+        res_mw = svc.tick()
+        self.assertFalse(res_mw["stopSignDetected"])
+
+        # 2) Non-motorway rural highway at 60 mph (> 55 mph) -> blocked
+        sm.data["carState"] = SimpleNamespace(gearShifter="drive", vEgo=60.0 * 0.44704)
+        sm.data["mapdOut"] = SimpleNamespace(
+            tileLoaded=True, speedLimit=65.0 * 0.44704, highwayClass="trunk"
+        )
+        now[0] += 0.25
+        boot_ns[0] += 250_000_000
+        client.timestamp_eof = boot_ns[0]
+        res_fast = svc.tick()
+        self.assertFalse(res_fast["stopSignDetected"])
+
+        # 3) Surface street at 30 mph -> accepted
+        sm.data["carState"] = SimpleNamespace(gearShifter="drive", vEgo=30.0 * 0.44704)
+        sm.data["mapdOut"] = SimpleNamespace(
+            tileLoaded=True, speedLimit=35.0 * 0.44704, highwayClass="residential"
+        )
+        now[0] += 0.25
+        boot_ns[0] += 250_000_000
+        client.timestamp_eof = boot_ns[0]
+        res_city = svc.tick()
+        self.assertTrue(res_city["stopSignDetected"])
+
+        # 4) Accelerating onto motorway clears any lingering STOP hold immediately
+        sm.data["mapdOut"] = SimpleNamespace(
+            tileLoaded=True, speedLimit=65.0 * 0.44704, highwayClass="motorway"
+        )
+        now[0] += 0.25
+        boot_ns[0] += 250_000_000
+        client.timestamp_eof = boot_ns[0]
+        res_clr = svc.tick()
+        self.assertFalse(res_clr["stopSignDetected"])
+
 
 class TestOpenpilotPatchIntegration:
     def test_cereal_schema_and_hud_state(self, monkeypatch: pytest.MonkeyPatch):

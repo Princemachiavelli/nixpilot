@@ -160,7 +160,12 @@ in
                 dmGpuPhaseLock = mkOption {
                   type = types.nullOr types.bool;
                   default = null;
-                  description = "Constant-time PoC: TDMA phase-lock dmonitoringmodeld GPU submits after modelV2.";
+                  description = "Option 1: 0-latency /dev/shm futex GPU TDMA phase-lock for dmonitoringmodeld right after modeld GPU completion.";
+                };
+                dmGpuChunked = mkOption {
+                  type = types.nullOr types.bool;
+                  default = null;
+                  description = "Option 2 (feature flag): 2-chunk GPU TDMA dmonitoringmodeld (~7.8 ms per chunk) for strict zero GPU overlap.";
                 };
                 goldMaxFreqKhz = mkOption {
                   type = types.nullOr types.int;
@@ -228,6 +233,7 @@ in
               || p.lowLatency.nativeSubaruCan != null
               || p.lowLatency.rtMemlock != null
               || p.lowLatency.dmGpuPhaseLock != null
+              || p.lowLatency.dmGpuChunked != null
               || p.lowLatency.goldMaxFreqKhz != null
             )
             {
@@ -255,6 +261,9 @@ in
                 }
                 // lib.optionalAttrs (p.lowLatency.dmGpuPhaseLock != null) {
                   dmGpuPhaseLock = lib.mkForce p.lowLatency.dmGpuPhaseLock;
+                }
+                // lib.optionalAttrs (p.lowLatency.dmGpuChunked != null) {
+                  dmGpuChunked = lib.mkForce p.lowLatency.dmGpuChunked;
                 }
                 // lib.optionalAttrs (p.lowLatency.goldMaxFreqKhz != null) {
                   goldMaxFreqKhz = lib.mkForce p.lowLatency.goldMaxFreqKhz;

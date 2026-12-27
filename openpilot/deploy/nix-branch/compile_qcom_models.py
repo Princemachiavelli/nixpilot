@@ -164,6 +164,7 @@ def main() -> int:
     has_bilinear = "--bilinear" in compile_warp_src
     has_fused_warp = "--fused-warp" in compile_onnx_src
     has_fused_dm_warp = "--fused-dm-warp" in compile_onnx_src
+    has_split_dm_part = "--split-dm-part" in compile_onnx_src
     extra_flags = [
         *(["--retargetable"] if args.retargetable else []),
         *(["--skip-verify"] if args.skip_verify else []),
@@ -271,6 +272,36 @@ def main() -> int:
                 *extra_flags,
             ]
             run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
+
+        if has_split_dm_part:
+            for cam_w, cam_h in camera_configs:
+                if (cam_w, cam_h) != (1344, 760):
+                    continue
+                stride, y_height, uv_height, frame_size = get_nv12_info(cam_w, cam_h)
+                for part in (1, 2):
+                    target = models_dir / f"dm_fused_{cam_w}x{cam_h}_p{part}_tinygrad.safetensors"
+                    if target.exists():
+                        continue
+                    tmp = target.with_name(f"{target.name}.tmp")
+                    cmd = [
+                        *taskset,
+                        sys.executable,
+                        compile_onnx,
+                        str(dm_onnx),
+                        str(tmp),
+                        "--fused-dm-warp",
+                        f"{cam_w},{cam_h},{stride},{y_height},{uv_height},{frame_size}",
+                        "--split-dm-part",
+                        str(part),
+                        "--warp-to",
+                        f"{dm_w}x{dm_h}",
+                        "--border-fill",
+                        "16",
+                        "--benchmark-runs",
+                        "1",
+                        *extra_flags,
+                    ]
+                    run_compile(cmd, target, tmp, models_dir, env, args.dry_run)
 
     for cam_w, cam_h in camera_configs:
         target = models_dir / f"dm_warp_{cam_w}x{cam_h}_tinygrad.safetensors"

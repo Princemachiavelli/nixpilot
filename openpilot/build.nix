@@ -272,7 +272,22 @@ stdenv.mkDerivation {
       find $out -type f \( -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' -o -name '*.pyx' -o -name '*.pxd' \) \
         ! -path "$out/panda/board/health.h" ! -path "$out/panda/board/can.h" ! -path "$out/openpilot/common/version.h" -delete
       rm -f $out/compile_commands.json
-      rm -rf $out/openpilot/tools $out/docs
+      # Keep openpilot/tools/lib/helpers.py (RE patterns imported at runtime by athenad.py);
+      # strip all other PC-only tools and docs from the device closure.
+      if [ -d $out/openpilot/tools ]; then
+        find $out/openpilot/tools -mindepth 1 \
+          ! -path "$out/openpilot/tools/__init__.py" \
+          ! -path "$out/openpilot/tools/__pycache__" \
+          ! -path "$out/openpilot/tools/__pycache__/__init__.*" \
+          ! -path "$out/openpilot/tools/lib" \
+          ! -path "$out/openpilot/tools/lib/__init__.py" \
+          ! -path "$out/openpilot/tools/lib/helpers.py" \
+          ! -path "$out/openpilot/tools/lib/__pycache__" \
+          ! -path "$out/openpilot/tools/lib/__pycache__/__init__.*" \
+          ! -path "$out/openpilot/tools/lib/__pycache__/helpers.*" \
+          -delete
+      fi
+      rm -rf $out/docs
       ${lib.optionalString (deviceTinygrad == null) ''
         rm -rf $out/tinygrad_repo/extra $out/tinygrad_repo/examples $out/tinygrad_repo/test $out/tinygrad_repo/docs $out/tinygrad_repo/slopkernels
       ''}

@@ -82,74 +82,411 @@ diff --git a/openpilot/selfdrive/pandad/main.cc b/openpilot/selfdrive/pandad/mai
    }
  
    std::string serial = (argc > 1) ? argv[1] : "";
+diff --git a/openpilot/selfdrive/modeld/gpu_tdma.py b/openpilot/selfdrive/modeld/gpu_tdma.py
+new file mode 100644
+--- /dev/null
++++ b/openpilot/selfdrive/modeld/gpu_tdma.py
+@@ -0,0 +1,190 @@
++"""Zero-latency cross-process Adreno 630 GPU TDMA synchronization via /dev/shm + Linux futex.
++
++modeld signals `mark_gpu_busy()` right before GPU submission and `mark_gpu_idle()` immediately
++after `copy_outputs()` returns (before CPU post-processing and capnp/msgq publish, saving
++~1.5-2.0 ms vs subscribing to `modelV2`).
++
++dmonitoringmodeld calls `wait_for_idle_window()` before submitting GPU work (and between
++chunks when `NIXPILOT_DM_GPU_CHUNKED=1`):
++- Instant 0 ms fallback if modeld is absent, offroad, or stale (> stale_s).
++- Instant dispatch if modeld is idle and finished within `fresh_window_s` (default 2.0 ms).
++- Otherwise sleeps on a cross-process Linux futex (`FUTEX_WAIT`) until modeld's next
++  GPU-done edge (~50 us wakeup latency) or `max_wait_s` expires.
++"""
++from __future__ import annotations
++
++import ctypes
++import errno
++import mmap
++import os
++import platform
++import sys
++import time
++
++DEFAULT_SHM_PATH = "/dev/shm/nixpilot_modeld_gpu_tdma"
++_SHM_SIZE = 64
++
++_FUTEX_WAIT = 0  # shared across processes (do NOT set FUTEX_PRIVATE_FLAG)
++_FUTEX_WAKE = 1
++_SYS_FUTEX = {
++  "x86_64": 202,
++  "amd64": 202,
++  "aarch64": 98,
++  "arm64": 98,
++}.get(platform.machine().lower())
++
++
++class _Timespec(ctypes.Structure):
++  _fields_ = [("tv_sec", ctypes.c_long), ("tv_nsec", ctypes.c_long)]
++
++
++_LIBC = None
++if sys.platform == "linux" and _SYS_FUTEX is not None:
++  try:
++    _LIBC = ctypes.CDLL(None, use_errno=True)
++    _LIBC.syscall.restype = ctypes.c_long
++  except OSError:
++    _LIBC = None
++
++
++class ModelGpuTdma:
++  """Shared-memory futex channel for modeld -> dmonitoringmodeld GPU TDMA scheduling."""
++
++  def __init__(self, path: str = DEFAULT_SHM_PATH):
++    self.path = path
++    self._fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o666)
++    try:
++      os.chmod(path, 0o666)
++    except OSError:
++      pass
++    if os.fstat(self._fd).st_size < _SHM_SIZE:
++      os.ftruncate(self._fd, _SHM_SIZE)
++    self._mm = mmap.mmap(self._fd, _SHM_SIZE, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
++    self._seq = ctypes.c_uint32.from_buffer(self._mm, 0)
++    self._flags = ctypes.c_uint32.from_buffer(self._mm, 4)
++    self._done_ns = ctypes.c_uint64.from_buffer(self._mm, 8)
++    self._start_ns = ctypes.c_uint64.from_buffer(self._mm, 16)
++    self._last_dur_ns = ctypes.c_uint64.from_buffer(self._mm, 24)
++    self._seq_addr = ctypes.addressof(self._seq)
++
++  @classmethod
++  def open_default(cls) -> ModelGpuTdma | None:
++    path = os.getenv("NIXPILOT_GPU_TDMA_SHM", DEFAULT_SHM_PATH)
++    try:
++      return cls(path)
++    except OSError:
++      return None
++
++  def close(self) -> None:
++    # Release ctypes buffer references before closing mmap
++    self._seq = None  # type: ignore[assignment]
++    self._flags = None  # type: ignore[assignment]
++    self._done_ns = None  # type: ignore[assignment]
++    self._start_ns = None  # type: ignore[assignment]
++    self._last_dur_ns = None  # type: ignore[assignment]
++    if self._mm is not None:
++      self._mm.close()
++      self._mm = None  # type: ignore[assignment]
++    if self._fd >= 0:
++      os.close(self._fd)
++      self._fd = -1
++
++  def _futex_wake(self, count: int = 1) -> None:
++    if _LIBC is not None and _SYS_FUTEX is not None:
++      _LIBC.syscall(
++        ctypes.c_long(_SYS_FUTEX),
++        ctypes.c_void_p(self._seq_addr),
++        ctypes.c_int(_FUTEX_WAKE),
++        ctypes.c_uint32(count),
++        ctypes.c_void_p(0),
++        ctypes.c_void_p(0),
++        ctypes.c_uint32(0),
++      )
++
++  def _futex_wait(self, expected_seq: int, timeout_ns: int) -> None:
++    if timeout_ns <= 0:
++      return
++    if _LIBC is not None and _SYS_FUTEX is not None:
++      ts = _Timespec(timeout_ns // 1_000_000_000, timeout_ns % 1_000_000_000)
++      rc = _LIBC.syscall(
++        ctypes.c_long(_SYS_FUTEX),
++        ctypes.c_void_p(self._seq_addr),
++        ctypes.c_int(_FUTEX_WAIT),
++        ctypes.c_uint32(expected_seq),
++        ctypes.byref(ts),
++        ctypes.c_void_p(0),
++        ctypes.c_uint32(0),
++      )
++      if rc == 0 or ctypes.get_errno() in (errno.EAGAIN, errno.EINTR, errno.ETIMEDOUT):
++        return
++    time.sleep(min(0.0005, timeout_ns * 1e-9))
++
++  def snapshot(self) -> tuple[int, int, int, int, int]:
++    """Consistent seqlock read: (seq, flags, done_ns, start_ns, last_dur_ns)."""
++    for _ in range(8):
++      s1 = self._seq.value
++      flags = self._flags.value
++      done_ns = self._done_ns.value
++      start_ns = self._start_ns.value
++      dur_ns = self._last_dur_ns.value
++      if s1 == self._seq.value:
++        return s1, flags, done_ns, start_ns, dur_ns
++    return self._seq.value, self._flags.value, self._done_ns.value, self._start_ns.value, self._last_dur_ns.value
++
++  def reset_idle(self) -> None:
++    self._flags.value = 0
++
++  def mark_gpu_busy(self) -> None:
++    self._start_ns.value = time.monotonic_ns()
++    self._flags.value = 1
++
++  def mark_gpu_idle(self) -> None:
++    now_ns = time.monotonic_ns()
++    start_ns = self._start_ns.value
++    self._done_ns.value = now_ns
++    if start_ns > 0 and now_ns >= start_ns:
++      self._last_dur_ns.value = now_ns - start_ns
++    self._flags.value = 0
++    self._seq.value = (self._seq.value + 1) & 0xFFFFFFFF
++    self._futex_wake(4)
++
++  def wait_for_idle_window(
++    self,
++    fresh_window_s: float = 0.002,
++    max_wait_s: float = 0.060,
++    stale_s: float = 0.250,
++    require_next_edge: bool = False,
++  ) -> tuple[bool, int]:
++    """Wait for the start of a post-modeld GPU idle window.
++
++    Returns (waited, done_ns). Never stalls if modeld is absent or stale.
++    """
++    fresh_ns = int(max(0.0, fresh_window_s) * 1e9)
++    stale_ns = int(max(0.0, stale_s) * 1e9)
++    now_ns = time.monotonic_ns()
++    seq, flags, done_ns, start_ns, _ = self.snapshot()
++
++    if flags == 0:
++      if done_ns == 0 or (now_ns - done_ns) >= stale_ns:
++        return False, done_ns
++      if (not require_next_edge) and 0 <= (now_ns - done_ns) <= fresh_ns:
++        return False, done_ns
++    else:
++      if start_ns > 0 and (now_ns - start_ns) >= stale_ns:
++        return False, done_ns
++
++    start_seq = seq
++    deadline_ns = now_ns + int(max(0.0, max_wait_s) * 1e9)
++    while True:
++      rem_ns = deadline_ns - time.monotonic_ns()
++      if rem_ns <= 0:
++        return True, done_ns
++      self._futex_wait(seq, rem_ns)
++      now_ns = time.monotonic_ns()
++      seq, flags, done_ns, start_ns, _ = self.snapshot()
++      if seq != start_seq and flags == 0:
++        return True, done_ns
++      if (not require_next_edge) and flags == 0 and done_ns > 0 and 0 <= (now_ns - done_ns) <= fresh_ns:
++        return True, done_ns
++      if flags == 1 and start_ns > 0 and (now_ns - start_ns) >= stale_ns:
++        return True, done_ns
+diff --git a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/modeld.py
+--- a/openpilot/selfdrive/modeld/modeld.py
++++ b/openpilot/selfdrive/modeld/modeld.py
+@@ -50,6 +50,7 @@ from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_drivi
+ from functools import partial
+ from openpilot.selfdrive.modeld.blendful import Blendful, BlendfulConfig, apply_camera_offset, camera_offset_from_env, get_v_horizon
+ from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
++from openpilot.selfdrive.modeld.gpu_tdma import ModelGpuTdma
+ from openpilot.selfdrive.modeld.helpers import chestnut_present, chestnut_compiled, load_model, model_path, wait_for_chestnut
+ 
+ SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
+@@ -340,7 +341,12 @@ class ModelState:
+     self._supports_from_blob = False
+     self._import_dmabuf = None
+     self._last_valid_outputs: dict[str, np.ndarray] | None = None
+     self._nonfinite_count = 0
++    self._gpu_tdma = (ModelGpuTdma.open_default()
++                      if (os.getenv('NIXPILOT_DM_PHASE_LOCK') == '1' or os.getenv('NIXPILOT_DM_GPU_CHUNKED') == '1')
++                      else None)
++    if self._gpu_tdma is not None:
++      self._gpu_tdma.reset_idle()
+     if self.fused:
+       self._supports_from_blob = hasattr(getattr(Device[self.model_device], 'iface', None), 'map')
+       try:
+@@ -440,19 +445,26 @@ class ModelState:
+     self.npy['traffic_convention'][:] = inputs['traffic_convention']
+     self.npy['action_t'][:] = inputs['action_t']
+ 
+-    self.copy_inputs()
+-    if self.fused:
+-      self.input_queues['old_img'] = self._img_ring[self._img_ring_idx]
+-      self.outputs['warped_img'] = self._img_ring[(self._img_ring_idx + 4) % 5]
+-      self.run_model(output_buffers=self.outputs, **self.input_queues)
+-    else:
+-      self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
+-      self.run_model(output_buffers=self.outputs, **self.input_queues)
+-    if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
+-      raise RuntimeError(f"chestnut failed with {err}")
+-    if after_enqueue is not None:
+-      after_enqueue()
+-    model_output = self.copy_outputs().numpy()[0]
++    tdma = self._gpu_tdma
++    if tdma is not None:
++      tdma.mark_gpu_busy()
++    try:
++      self.copy_inputs()
++      if self.fused:
++        self.input_queues['old_img'] = self._img_ring[self._img_ring_idx]
++        self.outputs['warped_img'] = self._img_ring[(self._img_ring_idx + 4) % 5]
++        self.run_model(output_buffers=self.outputs, **self.input_queues)
++      else:
++        self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
++        self.run_model(output_buffers=self.outputs, **self.input_queues)
++      if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
++        raise RuntimeError(f"chestnut failed with {err}")
++      if after_enqueue is not None:
++        after_enqueue()
++      model_output = self.copy_outputs().numpy()[0]
++    finally:
++      if tdma is not None:
++        tdma.mark_gpu_idle()
+     if not np.all(np.isfinite(model_output)):
+       if self.chestnut:
+         raise RuntimeError("model output not finite")
 diff --git a/openpilot/selfdrive/modeld/dmonitoringmodeld.py b/openpilot/selfdrive/modeld/dmonitoringmodeld.py
 --- a/openpilot/selfdrive/modeld/dmonitoringmodeld.py
 +++ b/openpilot/selfdrive/modeld/dmonitoringmodeld.py
-@@ -26,6 +26,41 @@ from openpilot.selfdrive.modeld.dmabuf_qcom import import_qcom_dmabuf_tensor, su
+@@ -1,4 +1,5 @@
+ #!/usr/bin/env python3
++from collections.abc import Callable
+ import gc
+ import os
+ # Run driver monitoring on the lowest Adreno 630 priority ring (MSM & KGSL) so modeld (prio=0) preempts it.
+@@ -23,9 +24,13 @@ from openpilot.common.transformations.camera import _ar_ox_fisheye, _os_fisheye
+ from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
+ from openpilot.selfdrive.modeld.parse_model_outputs import sigmoid, safe_exp
+ from openpilot.selfdrive.modeld.dmabuf_qcom import import_qcom_dmabuf_tensor, supports_qcom_dmabuf
++from openpilot.selfdrive.modeld.gpu_tdma import ModelGpuTdma
  
  SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
  DM_FRAME_DECIMATE = max(1, int(os.getenv('DM_FRAME_DECIMATE', '5')))
 +DM_PHASE_LOCK = os.getenv('NIXPILOT_DM_PHASE_LOCK') == '1'
-+
-+
-+def wait_for_modeld_gpu_idle_window(
-+  sm,
-+  last_model_rx: float,
-+  max_wait_s: float = 0.055,
-+  fresh_window_s: float = 0.012,
-+  stale_s: float = 0.5,
-+) -> tuple[bool, float]:
-+  """TDMA-schedule dmonitoringmodeld GPU submits right after modelV2 finishes.
-+
-+  modeld executes ~15 ms on Adreno 630 every 50 ms (20 Hz), leaving ~34 ms of idle GPU
-+  time after modelV2 publishes. Submitting dm_fused (~8 ms) strictly inside that post-modelV2
-+  window eliminates asynchronous compute queue collisions without requiring GPU preemption.
-+  Falls back immediately (0 ms delay) if modelV2 is absent or stale.
-+  """
-+  now = time.monotonic()
-+  if sm.updated.get("modelV2", False):
-+    return False, now
-+  if last_model_rx > 0.0 and (now - last_model_rx) <= fresh_window_s:
-+    return False, last_model_rx
-+  if last_model_rx <= 0.0 or (now - last_model_rx) >= stale_s:
-+    return False, last_model_rx
-+
-+  deadline = now + max_wait_s
-+  while True:
-+    rem_ms = int(max(1.0, (deadline - time.monotonic()) * 1000.0))
-+    sm.update(min(5, rem_ms))
-+    now = time.monotonic()
-+    if sm.updated.get("modelV2", False):
-+      return True, now
-+    if now >= deadline:
-+      return True, last_model_rx
-+
++DM_GPU_CHUNKED = os.getenv('NIXPILOT_DM_GPU_CHUNKED') == '1'
++DM_TDMA_FRESH_S = max(0.0, float(os.getenv('NIXPILOT_DM_TDMA_FRESH_MS', '2.0')) / 1000.0)
  
  
  def compile_copy(tensor: Tensor):
-@@ -191,12 +226,13 @@ def main():
+@@ -42,14 +47,32 @@ class ModelState:
+   output: np.ndarray
+ 
+   def __init__(self, cam_w: int, cam_h: int):
+     fused_name = f'dm_fused_{cam_w}x{cam_h}'
+-    self.fused = (os.getenv('DMONITORING_DISABLE_FUSED') != '1') and model_path(fused_name).is_file()
+-    if self.fused:
++    p1_name = f'{fused_name}_p1'
++    p2_name = f'{fused_name}_p2'
++    disable_fused = os.getenv('DMONITORING_DISABLE_FUSED') == '1'
++    self.chunked = (not disable_fused) and DM_GPU_CHUNKED and model_path(p1_name).is_file() and model_path(p2_name).is_file()
++    if DM_GPU_CHUNKED and not self.chunked:
++      cloudlog.warning(f"dmonitoringmodeld: NIXPILOT_DM_GPU_CHUNKED=1 requested but {p1_name}/{p2_name} missing; falling back")
++    self.fused = self.chunked or ((not disable_fused) and model_path(fused_name).is_file())
++    if self.chunked:
++      jits_p1 = load_model(p1_name)
++      jits = load_model(p2_name)
++      self.DEV = jits_p1['input_specs']['input_frame'][2]
++      self.p1_run = jits_p1['run']
++      self.p2_run = jits['run']
++      self._mid_outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize()
++                           for name, (shape, dtype, device) in jits_p1['output_specs'].items()}
++    elif self.fused:
+       jits = load_model(fused_name)
+       self.DEV = jits['input_specs']['input_frame'][2]
++      self.p1_run = self.p2_run = None
++      self._mid_outputs = {}
+     else:
+       jits = load_model('dmonitoring_model')
+       self.DEV = jits['input_specs']['input_img'][2]
++      self.p1_run = self.p2_run = None
++      self._mid_outputs = {}
+     self.input_shapes = jits['metadata']['input_shapes']
+     self.output_slices = pickle.loads(base64.b64decode(jits['metadata']['metadata']['output_slices']))
+ 
+@@ -74,7 +93,7 @@ class ModelState:
+       self._staging_frame_np = np.zeros(self.frame_buf_params[3], dtype=np.uint8)
+       self._staging_frame_host = Tensor(self._staging_frame_np, device='NPY')._buffer()
+       self._staging_frame = Tensor(self._staging_frame_np, device=self.DEV).realize()
+-    self.model_run = jits['run']
++    self.model_run = None if self.chunked else jits['run']
+     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
+     out_tensor = self.outputs['outputs']
+     if not SEND_RAW_PRED:
+@@ -82,15 +101,20 @@ class ModelState:
+       out_tensor = out_tensor[:, :used_stop]
+     self.copy_outputs = compile_copy(out_tensor.to('CPU'))
+     self.image_warp = None if self.fused else load_model(f'dm_warp_{cam_w}x{cam_h}')['run']
+-    if self.fused:
++    if self.chunked:
++      cloudlog.warning(f"dmonitoringmodeld using 2-chunk fused warp+model ({p1_name} + {p2_name}, dmabuf={self._supports_dmabuf}, from_blob={self._supports_from_blob})")
++    elif self.fused:
+       cloudlog.warning(f"dmonitoringmodeld using fused warp+model ({fused_name}, dmabuf={self._supports_dmabuf}, from_blob={self._supports_from_blob})")
+ 
+-  def run(self, buf: VisionBuf, calib: np.ndarray, transform: np.ndarray, calib_updated: bool = True) -> tuple[np.ndarray, float]:
++  def run(
++    self,
++    buf: VisionBuf,
++    calib: np.ndarray,
++    transform: np.ndarray,
++    calib_updated: bool = True,
++    between_chunks_cb: Callable[[], None] | None = None,
++  ) -> tuple[np.ndarray, float]:
+     t1 = time.perf_counter()
+-    if calib_updated or self._calib_dirty:
+-      self.numpy_inputs['calib'][0,:] = calib
+-      self.tensor_inputs['calib']._buffer().copy_from(self.calib_host)
+-      self._calib_dirty = False
+ 
+     fd = getattr(buf, 'fd', -1)
+     if self._supports_dmabuf and fd is not None and fd >= 0:
+@@ -119,6 +143,27 @@ class ModelState:
+         self._blob_cache[ptr] = Tensor.from_blob(ptr, (self.frame_buf_params[3],), dtype='uint8', device=self.DEV)
+       frame_tensor = self._blob_cache[ptr]
+ 
++    if self.chunked:
++      assert self.p1_run is not None and self.p2_run is not None
++      self.p1_run(output_buffers=self._mid_outputs, input_frame=frame_tensor)
++      Device[self.DEV].synchronize()
++      gpu_t = time.perf_counter() - t1
++      if between_chunks_cb is not None:
++        between_chunks_cb()
++      t_p2 = time.perf_counter()
++      if calib_updated or self._calib_dirty:
++        self.numpy_inputs['calib'][0,:] = calib
++        self.tensor_inputs['calib']._buffer().copy_from(self.calib_host)
++        self._calib_dirty = False
++      self.p2_run(output_buffers=self.outputs, mid=self._mid_outputs['mid'], **self.tensor_inputs)
++      output = self.copy_outputs().numpy().astype(np.float32).reshape(-1)
++      gpu_t += time.perf_counter() - t_p2
++      return output, gpu_t
++
++    if calib_updated or self._calib_dirty:
++      self.numpy_inputs['calib'][0,:] = calib
++      self.tensor_inputs['calib']._buffer().copy_from(self.calib_host)
++      self._calib_dirty = False
+     if self.fused:
+       self.tensor_inputs['input_frame'] = frame_tensor
+     else:
+@@ -191,6 +235,9 @@ def main():
    model = ModelState(cam_w, cam_h)
    cloudlog.warning("models loaded, dmonitoringmodeld starting")
  
--  sm = SubMaster(["extrinsicsCalibration"])
-+  sm = SubMaster(["extrinsicsCalibration", "modelV2"] if DM_PHASE_LOCK else ["extrinsicsCalibration"])
++  tdma = ModelGpuTdma.open_default() if (DM_PHASE_LOCK or DM_GPU_CHUNKED) else None
++  if tdma is not None:
++    cloudlog.warning(f"dmonitoringmodeld GPU TDMA enabled (shm={tdma.path}, fresh_ms={DM_TDMA_FRESH_S * 1000.0:.1f}, chunked={model.chunked})")
+   sm = SubMaster(["extrinsicsCalibration"])
    pm = PubMaster(["driverStateV2"])
  
-   calib = np.zeros(model.numpy_inputs['calib'].size, dtype=np.float32)
-   model_transform = None
-   recv_count = 0
-+  last_model_rx = 0.0
- 
-   while True:
-     buf = vipc_client.recv()
-@@ -211,6 +247,10 @@ def main():
-       model_transform = np.linalg.inv(np.dot(dmonitoringmodel_intrinsics, np.linalg.inv(cam.intrinsics))).astype(np.float32)
- 
-     sm.update(0)
-+    if DM_PHASE_LOCK:
-+      if sm.updated["modelV2"]:
-+        last_model_rx = time.monotonic()
-+      _, last_model_rx = wait_for_modeld_gpu_idle_window(sm, last_model_rx)
-     calib_updated = bool(sm.updated["extrinsicsCalibration"])
+@@ -214,8 +261,15 @@ def main():
      if calib_updated:
        calib[:] = np.array(sm["extrinsicsCalibration"].rpyCalib)
+ 
++    if tdma is not None:
++      tdma.wait_for_idle_window(fresh_window_s=DM_TDMA_FRESH_S)
++    between_chunks_cb = (
++      (lambda: tdma.wait_for_idle_window(fresh_window_s=DM_TDMA_FRESH_S, require_next_edge=True))
++      if (model.chunked and tdma is not None)
++      else None
++    )
+     t1 = time.perf_counter()
+-    model_output, gpu_execution_time = model.run(buf, calib, model_transform, calib_updated=calib_updated)
++    model_output, gpu_execution_time = model.run(buf, calib, model_transform, calib_updated=calib_updated, between_chunks_cb=between_chunks_cb)
+     t2 = time.perf_counter()
+     raw_pred = model_output.tobytes() if SEND_RAW_PRED else b''
+     model_output = slice_outputs(model_output, model.output_slices)

@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Sun, 27 Dec 2026 10:25:00 -0800
+Subject: [PATCH 7/7] Subaru: rate-limit and bound 0x221 ES_Distance pcm_cancel bursts
+
+On Subaru Global Gen2 with stock EyeSight ACC, ES_Distance (0x221) is transmitted
+un-relayed by EyeSight on bus 1 at 20 Hz. Flooding 0x221 at 100 Hz for >10 s during
+a persistent pcm_cancel_cmd (observed in route 0000007f seg 86-87) collides with live
+EyeSight frames and trips permanent accFaulted + steerFaultPermanent until ignition
+restart. Rate-limit cancel TX to 20 Hz (frame % 5 == 0) and cap each rising-edge
+cancel request to 5 frames (0.25 s), re-arming only once pcm_cancel_cmd clears.
+---
+ opendbc/car/subaru/carcontroller.py       | 14 ++++++++++++--
+ opendbc/car/subaru/tests/test_subaru.py   | 35 +++++++++++++++++++++++
+ 2 files changed, 47 insertions(+), 2 deletions(-)
+
+diff --git a/opendbc/car/subaru/carcontroller.py b/opendbc/car/subaru/carcontroller.py
+--- a/opendbc/car/subaru/carcontroller.py
++++ b/opendbc/car/subaru/carcontroller.py
+@@ -18,7 +18,9 @@ MAX_STEER_RATE_FRAMES = 7  # tx control frames needed before torque can be cut
+ # EPS firmware hard-clamps LKAS steering travel at +/-200.00 deg; commanding past 200 deg yields
+ # 0 deg of extra wheel motion and trips permanent Steer_Error_1 (+ EyeSight Cruise Fault) at
+ # 223-232 deg while moving (routes 00000039 seg 41, 00000042 seg 6) or 280 deg stationary.
+ MAX_ACTIVE_ANGLE_DEG = 198.0
++PCM_CANCEL_STEP = 5  # 20 Hz (matches native ES_Distance 0x221 bus cadence)
++MAX_PCM_CANCEL_FRAMES = 5  # max 0.25 s burst per rising edge to avoid EyeSight bus-1 collision faults
+ 
+ 
+ def get_safety_CP():
+@@ -34,6 +37,7 @@ class CarController(CarControllerBase):
+ 
+     self.cruise_button_prev = 0
+     self.steer_rate_counter = 0
++    self.pcm_cancel_sent = 0
+ 
+     self.p = CarControllerParams(CP)
+     self.packer = CANPacker(DBC[CP.carFingerprint][Bus.pt])
+@@ -186,8 +190,12 @@ class CarController(CarControllerBase):
+       else:
+         if pcm_cancel_cmd:
+           if not (self.CP.flags & SubaruFlags.HYBRID):
+-            bus = CanBus.alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else CanBus.main
+-            can_sends.append(subarucan.create_es_distance(self.packer, CS.es_distance_msg["COUNTER"] + 1, CS.es_distance_msg, bus, pcm_cancel_cmd))
++            if self.frame % PCM_CANCEL_STEP == 0 and self.pcm_cancel_sent < MAX_PCM_CANCEL_FRAMES:
++              bus = CanBus.alt if self.CP.flags & SubaruFlags.GLOBAL_GEN2 else CanBus.main
++              can_sends.append(subarucan.create_es_distance(self.packer, CS.es_distance_msg["COUNTER"] + 1, CS.es_distance_msg, bus, pcm_cancel_cmd))
++              self.pcm_cancel_sent += 1
++        else:
++          self.pcm_cancel_sent = 0
+ 
+       if self.CP.flags & SubaruFlags.DISABLE_EYESIGHT:
+         # Tester present (keeps eyesight disabled)
+diff --git a/opendbc/car/subaru/tests/test_subaru.py b/opendbc/car/subaru/tests/test_subaru.py
+--- a/opendbc/car/subaru/tests/test_subaru.py
++++ b/opendbc/car/subaru/tests/test_subaru.py
+@@ -180,4 +180,37 @@ class TestSubaruAscentAngleCeiling(unittest.TestCase):
+     # Next frame activates cleanly at -190 deg with zero rate jump
+     ang, req = self._step(cc, cs, True, -190.0, -190.0, v_ego=3.0, pressed=False)
+     assert req is True
+     assert abs(ang - (-190.0)) < 1.0
++
++  def test_pcm_cancel_0x221_rate_and_burst_guard(self):
++    cc, cs = self._make_cc()
++    cs.es_distance_msg = {k: 0 for k in [
++      "CHECKSUM", "COUNTER", "Signal1", "Cruise_Fault", "Cruise_Throttle", "Signal2",
++      "Car_Follow", "Low_Speed_Follow", "Cruise_Soft_Disable", "Signal7", "Cruise_Brake_Active",
++      "Distance_Swap", "Cruise_EPB", "Signal4", "Close_Distance", "Signal5",
++      "Cruise_Cancel", "Cruise_Set", "Cruise_Resume", "Signal6",
++    ]}
++    # Hold pcm_cancel_cmd True for 200 ticks (2 s): must emit at 20 Hz and cap at 5 frames
++    sent_frames = []
++    for i in range(200):
++      c = structs.CarControl.new_message()
++      c.cruiseControl.cancel = True
++      _, sends = cc.update(c.as_reader(), cs, i * 10_000_000)
++      if any(addr == 0x221 for addr, _, _ in sends):
++        sent_frames.append(i)
++    assert sent_frames == [0, 5, 10, 15, 20]
++
++    # Clearing cancel re-arms the 5-frame burst for a subsequent request
++    c_off = structs.CarControl.new_message()
++    c_off.cruiseControl.cancel = False
++    cc.update(c_off.as_reader(), cs, 200 * 10_000_000)
++    assert cc.pcm_cancel_sent == 0
++
++    sent_frames2 = []
++    for i in range(201, 250):
++      c = structs.CarControl.new_message()
++      c.cruiseControl.cancel = True
++      _, sends = cc.update(c.as_reader(), cs, i * 10_000_000)
++      if any(addr == 0x221 for addr, _, _ in sends):
++        sent_frames2.append(i)
++    assert sent_frames2 == [205, 210, 215, 220, 225]

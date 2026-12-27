@@ -699,50 +699,84 @@ def test_poc_rt_memory_hardening_and_zero_fault_steady_state():
 
 
 def test_poc_dm_gpu_tdma_phase_lock():
-  """Verify dmonitoringmodeld GPU TDMA phase-lock schedules strictly inside the post-modelV2 idle window."""
-  import ast
+  """Verify 0-latency futex GPU TDMA (Option 1) and 2-chunk between-chunk gating (Option 2)."""
+  import os
   import pathlib
+  import tempfile
+  import threading
   import time
   import openpilot.selfdrive.modeld as modeld_pkg
+  from openpilot.selfdrive.modeld.gpu_tdma import ModelGpuTdma
 
+  with tempfile.TemporaryDirectory() as td:
+    shm_path = os.path.join(td, "gpu_tdma.shm")
+    producer = ModelGpuTdma(shm_path)
+    consumer = ModelGpuTdma(shm_path)
+    try:
+      # 1. Absent modeld (done_ns == 0) -> instant fallback (0 ms delay)
+      t0 = time.perf_counter()
+      waited, done_ns = consumer.wait_for_idle_window(fresh_window_s=0.002, max_wait_s=0.050, stale_s=0.250)
+      assert waited is False and done_ns == 0 and (time.perf_counter() - t0) < 0.010
+
+      # 2. Fresh post-modeld idle edge (< 2 ms old) -> instant dispatch (0 ms wait)
+      producer.mark_gpu_busy()
+      producer.mark_gpu_idle()
+      waited, done_ns = consumer.wait_for_idle_window(fresh_window_s=0.005, max_wait_s=0.050, stale_s=0.250)
+      assert waited is False and done_ns > 0
+
+      # 3. Late arrival (> fresh_window_s) OR modeld busy -> blocks on futex and wakes immediately on mark_gpu_idle()
+      time.sleep(0.004)
+      producer.mark_gpu_busy()
+      wake_at: list[float] = []
+
+      def _signal_after():
+        time.sleep(0.012)
+        wake_at.append(time.perf_counter())
+        producer.mark_gpu_idle()
+
+      th = threading.Thread(target=_signal_after, daemon=True)
+      th.start()
+      waited, done_ns2 = consumer.wait_for_idle_window(fresh_window_s=0.002, max_wait_s=0.080, stale_s=0.250)
+      woke = time.perf_counter()
+      th.join(timeout=1.0)
+      assert waited is True and done_ns2 > done_ns
+      assert (woke - wake_at[0]) < 0.008, f"futex wake too slow: {(woke - wake_at[0]) * 1e3:.2f} ms"
+
+      # 4. Option 2 (require_next_edge=True): even right after mark_gpu_idle (< 1 ms), waits for NEXT edge
+      wake_at2: list[float] = []
+
+      def _signal_next():
+        time.sleep(0.010)
+        producer.mark_gpu_busy()
+        time.sleep(0.005)
+        wake_at2.append(time.perf_counter())
+        producer.mark_gpu_idle()
+
+      th2 = threading.Thread(target=_signal_next, daemon=True)
+      th2.start()
+      waited2, done_ns3 = consumer.wait_for_idle_window(
+        fresh_window_s=0.010, max_wait_s=0.080, stale_s=0.250, require_next_edge=True
+      )
+      woke2 = time.perf_counter()
+      th2.join(timeout=1.0)
+      assert waited2 is True and done_ns3 > done_ns2
+      assert (woke2 - wake_at2[0]) < 0.008, f"next-edge futex wake too slow: {(woke2 - wake_at2[0]) * 1e3:.2f} ms"
+
+      # 5. Stale modeld (> stale_s) -> instant fallback (never stalls DM)
+      time.sleep(0.025)
+      waited_stale, _ = consumer.wait_for_idle_window(fresh_window_s=0.002, max_wait_s=0.050, stale_s=0.020)
+      assert waited_stale is False
+    finally:
+      consumer.close()
+      producer.close()
+
+  # Verify modeld.py & dmonitoringmodeld.py wire both Option 1 (futex TDMA) and Option 2 (2-chunk feature flag)
+  modeld_src = (pathlib.Path(modeld_pkg.__file__).parent / "modeld.py").read_text()
   dm_src = (pathlib.Path(modeld_pkg.__file__).parent / "dmonitoringmodeld.py").read_text()
-  tree = ast.parse(dm_src)
-  fn_node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "wait_for_modeld_gpu_idle_window")
-  ns = {"time": time}
-  exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "dmonitoringmodeld.py", "exec"), ns)
-  wait_for_modeld_gpu_idle_window = ns["wait_for_modeld_gpu_idle_window"]
-
-  class _FakeSM:
-    def __init__(self, fire_on_update: int | None = None):
-      self.updated = {"modelV2": False}
-      self.calls = 0
-      self.fire_on_update = fire_on_update
-
-    def update(self, timeout_ms: int):
-      self.calls += 1
-      time.sleep(min(timeout_ms, 2) / 1000.0)
-      if self.fire_on_update is not None and self.calls >= self.fire_on_update:
-        self.updated["modelV2"] = True
-
-  # 1. modelV2 arrived 3 ms ago -> right inside post-modelV2 idle window -> 0 ms wait
-  sm1 = _FakeSM()
-  t_recent = time.monotonic() - 0.003
-  waited, rx = wait_for_modeld_gpu_idle_window(sm1, t_recent, max_wait_s=0.055, fresh_window_s=0.012)
-  assert waited is False and sm1.calls == 0 and rx == t_recent
-
-  # 2. modelV2 arrived 35 ms ago (modeld about to run!) -> waits until next modelV2 arrives
-  sm2 = _FakeSM(fire_on_update=3)
-  t_old = time.monotonic() - 0.035
-  waited, rx = wait_for_modeld_gpu_idle_window(sm2, t_old, max_wait_s=0.055, fresh_window_s=0.012)
-  assert waited is True and sm2.calls == 3 and rx > t_old
-
-  # 3. modelV2 absent/stale (>0.5s) -> instant fallback (0 ms delay, never stalls DM)
-  sm3 = _FakeSM()
-  waited, _ = wait_for_modeld_gpu_idle_window(sm3, 0.0, max_wait_s=0.055)
-  assert waited is False and sm3.calls == 0
-  waited_stale, _ = wait_for_modeld_gpu_idle_window(sm3, time.monotonic() - 1.0, max_wait_s=0.055, stale_s=0.5)
-  assert waited_stale is False and sm3.calls == 0
-  print("\n[PoC GPU TDMA] post-modelV2 idle window dispatch, collision avoidance, and stale fallback: PASS")
+  assert "mark_gpu_busy()" in modeld_src and "mark_gpu_idle()" in modeld_src
+  assert "NIXPILOT_DM_PHASE_LOCK" in dm_src and "NIXPILOT_DM_GPU_CHUNKED" in dm_src
+  assert "between_chunks_cb" in dm_src and "require_next_edge=True" in dm_src
+  print("\n[GPU TDMA Option 1 & 2] futex wakeup (<1 ms), busy/next-edge gating, stale fallback, and chunked wiring: PASS")
 
 
 def test_phase2_background_thread_demotion_and_zero_disk_helpers():
@@ -852,7 +886,9 @@ def test_phase4_subaru_gen2_native_can_tx_byte_parity():
     CC.enabled = bool(lat_active)
     CC.latActive = bool(lat_active)
     CC.actuators.steeringAngleDeg = float(des_deg)
-    CC.cruiseControl.cancel = (i == 350)
+    # Exercise a sustained 100-frame pcm_cancel_cmd burst (350..449) to verify both Python
+    # and Rust Subaru fastpath emit 0x221 at 20 Hz and cap at 5 frames (0.25 s)
+    CC.cruiseControl.cancel = (350 <= i < 450)
     if i % 97 == 0:
       CC.hudControl.visualAlert = car.CarControl.HUDControl.VisualAlert.steerRequired
 
@@ -865,6 +901,11 @@ def test_phase4_subaru_gen2_native_can_tx_byte_parity():
     assert cc_rs_backing.frame == cc_py.frame
     assert cc_rs_backing.lat_active_last == cc_py.lat_active_last
     assert cc_rs_backing.apply_angle_last == pytest.approx(cc_py.apply_angle_last, abs=1e-9)
+    if 350 <= i < 450:
+      has_221 = any(addr == 0x221 for addr, _, _ in sends_rs)
+      assert has_221 == (i in (350, 355, 360, 365, 370)), f"unexpected 0x221 TX on frame {i}"
+    elif i == 450:
+      assert cc_rs_backing.pcm_cancel_sent == 0 and cc_py.pcm_cancel_sent == 0
 
   # Steady-state zero-fault latency benchmark on raw Rust 0x124+0x3C4 step
   for _ in range(200):

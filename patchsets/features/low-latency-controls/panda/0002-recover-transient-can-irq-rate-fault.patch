@@ -1,0 +1,63 @@
+diff --git a/board/drivers/interrupts.h b/board/drivers/interrupts.h
+--- a/board/drivers/interrupts.h
++++ b/board/drivers/interrupts.h
+@@ -94,6 +94,13 @@ static uint32_t interrupt_timer_windows = 0U;
+ // Every second
+ void interrupt_timer_handler(void) {
+   static timer_check_t interrupt_timer_period = {0};
++  static uint8_t can_irq_clean_windows[3] = {0U, 0U, 0U};
++  static const uint32_t can_rate_faults[3] = {
++    FAULT_INTERRUPT_RATE_CAN_1,
++    FAULT_INTERRUPT_RATE_CAN_2,
++    FAULT_INTERRUPT_RATE_CAN_3,
++  };
++  bool can_bus_over[3] = {false, false, false};
+   if (INTERRUPT_TIMER->SR != 0U) {
+     // cleared first, a flag cleared on the way out can retrigger the vector
+     INTERRUPT_TIMER->SR = 0;
+@@ -106,6 +113,11 @@ void interrupt_timer_handler(void) {
+       // Log IRQ call rate faults
+       if (check_interrupt_rate && (interrupts[i].call_counter > interrupts[i].max_call_rate)) {
+         print("Interrupt 0x"); puth(i); print(" fired too often (0x"); puth(interrupts[i].call_counter); print("/s)!\n");
++        for (uint8_t b = 0U; b < 3U; b++) {
++          if (interrupts[i].call_rate_fault == can_rate_faults[b]) {
++            can_bus_over[b] = true;
++          }
++        }
+       }
+ 
+       // the first window spans boot
+@@ -119,6 +131,20 @@ void interrupt_timer_handler(void) {
+       interrupts[i].call_counter = 0U;
+     }
+ 
++    // Recover transient CAN interrupt-rate faults (e.g. ignition-crank bus wakeup bursts)
++    // after 5 consecutive clean 1-second windows below max_call_rate.
++    for (uint8_t b = 0U; b < 3U; b++) {
++      if (((faults & can_rate_faults[b]) != 0U) && !can_bus_over[b]) {
++        can_irq_clean_windows[b] += 1U;
++        if (can_irq_clean_windows[b] >= 5U) {
++          fault_recovered(can_rate_faults[b]);
++          can_irq_clean_windows[b] = 0U;
++        }
++      } else {
++        can_irq_clean_windows[b] = 0U;
++      }
++    }
++
+     // Calculate interrupt load
+     // The bootstub does not have the FPU enabled, so can't do float operations.
+ #if !defined(BOOTSTUB)
+diff --git a/board/sys/faults.h b/board/sys/faults.h
+--- a/board/sys/faults.h
++++ b/board/sys/faults.h
+@@ -42,6 +42,9 @@ void fault_occurred_at(uint32_t fault, uint32_t value, const char *site) {
+ void fault_recovered(uint32_t fault) {
+   if ((PERMANENT_FAULTS & fault) == 0U) {
+     faults &= ~fault;
++    if ((faults == 0U) && (fault_status == FAULT_STATUS_TEMPORARY)) {
++      fault_status = FAULT_STATUS_NONE;
++    }
+   } else {
+     print("Cannot recover from a permanent fault!\n");
+   }

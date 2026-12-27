@@ -173,15 +173,26 @@ index 0e5d410..8675183 100755
      CC.longActive = CC.enabled and not any(e.overrideLongitudinal for e in self.sm['onroadEvents']) and self.CP.openpilotLongitudinalControl
  
      actuators = CC.actuators
+@@ -264,7 +322,8 @@ class Controls:
+       CC.angularVelocity = self.calibrated_pose.angular_velocity.xyz.tolist()
+ 
+     CC.cruiseControl.override = CC.enabled and not CC.longActive and self.CP.openpilotLongitudinalControl
+-    CC.cruiseControl.cancel = CS.cruiseState.enabled and (not CC.enabled or not self.CP.pcmCruise)
++    mads_stock_long = bool(self.CP.alternativeExperience & 4) and not self.CP.openpilotLongitudinalControl
++    CC.cruiseControl.cancel = CS.cruiseState.enabled and (not CC.enabled or not self.CP.pcmCruise) and not mads_stock_long
+     CC.cruiseControl.resume = CC.enabled and CS.cruiseState.standstill and not self.sm['longitudinalPlan'].shouldStop
+ 
+     hudControl = CC.hudControl
 diff --git a/openpilot/selfdrive/selfdrived/selfdrived.py b/openpilot/selfdrive/selfdrived/selfdrived.py
 index 7c12ee4..66ff1c3 100755
 --- a/openpilot/selfdrive/selfdrived/selfdrived.py
 +++ b/openpilot/selfdrive/selfdrived/selfdrived.py
-@@ -61,6 +61,7 @@ class SelfdriveD:
+@@ -61,6 +61,8 @@ class SelfdriveD:
        self.CP = CP
  
      self.car_events = CarEvents(self.CP)
 +    self.always_on_lateral = bool(self.CP.alternativeExperience & 4)
++    self.mads_reenable_cooldown = 0
  
      self.pose_calibrator = PoseCalibrator()
      self.calibrated_pose: Pose | None = None
@@ -207,16 +218,32 @@ index 7c12ee4..66ff1c3 100755
            self.events.add(EventName.startupCruiseCanceled)
  
      # Create events for temperature, disk space, and memory
-@@ -474,6 +476,13 @@ class SelfdriveD:
+@@ -435,6 +436,7 @@ class SelfdriveD:
+     if not REPLAY:
+       # Check for mismatch between openpilot and car's PCM
+-      cruise_mismatch = CS.cruiseState.enabled and (not self.enabled or not self.CP.pcmCruise)
++      mads_stock_long = self.always_on_lateral and not self.CP.openpilotLongitudinalControl
++      cruise_mismatch = CS.cruiseState.enabled and (not self.enabled or not self.CP.pcmCruise) and not mads_stock_long
+       self.cruise_mismatch_counter = self.cruise_mismatch_counter + 1 if cruise_mismatch else 0
+       if self.cruise_mismatch_counter > int(6. / DT_CTRL):
+         self.events.add(EventName.cruiseMismatch)
+@@ -474,6 +476,20 @@ class SelfdriveD:
          self.params.put('LongitudinalPersonality', self.personality)
          self.events.add(EventName.personalityChanged)
  
-+    # Always-on lateral (MADS): engage whenever Cruise Main is on and no entry/disable blockers exist
-+    if self.always_on_lateral and CS.canValid and self.initialized:
-+      if CS.cruiseState.available and not self.enabled and not CS.blockPcmEnable and \
-+         not self.events.contains(ET.NO_ENTRY) and not self.events.contains(ET.SOFT_DISABLE) and \
-+         not self.events.contains(ET.IMMEDIATE_DISABLE):
-+        self.events.add(EventName.pcmEnable)
++    # Always-on lateral (MADS): engage whenever Cruise Main is on and no entry/disable blockers exist.
++    # After a SOFT_DISABLE / IMMEDIATE_DISABLE, hold a 5 s cooldown so transient alerts (e.g. lowMemory)
++    # cannot oscillate disable <-> re-enable every second.
++    if self.always_on_lateral:
++      if self.events.contains(ET.SOFT_DISABLE) or self.events.contains(ET.IMMEDIATE_DISABLE):
++        self.mads_reenable_cooldown = int(5.0 / DT_CTRL)
++      elif self.mads_reenable_cooldown > 0:
++        self.mads_reenable_cooldown -= 1
++      if CS.canValid and self.initialized and self.mads_reenable_cooldown == 0:
++        if CS.cruiseState.available and not self.enabled and not CS.blockPcmEnable and \
++           not self.events.contains(ET.NO_ENTRY) and not self.events.contains(ET.SOFT_DISABLE) and \
++           not self.events.contains(ET.IMMEDIATE_DISABLE):
++          self.events.add(EventName.pcmEnable)
 +
    def data_sample(self):
      _car_state = messaging.recv_one(self.car_state_sock)
