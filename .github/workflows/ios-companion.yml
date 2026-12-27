@@ -137,7 +137,9 @@ jobs:
           CERT_PATH="$RUNNER_TEMP/dist.p12"
           echo "$IOS_DIST_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
           security import "$CERT_PATH" -P "$IOS_DIST_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
 
           PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
           mkdir -p "$PROFILE_DIR"
@@ -194,8 +196,9 @@ jobs:
       - name: Upload to TestFlight
         run: |
           set -euo pipefail
-          mkdir -p "$HOME/.private_keys"
+          mkdir -p "$HOME/.private_keys" "$HOME/.appstoreconnect/private_keys"
           echo "$ASC_API_KEY_P8_BASE64" | base64 --decode > "$HOME/.private_keys/AuthKey_${ASC_API_KEY_ID}.p8"
+          cp "$HOME/.private_keys/AuthKey_${ASC_API_KEY_ID}.p8" "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_API_KEY_ID}.p8"
           IPA_PATH=$(find "$RUNNER_TEMP/export" -name "*.ipa" | head -n 1)
           xcrun altool --upload-app \
             -f "$IPA_PATH" \
