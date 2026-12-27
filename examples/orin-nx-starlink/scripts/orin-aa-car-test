@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Run interactive Subaru Starlink feature tests on orin-nx-aa via comma4 USB gadget IPv6 link-local.
+# Run interactive Subaru Starlink feature tests on orin-nx-aa via comma4 USB gadget
+# (supports both Jetlink CDC-NCM DHCP 192.168.60.x and comma_eth IPv6 link-local).
 #
 # Usage: examples/orin-nx-starlink/scripts/orin-aa-car-test [status|audio-tone|speech-tone|mic-record|cluster-nav|cluster-media|rebind|watch|all]
 set -euo pipefail
 
-SSH_KEY=${NIXPILOT_SSH_KEY:-$HOME/.ssh/personal}
+SSH_KEY=${NIXPILOT_SSH_KEY:-/run/secrets/ssh/personal}
+[ -r "$SSH_KEY" ] || SSH_KEY="$HOME/.ssh/personal"
 ORIN_USER=${NIXPILOT_ORIN_USER:-jhoffer}
 export NIXPILOT_HOSTS=${NIXPILOT_HOSTS:-"192.168.4.26 100.102.238.81"}
 export NIXPILOT_SSH_KEY="$SSH_KEY"
@@ -15,15 +17,27 @@ OUT=$("$REPO_ROOT/scripts/comma-usb-gadget" up)
 echo "$OUT"
 COMMA_HOST=$(printf '%s\n' "$OUT" | awk -F= '/^COMMA_HOST=/{print $2; exit}')
 IFACE=$(printf '%s\n' "$OUT" | sed -n 's/.*iface=\([^ ]*\).*/\1/p' | head -n1)
-PEER=$(printf '%s\n' "$OUT" | awk '/^peer: fe80:/{print $2; exit}')
+PEER4=$(printf '%s\n' "$OUT" | awk '/^peer4: /{print $2; exit}')
+PEER6=$(printf '%s\n' "$OUT" | awk '/^peer: fe80:/{print $2; exit}')
 
-if [ -z "$COMMA_HOST" ] || [ -z "$IFACE" ] || [ -z "$PEER" ]; then
-  echo "error: could not resolve orin-nx-aa IPv6 link-local peer via comma4" >&2
+if [ -z "$COMMA_HOST" ]; then
+  echo "error: could not resolve comma4 host" >&2
   exit 1
 fi
 
-echo "ORIN_PEER=${PEER}%${IFACE}"
+if [ -n "$PEER4" ]; then
+  TARGET="${ORIN_USER}@${PEER4}"
+  PROXY_W="%h:%p"
+elif [ -n "$IFACE" ] && [ -n "$PEER6" ]; then
+  TARGET="${ORIN_USER}@${PEER6}%${IFACE}"
+  PROXY_W="[%h]:%p"
+else
+  echo "error: could not resolve orin-nx-aa IPv4 or IPv6 link-local peer via comma4" >&2
+  exit 1
+fi
+
+echo "ORIN_PEER=${TARGET#*@}"
 ssh -i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=10 \
-  -o "ProxyCommand=ssh -i $SSH_KEY -o ControlPath=none -o ConnectTimeout=10 -W '[%h]:%p' $COMMA_HOST" \
-  "${ORIN_USER}@${PEER}%${IFACE}" \
+  -o "ProxyCommand=ssh -i $SSH_KEY -o ControlPath=none -o ConnectTimeout=10 -W '$PROXY_W' $COMMA_HOST" \
+  "$TARGET" \
   nixpilot-aa-car-test "$@"

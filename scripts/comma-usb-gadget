@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Ensure a comma device's USB-C ECM/NCM Ethernet gadget is up and print the
-# connected peer's IPv6 link-local address (e.g. for SSHing to a companion computer over usb1).
+# Ensure a comma device's USB-C Ethernet gadget is up (preserving an active Jetlink
+# composite NCM gadget when present) and print the connected peer's IPv4/IPv6 addresses.
 #
 # Usage:
 #   NIXPILOT_HOSTS="comma.local" scripts/comma-usb-gadget [up|down|status]
@@ -49,10 +49,32 @@ fi
 
 echo "COMMA_HOST=$HOST"
 ssh "${SSH_KEY_ARGS[@]}" -o ControlPath=none -o ConnectTimeout=5 "$HOST" "
+ACTION='$ACTION'
+JL_G='/sys/kernel/config/usb_gadget/jetlink'
+if [ \"\$ACTION\" != 'down' ] && [ -d \"\$JL_G/functions/ncm.usb0\" ] && [ -r \"\$JL_G/UDC\" ]; then
+  jl_udc=\$(tr -d '\r\n' < \"\$JL_G/UDC\")
+  if [ -n \"\$jl_udc\" ]; then
+    state='none'
+    [ -r \"/sys/class/udc/\$jl_udc/state\" ] && state=\$(cat \"/sys/class/udc/\$jl_udc/state\")
+    iface=''
+    [ -r \"\$JL_G/functions/ncm.usb0/ifname\" ] && iface=\$(tr -d '\r\n' < \"\$JL_G/functions/ncm.usb0/ifname\")
+    echo \"gadget=\$JL_G func=ncm.usb0 udc=\$jl_udc state=\$state iface=\${iface:-none}\"
+    if [ -n \"\$iface\" ] && [ -d \"/sys/class/net/\$iface\" ]; then
+      ip -br addr show dev \"\$iface\"
+      if [ -r /dev/shm/jetlink-usb0.leases ]; then
+        awk '{print \"peer4: \" \$3 \" host=\" \$4}' /dev/shm/jetlink-usb0.leases
+      fi
+      ping -6 -c 1 -W 1 -I \"\$iface\" ff02::1 >/dev/null 2>&1 || true
+      ip -6 neigh show dev \"\$iface\" | sed 's/^/peer: /'
+    fi
+    exit 0
+  fi
+fi
+
 if command -v nixpilot-usb-gadget >/dev/null 2>&1; then
-  sudo nixpilot-usb-gadget '$ACTION'
+  sudo nixpilot-usb-gadget \"\$ACTION\"
 elif [ -x /data/nixpilot/usb-gadget.sh ]; then
-  sudo /data/nixpilot/usb-gadget.sh '$ACTION'
+  sudo /data/nixpilot/usb-gadget.sh \"\$ACTION\"
 else
   echo 'error: neither nixpilot-usb-gadget nor /data/nixpilot/usb-gadget.sh found on device' >&2
   exit 1

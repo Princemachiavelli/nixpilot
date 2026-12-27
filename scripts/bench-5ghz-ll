@@ -1,0 +1,727 @@
+#!/usr/bin/env bash
+# Benchmark a dedicated 5 GHz Wi-Fi 5 (VHT80) low-latency link between Orin NX (AP)
+# and comma4 (STA) with WMM/EDCA hardware priority (AC_VO vs AC_BK), power_save off,
+# BSSID/frequency locking (no background scans), and optional single-channel isolation (no MCC).
+#
+# Usage:
+#   scripts/bench-5ghz-ll [--isolated | --same-channel]
+#
+# Modes:
+#   --same-channel (default): Keep comma4 wlan0 on home Wi-Fi and run Orin AP on the exact
+#                             same 5 GHz channel (zero disconnect, zero MCC channel hopping).
+#   --isolated:               Temporarily pause comma4 wlan0 home Wi-Fi for ~45s so WCN3990
+#                             runs 100% single-channel on clean ch 36 (auto-restores via trap
+#                             AND an on-device 90s failsafe watchdog).
+set -euo pipefail
+
+MODE="same-channel"
+case "${1:-}" in
+  ""|--same-channel) MODE="same-channel" ;;
+  --isolated) MODE="isolated" ;;
+  -h|--help)
+    sed -n '2,15p' "$0"
+    exit 0
+    ;;
+  *)
+    echo "error: unknown flag '$1' (expected --same-channel or --isolated)" >&2
+    exit 2
+    ;;
+esac
+
+SSH_KEY=${NIXPILOT_SSH_KEY:-/run/secrets/ssh/personal}
+[ -r "$SSH_KEY" ] || SSH_KEY="$HOME/.ssh/personal"
+COMMA_HOSTS=(${NIXPILOT_COMMA_HOSTS:-192.168.4.26 100.102.238.81})
+ORIN_USER=${NIXPILOT_ORIN_USER:-jhoffer}
+
+SSH_BASE=(-i "$SSH_KEY" -o ControlPath=none -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new)
+RUN_ID="$$"
+
+COMMA_HOST=""
+for h in "${COMMA_HOSTS[@]}"; do
+  if ssh "${SSH_BASE[@]}" "comma@$h" 'echo ok' >/dev/null 2>&1; then
+    COMMA_HOST="comma@$h"
+    break
+  fi
+done
+if [ -z "$COMMA_HOST" ]; then
+  echo "error: comma4 unreachable on: ${COMMA_HOSTS[*]}" >&2
+  exit 1
+fi
+echo "COMMA_HOST=$COMMA_HOST"
+
+# Prefer explicit NIXPILOT_ORIN_HOST (e.g. wired LAN IP) so Orin Wi-Fi AP mode never drops SSH;
+# fall back to comma4's Jetlink USB NCM lease when USB-cabled.
+if [ -n "${NIXPILOT_ORIN_HOST:-}" ]; then
+  ORIN_PEER="$NIXPILOT_ORIN_HOST"
+  ORIN_SSH=("${SSH_BASE[@]}")
+  echo "ORIN_HOST=${ORIN_USER}@${ORIN_PEER} (direct LAN)"
+else
+  ORIN_PEER=$(ssh "${SSH_BASE[@]}" "$COMMA_HOST" "awk '{print \$3; exit}' /dev/shm/jetlink-usb0.leases 2>/dev/null || true")
+  if [ -z "$ORIN_PEER" ]; then
+    echo "error: set NIXPILOT_ORIN_HOST=<orin-ip> or connect comma4 USB NCM" >&2
+    exit 1
+  fi
+  ORIN_SSH=("${SSH_BASE[@]}" -o "ProxyCommand=ssh -i $SSH_KEY -o ControlPath=none -o ConnectTimeout=5 -W '%h:%p' $COMMA_HOST")
+  echo "ORIN_HOST=${ORIN_USER}@${ORIN_PEER} (via $COMMA_HOST USB NCM)"
+fi
+
+# Determine 5 GHz channel & VHT80 center channel (default UNII-3 ch 149 = 30 dBm max TX power)
+CH=149
+VHT_SEG0=155
+FREQ=5745
+if [ "$MODE" = "same-channel" ]; then
+  CUR_FREQ=$(ssh "${SSH_BASE[@]}" "$COMMA_HOST" "iw dev wlan0 link 2>/dev/null | awk '/freq:/{print int(\$2)}'")
+  case "$CUR_FREQ" in
+    5180|5200|5220|5240) CH=$(( (CUR_FREQ - 5000) / 5 )); VHT_SEG0=42;  FREQ=$CUR_FREQ ;;
+    5745|5765|5785|5805) CH=$(( (CUR_FREQ - 5000) / 5 )); VHT_SEG0=155; FREQ=$CUR_FREQ ;;
+    *)
+      echo "note: comma4 wlan0 is on ${CUR_FREQ:-none} MHz (not UNII-1/3 5 GHz); using ch 149 (5745 MHz)"
+      ;;
+  esac
+fi
+echo "MODE=$MODE  CHANNEL=$CH  FREQ=${FREQ}MHz  VHT80_SEG0=$VHT_SEG0"
+
+cleanup() {
+  echo "=== CLEANUP ==="
+  ssh "${ORIN_SSH[@]}" "${ORIN_USER}@${ORIN_PEER}" '
+    sudo systemctl stop "hostapd-llbench*.service" "bench-ll-srv*.service" 2>/dev/null || true
+    sudo iw dev ll-ap0 del 2>/dev/null || true
+    sudo iptables -D nixos-fw -p tcp --dport 15600 -j nixos-fw-accept 2>/dev/null || true
+    sudo iptables -D nixos-fw -p udp --dport 15601 -j nixos-fw-accept 2>/dev/null || true
+    sudo iptables -D nixos-fw -p tcp --dport 15602 -j nixos-fw-accept 2>/dev/null || true
+    sudo rm -rf /run/ll-bench /tmp/bench_ll_srv.py
+    for w in /sys/class/net/*/wireless; do
+      [ -d "$w" ] || continue
+      ifc=$(basename "$(dirname "$w")")
+      case "$ifc" in aa-ap*|ll-ap*) continue ;; esac
+      sudo ip addr del 10.45.0.1/24 dev "$ifc" 2>/dev/null || true
+      sudo iw dev "$ifc" set type managed 2>/dev/null || true
+      sudo systemctl start "wpa_supplicant-wlan@${ifc}.service" 2>/dev/null || true
+    done
+  ' >/dev/null 2>&1 || true
+
+  ssh "${SSH_BASE[@]}" "$COMMA_HOST" '
+    sudo systemctl stop "wpa-llbench*.service" "llbench-watchdog*.service" "llbench-isolated*.service" 2>/dev/null || true
+    sudo iw dev wlan-ll del 2>/dev/null || true
+    sudo ip addr del 10.45.0.2/24 dev wlan0 2>/dev/null || true
+    sudo rm -rf /run/ll-bench
+    if ! systemctl is-active --quiet wpa_supplicant-wlan0.service; then
+      sudo systemctl start wpa_supplicant-wlan0.service 2>/dev/null || true
+    fi
+  ' >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+echo "=== 1. CONFIGURE ORIN-NX-AA AS 5 GHz VHT80 LOW-LATENCY AP (WMM EDCA AC_VO PRIORITY) ==="
+AP_BSSID=$(ssh "${ORIN_SSH[@]}" "${ORIN_USER}@${ORIN_PEER}" "
+set -euo pipefail
+IW=\$(command -v iw || find /nix/store -maxdepth 3 -path '*/bin/iw' 2>/dev/null | head -n1)
+HOSTAPD=\$(command -v hostapd || find /nix/store -maxdepth 3 -path '*/bin/hostapd' 2>/dev/null | head -n1)
+
+# Pick Orin Wi-Fi interface (honor optional NIXPILOT_ORIN_AP_IF, else first non-AP wireless iface)
+WLAN='${NIXPILOT_ORIN_AP_IF:-}'
+if [ -z \"\$WLAN\" ]; then
+  for w in /sys/class/net/*/wireless; do
+    [ -d \"\$w\" ] || continue
+    ifc=\$(basename \"\$(dirname \"\$w\")\")
+    case \"\$ifc\" in aa-ap*|ll-ap*) continue ;; esac
+    WLAN=\"\$ifc\"
+    break
+  done
+fi
+[ -n \"\$WLAN\" ] || { echo 'error: no wireless interface on orin-nx-aa' >&2; exit 1; }
+
+sudo systemctl stop \"wpa_supplicant-wlan@\${WLAN}.service\" nixpilot-aa-phone-ap.service \"hostapd-llbench*.service\" \"bench-ll-srv*.service\" 2>/dev/null || true
+sudo \"\$IW\" dev ll-ap0 del 2>/dev/null || true
+sudo \"\$IW\" dev aa-ap0 del 2>/dev/null || true
+sudo \"\$IW\" reg set US || true
+
+AP_IF=\"\$WLAN\"
+AP_MAC=\$(cat \"/sys/class/net/\$AP_IF/address\")
+sudo ip addr flush dev \"\$AP_IF\" 2>/dev/null || true
+sudo ip link set \"\$AP_IF\" up
+sudo ip addr replace 10.45.0.1/24 dev \"\$AP_IF\"
+
+# Open benchmark ports temporarily
+sudo iptables -I nixos-fw 1 -p tcp --dport 15600 -j nixos-fw-accept 2>/dev/null || true
+sudo iptables -I nixos-fw 1 -p udp --dport 15601 -j nixos-fw-accept 2>/dev/null || true
+sudo iptables -I nixos-fw 1 -p tcp --dport 15602 -j nixos-fw-accept 2>/dev/null || true
+
+sudo mkdir -p /run/ll-bench
+sudo tee /run/ll-bench/hostapd.conf >/dev/null <<EOF
+interface=\$AP_IF
+driver=nl80211
+country_code=US
+ieee80211d=1
+ieee80211h=1
+ssid=nixpilot-ll-5g
+hw_mode=a
+channel=$CH
+ieee80211n=1
+ieee80211ac=1
+dtim_period=1
+beacon_int=100
+uapsd_advertisement_enabled=0
+ht_capab=[HT40+][SHORT-GI-20][SHORT-GI-40]
+vht_oper_chwidth=1
+vht_oper_centr_freq_seg0_idx=$VHT_SEG0
+vht_capab=[SHORT-GI-80][RXLDPC]
+
+# WMM / 802.11e EDCA tuning (Automotive-Ethernet-style strict priority):
+# AC_VO (DSCP EF / 0xB8) gets minimum AIFS/CW + 4.8ms TXOP burst; AC_BK is starved.
+noscan=1
+wmm_enabled=1
+wmm_ac_vo_aifs=1
+wmm_ac_vo_cwmin=1
+wmm_ac_vo_cwmax=2
+wmm_ac_vo_txop_limit=150
+wmm_ac_vo_acm=0
+wmm_ac_vi_aifs=2
+wmm_ac_vi_cwmin=3
+wmm_ac_vi_cwmax=4
+wmm_ac_vi_txop_limit=94
+wmm_ac_vi_acm=0
+wmm_ac_be_aifs=4
+wmm_ac_be_cwmin=4
+wmm_ac_be_cwmax=8
+wmm_ac_be_txop_limit=0
+wmm_ac_be_acm=0
+wmm_ac_bk_aifs=7
+wmm_ac_bk_cwmin=5
+wmm_ac_bk_cwmax=10
+wmm_ac_bk_txop_limit=0
+wmm_ac_bk_acm=0
+
+# Mirror same aggressive AC_VO queue on the AP's own TX rings (values are 2^n-1: 1,3,7,15,31..1023)
+tx_queue_data0_aifs=1
+tx_queue_data0_cwmin=1
+tx_queue_data0_cwmax=3
+tx_queue_data0_burst=4.8
+tx_queue_data3_aifs=7
+tx_queue_data3_cwmin=31
+tx_queue_data3_cwmax=1023
+tx_queue_data3_burst=0.0
+
+auth_algs=1
+wpa=2
+wpa_key_mgmt=WPA-PSK
+wpa_pairwise=CCMP
+rsn_pairwise=CCMP
+wpa_passphrase=nixpilotll5ghzbench
+EOF
+
+sudo systemd-run --unit=hostapd-llbench-$RUN_ID --collect \"\$HOSTAPD\" /run/ll-bench/hostapd.conf >/dev/null
+AP_UP=0
+for _ in \$(seq 1 40); do
+  if journalctl -u hostapd-llbench-$RUN_ID.service --no-pager 2>/dev/null | grep -q 'AP-ENABLED'; then
+    AP_UP=1
+    break
+  fi
+  sleep 0.5
+done
+if [ \"\$AP_UP\" -ne 1 ]; then
+  echo \"error: hostapd-llbench failed to bring up \$AP_IF:\" >&2
+  journalctl -u hostapd-llbench-$RUN_ID.service -n 25 --no-pager >&2 || true
+  exit 1
+fi
+sudo \"\$IW\" dev \"\$AP_IF\" set power_save off 2>/dev/null || true
+sudo \"\$IW\" dev \"\$AP_IF\" info >&2
+echo \"\$AP_MAC\"
+" | tail -n1)
+echo "ORIN_AP_BSSID=$AP_BSSID"
+
+echo "=== 2. START BENCHMARK SERVER (TCP AC_VO :15600, UDP AC_VO :15601, BG FLOOD AC_BK :15602) ==="
+ssh "${ORIN_SSH[@]}" "${ORIN_USER}@${ORIN_PEER}" bash -s "$RUN_ID" <<'REMOTE_SRV'
+RUN_ID="$1"
+cat > /tmp/bench_ll_srv.py <<'PY'
+import socket, struct, threading, time
+
+IPTOS_EF = 0xB8   # DSCP EF -> WMM AC_VO (TID 6)
+IPTOS_BK = 0x20   # DSCP CS1 -> WMM AC_BK (TID 1)
+
+def tcp_jlnk_server():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("10.45.0.1", 15600))
+    srv.listen(4)
+    srv.settimeout(120)
+    reply = b"\x00" * 8192
+    buf = bytearray(512 * 1024)
+    mv = memoryview(buf)
+    while True:
+        try:
+            conn, _ = srv.accept()
+        except socket.timeout:
+            break
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        conn.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, IPTOS_EF)
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
+        try:
+            mode = conn.recv(4)
+            if mode == b"BULK":
+                while conn.recv_into(buf):
+                    pass
+            elif mode == b"JLNK":
+                while True:
+                    hdr = b""
+                    while len(hdr) < 4:
+                        c = conn.recv(4 - len(hdr))
+                        if not c: break
+                        hdr += c
+                    if len(hdr) < 4: break
+                    (sz,) = struct.unpack("<I", hdr)
+                    got = 0
+                    while got < sz:
+                        n = conn.recv_into(mv[got:sz])
+                        if not n: break
+                        got += n
+                    if got < sz: break
+                    conn.sendall(reply)
+        finally:
+            conn.close()
+
+def udp_jlnk_server():
+    # Receives chunked 460KB frames: header <III (frame_id, chunk_idx, total_chunks) + payload
+    # Replies with 8KB UDP datagram once all chunks of a frame arrive (or on last chunk).
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 << 20)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, IPTOS_EF)
+    s.bind(("10.45.0.1", 15601))
+    s.settimeout(120)
+    counts = {}
+    reply_pad = b"\x00" * (1400 - 8)
+    while True:
+        try:
+            data, addr = s.recvfrom(2048)
+        except socket.timeout:
+            break
+        if len(data) < 12:
+            continue
+        fid, idx, total = struct.unpack_from("<III", data, 0)
+        c = counts.get(fid, 0) + 1
+        counts[fid] = c
+        if idx == total - 1 or c >= total:
+            # Send 6 x 1400B (~8.4KB) reply with frame_id + count received
+            pkt = struct.pack("<II", fid, c) + reply_pad
+            for _ in range(6):
+                s.sendto(pkt, addr)
+            if len(counts) > 64:
+                for old in list(counts.keys())[:-32]:
+                    counts.pop(old, None)
+
+def bg_sink_server():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("10.45.0.1", 15602))
+    srv.listen(4)
+    srv.settimeout(120)
+    buf = bytearray(256 * 1024)
+    while True:
+        try:
+            conn, _ = srv.accept()
+        except socket.timeout:
+            break
+        conn.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, IPTOS_BK)
+        try:
+            while conn.recv_into(buf):
+                pass
+        finally:
+            conn.close()
+
+for fn in (tcp_jlnk_server, udp_jlnk_server, bg_sink_server):
+    threading.Thread(target=fn, daemon=True).start()
+time.sleep(125)
+PY
+sudo systemd-run --unit=bench-ll-srv-$RUN_ID --collect /run/current-system/sw/bin/python3 /tmp/bench_ll_srv.py >/dev/null
+sleep 0.5
+REMOTE_SRV
+
+echo "=== 3. CONNECT COMMA4 STA TO ORIN 5 GHz AP (BSSID + FREQ LOCKED, NO SCANS, POWER_SAVE OFF) ==="
+if [ "$MODE" = "same-channel" ]; then
+  STA_IF="wlan-ll"
+else
+  STA_IF="wlan0"
+fi
+
+ssh "${SSH_BASE[@]}" "$COMMA_HOST" "
+set -euo pipefail
+sudo mkdir -p /run/ll-bench
+sudo tee /run/ll-bench/wpa.conf >/dev/null <<EOF
+country=US
+p2p_disabled=1
+bgscan=\"\"
+network={
+  ssid=\"nixpilot-ll-5g\"
+  bssid=$AP_BSSID
+  freq_list=$FREQ
+  psk=\"nixpilotll5ghzbench\"
+  key_mgmt=WPA-PSK
+}
+EOF
+
+if [ '$MODE' = 'same-channel' ]; then
+  sudo systemctl stop wpa-llbench.service 2>/dev/null || true
+  sudo systemctl reset-failed wpa-llbench.service 2>/dev/null || true
+  sudo iw dev wlan-ll del 2>/dev/null || true
+  BASE_MAC=\$(cat /sys/class/net/wlan0/address)
+  STA_MAC=\$(python3 -c \"b=int('\$BASE_MAC'.split(':')[0],16); b=((b|2)^4)&0xfe; print(f'{b:02x}:'+':'.join('\$BASE_MAC'.split(':')[1:]))\")
+  sudo iw dev wlan0 interface add wlan-ll type managed addr \"\$STA_MAC\"
+  sudo ip link set wlan-ll up
+  sudo systemd-run --unit=wpa-llbench-$RUN_ID --collect /run/current-system/sw/bin/wpa_supplicant -i wlan-ll -c /run/ll-bench/wpa.conf >/dev/null
+  ASSOC=0
+  for i in \$(seq 1 15); do
+    if iw dev wlan-ll link 2>/dev/null | grep -q 'Connected to'; then
+      echo \"comma4 wlan-ll associated after \${i}s!\"
+      ASSOC=1
+      break
+    fi
+    sleep 1
+  done
+  if [ \"\$ASSOC\" -eq 0 ]; then
+    echo \"WARN: comma4 wlan-ll could not associate to nixpilot-ll-5g ($AP_BSSID @ ${FREQ}MHz) — scanning ${FREQ}MHz to check visibility:\"
+    sudo iw dev wlan0 scan freq $FREQ 2>&1 | grep -E 'BSS |SSID:|signal:|freq:' | head -n 40 || true
+    exit 42
+  fi
+  sudo iw dev wlan-ll set power_save off
+  sudo iw dev wlan0 set power_save off
+  sudo ip addr replace 10.45.0.2/24 dev wlan-ll
+  iw dev wlan-ll link
+  iw dev wlan-ll get power_save
+else
+  # Isolated single-channel mode: arm 90s failsafe watchdog to guarantee wlan0 ALWAYS restores.
+  sudo systemd-run --unit=llbench-watchdog-$RUN_ID --collect /run/current-system/sw/bin/bash -c '
+    sleep 90
+    systemctl stop "wpa-llbench*.service" 2>/dev/null || true
+    ip addr del 10.45.0.2/24 dev wlan0 2>/dev/null || true
+    systemctl start wpa_supplicant-wlan0.service 2>/dev/null || true
+  ' >/dev/null
+  echo 'Arming isolated single-channel benchmark on comma4 (runs locally, auto-restores wlan0)...'
+fi
+"
+
+echo "=== 4. RUN BENCHMARK SUITE ON COMMA4 ==="
+if [ "$MODE" = "same-channel" ]; then
+  ssh "${SSH_BASE[@]}" "$COMMA_HOST" '
+python3 - <<'\''PY'\''
+import socket, struct, subprocess, threading, time
+
+IP = "10.45.0.1"
+IPTOS_EF = 0xB8  # AC_VO
+IPTOS_BK = 0x20  # AC_BK
+
+def bench_icmp():
+    p = subprocess.run(["ping", "-Q", "0xb8", "-c", "200", "-i", "0.02", "-W", "1", IP], capture_output=True, text=True)
+    rtts = [float(l.split("time=")[1].split()[0]) for l in p.stdout.splitlines() if "time=" in l]
+    s = sorted(rtts)
+    print(f"1) ICMP AC_VO (200 @20ms): rx={len(rtts)}/200 min={s[0]:.2f}ms p50={s[len(s)//2]:.2f}ms p95={s[int(len(s)*0.95)]:.2f}ms p99={s[int(len(s)*0.99)]:.2f}ms max={s[-1]:.2f}ms")
+
+def bench_bulk():
+    s = socket.create_connection((IP, 15600), timeout=5)
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, IPTOS_EF)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
+    s.sendall(b"BULK")
+    chunk = b"\x55" * (256 * 1024)
+    t0 = time.monotonic()
+    sent = 0
+    while time.monotonic() - t0 < 5.0:
+        s.sendall(chunk)
+        sent += len(chunk)
+    s.shutdown(socket.SHUT_WR)
+    dt = time.monotonic() - t0
+    s.close()
+    print(f"2) TCP Bulk AC_VO (5s): {sent/1e6:.1f} MB in {dt:.2f}s = {(sent*8)/(dt*1e6):.1f} Mbps ({sent/(dt*1e6):.1f} MB/s)")
+
+def bench_tcp_jlnk(label, frames=200):
+    s = socket.create_connection((IP, 15600), timeout=5)
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, IPTOS_EF)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+    s.sendall(b"JLNK")
+    frame = struct.pack("<I", 460 * 1024) + (b"\xaa" * (460 * 1024))
+    rep = bytearray(8192)
+    mv = memoryview(rep)
+    times = []
+    next_t = time.monotonic()
+    for _ in range(frames):
+        now = time.monotonic()
+        if now < next_t:
+            time.sleep(next_t - now)
+        t0 = time.monotonic()
+        s.sendall(frame)
+        got = 0
+        while got < 8192:
+            n = s.recv_into(mv[got:8192])
+            if not n:
+                raise RuntimeError("EOF")
+            got += n
+        times.append((time.monotonic() - t0) * 1000.0)
+        next_t += 0.05
+    s.close()
+    ts = sorted(times)
+    o25 = sum(1 for t in times if t > 25.0)
+    o50 = sum(1 for t in times if t > 50.0)
+    print(f"{label} ({frames} frames): min={ts[0]:.2f}ms p50={ts[len(ts)//2]:.2f}ms p95={ts[int(len(ts)*0.95)]:.2f}ms p99={ts[int(len(ts)*0.99)]:.2f}ms max={ts[-1]:.2f}ms | >25ms:{o25} >50ms:{o50}")
+
+def bench_udp_jlnk(label, frames=200):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, IPTOS_EF)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8 << 20)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+    s.settimeout(0.045)
+    payload_sz = 1388
+    total_chunks = (460 * 1024 + payload_sz - 1) // payload_sz
+    pad = b"\xaa" * payload_sz
+    times = []
+    timeouts = 0
+    partial = 0
+    next_t = time.monotonic()
+    for fid in range(1, frames + 1):
+        now = time.monotonic()
+        if now < next_t:
+            time.sleep(next_t - now)
+        t0 = time.monotonic()
+        for idx in range(total_chunks):
+            s.sendto(struct.pack("<III", fid, idx, total_chunks) + pad, (IP, 15601))
+        got_reply = False
+        rx_chunks = 0
+        try:
+            while True:
+                d, _ = s.recvfrom(2048)
+                rfid, rc = struct.unpack_from("<II", d, 0)
+                if rfid == fid:
+                    got_reply = True
+                    rx_chunks = rc
+                    break
+        except socket.timeout:
+            timeouts += 1
+        if got_reply:
+            times.append((time.monotonic() - t0) * 1000.0)
+            if rx_chunks < total_chunks:
+                partial += 1
+        next_t += 0.05
+    s.close()
+    if times:
+        ts = sorted(times)
+        o25 = sum(1 for t in times if t > 25.0)
+        o50 = sum(1 for t in times if t > 50.0)
+        print(f"{label} ({frames} frames): ok={len(times)}/{frames} timeouts={timeouts} partial={partial} | min={ts[0]:.2f}ms p50={ts[len(ts)//2]:.2f}ms p95={ts[int(len(ts)*0.95)]:.2f}ms p99={ts[int(len(ts)*0.99)]:.2f}ms max={ts[-1]:.2f}ms | >25ms:{o25} >50ms:{o50}")
+    else:
+        print(f"{label}: ALL {frames} TIMED OUT")
+
+bench_icmp()
+bench_bulk()
+bench_tcp_jlnk("3) Jetlink 20Hz TCP AC_VO (clean)", 200)
+bench_udp_jlnk("4) Jetlink 20Hz UDP AC_VO (clean)", 200)
+
+# 5) Contention test: saturate AC_BK background flood while running Jetlink TCP AC_VO
+stop_bg = threading.Event()
+def bg_flood():
+    try:
+        bs = socket.create_connection((IP, 15602), timeout=3)
+        bs.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, IPTOS_BK)
+        bs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 2 << 20)
+        blob = b"\x11" * (128 * 1024)
+        while not stop_bg.is_set():
+            bs.sendall(blob)
+        bs.close()
+    except OSError:
+        pass
+
+t = threading.Thread(target=bg_flood, daemon=True)
+t.start()
+time.sleep(0.5)
+bench_tcp_jlnk("5) Jetlink 20Hz TCP AC_VO + AC_BK flood", 200)
+stop_bg.set()
+t.join(timeout=2)
+PY
+'
+else
+  # Isolated mode: run entire connect -> benchmark -> restore inside one detached unit on comma4,
+  # then wait for comma4 wlan0 to reconnect and print the saved results!
+  ssh "${SSH_BASE[@]}" "$COMMA_HOST" bash -s "$RUN_ID" <<'REMOTE_ISO'
+RUN_ID="$1"
+sudo systemctl stop 'llbench-isolated*.service' 'wpa-llbench*.service' 2>/dev/null || true
+sudo tee /run/ll-bench/run_isolated.sh >/dev/null <<SH
+#!/run/current-system/sw/bin/bash
+export PATH=/run/current-system/sw/bin:\$PATH
+set -euo pipefail
+OUT=/run/ll-bench/results.txt
+exec >"\$OUT" 2>&1
+restore() {
+  rc=\$?
+  echo "ISOLATED_EXIT=\$rc"
+  echo "ISOLATED_DONE"
+  systemctl stop 'wpa-llbench*.service' 2>/dev/null || true
+  ip addr del 10.45.0.2/24 dev wlan0 2>/dev/null || true
+  systemctl start wpa_supplicant-wlan0.service 2>/dev/null || true
+}
+trap restore EXIT
+
+systemctl stop wpa_supplicant-wlan0.service
+sleep 0.5
+systemd-run --unit=wpa-llbench-$RUN_ID --collect /run/current-system/sw/bin/wpa_supplicant -i wlan0 -c /run/ll-bench/wpa.conf
+SH
+sudo tee -a /run/ll-bench/run_isolated.sh >/dev/null <<'SH2'
+ASSOC=0
+for i in $(seq 1 15); do
+  if iw dev wlan0 link 2>/dev/null | grep -q "Connected to"; then
+    echo "comma4 wlan0 isolated associated after ${i}s!"
+    ASSOC=1
+    break
+  fi
+  sleep 1
+done
+if [ "$ASSOC" -eq 0 ]; then
+  echo "WARN: isolated wlan0 failed to associate"
+  iw dev wlan0 scan freq 5745 2>&1 | grep -E "BSS |SSID:|signal:|freq:" | head -n 25 || true
+  echo "ISOLATED_DONE"
+  exit 0
+fi
+iw dev wlan0 set power_save off
+ip addr replace 10.45.0.2/24 dev wlan0
+sleep 1.5
+iw dev wlan0 link
+iw dev wlan0 get power_save
+
+python3 -u - <<'PY'
+import socket, struct, subprocess, threading, time
+IP = "10.45.0.1"
+IPTOS_EF = 0xB8  # AC_VO
+IPTOS_BK = 0x20  # AC_BK
+
+p = subprocess.run(["ping", "-Q", "0xb8", "-c", "150", "-i", "0.02", "-W", "1", IP], capture_output=True, text=True)
+rtts = [float(l.split("time=")[1].split()[0]) for l in p.stdout.splitlines() if "time=" in l]
+if rtts:
+    s = sorted(rtts)
+    print(f"1) ICMP AC_VO (150 @20ms): rx={len(rtts)}/150 min={s[0]:.2f}ms p50={s[len(s)//2]:.2f}ms p95={s[int(len(s)*0.95)]:.2f}ms p99={s[int(len(s)*0.99)]:.2f}ms max={s[-1]:.2f}ms", flush=True)
+else:
+    print("1) ICMP FAILED:", p.stdout, p.stderr, flush=True)
+
+try:
+    sock = socket.create_connection((IP, 15600), timeout=10)
+    sock.settimeout(10)
+    sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, IPTOS_EF)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1 << 20)
+    sock.sendall(b"BULK")
+    chunk = b"\x55" * (64 * 1024)
+    t0 = time.monotonic(); sent = 0
+    while time.monotonic() - t0 < 5.0:
+        sock.sendall(chunk); sent += len(chunk)
+    sock.shutdown(socket.SHUT_WR); dt = time.monotonic() - t0; sock.close()
+    print(f"2) TCP Bulk AC_VO (5s): {sent/1e6:.1f} MB in {dt:.2f}s = {(sent*8)/(dt*1e6):.1f} Mbps ({sent/(dt*1e6):.1f} MB/s)", flush=True)
+except Exception as e:
+    print(f"2) TCP Bulk FAILED: {e}", flush=True)
+
+def bench_tcp_jlnk(label, frames=100):
+    try:
+        sock = socket.create_connection((IP, 15600), timeout=10)
+        sock.settimeout(6)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, IPTOS_EF)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 2 << 20)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2 << 20)
+        sock.sendall(b"JLNK")
+        frame = struct.pack("<I", 460 * 1024) + (b"\xaa" * (460 * 1024))
+        rep = bytearray(8192); mv = memoryview(rep); times = []; next_t = time.monotonic()
+        t_lim = time.monotonic() + 18.0
+        for _ in range(frames):
+            if time.monotonic() > t_lim:
+                break
+            now = time.monotonic()
+            if now < next_t: time.sleep(next_t - now)
+            t0 = time.monotonic(); sock.sendall(frame); got = 0
+            while got < 8192:
+                n = sock.recv_into(mv[got:8192])
+                if not n: raise RuntimeError("EOF")
+                got += n
+            times.append((time.monotonic() - t0) * 1000.0); next_t += 0.05
+        sock.close()
+        if times:
+            ts = sorted(times)
+            print(f"{label} ({len(times)}/{frames} frames): min={ts[0]:.2f}ms p50={ts[len(ts)//2]:.2f}ms p95={ts[int(len(ts)*0.95)]:.2f}ms p99={ts[int(len(ts)*0.99)]:.2f}ms max={ts[-1]:.2f}ms | >25ms:{sum(t>25 for t in times)} >50ms:{sum(t>50 for t in times)}", flush=True)
+        else:
+            print(f"{label}: 0 frames completed", flush=True)
+    except Exception as e:
+        print(f"{label} FAILED: {e}", flush=True)
+
+def bench_udp_jlnk(label, frames=100):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, IPTOS_EF)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8 << 20)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+    payload_sz = 1388
+    total_chunks = (460 * 1024 + payload_sz - 1) // payload_sz
+    pad = b"\xaa" * payload_sz
+    times = []; timeouts = 0; partial = 0; next_t = time.monotonic()
+    for fid in range(1, frames + 1):
+        now = time.monotonic()
+        if now < next_t: time.sleep(next_t - now)
+        t0 = time.monotonic()
+        s.settimeout(1.0)
+        try:
+            for idx in range(total_chunks):
+                s.sendto(struct.pack("<III", fid, idx, total_chunks) + pad, (IP, 15601))
+        except OSError:
+            timeouts += 1
+            next_t += 0.05
+            continue
+        s.settimeout(0.045)
+        got_reply = False; rx_chunks = 0
+        try:
+            while True:
+                d, _ = s.recvfrom(2048)
+                rfid, rc = struct.unpack_from("<II", d, 0)
+                if rfid == fid:
+                    got_reply = True; rx_chunks = rc; break
+        except socket.timeout:
+            timeouts += 1
+        if got_reply:
+            times.append((time.monotonic() - t0) * 1000.0)
+            if rx_chunks < total_chunks: partial += 1
+        next_t += 0.05
+    s.close()
+    if times:
+        ts = sorted(times)
+        print(f"{label} ({frames} frames): ok={len(times)}/{frames} timeouts={timeouts} partial={partial} | min={ts[0]:.2f}ms p50={ts[len(ts)//2]:.2f}ms p95={ts[int(len(ts)*0.95)]:.2f}ms p99={ts[int(len(ts)*0.99)]:.2f}ms max={ts[-1]:.2f}ms | >25ms:{sum(t>25 for t in times)} >50ms:{sum(t>50 for t in times)}", flush=True)
+    else:
+        print(f"{label}: ALL {frames} TIMED OUT", flush=True)
+
+bench_tcp_jlnk("3) Jetlink 20Hz TCP AC_VO (isolated clean)", 100)
+bench_udp_jlnk("4) Jetlink 20Hz UDP AC_VO (isolated clean)", 100)
+
+stop_bg = threading.Event()
+def bg_flood():
+    try:
+        bs = socket.create_connection((IP, 15602), timeout=3)
+        bs.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, IPTOS_BK)
+        bs.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 2 << 20)
+        blob = b"\x11" * (128 * 1024)
+        while not stop_bg.is_set():
+            bs.sendall(blob)
+        bs.close()
+    except OSError:
+        pass
+t = threading.Thread(target=bg_flood, daemon=True)
+t.start(); time.sleep(0.5)
+bench_tcp_jlnk("5) Jetlink 20Hz TCP AC_VO + AC_BK flood", 100)
+stop_bg.set(); t.join(timeout=2)
+PY
+iw dev wlan0 link || true
+echo "ISOLATED_DONE"
+SH2
+sudo chmod +x /run/ll-bench/run_isolated.sh
+sudo systemd-run --unit="llbench-isolated-$RUN_ID" --collect /run/ll-bench/run_isolated.sh
+REMOTE_ISO
+  echo "Waiting for isolated ch $CH benchmark to complete..."
+  sleep 15
+  for i in $(seq 1 30); do
+    if ssh "${SSH_BASE[@]}" "$COMMA_HOST" 'grep -q ISOLATED_DONE /run/ll-bench/results.txt 2>/dev/null'; then
+      break
+    fi
+    sleep 3
+  done
+  ssh "${SSH_BASE[@]}" "$COMMA_HOST" 'cat /run/ll-bench/results.txt 2>/dev/null || echo "(no results.txt)"'
+fi

@@ -240,5 +240,18 @@
     )
   ];
 
+  # On Seeed reComputer Robotics J4012 (v1.0 schematic sheets 5, 14, 21), the onboard
+  # Renesas UPD720201 4-port PCIe-to-USB3.2 xHCI controller (driving M.2 Key-E Bluetooth,
+  # M.2 Key-B 4G/5G USB, and 2x USB 3.2 Type-A ports) sits on PCIE3 (Tegra234 C9,
+  # pcie@140c0000), sharing the GBE UPHY with PCIE2 (C7, LAN7430 GbE #2).
+  # Switching ODMDATA from gbe-uphy-config-8 (C7 x2) to gbe-uphy-config-9 (C7 x1 + C9 x1)
+  # matches Seeed's recomputer-orin-robotics-j401.conf and activates NVIDIA's stock
+  # tegra234-p3768-0000+p3767-0000-dynamic.dtbo fragment@6 for pcie@140c0000.
+  hardware.nvidia-jetpack.flashScriptOverrides.postPatch = ''
+    substituteInPlace p3767.conf.common \
+      --replace-fail 'ODMDATA="gbe-uphy-config-8,hsstp-lane-map-3,hsio-uphy-config-0";' \
+                     'ODMDATA="gbe-uphy-config-9,hsstp-lane-map-3,hsio-uphy-config-0";'
+  '';
+
   nixpilot.orinAndroidAuto.enableSeeedJ4012TcpciWorkaround = lib.mkDefault true;
 }

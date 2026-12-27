@@ -66,7 +66,12 @@ in
       wireless = {
         enable = true;
         tcpPort = 5288;
-        ap.enable = true;
+        ap = {
+          enable = true;
+          # UNII-3 ch 149 (5745 MHz, 30 dBm) stays non-overlapping with CarlinKit CarPlay (UNII-1 ch 40).
+          channel5g = 149;
+          vhtCenterChannel = 155;
+        };
       };
     };
     carplayBridge = {
@@ -109,7 +114,7 @@ in
       "render"
       "input"
       "dialout"
-      "networkmanager"
+      "netdev"
     ];
     openssh.authorizedKeys.keys = [
       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA0s7ucRRzdvbUnDCSq6SEfwwnugqFetMKaNOuZfjjmV personal"

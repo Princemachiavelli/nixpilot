@@ -199,6 +199,15 @@ let
           if [ -d "/sys/class/net/$BASE" ]; then
             break
           fi
+          # Fallback to first non-AP wireless interface (e.g. predictable USB Wi-Fi name wlx*)
+          for cand in /sys/class/net/*/wireless; do
+            [ -d "$cand" ] || continue
+            cand_if=$(basename "$(dirname "$cand")")
+            if [ "$cand_if" != "$IFACE" ]; then
+              BASE="$cand_if"
+              break 2
+            fi
+          done
           sleep 0.5
         done
         if [ ! -d "/sys/class/net/$BASE" ]; then
@@ -221,6 +230,8 @@ let
 
         ${pkgs.iproute2}/bin/ip link set "$IFACE" up
         ${pkgs.iproute2}/bin/ip addr replace ${lib.escapeShellArg "${apCfg.address}/${toString apCfg.prefixLength}"} dev "$IFACE"
+        ${pkgs.iw}/bin/iw dev "$IFACE" set power_save off 2>/dev/null || true
+        ${pkgs.iproute2}/bin/tc qdisc replace dev "$IFACE" root pfifo_fast 2>/dev/null || true
 
         USE_5G=0
         if [ ${lib.escapeShellArg apCfg.band} = "5g" ]; then
@@ -245,18 +256,60 @@ let
           cat > "$CONF" <<EOF
     interface=$IFACE
     driver=nl80211
+    country_code=${cfg.countryCode}
+    ieee80211d=1
+    ieee80211h=1
     ssid=${apCfg.ssid}
     hw_mode=a
     channel=${toString apCfg.channel5g}
     ieee80211n=1
     ieee80211ac=1
+    noscan=1
+    dtim_period=1
+    beacon_int=100
+    uapsd_advertisement_enabled=0
     wmm_enabled=1
     ht_capab=[HT40+][SHORT-GI-20][SHORT-GI-40]
     vht_oper_chwidth=1
     vht_oper_centr_freq_seg0_idx=${toString apCfg.vhtCenterChannel}
+    vht_capab=[SHORT-GI-80][RXLDPC]
+    # Low-latency WMM/EDCA priority (benchmarked: AC_VO & AC_VI preempt starved AC_BK)
+    wmm_ac_vo_aifs=1
+    wmm_ac_vo_cwmin=1
+    wmm_ac_vo_cwmax=2
+    wmm_ac_vo_txop_limit=150
+    wmm_ac_vo_acm=0
+    wmm_ac_vi_aifs=1
+    wmm_ac_vi_cwmin=1
+    wmm_ac_vi_cwmax=2
+    wmm_ac_vi_txop_limit=150
+    wmm_ac_vi_acm=0
+    wmm_ac_be_aifs=4
+    wmm_ac_be_cwmin=4
+    wmm_ac_be_cwmax=8
+    wmm_ac_be_txop_limit=0
+    wmm_ac_be_acm=0
+    wmm_ac_bk_aifs=7
+    wmm_ac_bk_cwmin=5
+    wmm_ac_bk_cwmax=10
+    wmm_ac_bk_txop_limit=0
+    wmm_ac_bk_acm=0
+    tx_queue_data0_aifs=1
+    tx_queue_data0_cwmin=1
+    tx_queue_data0_cwmax=3
+    tx_queue_data0_burst=4.8
+    tx_queue_data1_aifs=1
+    tx_queue_data1_cwmin=1
+    tx_queue_data1_cwmax=3
+    tx_queue_data1_burst=4.8
+    tx_queue_data3_aifs=7
+    tx_queue_data3_cwmin=31
+    tx_queue_data3_cwmax=1023
+    tx_queue_data3_burst=0.0
     auth_algs=1
     wpa=2
     wpa_key_mgmt=WPA-PSK
+    wpa_pairwise=CCMP
     rsn_pairwise=CCMP
     wpa_passphrase=$PSK
     EOF
@@ -264,15 +317,38 @@ let
           cat > "$CONF" <<EOF
     interface=$IFACE
     driver=nl80211
+    country_code=${cfg.countryCode}
     ssid=${apCfg.ssid}
     hw_mode=g
     channel=${toString apCfg.channel2g}
     ieee80211n=1
+    dtim_period=1
+    uapsd_advertisement_enabled=0
     wmm_enabled=1
-    ht_capab=[HT40+][SHORT-GI-20][SHORT-GI-40]
+    wmm_ac_vo_aifs=1
+    wmm_ac_vo_cwmin=1
+    wmm_ac_vo_cwmax=2
+    wmm_ac_vo_txop_limit=150
+    wmm_ac_vo_acm=0
+    wmm_ac_vi_aifs=1
+    wmm_ac_vi_cwmin=1
+    wmm_ac_vi_cwmax=2
+    wmm_ac_vi_txop_limit=150
+    wmm_ac_vi_acm=0
+    wmm_ac_be_aifs=4
+    wmm_ac_be_cwmin=4
+    wmm_ac_be_cwmax=8
+    wmm_ac_be_txop_limit=0
+    wmm_ac_be_acm=0
+    wmm_ac_bk_aifs=7
+    wmm_ac_bk_cwmin=5
+    wmm_ac_bk_cwmax=10
+    wmm_ac_bk_txop_limit=0
+    wmm_ac_bk_acm=0
     auth_algs=1
     wpa=2
     wpa_key_mgmt=WPA-PSK
+    wpa_pairwise=CCMP
     rsn_pairwise=CCMP
     wpa_passphrase=$PSK
     EOF
@@ -1712,6 +1788,13 @@ in
       pbCfg.enable && pbCfg.wireless.enable && apCfg.enable
     ) [ "interface-name:${apCfg.interface}" ];
 
+    systemd.network.networks."05-aa-ap-unmanaged" =
+      lib.mkIf (pbCfg.enable && pbCfg.wireless.enable && apCfg.enable)
+        {
+          matchConfig.Name = apCfg.interface;
+          linkConfig.Unmanaged = true;
+        };
+
     environment.sessionVariables = {
       COMMA_HUD_URL = "http://${cfg.commaHost}:8082/hud";
       COMMA_EVENTS_URL = "http://${cfg.commaHost}:8082/events";
@@ -2002,6 +2085,7 @@ in
       };
       serviceConfig = {
         Type = "simple";
+        Group = config.users.users.${cfg.desktopUser}.group;
         ExecStart = "${pythonWithGi}/bin/python3 ${aaScriptsDir}/aa_sender.py";
         Restart = "on-failure";
         RestartSec = 2;

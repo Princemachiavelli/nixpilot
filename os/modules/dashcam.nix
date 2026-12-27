@@ -144,16 +144,16 @@ let
 
         usage() {
           cat <<'EOF'
-        Usage: nixpilot-dashcam <command> [args]
+Usage: nixpilot-dashcam <command> [args]
 
-        Commands:
-          status                         Show camera firmware, SD free space, Wi-Fi SSID, and RTSP status
-          channel <front|rear|pip|0|1|2> Switch active live-view camera channel (cmd=3028)
-          list [front|rear|ro|all]       List recordings on the dashcam (newest first)
-          pull <filename> [dest_dir]     Download a recording with HTTP resume support
-          connect                        Bring up the nixpilot-dashcam NetworkManager Wi-Fi profile
-          set-wifi <ssid> <passphrase>   Update dashcam SSID & WPA2 passphrase (cmd=3003/3004/3018) and local NM profile
-        EOF
+Commands:
+  status                         Show camera firmware, SD free space, Wi-Fi SSID, and RTSP status
+  channel <front|rear|pip|0|1|2> Switch active live-view camera channel (cmd=3028)
+  list [front|rear|ro|all]       List recordings on the dashcam (newest first)
+  pull <filename> [dest_dir]     Download a recording with HTTP resume support
+  connect                        Bring up the nixpilot-dashcam Wi-Fi profile
+  set-wifi <ssid> <passphrase>   Update dashcam SSID & WPA2 passphrase (cmd=3003/3004/3018) and local Wi-Fi profile
+EOF
         }
 
         cmd="''${1:-status}"
@@ -198,18 +198,18 @@ let
           list)
             filt="''${1:-all}"
             python3 - "$CAM_HOST" "$filt" <<'PY'
-        import sys
-        sys.path.insert(0, "${dashcamScriptsDir}")
-        from dashcam_viewer import fetch_clips
-        host, filt = sys.argv[1], sys.argv[2].lower()
-        cam_filter = filt if filt in ("front", "rear") else "all"
-        clips = fetch_clips(host, cam_filter)
-        if filt == "ro":
-            clips = [c for c in clips if c.locked]
-        for c in clips[:50]:
-            lock = "[RO] " if c.locked else "     "
-            print(f"{c.timestamp:19s}  {c.size_label:9s}  {lock}{c.name}  {c.url}")
-        PY
+import sys
+sys.path.insert(0, "${dashcamScriptsDir}")
+from dashcam_viewer import fetch_clips
+host, filt = sys.argv[1], sys.argv[2].lower()
+cam_filter = filt if filt in ("front", "rear") else "all"
+clips = fetch_clips(host, cam_filter)
+if filt == "ro":
+    clips = [c for c in clips if c.locked]
+for c in clips[:50]:
+    lock = "[RO] " if c.locked else "     "
+    print(f"{c.timestamp:19s}  {c.size_label:9s}  {lock}{c.name}  {c.url}")
+PY
             ;;
           pull)
             fname="''${1:?usage: nixpilot-dashcam pull <filename> [dest_dir]}"
@@ -223,29 +223,36 @@ let
             curl -fL -C - --progress-bar -o "$dest_dir/$fname" "$url"
             ;;
           connect)
-            if [ -S /run/wpa_supplicant/wlan0 ]; then
-              ${pkgs.python3}/bin/python3 - ${lib.escapeShellArg cfg.wifi.ssid} <<'PY'
-    import os, socket, sys, tempfile
-    target = sys.argv[1]
-    with tempfile.TemporaryDirectory(prefix="dashcam_wpa_", dir="/tmp") as tmpdir:
-      local = os.path.join(tmpdir, "ctrl.sock")
-      with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
-        s.bind(local)
-        s.settimeout(3)
-        s.connect("/run/wpa_supplicant/wlan0")
-        s.send(b"LIST_NETWORKS")
-        for line in s.recv(8192).decode(errors="replace").splitlines()[1:]:
-          parts = line.split("\t")
-          if len(parts) >= 2 and parts[1] == target:
-            s.send(f"SELECT_NETWORK {parts[0]}".encode())
-            print(f"Selected wpa_supplicant network {parts[0]} ({target}):", s.recv(1024).decode().strip())
-            sys.exit(0)
-        sys.exit(f"error: SSID {target!r} not found in wpa_supplicant")
-    PY
+            WPA_SOCK=""
+            for cand in /run/wpa_supplicant/wlan0 /run/wpa_supplicant/wl*; do
+              if [ -S "$cand" ]; then
+                WPA_SOCK="$cand"
+                break
+              fi
+            done
+            if [ -n "$WPA_SOCK" ]; then
+              ${pkgs.python3}/bin/python3 - "$WPA_SOCK" ${lib.escapeShellArg cfg.wifi.ssid} <<'PY'
+import os, socket, sys, tempfile
+sock_path, target = sys.argv[1], sys.argv[2]
+with tempfile.TemporaryDirectory(prefix="dashcam_wpa_", dir="/tmp") as tmpdir:
+  local = os.path.join(tmpdir, "ctrl.sock")
+  with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+    s.bind(local)
+    s.settimeout(3)
+    s.connect(sock_path)
+    s.send(b"LIST_NETWORKS")
+    for line in s.recv(8192).decode(errors="replace").splitlines()[1:]:
+      parts = line.split("\t")
+      if len(parts) >= 2 and parts[1] == target:
+        s.send(f"SELECT_NETWORK {parts[0]}".encode())
+        print(f"Selected wpa_supplicant network {parts[0]} ({target}) on {sock_path}:", s.recv(1024).decode().strip())
+        sys.exit(0)
+    sys.exit(f"error: SSID {target!r} not found in wpa_supplicant ({sock_path})")
+PY
             elif systemctl is-active --quiet NetworkManager.service 2>/dev/null; then
               sudo nmcli con up nixpilot-dashcam
             else
-              echo "error: neither wpa_supplicant (/run/wpa_supplicant/wlan0) nor NetworkManager is active" >&2
+              echo "error: neither wpa_supplicant (/run/wpa_supplicant/wl*) nor NetworkManager is active" >&2
               exit 1
             fi
             ;;
@@ -265,39 +272,46 @@ let
             sudo install -d -m 0755 "$(dirname "$PSK_FILE")"
             (umask 077; printf '%s\n' "$new_psk" | sudo tee "$PSK_FILE" >/dev/null)
             sudo chmod 600 "$PSK_FILE"
-            if [ -S /run/wpa_supplicant/wlan0 ]; then
-              ${pkgs.python3}/bin/python3 - ${lib.escapeShellArg cfg.wifi.ssid} "$new_ssid" "$new_psk" <<'PY'
-    import os, socket, sys, tempfile
-    old_ssid, new_ssid, new_psk = sys.argv[1], sys.argv[2], sys.argv[3]
-    def wpa_cmd(sock, cmd: str) -> str:
-      sock.send(cmd.encode("utf-8"))
-      return sock.recv(8192).decode(errors="replace").strip()
-    with tempfile.TemporaryDirectory(prefix="dashcam_wpa_", dir="/tmp") as tmpdir:
-      local = os.path.join(tmpdir, "ctrl.sock")
-      with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
-        s.bind(local)
-        s.settimeout(3)
-        s.connect("/run/wpa_supplicant/wlan0")
-        net_id = None
-        for line in wpa_cmd(s, "LIST_NETWORKS").splitlines()[1:]:
-          parts = line.split("\t")
-          if len(parts) >= 2 and parts[1] in (new_ssid, old_ssid):
-            net_id = parts[0]
-            break
-        if net_id is None:
-          net_id = wpa_cmd(s, "ADD_NETWORK")
-        ssid_hex = new_ssid.encode("utf-8").hex()
-        psk_escaped = new_psk.replace("\\", "\\\\").replace('"', '\\"')
-        for c in (
-          f"SET_NETWORK {net_id} ssid {ssid_hex}",
-          f'SET_NETWORK {net_id} psk "{psk_escaped}"',
-          f"ENABLE_NETWORK {net_id}",
-          "SAVE_CONFIG",
-        ):
-          resp = wpa_cmd(s, c)
-          if resp != "OK":
-            sys.exit(f"error: wpa_supplicant command {c.split()[0]} failed: {resp}")
-    PY
+            WPA_SOCK=""
+            for cand in /run/wpa_supplicant/wlan0 /run/wpa_supplicant/wl*; do
+              if [ -S "$cand" ]; then
+                WPA_SOCK="$cand"
+                break
+              fi
+            done
+            if [ -n "$WPA_SOCK" ]; then
+              ${pkgs.python3}/bin/python3 - "$WPA_SOCK" ${lib.escapeShellArg cfg.wifi.ssid} "$new_ssid" "$new_psk" <<'PY'
+import os, socket, sys, tempfile
+sock_path, old_ssid, new_ssid, new_psk = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+def wpa_cmd(sock, cmd: str) -> str:
+  sock.send(cmd.encode("utf-8"))
+  return sock.recv(8192).decode(errors="replace").strip()
+with tempfile.TemporaryDirectory(prefix="dashcam_wpa_", dir="/tmp") as tmpdir:
+  local = os.path.join(tmpdir, "ctrl.sock")
+  with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+    s.bind(local)
+    s.settimeout(3)
+    s.connect(sock_path)
+    net_id = None
+    for line in wpa_cmd(s, "LIST_NETWORKS").splitlines()[1:]:
+      parts = line.split("\t")
+      if len(parts) >= 2 and parts[1] in (new_ssid, old_ssid):
+        net_id = parts[0]
+        break
+    if net_id is None:
+      net_id = wpa_cmd(s, "ADD_NETWORK")
+    ssid_hex = new_ssid.encode("utf-8").hex()
+    psk_escaped = new_psk.replace("\\", "\\\\").replace('"', '\\"')
+    for c in (
+      f"SET_NETWORK {net_id} ssid {ssid_hex}",
+      f'SET_NETWORK {net_id} psk "{psk_escaped}"',
+      f"ENABLE_NETWORK {net_id}",
+      "SAVE_CONFIG",
+    ):
+      resp = wpa_cmd(s, c)
+      if resp != "OK":
+        sys.exit(f"error: wpa_supplicant command {c.split()[0]} failed: {resp}")
+PY
               echo "Updated dashcam & wpa_supplicant profile to SSID='$new_ssid'. Reconnect with: nixpilot-dashcam connect"
             elif systemctl is-active --quiet NetworkManager.service 2>/dev/null; then
               sudo nmcli con modify nixpilot-dashcam 802-11-wireless.ssid "$new_ssid" wifi-sec.psk "$new_psk"
