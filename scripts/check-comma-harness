@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Read-only OBD-C USB-C harness, SBU voltage, and CAN bus health check.
+# Works on both stock AGNOS openpilot (/data/openpilot) and NixPilot.
+# Safe to run while openpilot / pandad is active (reads cereal only).
+set -euo pipefail
+
+if command -v nixpilot-python >/dev/null 2>&1; then
+  PY=(nixpilot-python)
+elif [ -x /usr/local/venv/bin/python ]; then
+  export PYTHONPATH="/data/openpilot${PYTHONPATH:+:$PYTHONPATH}"
+  PY=(/usr/local/venv/bin/python)
+elif [ -x /data/openpilot/.venv/bin/python ]; then
+  export PYTHONPATH="/data/openpilot${PYTHONPATH:+:$PYTHONPATH}"
+  PY=(/data/openpilot/.venv/bin/python)
+else
+  export PYTHONPATH="/data/openpilot${PYTHONPATH:+:$PYTHONPATH}"
+  PY=(python3)
+fi
+
+"${PY[@]}" - <<'PY'
+import time
+from collections import Counter
+
+try:
+  from cereal import messaging
+except ImportError:
+  from openpilot.cereal import messaging
+
+sm = messaging.SubMaster(["pandaStates", "can"])
+got_ps = False
+for _ in range(30):
+  sm.update(100)
+  if sm.updated["pandaStates"] and sm["pandaStates"]:
+    got_ps = True
+    break
+
+if not got_ps:
+  print("ERROR: no pandaStates received (is pandad / openpilot running?)")
+  raise SystemExit(1)
+
+ps = sm["pandaStates"][0]
+print(f"panda={ps.pandaType} harness={ps.harnessStatus} V={ps.voltage/1000:.2f}V I={ps.current}mA")
+print(f"SBU1={ps.sbu1Voltage:.2f}V SBU2={ps.sbu2Voltage:.2f}V ignLine={ps.ignitionLine} ignCan={ps.ignitionCan}")
+print(f"safety={ps.safetyModel} param={ps.safetyParam} controlsAllowed={ps.controlsAllowed} rxInvalid={ps.safetyRxChecksInvalid}")
+print(f"fault={ps.faultStatus} spiErr={ps.spiErrorCount} txBlk={ps.safetyTxBlocked} rxOvf={ps.rxBufferOverflow} txOvf={ps.txBufferOverflow}")
+for i, cs in enumerate((ps.canState0, ps.canState1, ps.canState2)):
+  print(
+    f"CAN{i}: {cs.canSpeed}kbps rx={cs.totalRxCnt} tx={cs.totalTxCnt} fwd={cs.totalFwdCnt} "
+    f"busOff={cs.busOff} errWarn={cs.errorWarning} errPass={cs.errorPassive} "
+    f"rxErr={cs.receiveErrorCnt} txErr={cs.transmitErrorCnt} lastErr={cs.lastError}"
+  )
+
+counts = Counter()
+t0 = time.monotonic()
+while time.monotonic() - t0 < 1.0:
+  sm.update(50)
+  if sm.updated["can"]:
+    for m in sm["can"]:
+      counts[m.src] += 1
+print("Live CAN frames/sec by bus (0=main, 1=alt/OBD, 2=camera):", dict(sorted(counts.items())))
+PY

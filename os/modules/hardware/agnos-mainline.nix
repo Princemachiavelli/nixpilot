@@ -916,6 +916,7 @@ in
           addressFamilies = [
             "AF_UNIX"
             "AF_NETLINK"
+            "AF_INET"
           ];
         };
       };

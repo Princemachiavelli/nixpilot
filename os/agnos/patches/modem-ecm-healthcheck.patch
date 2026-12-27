@@ -1,0 +1,146 @@
+--- a/modem.py
++++ b/modem.py
+@@ -300,30 +300,71 @@
+ 
+ 
+ class ECMSession:
+-  """Manages Quectel EG25-G CDC-ECM data call (AT+QNETDEVCTL) while NM handles DHCP/routes."""
++  """Manages Quectel EG25-G/EG916Q CDC-ECM data call (AT+QNETDEVCTL) while networkd handles DHCP/routes."""
+   MAX_FAILS = 3
++  MAX_DOWN_POLLS = 2
++  STARTUP_GRACE_S = 15.0
+ 
+   def __init__(self, at_fn):
+     self._at = at_fn
+     self._fails = 0
+     self._active = False
++    self._call_up = False
++    self._down_polls = 0
++    self._started_at = 0.0
+ 
+   def start(self):
+     self._at(f"AT+QNETDEVCTL=1,{DIAL_CID},1")
+     self._active = True
++    self._call_up = False
++    self._down_polls = 0
++    self._started_at = time.monotonic()
+     logging.info(f"ECM data call started on CID {DIAL_CID}")
+ 
+   def kill(self):
+     if self._active:
+       self._at(f"AT+QNETDEVCTL=0,{DIAL_CID},0")
+       self._active = False
++    self._call_up = False
++    self._down_polls = 0
+ 
+-  @staticmethod
+-  def reset_data_port():
+-    pass
++  def reset_data_port(self):
++    """Tear down any stale Quectel ECM binding before redialing AT+QNETDEVCTL=1,<cid>,1."""
++    self._at(f"AT+QNETDEVCTL=0,{DIAL_CID},0")
++    self._call_up = False
++    self._down_polls = 0
++    time.sleep(0.5)
++
++  def poll_health(self, atv_fn) -> bool | None:
++    """Query +QNETDEVCTL: <op>,<cid>,<urc_en>,<state> and track sustained drops."""
++    if not self._active:
++      self._call_up = False
++      return False
++    v = atv_fn("AT+QNETDEVCTL?", "+QNETDEVCTL:")
++    if not v:
++      return None
++    fields = [f.strip() for f in v.split(",")]
++    if len(fields) < 4:
++      return None
++    up = fields[3] == "1"
++    if up:
++      if not self._call_up:
++        logging.info(f"ECM data call active (+QNETDEVCTL: {v})")
++      self._call_up = True
++      self._down_polls = 0
++      self._fails = 0
++    else:
++      self._call_up = False
++      if (time.monotonic() - self._started_at) >= self.STARTUP_GRACE_S:
++        self._down_polls += 1
++        logging.warning(f"ECM data call down (+QNETDEVCTL: {v}), miss {self._down_polls}/{self.MAX_DOWN_POLLS}")
++    return up
++
++  def is_call_up(self) -> bool:
++    return self._call_up
+ 
+   def has_exited(self) -> bool:
+-    return False
++    return self._active and self._down_polls >= self.MAX_DOWN_POLLS
+ 
+   def reset_fail_counter(self):
+     self._fails = 0
+@@ -360,6 +401,7 @@
+     self._session_fd: int | None = None
+     self._cached_ecm_iface: str | None = None
+     self._last_connected_poll: float = -CONNECTED_POLL_INTERVAL
++    self._iface_err_logged = False
+     self.running = True
+     self.S = INITIAL_STATE.copy()
+ 
+@@ -712,11 +754,14 @@
+       return State.DISCONNECTING
+ 
+     now_m = time.monotonic()
+-    if (now_m - self._last_connected_poll) >= CONNECTED_POLL_INTERVAL or not self.S["connected"]:
++    poll_interval = CONNECTED_POLL_INTERVAL if self.S["connected"] else 2.0
++    if (now_m - self._last_connected_poll) >= poll_interval:
+       self._last_connected_poll = now_m
+       with self._at_session() as ok:
+         if ok:
+           self._check_iccid(State.CONNECTED)
++          if self._ecm:
++            self._ppp.poll_health(self._atv)
+           self._poll()
+           self._feed_chrony_nitz()
+         else:
+@@ -725,6 +770,8 @@
+           s.update(self._poll_byte_counters())
+           if s:
+             self._publish_state(**s)
++      if self._ppp.has_exited():
++        return self._handle_pppd_exit()
+     return State.CONNECTED
+ 
+   _FRAC_TZ = {
+@@ -880,18 +927,29 @@
+       if not iface:
+         return {"connected": False, "ip_address": ""} if self.S["connected"] else {}
+       ip, peer = _get_iface_ipv4(iface)
++      self._iface_err_logged = False
+       if ip:
+         if self._ppp.maybe_install_routes(ip, peer):
+           self._ppp.maybe_install_dns(self._read_cellular_dns())
+         if self._ecm:
+-          wan_ip = self._read_cellular_ip()
+-          if wan_ip:
++          if not self._ppp.is_call_up():
++            return {"connected": False, "ip_address": ""} if self.S["connected"] else {}
++          if self._session_fd is not None:
++            wan_ip = self._read_cellular_ip()
++            if not wan_ip:
++              return {"connected": False, "ip_address": ""} if self.S["connected"] else {}
+             ip = wan_ip
++          elif self.S["ip_address"]:
++            ip = self.S["ip_address"]
++          else:
++            return {}
+         return {"ip_address": ip, "connected": True}
+       if self.S["connected"]:
+         return {"connected": False, "ip_address": ""}
+-    except Exception:
+-      pass
++    except Exception as e:
++      if not self._iface_err_logged:
++        logging.warning(f"iface poll failed: {e}")
++        self._iface_err_logged = True
+     return {}
+ 
+   def _read_cellular_dns(self) -> list[str]:
