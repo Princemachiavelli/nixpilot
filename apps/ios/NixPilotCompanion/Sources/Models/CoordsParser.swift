@@ -37,6 +37,7 @@ public enum CoordsParser {
         if let components = URLComponents(string: trimmed), let items = components.queryItems {
             for key in ["q", "name", "address"] {
                 if let val = items.first(where: { $0.name == key })?.value?
+                    .replacingOccurrences(of: "+", with: " ")
                     .trimmingCharacters(in: .whitespacesAndNewlines),
                    !val.isEmpty,
                    !isFullCoordPair(val) {
