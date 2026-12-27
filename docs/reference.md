@@ -99,7 +99,7 @@ nix flake check   # full check suite
 - `boot-img-check-<kernel>-<device>`: Android boot image header, signature, cmdline, format, and DTB checks
 - `camera-backend-<ps>`: verifies compiled `camerad` objects, VisionIPC backend, and required shared libraries
 - `openpilot-core-tests`: upstream openpilot unit tests (`selfdrived`, `controls`, `car`, `navigation`)
-- `gpu-isp-math-test-mainline-pix`, `boot-rollback-test`, `nav-bridge-test`, `aa-sender-test`, `dsp-vision-test`, `dsp-vision-nixos-check`, `sim-viewer-test`, `drive-index-test`, `mapd-preflight-starpilot`, `bundles-preflight-starpilot`
+- `gpu-isp-math-test-mainline-pix`, `boot-rollback-test`, `nav-bridge-test`, `aa-sender-test`, `dsp-vision-test`, `dsp-vision-nixos-check`, `sim-viewer-test`, `drive-index-test`, `drive-analyze-test`, `mapd-preflight-starpilot`, `bundles-preflight-starpilot`
 - `deploy-method0-{upstream,starpilot,example-ascent-2023-sng}`: offline end-to-end Method (0) `deploy.sh` + `git clone --recurse-submodules` regression checks
 - `deploy-method1-{upstream,starpilot,example-ascent-2023-sng}` & `nix-branch-test-upstream`: Method (1) `/nix/store`-symlink hygiene, `compile_qcom_models.py --dry-run`, `os-branch` wiring, `deploy.sh --tree`, and full Ubuntu 24.04 read-only chroot `launch_openpilot.sh` runtime test
 - Example Ascent 2023 behavioral checks: `blendful-test`, `early-e2e-test`, `lateral-maneuvers-test`, `controlsd-mads-card-test`, `modeld-turn-blend-test`, `ascent-longitudinal-test`, `ascent-route-replay-test`, `mapd-profiles-test`, `panda-fw-determinism`
@@ -122,6 +122,7 @@ nix flake check   # full check suite
 | `nix run .#ui-replay-<ps> -- [--web] [--live]` | Replay a route in the openpilot UI |
 | `nix run .#sim-viewer -- serve\|render-turn-gif\|render-hil-gif` | Interactive browser viewer and GIF exporter for closed-loop trajectory JSONs and QEMU/Renode HIL logs |
 | `nix run .#drive-index -- scan\|scan-ssh\|sync-r2\|query\|sql\|stats\|serve` | Deterministic telemetry segment classifier, Cloudflare R2 + DuckDB Parquet catalog, SQL CLI, and Drive Explorer web UI |
+| `nix run .#drive-analyze -- summary\|events\|topics\|timeseries\|can\|compare\|pull` | Deep offline `rlog`/`qlog` drive telemetry, timing, CAN, event timeline, route comparison, and moving-vehicle-safe SSH pull |
 | `nix run .#sim-test-<ps> -- OUT_DIR` | Run `systemd-nspawn` drive simulation with host CUDA |
 | `nix run .#sim-test-relaxed-<ps>` / `sim-test-springbok-upstream` | Container simulation with relaxed personality or Springbok 1.0 model |
 | `nix run .#flash-<ps> -- comma@<ip> [--reboot]` | Flash Native NixOS image to the inactive A/B slot over SSH (use `flash-with-models-<ps>` for QCOM models) |
@@ -140,6 +141,8 @@ nix flake check   # full check suite
 | `scripts/sync-lfs` | Regenerate `openpilot/lfs.json` hashes from pinned `openpilot` |
 | `scripts/export-patchset <patchset> <component> <repo-dir> <base>..<branch>` | Export git commits into `patchsets/` (supports `vehicles/<car>` subpaths) |
 | `scripts/deploy-device [--copy-only] [--host <host>] <toplevel> [profile]` | Daemon-mediated NixOS deployment via `nix-store -r` / `nix copy` / `zstd` export + rollback-safe switch + GC |
-| `scripts/device-health-check comma@<ip> [sec]` | Offroad/onroad device telemetry & systemd/modem/cereal health check |
+| `scripts/analyze-drive <subcmd> ...` | Wrapper for `tools/drive-analyze/analyze_drive.py` (`nix run .#drive-analyze`) |
+| `scripts/device-health-check [--rt] [--json] [--strict] comma@<ip> [sec]` | Offroad/onroad comma device telemetry, RT/`spi0`, systemd, LTE/CDC-ECM, Tailscale, moving-vehicle safety gate & verdict |
+| `scripts/system-health-check [--comma <host>] [--orin <host>] [--host] [--harness] [--json]` | Unified system health check across comma device, OBD-C harness, Jetson Orin NX Jetlink companion, and local workstation |
 | `scripts/device-camera-bench comma@<ip> [sec]` | Standardized camera / modelV2 / power benchmark |
 | `scripts/comma-usb-gadget [up\|down\|status] [comma@<ip>]` | Manage comma four USB-C Ethernet gadget & print peer IPv6 link-local |

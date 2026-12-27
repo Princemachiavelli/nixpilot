@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Wrapper for tools/drive-analyze/analyze_drive.py.
+# Uses local python3 when capnp + zstandard are available; otherwise delegates to `nix run .#drive-analyze`.
+set -euo pipefail
+
+REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
+SCRIPT="$REPO_ROOT/tools/drive-analyze/analyze_drive.py"
+
+if command -v python3 >/dev/null 2>&1 \
+  && python3 -c "import capnp, zstandard" >/dev/null 2>&1; then
+  exec python3 "$SCRIPT" "$@"
+fi
+
+if command -v nix >/dev/null 2>&1 && [ -f "$REPO_ROOT/flake.nix" ]; then
+  exec nix run "$REPO_ROOT#drive-analyze" -- "$@"
+fi
+
+echo "error: need python3 with pycapnp+zstandard, or nix with $REPO_ROOT/flake.nix" >&2
+exit 1

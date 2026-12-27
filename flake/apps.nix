@@ -6,6 +6,7 @@
       pkgs,
       pkgsDevice,
       npPkgsDevice,
+      python,
       stacks,
       deviceVmsFor,
       nixosFor,
@@ -360,6 +361,29 @@
                   '';
                 }
               }/bin/drive-index";
+            };
+
+          # Deep offline rlog/qlog drive telemetry, timing, CAN, event timeline, and safe SSH pull analyzer
+          drive-analyze =
+            let
+              schemas = (stacks.example-ascent-2023-mainline-pix-sng or stacks.upstream).capnp-schemas;
+            in
+            {
+              type = "app";
+              meta.description = "Analyze openpilot drive rlogs/qlogs (summary, events, topics, timeseries, CAN, compare, safe SSH pull)";
+              program = "${
+                pkgs.writeShellApplication {
+                  name = "drive-analyze";
+                  runtimeInputs = [
+                    python
+                    pkgs.openssh
+                  ];
+                  text = ''
+                    export NIXPILOT_CAPNP_SCHEMA_DIR="''${NIXPILOT_CAPNP_SCHEMA_DIR:-${schemas}}"
+                    exec python3 ${../tools/drive-analyze}/analyze_drive.py "$@"
+                  '';
+                }
+              }/bin/drive-analyze";
             };
         };
     };

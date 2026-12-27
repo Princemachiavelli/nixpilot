@@ -514,6 +514,33 @@ in
             pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../tests/host/test_drive_index.py}" 2>&1 | tee $out
           '';
 
+      # Host tests for tools/drive-analyze and health check scripts (real Cap'n Proto rlog.zst decoding + CLI gates)
+      driveAnalyzeTest =
+        let
+          schemas = (stacks.example-ascent-2023-mainline-pix-sng or stacks.upstream).capnp-schemas;
+          testPython = npPkgs.python312.withPackages (
+            ps: with ps; [
+              pycapnp
+              zstandard
+              pytest
+            ]
+          );
+        in
+        pkgs.runCommand "drive-analyze-test"
+          {
+            nativeBuildInputs = [
+              testPython
+              pkgs.bash
+            ];
+          }
+          ''
+            export NIXPILOT_DRIVE_ANALYZE_DIR="${../tools/drive-analyze}"
+            export NIXPILOT_SCRIPTS_DIR="${../scripts}"
+            export NIXPILOT_CAPNP_SCHEMA_DIR="${schemas}"
+            export HOME="$TMPDIR"
+            pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../tests/host/test_drive_analyze.py}" 2>&1 | tee $out
+          '';
+
       # Host tests for controlsd MADS pause/resume/EPS-stall guards and card.py cold-boot POST wait
       controlsdMadsCardTest = mkHostPytestCheck {
         name = "controlsd-mads-card-test";
@@ -1226,6 +1253,7 @@ in
           lateral-maneuvers-test = lateralManeuversTest;
           sim-viewer-test = simViewerTest;
           drive-index-test = driveIndexTest;
+          drive-analyze-test = driveAnalyzeTest;
           controlsd-mads-card-test = controlsdMadsCardTest;
           modeld-turn-blend-test = modeldTurnBlendTest;
           driving-stack-properties-test = drivingStackPropertiesTest;

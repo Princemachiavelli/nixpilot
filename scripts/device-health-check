@@ -1,60 +1,151 @@
 #!/usr/bin/env bash
 # Comprehensive offroad/onroad health check for a comma device (Native NixOS or stock AGNOS).
 #
-# Usage: [SSH_OPTS="-i ~/.ssh/id_ed25519"] scripts/device-health-check comma@<ip> [duration-seconds]
+# Usage:
+#   [SSH_OPTS="-i ~/.ssh/id_ed25519"] scripts/device-health-check [options] <comma@ip|local> [duration-seconds]
 #
-# Checks system version/profile/bootctl, failed systemd units, disk usage, LTE/eSIM modem state,
-# openpilot processes, live cereal telemetry (cameras, modelV2, driverStateV2, deviceState,
-# pandaStates, carState, selfdriveState), latest recorded segment, and recent dmesg errors.
+# Options:
+#   --host <target>       SSH target (e.g. comma@<ip> or <ip>); defaults to positional arg or $NIXPILOT_HOSTS
+#   --local               Run directly on the local comma device without SSH
+#   --ssh-key <path>      SSH private key path (or set $NIXPILOT_SSH_KEY)
+#   --duration <secs>     Cereal telemetry sample window in seconds (default: 5)
+#   --rt                  Include detailed RT scheduler, IRQ affinity, and page-fault audit
+#   --journal-warn        Include boot journal priority <= 4 warning count & recent lines
+#   --json                Emit structured JSON health report instead of human text
+#   --strict              Exit non-zero if overall verdict is FAIL (or WARN with --strict-warn)
+#   --strict-warn         Exit non-zero on WARN or FAIL
+#   -h, --help            Show this usage help
 set -euo pipefail
 
-if [ $# -lt 1 ] || [ $# -gt 2 ]; then
-  sed -n '2,9p' "$0"
-  exit 1
-fi
+usage() {
+  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+}
 
-target=$1
-duration=${2:-5}
-if ! [[ "$duration" =~ ^[1-9][0-9]*$ ]]; then
-  echo "error: duration must be a positive integer (got: '$duration')" >&2
+TARGET=""
+DURATION=""
+LOCAL_MODE=0
+SSH_KEY="${NIXPILOT_SSH_KEY:-}"
+INCLUDE_RT=0
+INCLUDE_JOURNAL_WARN=0
+JSON_OUT=0
+STRICT=0
+STRICT_WARN=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --host)
+      TARGET="${2:?--host requires a target}"
+      shift 2
+      ;;
+    --local)
+      LOCAL_MODE=1
+      shift
+      ;;
+    --ssh-key)
+      SSH_KEY="${2:?--ssh-key requires a path}"
+      shift 2
+      ;;
+    --duration)
+      DURATION="${2:?--duration requires seconds}"
+      shift 2
+      ;;
+    --rt)
+      INCLUDE_RT=1
+      shift
+      ;;
+    --journal-warn)
+      INCLUDE_JOURNAL_WARN=1
+      shift
+      ;;
+    --json)
+      JSON_OUT=1
+      shift
+      ;;
+    --strict)
+      STRICT=1
+      shift
+      ;;
+    --strict-warn)
+      STRICT=1
+      STRICT_WARN=1
+      shift
+      ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      echo "error: unknown flag '$1'" >&2
+      usage >&2
+      exit 2
+      ;;
+    *)
+      if [ -z "$TARGET" ] && [ "$LOCAL_MODE" -eq 0 ]; then
+        TARGET="$1"
+      elif [ -z "$DURATION" ]; then
+        DURATION="$1"
+      else
+        echo "error: unexpected extra argument '$1'" >&2
+        usage >&2
+        exit 2
+      fi
+      shift
+      ;;
+  esac
+done
+
+DURATION="${DURATION:-5}"
+if ! [[ "$DURATION" =~ ^[1-9][0-9]*$ ]]; then
+  echo "error: duration must be a positive integer (got: '$DURATION')" >&2
   exit 2
 fi
 
-# shellcheck disable=SC2086
-ssh ${SSH_OPTS:-} -o ConnectTimeout=10 "$target" "DURATION=$duration bash -s" <<'REMOTE'
+if [ "$TARGET" = "local" ]; then
+  LOCAL_MODE=1
+  TARGET=""
+fi
+
+SSH_ARGS=(-o ConnectTimeout=10 -o ControlPath=none)
+if [ -n "$SSH_KEY" ]; then
+  SSH_ARGS+=(-i "$SSH_KEY")
+fi
+if [ -n "${SSH_OPTS:-}" ]; then
+  read -r -a EXTRA_SSH <<< "$SSH_OPTS"
+  SSH_ARGS+=("${EXTRA_SSH[@]}")
+fi
+
+if [ "$LOCAL_MODE" -eq 0 ] && [ -z "$TARGET" ]; then
+  if [ -n "${NIXPILOT_HOSTS:-}" ]; then
+    read -r -a CANDIDATES <<< "$NIXPILOT_HOSTS"
+    for h in "${CANDIDATES[@]}"; do
+      cand="$h"
+      [[ "$cand" == *@* ]] || cand="comma@$cand"
+      if ssh "${SSH_ARGS[@]}" -o ConnectTimeout=3 "$cand" true >/dev/null 2>&1; then
+        TARGET="$cand"
+        break
+      fi
+    done
+    if [ -z "$TARGET" ]; then
+      echo "error: no reachable comma device in NIXPILOT_HOSTS='${NIXPILOT_HOSTS}'" >&2
+      exit 1
+    fi
+  else
+    usage >&2
+    exit 1
+  fi
+fi
+
+if [ "$LOCAL_MODE" -eq 0 ] && [[ "$TARGET" != *@* ]]; then
+  TARGET="comma@$TARGET"
+fi
+
+REMOTE_SCRIPT=$(
+  cat <<'REMOTE'
 set -euo pipefail
-
-echo "=== SYSTEM ==="
-echo "kernel:  $(uname -r)"
-[ -r /VERSION ] && echo "version: $(cat /VERSION)"
-[ -r /run/current-system/nixpilot-meta ] && tr '\n' ' ' < /run/current-system/nixpilot-meta && echo ""
-df -h / | awk 'NR==2 {printf "rootfs:  %s / %s (%s free, %s used)\n", $3, $2, $4, $5}'
-if [ -x /run/current-system/sw/bin/nixpilot-bootctl ]; then
-  echo "bootctl: $(sudo -n /run/current-system/sw/bin/nixpilot-bootctl status 2>/dev/null | tr '\n' ' ' || echo 'n/a')"
-fi
-
-echo "=== FAILED SYSTEMD UNITS ==="
-failed=$(systemctl --failed --no-legend --no-pager 2>/dev/null || true)
-if [ -z "$failed" ]; then
-  echo "none (0 failed)"
-else
-  echo "$failed"
-fi
-
-echo "=== LTE / MODEM / PRIME ==="
-if [ -r /dev/shm/modem ]; then
-  grep -E '"(state|connected|registration|operator|network_type|signal_strength|ip_address|iccid)"' /dev/shm/modem || true
-else
-  echo "modem state: /dev/shm/modem missing (modem.service=$(systemctl is-active modem.service 2>/dev/null || echo unknown))"
-fi
-ip -4 -brief addr show ppp0 2>/dev/null || echo "ppp0: down"
-printf "DongleId=%s PrimeType=%s\n" \
-  "$(cat /data/params/d/DongleId 2>/dev/null || echo unset)" \
-  "$(cat /data/params/d/PrimeType 2>/dev/null || echo unset)"
-
-echo "=== OPENPILOT PROCESSES ==="
-pgrep -af "camerad|modeld|dmonitoringmodeld|encoderd|pandad|soundd|micd|mapd|sensord|ubloxd|pigeond|selfdrived|controlsd|ui\.ui" \
-  | grep -v "pgrep" | sort || echo "(none running)"
 
 # Prefer nixpilot-python on Native NixOS (exact active openpilot python + PYTHONPATH);
 # otherwise discover PYTHONPATH from a running openpilot process (stock AGNOS fallback).
@@ -62,7 +153,7 @@ if command -v nixpilot-python >/dev/null 2>&1; then
   PYBIN=$(command -v nixpilot-python)
 else
   OP_PYTHONPATH=""
-  for pat in "openpilot\.selfdrive\.ui\.ui" "openpilot\.system\.manager" "openpilot\.selfdrive\.selfdrived"; do
+  for pat in "openpilot\.selfdrive\.ui\.ui" "openpilot\.system\.manager" "openpilot\.selfdrive\.selfdrived" "fused_controlsd"; do
     pid=$(pgrep -f "$pat" | head -n 1 || true)
     if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
       OP_PYTHONPATH=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^PYTHONPATH=//p' | head -n 1 || true)
@@ -77,144 +168,817 @@ else
   [ -x "$PYBIN" ] || PYBIN=/usr/local/venv/bin/python3
 fi
 
-echo "=== LIVE CEREAL TELEMETRY (${DURATION}s) ==="
 "$PYBIN" - <<'PY'
-import os, subprocess, time
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
 from pathlib import Path
 
-try:
-  import openpilot.cereal.messaging as messaging
-  from openpilot.cereal.services import SERVICE_LIST
-except ImportError:
-  import cereal.messaging as messaging
-  from cereal.services import SERVICE_LIST
-
 duration = float(os.environ.get("DURATION", "5"))
-cam_pids = subprocess.run(["pgrep", "-x", "camerad"], capture_output=True, text=True).stdout.split()
-cam_pid = cam_pids[0] if cam_pids else None
+include_rt = os.environ.get("INCLUDE_RT", "0") == "1"
+include_journal_warn = os.environ.get("INCLUDE_JOURNAL_WARN", "0") == "1"
+json_out = os.environ.get("JSON_OUT", "0") == "1"
 
-def proc_ticks(p):
-  if not p:
+
+def run_cmd(cmd, timeout=5):
+  try:
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    return p.returncode, p.stdout.strip(), p.stderr.strip()
+  except Exception as e:
+    return 127, "", str(e)
+
+
+def read_text(path):
+  try:
+    return Path(path).read_text(encoding="utf-8", errors="replace").strip()
+  except OSError:
+    return None
+
+
+def df_info(path):
+  try:
+    u = shutil.disk_usage(path)
+    used_pct = round(100.0 * (u.total - u.free) / max(1, u.total), 1)
+    return {
+      "path": path,
+      "total_gb": round(u.total / (1024**3), 2),
+      "free_gb": round(u.free / (1024**3), 2),
+      "used_pct": used_pct,
+    }
+  except OSError:
+    return None
+
+
+def mem_info():
+  raw = read_text("/proc/meminfo") or ""
+  vals = {}
+  for line in raw.splitlines():
+    parts = line.split()
+    if len(parts) >= 2 and parts[1].isdigit():
+      vals[parts[0].rstrip(":")] = int(parts[1])
+  total_mb = round(vals.get("MemTotal", 0) / 1024.0, 1)
+  avail_mb = round(vals.get("MemAvailable", vals.get("MemFree", 0)) / 1024.0, 1)
+  swap_total_mb = round(vals.get("SwapTotal", 0) / 1024.0, 1)
+  psi = {}
+  for kind in ("memory", "cpu", "io"):
+    txt = read_text(f"/proc/pressure/{kind}")
+    if txt:
+      first = txt.splitlines()[0]
+      psi[kind] = first
+  return {
+    "total_mb": total_mb,
+    "available_mb": avail_mb,
+    "swap_total_mb": swap_total_mb,
+    "psi": psi,
+  }
+
+
+def uptime_seconds():
+  raw = read_text("/proc/uptime") or "0"
+  try:
+    return round(float(raw.split()[0]), 1)
+  except ValueError:
+    return 0.0
+
+
+def proc_ticks(pid):
+  if not pid:
     return None
   try:
-    parts = Path(f"/proc/{p}/stat").read_text().split()
+    parts = Path(f"/proc/{pid}/stat").read_text().split()
     return int(parts[13]) + int(parts[14])
   except Exception:
     return None
 
-road_svc = "narrowRoadCameraState" if "narrowRoadCameraState" in SERVICE_LIST else "roadCameraState"
-wide_svc = "wideRoadCameraState"
-driver_svc = "cabinCameraState" if "cabinCameraState" in SERVICE_LIST else "driverCameraState"
-cams = [road_svc, wide_svc, driver_svc]
 
-clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
-sm = messaging.SubMaster([
-  *cams,
-  "modelV2",
-  "driverStateV2",
-  "driverMonitoringState",
-  "deviceState",
-  "pandaStates",
-  "carParams",
-  "carState",
-  "selfdriveState",
-  "onroadEvents",
-])
+def pct(xs, q):
+  if not xs:
+    return None
+  s = sorted(xs)
+  pos = (len(s) - 1) * q
+  lo = int(pos)
+  hi = min(len(s) - 1, lo + 1)
+  return round(s[lo] * (1.0 - (pos - lo)) + s[hi] * (pos - lo), 2)
 
-counts = {k: 0 for k in cams}
-drops = {k: 0 for k in cams}
-last_fid = {k: None for k in cams}
-m2_ms = []
-dm_ms = []
-dm_state_cnt = 0
-gpu_pct = []
-power_w = []
-cpu_temps = []
 
-t0 = time.monotonic()
-c0 = proc_ticks(cam_pid)
-while time.monotonic() - t0 < duration:
-  sm.update(100)
-  for k in cams:
-    if sm.updated[k]:
-      counts[k] += 1
-      fid = sm[k].frameId
-      if last_fid[k] is not None and fid > last_fid[k] + 1:
-        drops[k] += fid - last_fid[k] - 1
-      last_fid[k] = fid
-  if sm.updated["modelV2"]:
-    m2_ms.append(sm["modelV2"].modelExecutionTime * 1000.0)
-  if sm.updated["driverStateV2"]:
-    dm_ms.append(sm["driverStateV2"].modelExecutionTime * 1000.0)
-  if sm.updated["driverMonitoringState"]:
-    dm_state_cnt += 1
-  if sm.updated["deviceState"]:
-    ds = sm["deviceState"]
-    gpu_pct.append(ds.gpuUsagePercent)
-    if ds.powerDrawW > 0:
-      power_w.append(ds.powerDrawW)
-    if ds.cpuTempC:
-      cpu_temps.append(max(ds.cpuTempC))
+report = {
+  "target": socket.gethostname(),
+  "timestamp_unix": int(time.time()),
+  "system": {},
+  "systemd": {},
+  "network": {},
+  "processes": [],
+  "rt": {},
+  "telemetry": {},
+  "safety_gate": {},
+  "latest_segment": None,
+  "logs": {},
+  "verdict": "PASS",
+  "failures": [],
+  "warnings": [],
+}
 
-elapsed = max(time.monotonic() - t0, 1e-6)
-c1 = proc_ticks(cam_pid)
-cam_cpu = f"{100.0 * (c1 - c0) / (clk_tck * elapsed):.1f}%" if (c0 is not None and c1 is not None) else "n/a"
+# 1. System / boot / storage / memory
+meta = {}
+meta_txt = read_text("/run/current-system/nixpilot-meta")
+if meta_txt:
+  for line in meta_txt.splitlines():
+    if "=" in line:
+      k, v = line.split("=", 1)
+      meta[k.strip()] = v.strip()
 
-def avg(xs):
-  return sum(xs) / len(xs) if xs else 0.0
+bootctl_status = None
+if Path("/run/current-system/sw/bin/nixpilot-bootctl").exists():
+  rc, out, _ = run_cmd(["sudo", "-n", "/run/current-system/sw/bin/nixpilot-bootctl", "status"])
+  if rc == 0 and out:
+    bootctl_status = " ".join(out.splitlines())
 
-ds = sm["deviceState"]
-print(f"onroad={ds.started} elapsed={elapsed:.1f}s camerad_cpu={cam_cpu}")
-for k in cams:
-  print(f"  {k}: {counts[k]} ({counts[k]/elapsed:.1f} Hz) drops={drops[k]}")
-if m2_ms:
-  print(f"  modelV2: {len(m2_ms)} ({len(m2_ms)/elapsed:.1f} Hz) avg={avg(m2_ms):.2f} ms (min={min(m2_ms):.2f}, max={max(m2_ms):.2f})")
-else:
-  print("  modelV2: 0 frames")
-if dm_ms:
-  print(f"  driverStateV2: {len(dm_ms)} ({len(dm_ms)/elapsed:.1f} Hz) avg={avg(dm_ms):.2f} ms (min={min(dm_ms):.2f}, max={max(dm_ms):.2f})")
-else:
-  print("  driverStateV2: 0 frames")
-dms = sm["driverMonitoringState"]
-dms_fields = [f"{n}={getattr(dms, n)}" for n in ("faceDetected", "isActiveMode", "awarenessStatus") if hasattr(dms, n)]
-print(f"  driverMonitoringState: {dm_state_cnt} ({dm_state_cnt/elapsed:.1f} Hz)" + (" " + " ".join(dms_fields) if dms_fields else ""))
-print(f"  deviceState: gpu={avg(gpu_pct):.1f}% power={avg(power_w):.2f}W max_cpu={max(cpu_temps) if cpu_temps else 0:.1f}C net={ds.networkType}/{ds.networkStrength}")
-if sm["pandaStates"]:
-  ps = sm["pandaStates"][0]
-  print(
-    f"  panda: hw={ps.pandaType} safety={ps.safetyModel} param=0x{ps.safetyParam:x} "
-    f"txBlocked={ps.safetyTxBlocked} rxInvalid={ps.safetyRxInvalid} "
-    f"fault={ps.faultStatus} faults={list(ps.faults)} v={ps.voltage/1000:.2f}V ign={ps.ignitionLine or ps.ignitionCan}"
+last_working = None
+if Path("/run/current-system/sw/bin/nixpilot-last-working").exists():
+  rc, out, _ = run_cmd(["/run/current-system/sw/bin/nixpilot-last-working", "status"])
+  if rc == 0 and out:
+    last_working = " ".join(out.splitlines())
+
+boot_metric = None
+bm_txt = read_text("/data/nixpilot/boot-metrics.jsonl")
+if bm_txt:
+  lines = [ln for ln in bm_txt.splitlines() if ln.strip()]
+  if lines:
+    try:
+      boot_metric = json.loads(lines[-1])
+    except ValueError:
+      boot_metric = {"raw": lines[-1]}
+
+report["system"] = {
+  "kernel": os.uname().release,
+  "version": read_text("/VERSION"),
+  "uptime_s": uptime_seconds(),
+  "loadavg": read_text("/proc/loadavg"),
+  "nixpilot_meta": meta,
+  "bootctl": bootctl_status,
+  "last_working": last_working,
+  "last_boot_metric": boot_metric,
+  "disk_root": df_info("/"),
+  "disk_data": df_info("/data"),
+  "memory": mem_info(),
+}
+
+# 2. Systemd units
+_, failed_out, _ = run_cmd(["systemctl", "--failed", "--no-legend", "--no-pager"])
+failed_units = [ln.strip() for ln in failed_out.splitlines() if ln.strip()]
+key_units = [
+  "comma.service",
+  "nixpilot-ui.service",
+  "modem.service",
+  "tailscaled.service",
+  "nixpilot-mapd.service",
+  "nixpilot-nav-bridge.service",
+  "nixpilot-boot-confirm.service",
+  "nixpilot-rt-irq.service",
+  "nixpilot-r2-sync.timer",
+]
+unit_states = {}
+for u in key_units:
+  _, st, _ = run_cmd(["systemctl", "is-active", u])
+  if st and st != "inactive":
+    unit_states[u] = st
+  else:
+    _, en, _ = run_cmd(["systemctl", "is-enabled", u])
+    if en in ("enabled", "static", "indirect"):
+      unit_states[u] = st or "inactive"
+
+report["systemd"] = {
+  "failed_units": failed_units,
+  "key_units": unit_states,
+}
+
+# 3. Network, LTE/modem (CDC-ECM & legacy ppp0), Wi-Fi, Tailscale
+_, ip_brief, _ = run_cmd(["ip", "-4", "-brief", "addr"])
+_, def_route, _ = run_cmd(["ip", "-4", "route", "show", "default"])
+modem_state = None
+modem_raw = read_text("/dev/shm/modem")
+if modem_raw:
+  try:
+    m = json.loads(modem_raw)
+    modem_state = {
+      k: m.get(k)
+      for k in ("state", "connected", "registration", "operator", "network_type", "signal_strength", "ip_address", "iccid")
+      if k in m
+    }
+  except ValueError:
+    modem_state = {"raw": modem_raw[:300]}
+
+ts_status = None
+if shutil.which("tailscale"):
+  rc, out, _ = run_cmd(["tailscale", "status", "--self", "--json"])
+  if rc == 0 and out:
+    try:
+      tj = json.loads(out)
+      self_node = tj.get("Self") or {}
+      ts_status = {
+        "backend_state": tj.get("BackendState"),
+        "dns_name": self_node.get("DNSName"),
+        "ips": self_node.get("TailscaleIPs"),
+        "online": self_node.get("Online"),
+      }
+    except ValueError:
+      pass
+
+report["network"] = {
+  "interfaces": [ln for ln in ip_brief.splitlines() if ln.strip()],
+  "default_route": def_route or None,
+  "modem": modem_state,
+  "tailscale": ts_status,
+  "dongle_id": read_text("/data/params/d/DongleId"),
+  "prime_type": read_text("/data/params/d/PrimeType"),
+}
+
+# 4. Openpilot processes & RT scheduling audit
+proc_pat = (
+  "camerad|modeld|dmonitoringmodeld|encoderd|pandad|soundd|micd|mapd|sensord|"
+  "ubloxd|pigeond|selfdrived|controlsd|fused_controlsd|plannerd|radard|loggerd|"
+  "locationd|calibrationd|nixpilot-ui|jetlinkd|vasmd|vision_signsd|ui\\.ui"
+)
+_, pg_out, _ = run_cmd(["pgrep", "-af", proc_pat])
+procs = [ln for ln in sorted(pg_out.splitlines()) if "pgrep" not in ln and ln.strip()]
+report["processes"] = procs
+
+# Check spi0 RT priority (detect FF 1 priority inversion vs FF >= 55)
+spi0_info = None
+_, ps_spi, _ = run_cmd(["ps", "-eo", "pid,cls,rtprio,psr,comm"])
+rt_threads = []
+for ln in ps_spi.splitlines()[1:]:
+  parts = ln.split(None, 4)
+  if len(parts) < 5:
+    continue
+  pid, cls, rtprio, psr, comm = parts
+  if comm.startswith("spi0"):
+    spi0_info = {"pid": int(pid), "cls": cls, "rtprio": rtprio, "cpu": int(psr), "comm": comm}
+  if include_rt and cls in ("FF", "RR"):
+    rt_threads.append({"pid": int(pid), "cls": cls, "rtprio": rtprio, "cpu": int(psr), "comm": comm})
+
+rt_proc_mem = []
+if include_rt:
+  _, ps_mem, _ = run_cmd(["ps", "-eo", "pid,cls,rtprio,psr,rss,majflt,comm", "--sort=-rss"])
+  for ln in ps_mem.splitlines()[1:]:
+    parts = ln.split(None, 6)
+    if len(parts) < 7:
+      continue
+    pid, cls, rtprio, psr, rss, majflt, comm = parts
+    if re.search(r"camerad|modeld|pandad|fused_control|selfdrived|controlsd|nixpilot-ui|plannerd|loggerd|encoderd|jetlink", comm):
+      rt_proc_mem.append({
+        "pid": int(pid),
+        "cls": cls,
+        "rtprio": rtprio,
+        "cpu": int(psr),
+        "rss_mb": round(int(rss) / 1024.0, 1),
+        "majflt": int(majflt),
+        "comm": comm,
+      })
+
+report["rt"] = {
+  "spi0": spi0_info,
+  "rt_procs": rt_proc_mem,
+  "rt_threads_count": len(rt_threads) if include_rt else None,
+}
+
+# 5. Live cereal telemetry (read-only SubMaster)
+cereal_error = None
+try:
+  try:
+    import openpilot.cereal.messaging as messaging
+    from openpilot.cereal.services import SERVICE_LIST
+  except ImportError:
+    import cereal.messaging as messaging
+    from cereal.services import SERVICE_LIST
+
+  cam_pids = subprocess.run(["pgrep", "-x", "camerad"], capture_output=True, text=True).stdout.split()
+  cam_pid = cam_pids[0] if cam_pids else None
+
+  road_svc = "narrowRoadCameraState" if "narrowRoadCameraState" in SERVICE_LIST else "roadCameraState"
+  wide_svc = "wideRoadCameraState"
+  driver_svc = "cabinCameraState" if "cabinCameraState" in SERVICE_LIST else "driverCameraState"
+  cams = [road_svc, wide_svc, driver_svc]
+
+  optional_svcs = [
+    s for s in ("liveCalibration", "gpsLocationExternal", "carControl", "mapdOut", "nixpilotVisionSigns")
+    if s in SERVICE_LIST
+  ]
+  sub_list = [
+    *cams,
+    "modelV2",
+    "driverStateV2",
+    "driverMonitoringState",
+    "deviceState",
+    "pandaStates",
+    "carParams",
+    "carState",
+    "selfdriveState",
+    "onroadEvents",
+    *optional_svcs,
+  ]
+
+  clk_tck = os.sysconf(os.sysconf_names["SC_CLK_TCK"])
+  sm = messaging.SubMaster(sub_list)
+
+  counts = {k: 0 for k in cams}
+  drops = {k: 0 for k in cams}
+  last_fid = {k: None for k in cams}
+  m2_ms = []
+  dm_ms = []
+  dm_state_cnt = 0
+  gpu_pct = []
+  mem_pct = []
+  power_w = []
+  cpu_temps = []
+
+  t0 = time.monotonic()
+  c0 = proc_ticks(cam_pid)
+  while time.monotonic() - t0 < duration:
+    sm.update(100)
+    for k in cams:
+      if sm.updated[k]:
+        counts[k] += 1
+        fid = sm[k].frameId
+        if last_fid[k] is not None and fid > last_fid[k] + 1:
+          drops[k] += fid - last_fid[k] - 1
+        last_fid[k] = fid
+    if sm.updated["modelV2"]:
+      m2_ms.append(sm["modelV2"].modelExecutionTime * 1000.0)
+    if sm.updated["driverStateV2"]:
+      dm_ms.append(sm["driverStateV2"].modelExecutionTime * 1000.0)
+    if sm.updated["driverMonitoringState"]:
+      dm_state_cnt += 1
+    if sm.updated["deviceState"]:
+      ds = sm["deviceState"]
+      gpu_pct.append(ds.gpuUsagePercent)
+      mem_pct.append(ds.memoryUsagePercent)
+      if ds.powerDrawW > 0:
+        power_w.append(ds.powerDrawW)
+      if ds.cpuTempC:
+        cpu_temps.append(max(ds.cpuTempC))
+
+  elapsed = max(time.monotonic() - t0, 1e-6)
+  c1 = proc_ticks(cam_pid)
+  cam_cpu_pct = round(100.0 * (c1 - c0) / (clk_tck * elapsed), 1) if (c0 is not None and c1 is not None) else None
+
+  def avg(xs):
+    return round(sum(xs) / len(xs), 2) if xs else None
+
+  ds = sm["deviceState"]
+  tel = {
+    "elapsed_s": round(elapsed, 2),
+    "onroad": bool(ds.started),
+    "camerad_cpu_pct": cam_cpu_pct,
+    "cameras": {
+      k: {"frames": counts[k], "hz": round(counts[k] / elapsed, 1), "drops": drops[k]}
+      for k in cams
+    },
+    "modelV2": {
+      "frames": len(m2_ms),
+      "hz": round(len(m2_ms) / elapsed, 1),
+      "avg_ms": avg(m2_ms),
+      "p95_ms": pct(m2_ms, 0.95),
+      "max_ms": round(max(m2_ms), 2) if m2_ms else None,
+    },
+    "driverStateV2": {
+      "frames": len(dm_ms),
+      "hz": round(len(dm_ms) / elapsed, 1),
+      "avg_ms": avg(dm_ms),
+      "p95_ms": pct(dm_ms, 0.95),
+      "max_ms": round(max(dm_ms), 2) if dm_ms else None,
+    },
+    "driverMonitoringState": {
+      "frames": dm_state_cnt,
+      "hz": round(dm_state_cnt / elapsed, 1),
+      "faceDetected": getattr(sm["driverMonitoringState"], "faceDetected", None),
+      "isActiveMode": getattr(sm["driverMonitoringState"], "isActiveMode", None),
+      "awarenessStatus": round(float(getattr(sm["driverMonitoringState"], "awarenessStatus", 0.0)), 3),
+    },
+    "deviceState": {
+      "gpu_pct_avg": avg(gpu_pct),
+      "mem_pct_avg": avg(mem_pct),
+      "power_w_avg": avg(power_w),
+      "cpu_temp_max_c": round(max(cpu_temps), 1) if cpu_temps else None,
+      "thermalStatus": str(getattr(ds, "thermalStatus", "")),
+      "freeSpacePercent": round(float(getattr(ds, "freeSpacePercent", 0.0)), 1),
+      "networkType": str(ds.networkType),
+      "networkStrength": str(ds.networkStrength),
+    },
+  }
+
+  if sm["pandaStates"]:
+    ps = sm["pandaStates"][0]
+    rx_inv = getattr(ps, "safetyRxInvalid", getattr(ps, "safetyRxChecksInvalid", 0))
+    can_buses = {}
+    for idx, attr in enumerate(("canState0", "canState1", "canState2")):
+      cstate = getattr(ps, attr, None)
+      if cstate is not None:
+        can_buses[f"can{idx}"] = {
+          "busOff": bool(cstate.busOff),
+          "errorPassive": bool(cstate.errorPassive),
+          "rxErr": int(cstate.receiveErrorCnt),
+          "txErr": int(cstate.transmitErrorCnt),
+        }
+    tel["panda"] = {
+      "type": str(ps.pandaType),
+      "harness": str(getattr(ps, "harnessStatus", "")),
+      "safetyModel": str(ps.safetyModel),
+      "safetyParam": f"0x{int(ps.safetyParam):x}",
+      "controlsAllowed": bool(ps.controlsAllowed),
+      "txBlocked": int(ps.safetyTxBlocked),
+      "rxInvalid": int(rx_inv),
+      "spiErr": int(getattr(ps, "spiErrorCount", 0)),
+      "faultStatus": str(ps.faultStatus),
+      "faults": [str(f) for f in ps.faults],
+      "voltage_v": round(ps.voltage / 1000.0, 2),
+      "sbu1_v": round(float(getattr(ps, "sbu1Voltage", 0.0)), 2),
+      "sbu2_v": round(float(getattr(ps, "sbu2Voltage", 0.0)), 2),
+      "ignition": bool(ps.ignitionLine or ps.ignitionCan),
+      "can_buses": can_buses,
+    }
+
+  if sm.seen["carParams"]:
+    cp = sm["carParams"]
+    tel["carParams"] = {
+      "fingerprint": str(cp.carFingerprint),
+      "pcmCruise": bool(cp.pcmCruise),
+      "openpilotLong": bool(cp.openpilotLongitudinalControl),
+      "flags": f"0x{int(cp.flags):x}",
+    }
+
+  if sm.seen["carState"]:
+    cs = sm["carState"]
+    tel["carState"] = {
+      "canValid": bool(cs.canValid),
+      "canTimeout": bool(cs.canTimeout),
+      "vEgo_mps": round(float(cs.vEgo), 2),
+      "vEgo_mph": round(float(cs.vEgo) * 2.23694, 1),
+      "gear": str(cs.gearShifter),
+      "brake": bool(cs.brakePressed),
+      "steerFaultPerm": bool(cs.steerFaultPermanent),
+      "steerFaultTemp": bool(cs.steerFaultTemporary),
+      "cruiseAvail": bool(cs.cruiseState.available),
+      "cruiseEnabled": bool(cs.cruiseState.enabled),
+    }
+
+  if sm.seen["selfdriveState"]:
+    ss = sm["selfdriveState"]
+    tel["selfdriveState"] = {
+      "state": str(ss.state),
+      "alertStatus": str(ss.alertStatus),
+      "alertText1": str(ss.alertText1),
+      "alertText2": str(ss.alertText2),
+    }
+
+  if sm.seen["onroadEvents"]:
+    tel["onroadEvents"] = [str(e.name) for e in sm["onroadEvents"]]
+
+  if "carControl" in optional_svcs and sm.seen["carControl"]:
+    cc = sm["carControl"]
+    tel["carControl"] = {
+      "enabled": bool(cc.enabled),
+      "latActive": bool(cc.latActive),
+      "longActive": bool(cc.longActive),
+    }
+
+  if "liveCalibration" in optional_svcs and sm.seen["liveCalibration"]:
+    lc = sm["liveCalibration"]
+    tel["liveCalibration"] = {
+      "calStatus": str(lc.calStatus),
+      "calPerc": int(lc.calPerc),
+    }
+
+  if "gpsLocationExternal" in optional_svcs and sm.seen["gpsLocationExternal"]:
+    g = sm["gpsLocationExternal"]
+    tel["gps"] = {
+      "hasFix": bool(getattr(g, "hasFix", abs(g.latitude) > 1e-4)),
+      "lat": round(float(g.latitude), 5),
+      "lon": round(float(g.longitude), 5),
+      "accuracy_m": round(float(getattr(g, "horizontalAccuracy", 0.0)), 1),
+    }
+
+  report["telemetry"] = tel
+
+  # Live Moving-Vehicle Safety gate summary
+  onroad = tel["onroad"]
+  v_ego = tel.get("carState", {}).get("vEgo_mps", 0.0)
+  moving = bool(onroad and v_ego >= 0.1)
+  cruise_avail = bool(tel.get("carState", {}).get("cruiseAvail", False))
+  cruise_en = bool(tel.get("carState", {}).get("cruiseEnabled", False))
+  ctrl_allowed = bool(tel.get("panda", {}).get("controlsAllowed", False))
+  cc_en = bool(tel.get("carControl", {}).get("enabled", False))
+  engaged = cruise_avail or cruise_en or ctrl_allowed or cc_en
+  report["safety_gate"] = {
+    "moving": moving,
+    "engaged_or_armed": engaged,
+    "safe_rlog_pull": not moving,
+    "safe_service_restart": (not moving) or (not engaged),
+    "safe_panda_flash": not moving and not engaged,
+  }
+except Exception as exc:
+  cereal_error = str(exc)
+  report["telemetry"] = {"error": cereal_error}
+
+# 6. Latest recorded segment
+realdata = Path("/data/media/0/realdata")
+if realdata.is_dir():
+  segs = sorted(
+    (p for p in realdata.iterdir() if p.is_dir() and "--" in p.name),
+    key=lambda p: p.stat().st_mtime,
+    reverse=True,
   )
-if sm.seen["carParams"]:
-  cp = sm["carParams"]
-  print(f"  carParams: fp={cp.carFingerprint} pcmCruise={cp.pcmCruise} openpilotLong={cp.openpilotLongitudinalControl} flags=0x{cp.flags:x}")
-if sm.seen["carState"]:
-  cs = sm["carState"]
+  if segs:
+    latest = segs[0]
+    files = {f.name: f.stat().st_size for f in sorted(latest.iterdir()) if f.is_file()}
+    report["latest_segment"] = {"path": str(latest), "files": files}
+
+# 7. Recent dmesg & boot journal errors
+_, dmesg_out, _ = run_cmd(["dmesg"])
+if not dmesg_out:
+  _, dmesg_out, _ = run_cmd(["sudo", "-n", "dmesg"])
+up_s = report["system"]["uptime_s"]
+recent_dmesg = []
+for ln in dmesg_out.splitlines():
+  m = re.search(r"\[\s*(\d+)\.", ln)
+  if m and int(m.group(1)) > up_s - 300:
+    if re.search(r"error|fault|hang|fail|warn", ln, re.IGNORECASE):
+      recent_dmesg.append(ln)
+report["logs"]["recent_dmesg_errors"] = recent_dmesg[-15:]
+
+_, j_err, _ = run_cmd(["journalctl", "-p", "3", "--boot=0", "--no-pager", "-n", "10", "--output=short-monotonic"])
+report["logs"]["journal_errors_boot"] = [ln for ln in j_err.splitlines() if ln.strip() and not ln.startswith("-- ")]
+
+if include_journal_warn:
+  _, j_w, _ = run_cmd(["journalctl", "-p", "4", "--boot=0", "--no-pager", "--output=short-monotonic"])
+  w_lines = [ln for ln in j_w.splitlines() if ln.strip() and not ln.startswith("-- ")]
+  report["logs"]["journal_warn_count"] = len(w_lines)
+  report["logs"]["journal_warn_recent"] = w_lines[-15:]
+
+# 8. Deterministic health verdict
+failures = report["failures"]
+warnings = report["warnings"]
+
+if failed_units:
+  failures.append(f"{len(failed_units)} failed systemd unit(s)")
+if cereal_error:
+  warnings.append(f"cereal telemetry unavailable: {cereal_error}")
+
+for label, d in (("rootfs", report["system"]["disk_root"]), ("/data", report["system"]["disk_data"])):
+  if d and d["used_pct"] >= 95.0:
+    failures.append(f"{label} disk nearly full ({d['used_pct']}% used, {d['free_gb']} GB free)")
+  elif d and d["used_pct"] >= 85.0:
+    warnings.append(f"{label} disk high ({d['used_pct']}% used, {d['free_gb']} GB free)")
+
+mem_avail = report["system"]["memory"]["available_mb"]
+if mem_avail and mem_avail < 300.0:
+  failures.append(f"critically low available RAM ({mem_avail} MB)")
+elif mem_avail and mem_avail < 550.0:
+  warnings.append(f"low available RAM ({mem_avail} MB)")
+
+if bootctl_status and "trial" in bootctl_status.lower() and "confirmed" not in bootctl_status.lower():
+  warnings.append(f"boot trial unconfirmed ({bootctl_status})")
+
+if spi0_info and spi0_info["cls"] == "FF" and str(spi0_info["rtprio"]).isdigit() and int(spi0_info["rtprio"]) <= 10:
+  warnings.append(f"spi0 RT priority inversion (FF {spi0_info['rtprio']} <= 10; expected >= 55)")
+
+tel = report["telemetry"]
+if isinstance(tel, dict) and "error" not in tel:
+  if tel.get("onroad"):
+    for cname, cstat in (tel.get("cameras") or {}).items():
+      if cstat["frames"] == 0:
+        failures.append(f"onroad camera {cname} produced 0 frames")
+      elif cstat["drops"] > 0:
+        warnings.append(f"camera {cname} dropped {cstat['drops']} frame(s)")
+    if (tel.get("modelV2") or {}).get("frames", 0) == 0:
+      failures.append("onroad modelV2 produced 0 frames")
+    elif (tel.get("modelV2") or {}).get("max_ms", 0) and tel["modelV2"]["max_ms"] > 45.0:
+      warnings.append(f"modelV2 max exec time {tel['modelV2']['max_ms']} ms (>45 ms)")
+
+  pnd = tel.get("panda") or {}
+  if pnd:
+    if pnd.get("faultStatus") not in (None, "", "none"):
+      failures.append(f"panda faultStatus={pnd['faultStatus']} faults={pnd.get('faults')}")
+    if pnd.get("txBlocked", 0) > 0:
+      warnings.append(f"panda safetyTxBlocked={pnd['txBlocked']}")
+    if pnd.get("rxInvalid", 0) > 0:
+      warnings.append(f"panda safetyRxInvalid={pnd['rxInvalid']}")
+    if pnd.get("spiErr", 0) > 0:
+      warnings.append(f"panda spiErrorCount={pnd['spiErr']}")
+    for bus, bs in (pnd.get("can_buses") or {}).items():
+      if bs.get("busOff"):
+        failures.append(f"panda {bus} busOff=True")
+      elif bs.get("errorPassive"):
+        warnings.append(f"panda {bus} errorPassive=True (rxErr={bs['rxErr']} txErr={bs['txErr']})")
+
+  cs = tel.get("carState") or {}
+  if cs:
+    if cs.get("canTimeout"):
+      failures.append("carState.canTimeout=True")
+    if cs.get("steerFaultPerm"):
+      failures.append("carState.steerFaultPermanent=True")
+    if cs.get("steerFaultTemp"):
+      warnings.append("carState.steerFaultTemporary=True")
+
+if failures:
+  report["verdict"] = "FAIL"
+elif warnings:
+  report["verdict"] = "WARN"
+else:
+  report["verdict"] = "PASS"
+
+if json_out:
+  print(json.dumps(report, indent=2))
+  sys.exit(0)
+
+# Human-readable output
+sys_info = report["system"]
+print("=== SYSTEM ===")
+print(f"host:    {report['target']}  kernel={sys_info['kernel']}  uptime={sys_info['uptime_s']}s")
+if sys_info["version"]:
+  print(f"version: {sys_info['version']}")
+if sys_info["nixpilot_meta"]:
+  print("meta:    " + " ".join(f"{k}={v}" for k, v in sys_info["nixpilot_meta"].items()))
+if sys_info["disk_root"]:
+  d = sys_info["disk_root"]
+  print(f"rootfs:  {d['free_gb']} GB free / {d['total_gb']} GB ({d['used_pct']}% used)")
+if sys_info["disk_data"]:
+  d = sys_info["disk_data"]
+  print(f"/data:   {d['free_gb']} GB free / {d['total_gb']} GB ({d['used_pct']}% used)")
+m = sys_info["memory"]
+print(f"memory:  {m['available_mb']} MB avail / {m['total_mb']} MB total (swap={m['swap_total_mb']} MB)")
+if m["psi"]:
+  for k, v in m["psi"].items():
+    print(f"  psi.{k}: {v}")
+if sys_info["bootctl"]:
+  print(f"bootctl: {sys_info['bootctl']}")
+if sys_info["last_working"]:
+  print(f"working: {sys_info['last_working']}")
+
+print("\n=== SYSTEMD UNITS ===")
+if failed_units:
+  print("FAILED:")
+  for u in failed_units:
+    print(f"  {u}")
+else:
+  print("failed:  none (0 failed)")
+if unit_states:
+  print("active:  " + "  ".join(f"{k}={v}" for k, v in unit_states.items()))
+
+print("\n=== NETWORK / LTE / TAILSCALE ===")
+for ln in report["network"]["interfaces"]:
+  print(f"  {ln}")
+if report["network"]["default_route"]:
+  print(f"default: {report['network']['default_route']}")
+if report["network"]["modem"]:
+  print("modem:   " + " ".join(f"{k}={v}" for k, v in report["network"]["modem"].items()))
+if report["network"]["tailscale"]:
+  ts = report["network"]["tailscale"]
+  print(f"tailscale: state={ts['backend_state']} online={ts['online']} ips={ts['ips']}")
+print(f"comma:   DongleId={report['network']['dongle_id'] or 'unset'} PrimeType={report['network']['prime_type'] or 'unset'}")
+
+print("\n=== OPENPILOT PROCESSES ===")
+if procs:
+  for p in procs:
+    print(f"  {p}")
+else:
+  print("  (none running)")
+if spi0_info:
+  print(f"rt.spi0: pid={spi0_info['pid']} cls={spi0_info['cls']} prio={spi0_info['rtprio']} cpu={spi0_info['cpu']}")
+if include_rt and rt_proc_mem:
+  print("rt.mem:")
+  for rp in rt_proc_mem:
+    print(
+      f"  {rp['comm']:18s} pid={rp['pid']:5d} {rp['cls']:2s} {rp['rtprio']:>3s} "
+      f"cpu={rp['cpu']} rss={rp['rss_mb']:6.1f}MB majflt={rp['majflt']}"
+    )
+
+print(f"\n=== LIVE CEREAL TELEMETRY ({duration:g}s) ===")
+if "error" in tel:
+  print(f"  unavailable: {tel['error']}")
+else:
+  print(f"onroad={tel['onroad']} elapsed={tel['elapsed_s']}s camerad_cpu={tel['camerad_cpu_pct']}%")
+  for cname, cs in tel["cameras"].items():
+    print(f"  {cname}: {cs['frames']} ({cs['hz']} Hz) drops={cs['drops']}")
+  m2 = tel["modelV2"]
+  print(f"  modelV2: {m2['frames']} ({m2['hz']} Hz) avg={m2['avg_ms']}ms p95={m2['p95_ms']}ms max={m2['max_ms']}ms")
+  dm = tel["driverStateV2"]
+  print(f"  driverStateV2: {dm['frames']} ({dm['hz']} Hz) avg={dm['avg_ms']}ms p95={dm['p95_ms']}ms max={dm['max_ms']}ms")
+  dms = tel["driverMonitoringState"]
   print(
-    f"  carState: canValid={cs.canValid} canTimeout={cs.canTimeout} vEgo={cs.vEgo:.2f} gear={cs.gearShifter} "
-    f"brake={cs.brakePressed} steerFaultPerm={cs.steerFaultPermanent} steerFaultTemp={cs.steerFaultTemporary} "
-    f"cruiseAvail={cs.cruiseState.available} cruiseEnabled={cs.cruiseState.enabled}"
+    f"  driverMonitoringState: {dms['frames']} ({dms['hz']} Hz) "
+    f"face={dms['faceDetected']} active={dms['isActiveMode']} awareness={dms['awarenessStatus']}"
   )
-if sm.seen["selfdriveState"]:
-  ss = sm["selfdriveState"]
-  print(f"  selfdriveState: state={ss.state} alertStatus={ss.alertStatus} text1={ss.alertText1!r} text2={ss.alertText2!r}")
-if sm.seen["onroadEvents"]:
-  evs = [str(e.name) for e in sm["onroadEvents"]]
-  print(f"  onroadEvents: {evs}")
+  ds = tel["deviceState"]
+  print(
+    f"  deviceState: gpu={ds['gpu_pct_avg']}% mem={ds['mem_pct_avg']}% power={ds['power_w_avg']}W "
+    f"max_cpu={ds['cpu_temp_max_c']}C thermal={ds['thermalStatus']} free={ds['freeSpacePercent']}% "
+    f"net={ds['networkType']}/{ds['networkStrength']}"
+  )
+  if "panda" in tel:
+    p = tel["panda"]
+    print(
+      f"  panda: hw={p['type']} harness={p['harness']} safety={p['safetyModel']}({p['safetyParam']}) "
+      f"ctrlAllowed={p['controlsAllowed']} txBlk={p['txBlocked']} rxInv={p['rxInvalid']} spiErr={p['spiErr']} "
+      f"fault={p['faultStatus']} faults={p['faults']} V={p['voltage_v']}V SBU={p['sbu1_v']}/{p['sbu2_v']}V ign={p['ignition']}"
+    )
+  if "carParams" in tel:
+    cp = tel["carParams"]
+    print(
+      f"  carParams: fp={cp['fingerprint']} pcmCruise={cp['pcmCruise']} "
+      f"openpilotLong={cp['openpilotLong']} flags={cp['flags']}"
+    )
+  if "carState" in tel:
+    cs = tel["carState"]
+    print(
+      f"  carState: canValid={cs['canValid']} canTimeout={cs['canTimeout']} "
+      f"vEgo={cs['vEgo_mps']}m/s ({cs['vEgo_mph']}mph) gear={cs['gear']} brake={cs['brake']} "
+      f"steerFault(perm/temp)={cs['steerFaultPerm']}/{cs['steerFaultTemp']} "
+      f"cruise(avail/en)={cs['cruiseAvail']}/{cs['cruiseEnabled']}"
+    )
+  if "selfdriveState" in tel:
+    ss = tel["selfdriveState"]
+    print(f"  selfdriveState: state={ss['state']} alertStatus={ss['alertStatus']} text1={ss['alertText1']!r} text2={ss['alertText2']!r}")
+  if "onroadEvents" in tel:
+    print(f"  onroadEvents: {tel['onroadEvents']}")
+  if "liveCalibration" in tel:
+    lc = tel["liveCalibration"]
+    print(f"  liveCalibration: status={lc['calStatus']} ({lc['calPerc']}%)")
+  if "gps" in tel:
+    g = tel["gps"]
+    print(f"  gps: fix={g['hasFix']} ({g['lat']}, {g['lon']}) acc={g['accuracy_m']}m")
+
+  sg = report["safety_gate"]
+  motion_lbl = "MOVING" if sg["moving"] else "PARKED/OFFROAD"
+  eng_lbl = "ENGAGED/ARMED" if sg["engaged_or_armed"] else "DISENGAGED"
+  print(
+    f"\n=== LIVE MOVING-VEHICLE SAFETY ===\n"
+    f"status: {motion_lbl} | {eng_lbl} | "
+    f"rlog_pull={'OK' if sg['safe_rlog_pull'] else 'BLOCKED (qlog only)'} | "
+    f"restart={'OK' if sg['safe_service_restart'] else 'BLOCKED'} | "
+    f"panda_flash={'OK' if sg['safe_panda_flash'] else 'BLOCKED'}"
+  )
+
+print("\n=== LATEST ROUTE SEGMENT ===")
+if report["latest_segment"]:
+  print(report["latest_segment"]["path"])
+  for fn, sz in report["latest_segment"]["files"].items():
+    print(f"  {fn:20s} {sz / (1024*1024):7.2f} MB")
+else:
+  print("  (none)")
+
+print("\n=== RECENT LOG ERRORS ===")
+if report["logs"]["recent_dmesg_errors"]:
+  print("dmesg (last 300s):")
+  for ln in report["logs"]["recent_dmesg_errors"]:
+    print(f"  {ln}")
+else:
+  print("dmesg (last 300s): (none)")
+if report["logs"]["journal_errors_boot"]:
+  print("journalctl -p3 --boot=0 (last 10):")
+  for ln in report["logs"]["journal_errors_boot"]:
+    print(f"  {ln}")
+else:
+  print("journalctl -p3 --boot=0: (none)")
+if include_journal_warn:
+  print(f"journalctl -p4 --boot=0 count: {report['logs'].get('journal_warn_count', 0)}")
+
+print(f"\n=== VERDICT: {report['verdict']} ===")
+for f in failures:
+  print(f"  [FAIL] {f}")
+for w in warnings:
+  print(f"  [WARN] {w}")
+if not failures and not warnings:
+  print("  all checks nominal")
 PY
+REMOTE
+)
 
-echo "=== LATEST ROUTE SEGMENT ==="
-latest=$(ls -1dt /data/media/0/realdata/*--* 2>/dev/null | head -n 1 || true)
-if [ -n "$latest" ]; then
-  echo "$latest"
-  ls -lh "$latest"
+ENV_PREFIX="DURATION=$DURATION INCLUDE_RT=$INCLUDE_RT INCLUDE_JOURNAL_WARN=$INCLUDE_JOURNAL_WARN JSON_OUT=$JSON_OUT"
+OUT=""
+if [ "$LOCAL_MODE" -eq 1 ]; then
+  OUT=$(eval "$ENV_PREFIX bash -s" <<< "$REMOTE_SCRIPT")
 else
-  echo "(none)"
+  OUT=$(ssh "${SSH_ARGS[@]}" "$TARGET" "$ENV_PREFIX bash -s" <<< "$REMOTE_SCRIPT")
 fi
 
-echo "=== RECENT DMESG ERRORS (last 300s) ==="
-(dmesg 2>/dev/null || sudo -n dmesg 2>/dev/null || true) \
-  | awk -v t="$(cut -d. -f1 /proc/uptime)" 'match($0, /\[ *([0-9]+)\./, m) && m[1] > t - 300' \
-  | grep -iE "error|fault|hang|fail|warn" | tail -n 15 || echo "(none)"
-REMOTE
+printf '%s\n' "$OUT"
+
+if [ "$STRICT" -eq 1 ]; then
+  if [ "$JSON_OUT" -eq 1 ]; then
+    verdict=$(printf '%s\n' "$OUT" | sed -n 's/^[[:space:]]*"verdict":[[:space:]]*"\([A-Z]*\)".*/\1/p' | head -n 1)
+  else
+    verdict=$(printf '%s\n' "$OUT" | sed -n 's/^=== VERDICT: \([A-Z]*\) ===$/\1/p' | tail -n 1)
+  fi
+  if [ "$verdict" = "FAIL" ]; then
+    exit 1
+  fi
+  if [ "$STRICT_WARN" -eq 1 ] && [ "$verdict" = "WARN" ]; then
+    exit 1
+  fi
+fi
