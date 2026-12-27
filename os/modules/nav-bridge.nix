@@ -135,6 +135,44 @@ in
 
       services.dbus.packages = [ bleDbusPolicy ];
 
+      # Mainline WCN3990 (hci_qca) boots with HCI_QUIRK_INVALID_BDADDR ("unconfigured controller"
+      # waiting for a public BD address). Assign a deterministic locally-administered MAC derived
+      # from wlan0 (or machine-id) so bluetoothd brings hci0 up automatically on every boot.
+      systemd.services.nixpilot-bt-init = {
+        description = "Assign deterministic public BD address to unconfigured WCN3990 HCI adapter";
+        wantedBy = [ "bluetooth.target" "multi-user.target" ];
+        after = [ "bluetooth.service" "sys-subsystem-net-devices-wlan0.device" ];
+        before = [ "nixpilot-nav-bridge-ble.service" ];
+        wants = [ "bluetooth.service" ];
+        path = [ pkgs.bluez pkgs.coreutils pkgs.gnugrep pkgs.gnused ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = ''
+          idx="${lib.removePrefix "hci" cfg.bluetooth.adapter}"
+          for _ in $(seq 1 20); do
+            [ -d "/sys/class/bluetooth/${cfg.bluetooth.adapter}" ] && break
+            sleep 0.25
+          done
+          if btmgmt config 2>/dev/null | grep -q "${cfg.bluetooth.adapter}:"; then
+            if [ -r /sys/class/net/wlan0/address ]; then
+              wlan=$(cat /sys/class/net/wlan0/address)
+              b0=$(printf '%02x' $(( (0x''${wlan%%:*} | 0x02) & 0xfe )))
+              mac="''${b0}:''${wlan#*:}"
+            else
+              mid=$(sha256sum /etc/machine-id 2>/dev/null | cut -c1-12 || echo "020af5000001")
+              b0=$(printf '%02x' $(( (0x''${mid:0:2} | 0x02) & 0xfe )))
+              mac="''${b0}:''${mid:2:2}:''${mid:4:2}:''${mid:6:2}:''${mid:8:2}:''${mid:10:2}"
+            fi
+            btmgmt --index "$idx" public-addr "$mac" || true
+            sleep 0.5
+          fi
+          btmgmt --index "$idx" power on || true
+          btmgmt --index "$idx" connectable on || true
+        '';
+      };
+
       systemd.services.nixpilot-nav-bridge-ble = {
         description = "BLE GATT peripheral for nixpilot Nav Companion HUD (Bluefy offline mode)";
         wantedBy = [
@@ -143,10 +181,14 @@ in
         ];
         after = [
           "bluetooth.service"
+          "nixpilot-bt-init.service"
           "dbus.service"
           "boot.service"
         ];
-        wants = [ "bluetooth.service" ];
+        wants = [
+          "bluetooth.service"
+          "nixpilot-bt-init.service"
+        ];
         unitConfig = {
           StartLimitIntervalSec = 60;
           StartLimitBurst = 5;

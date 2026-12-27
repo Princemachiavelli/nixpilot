@@ -781,6 +781,24 @@ class TestNavBridgeHttp(unittest.TestCase):
         )
         self.assertFalse(srv.notifying)
 
+    def test_param_store_unknown_key_does_not_crash(self):
+        """Missing/removed openpilot param keys (e.g. ExperimentalMode) must return False/None, not crash BLE."""
+        class _RaisingParams:
+            def get_bool(self, key):
+                raise KeyError(f"UnknownKeyName: {key}")
+
+            def get(self, key):
+                raise KeyError(f"UnknownKeyName: {key}")
+
+        store = _mod.ParamStore()
+        store._initialized = True
+        store._params = _RaisingParams()
+        self.assertFalse(store.get_bool("ExperimentalMode"))
+        self.assertIsNone(store.get_json("NavDestination"))
+        frame = _mod.build_ble_telemetry_frame(store, _mod.TelemetryReader(enabled=False))
+        self.assertIn("e2e_debug", frame)
+        self.assertFalse(frame["e2e_debug"]["experimental_mode"])
+
 
 if __name__ == "__main__":
     unittest.main()

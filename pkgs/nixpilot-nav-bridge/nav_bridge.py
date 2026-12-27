@@ -1131,7 +1131,10 @@ class ParamStore:
     def get_json(self, key: str) -> Any:
         self._ensure_init()
         if self._params is not None:
-            return self._params.get(key)
+            try:
+                return self._params.get(key)
+            except Exception:
+                return None
         assert self._params_dir is not None
         p = self._params_dir / key
         if not p.exists():
@@ -1144,7 +1147,10 @@ class ParamStore:
     def get_bool(self, key: str) -> bool:
         self._ensure_init()
         if self._params is not None:
-            return bool(self._params.get_bool(key))
+            try:
+                return bool(self._params.get_bool(key))
+            except Exception:
+                return False
         assert self._params_dir is not None
         p = self._params_dir / key
         return p.exists() and p.read_text(encoding="utf-8").strip() == "1"
@@ -3649,7 +3655,12 @@ class BleGattServer:
                 if self.notifying and (
                     self._force_push or (now - self._last_notify >= self._notify_interval_s)
                 ):
-                    self.push_telemetry(conn)
+                    try:
+                        self.push_telemetry(conn)
+                    except Exception as exc:
+                        print(f"[nav-bridge-ble] telemetry push error: {exc}", flush=True)
+                        self._last_notify = now
+                        self._force_push = False
         finally:
             conn.close()
 
