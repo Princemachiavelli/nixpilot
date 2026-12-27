@@ -545,7 +545,7 @@ def compute_e2e_badge(
             mtype in ("off ramp", "fork", "on ramp", "merge")
             or mmod in ("slight left", "slight right")
         ):
-            keep_win = max(60.0, min(220.0, v_ms * 5.0))
+            keep_win = max(60.0, min(300.0, v_ms * 8.0))
             if -5.0 <= dist <= keep_win and v_ms <= 75.0 * 0.44704:
                 return {"label": f"KEEP {side} {dstr}", "tone": "teal"}
 
@@ -615,8 +615,8 @@ _NAV_RIGHT_TURN_BLINKER_DIST_TIME = 2.0
 _NAV_RIGHT_TURN_BLINKER_MIN_SPEED = 1.5
 _NAV_TURN_DIST_MAX = 32.0
 _NAV_KEEP_DIST_MIN = 60.0
-_NAV_KEEP_DIST_MAX = 220.0
-_NAV_KEEP_DIST_TIME = 5.0
+_NAV_KEEP_DIST_MAX = 300.0
+_NAV_KEEP_DIST_TIME = 8.0
 _NAV_PAST_MANEUVER_MIN = -15.0
 _OPPOSING_STEER_TORQUE_MIN = 80.0
 

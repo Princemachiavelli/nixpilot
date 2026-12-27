@@ -212,8 +212,8 @@ index 71c5d38..1b142bc 100644
 +NAV_TURN_PRELANE_SUPPRESS_DIST = 35.0
 +NAV_DIST_EXTRAP_MAX_S = 1.1
 +NAV_KEEP_DIST_MIN = 60.0
-+NAV_KEEP_DIST_MAX = 220.0
-+NAV_KEEP_DIST_TIME = 5.0
++NAV_KEEP_DIST_MAX = 300.0
++NAV_KEEP_DIST_TIME = 8.0
 +NAV_PAST_MANEUVER_MIN = -15.0
 +NAV_STEP_JUMP_DIST = 15.0
 +
@@ -900,7 +900,7 @@ new file mode 100644
 index 0000000..9fd9ed1
 --- /dev/null
 +++ b/openpilot/selfdrive/controls/tests/test_desire_helper.py
-@@ -0,0 +1,671 @@
+@@ -0,0 +1,672 @@
 +from types import SimpleNamespace
 +
 +from openpilot.cereal import log
@@ -1039,8 +1039,9 @@ index 0000000..9fd9ed1
 +    assert classify_nav_maneuver("turn", "left", 25.0, 24.0 * CV.MPH_TO_MS) == (log.Desire.none, False)
 +    # High-speed (> 25 mph) approach to 90-deg turn no longer emits keepRight
 +    assert classify_nav_maneuver("turn", "right", 40.0, 35.0 * CV.MPH_TO_MS) == (log.Desire.none, False)
-+    # Highway off-ramp / fork
++    # Highway off-ramp / fork (8s / 300m cap so 70 mph forks arm ~250m ahead of gore split)
 +    assert classify_nav_maneuver("off ramp", "slight right", 140.0, 65.0 * CV.MPH_TO_MS) == (log.Desire.keepRight, False)
++    assert classify_nav_maneuver("fork", "right", 170.0, 70.0 * CV.MPH_TO_MS) == (log.Desire.keepRight, False)
 +    assert classify_nav_maneuver("fork", "left", 90.0, 45.0 * CV.MPH_TO_MS) == (log.Desire.keepLeft, False)
 +    # U-turn and straight ignored
 +    assert classify_nav_maneuver("turn", "uturn", 20.0, 10.0 * CV.MPH_TO_MS) == (log.Desire.none, False)
