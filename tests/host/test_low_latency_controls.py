@@ -665,6 +665,7 @@ def test_poc_rt_memory_hardening_and_zero_fault_steady_state():
 
   res = harden_realtime_memory(prefault_stack_kb=128)
   assert res["mallopt"] is True, f"glibc mallopt hardening must succeed on Linux, got {res}"
+  assert res["mlockall"] is False, f"Python daemons must NOT mlockall by default (pins ~775 MB on 3.6 GB board), got {res}"
   assert res["prefault"] is True, f"stack prefault must succeed, got {res}"
 
   CP = CarInterface.get_non_essential_params(CAR.SUBARU_ASCENT_2023)

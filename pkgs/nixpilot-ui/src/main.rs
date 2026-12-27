@@ -47,7 +47,9 @@ fn pin_core5_rt() {
     let _ = libc::sched_setscheduler(0, libc::SCHED_FIFO | libc::SCHED_RESET_ON_FORK, &param);
 
     if std::env::var("NIXPILOT_RT_MEMLOCK").as_deref() == Ok("1") {
-      // Suppress glibc mmap/trim churn (prevents mmap_lock + cross-core TLB shootdowns) and lock pages.
+      // Suppress glibc mmap/trim churn (prevents mmap_lock + cross-core TLB shootdowns) and prefault stack.
+      // Do NOT call mlockall here: pinning Mesa/EGL/DRM buffers unevictable on a 3.6 GB no-swap board
+      // starves page cache and trips openpilot's 90% Low Memory Alert.
       #[cfg(target_env = "gnu")]
       {
         extern "C" {
@@ -60,7 +62,6 @@ fn pin_core5_rt() {
         let _ = mallopt(M_TOP_PAD, 1024 * 1024);
         let _ = mallopt(M_MMAP_THRESHOLD, 256 * 1024);
       }
-      let _ = libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE);
       let mut stack_touch = [0u8; 128 * 1024];
       for i in (0..stack_touch.len()).step_by(4096) {
         std::ptr::write_volatile(&mut stack_touch[i], 0);
