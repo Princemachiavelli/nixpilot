@@ -581,6 +581,10 @@ impl NetworkController {
   }
 
   pub fn connect_async(&self, ssid: String, password: Option<String>, saved_id: Option<i32>) {
+    self.connect_with_options_async(ssid, password, saved_id, false);
+  }
+
+  pub fn connect_with_options_async(&self, ssid: String, password: Option<String>, saved_id: Option<i32>, hidden: bool) {
     let shared = self.wifi.clone();
     let gen_counter = self.connect_gen.clone();
     let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
@@ -681,6 +685,9 @@ impl NetworkController {
           }
         } else {
           let _ = wpa_cmd(&format!("SET_NETWORK {} key_mgmt NONE", nid));
+        }
+        if hidden {
+          let _ = wpa_cmd(&format!("SET_NETWORK {} scan_ssid 1", nid));
         }
         volatile_id = Some(nid);
         nid
@@ -1006,4 +1013,203 @@ pub fn fetch_pair_qr_url_async(dongle_id: String, out: Arc<Mutex<Option<String>>
       *g = Some(url);
     }
   });
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WifiQrCreds {
+  pub ssid: String,
+  pub password: Option<String>,
+  pub hidden: bool,
+}
+
+/// Unescape ZXing / iOS / Android Wi-Fi QR field values (`\\`, `\;`, `\:`, `\,`, `\"`).
+fn unescape_wifi_qr_field(raw: &str) -> String {
+  let mut out = String::with_capacity(raw.len());
+  let mut chars = raw.chars();
+  while let Some(c) = chars.next() {
+    if c == '\\' {
+      if let Some(next) = chars.next() {
+        out.push(next);
+      } else {
+        out.push('\\');
+      }
+    } else {
+      out.push(c);
+    }
+  }
+  out
+}
+
+/// Parse a standard `WIFI:T:WPA;S:<ssid>;P:<pass>;H:<hidden>;;` QR code payload.
+pub fn parse_wifi_qr(payload: &str) -> Result<WifiQrCreds, &'static str> {
+  let trimmed = payload.trim();
+  let body = if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("WIFI:") {
+    &trimmed[5..]
+  } else {
+    return Err("not a wi-fi qr");
+  };
+
+  let mut ssid: Option<String> = None;
+  let mut password: Option<String> = None;
+  let mut auth: Option<String> = None;
+  let mut hidden = false;
+
+  // Split on unescaped `;`
+  let bytes = body.as_bytes();
+  let mut start = 0usize;
+  let mut i = 0usize;
+  while i <= bytes.len() {
+    let at_end = i == bytes.len();
+    let is_sep = !at_end && bytes[i] == b';';
+    if !at_end && bytes[i] == b'\\' {
+      i += 2;
+      continue;
+    }
+    if at_end || is_sep {
+      let token = &body[start..i];
+      if let Some(colon) = token.find(':') {
+        let key = token[..colon].trim();
+        let val = unescape_wifi_qr_field(&token[colon + 1..]);
+        if key.eq_ignore_ascii_case("S") {
+          ssid = Some(val);
+        } else if key.eq_ignore_ascii_case("P") {
+          password = Some(val);
+        } else if key.eq_ignore_ascii_case("T") {
+          auth = Some(val);
+        } else if key.eq_ignore_ascii_case("H") {
+          hidden = val.eq_ignore_ascii_case("true") || val == "1";
+        }
+      }
+      start = i + 1;
+    }
+    i += 1;
+  }
+
+  let ssid = ssid.filter(|s| !s.is_empty()).ok_or("missing ssid")?;
+  if ssid.len() > 32 || ssid.contains(['\r', '\n', '\0']) {
+    return Err("invalid ssid");
+  }
+
+  let auth_upper = auth.as_deref().unwrap_or("").trim().to_ascii_uppercase();
+  let pw = password.filter(|p| !p.is_empty());
+
+  let final_pw = match auth_upper.as_str() {
+    "NOPASS" => None,
+    "" => pw,
+    "WPA" | "WPA2" | "WPA3" | "SAE" | "WPA/WPA2" | "WPA2/WPA3" => {
+      let p = pw.ok_or("missing password")?;
+      if p.len() < 8 || p.len() > 63 || p.contains(['\r', '\n', '\0']) {
+        return Err("invalid password");
+      }
+      Some(p)
+    }
+    _ => return Err("unsupported wi-fi security"),
+  };
+
+  Ok(WifiQrCreds {
+    ssid,
+    password: final_pw,
+    hidden,
+  })
+}
+
+/// Decode the first QR code payload from an 8-bit grayscale luma image using pure-Rust `rqrr`.
+/// Checks normal orientation first, then horizontally flipped (for mirrored camera/screen setups).
+pub fn decode_qr_from_luma(width: usize, height: usize, luma: &[u8]) -> Option<String> {
+  if width < 21 || height < 21 || luma.len() < width * height {
+    return None;
+  }
+  for flipped in [false, true] {
+    let mut img = rqrr::PreparedImage::prepare_from_greyscale(width, height, |x, y| {
+      let sx = if flipped { width - 1 - x } else { x };
+      luma[y * width + sx]
+    });
+    for grid in img.detect_grids() {
+      if let Ok((_, content)) = grid.decode() {
+        if !content.is_empty() {
+          return Some(content);
+        }
+      }
+    }
+  }
+  None
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn parse_wifi_qr_variants_and_escapes() {
+    assert_eq!(
+      parse_wifi_qr("WIFI:T:WPA;S:MyHome;P:secret123;;"),
+      Ok(WifiQrCreds {
+        ssid: "MyHome".into(),
+        password: Some("secret123".into()),
+        hidden: false,
+      })
+    );
+    assert_eq!(
+      parse_wifi_qr(r#"wifi:S:Cafe\;Net\:1;T:WPA2;P:p\;a\:s\\s\"\,1;H:true;;"#),
+      Ok(WifiQrCreds {
+        ssid: "Cafe;Net:1".into(),
+        password: Some(r#"p;a:s\s",1"#.into()),
+        hidden: true,
+      })
+    );
+    assert_eq!(
+      parse_wifi_qr("WIFI:T:nopass;S:GuestWifi;;"),
+      Ok(WifiQrCreds {
+        ssid: "GuestWifi".into(),
+        password: None,
+        hidden: false,
+      })
+    );
+    assert_eq!(parse_wifi_qr("https://example.com"), Err("not a wi-fi qr"));
+    assert_eq!(parse_wifi_qr("WIFI:T:WEP;S:OldNet;P:12345;;"), Err("unsupported wi-fi security"));
+    assert_eq!(parse_wifi_qr("WIFI:T:WPA;S:NoPass;;"), Err("missing password"));
+  }
+
+  #[test]
+  fn decode_wifi_qr_roundtrip_luma_and_mirrored() {
+    let payload = "WIFI:T:WPA;S:CommaWifi;P:supersecret99;H:true;;";
+    let code = qrcode::QrCode::new(payload.as_bytes()).expect("encode qr");
+    let mods = code.width();
+    let scale = 6usize;
+    let quiet = 4usize;
+    let dim = (mods + 2 * quiet) * scale;
+    let mut luma = vec![240u8; dim * dim];
+    for my in 0..mods {
+      for mx in 0..mods {
+        if code[(mx, my)] == qrcode::Color::Dark {
+          for dy in 0..scale {
+            for dx in 0..scale {
+              let x = (mx + quiet) * scale + dx;
+              let y = (my + quiet) * scale + dy;
+              luma[y * dim + x] = 15;
+            }
+          }
+        }
+      }
+    }
+    let decoded = decode_qr_from_luma(dim, dim, &luma).expect("decode normal qr");
+    assert_eq!(decoded, payload);
+    assert_eq!(
+      parse_wifi_qr(&decoded),
+      Ok(WifiQrCreds {
+        ssid: "CommaWifi".into(),
+        password: Some("supersecret99".into()),
+        hidden: true,
+      })
+    );
+
+    // Also verify horizontally mirrored QR decodes cleanly
+    let mut mirrored = vec![240u8; dim * dim];
+    for y in 0..dim {
+      for x in 0..dim {
+        mirrored[y * dim + (dim - 1 - x)] = luma[y * dim + x];
+      }
+    }
+    assert_eq!(decode_qr_from_luma(dim, dim, &mirrored).as_deref(), Some(payload));
+  }
 }

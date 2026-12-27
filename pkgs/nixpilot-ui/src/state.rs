@@ -147,6 +147,8 @@ pub struct ModelSnapshot {
   pub disengage_brake_max: f32,
   pub disengage_steer_max: f32,
   pub desire_state: Vec<f32>,
+  /// Peak predicted road curvature (1/m) over the next 0.2..5.0 s from `orientationRate.z / velocity.x`.
+  pub vision_max_curvature: f32,
   pub big: bool,
   pub updated: bool,
 }
@@ -1188,6 +1190,25 @@ impl UiState {
             self.model.vel_x = (0..xs.len()).map(|i| xs.get(i)).collect();
           }
         }
+        // Peak predicted upcoming curvature (1/m) over 0.2..=5.0 s for turn-speed HUD (physics only, no speed limits)
+        let mut max_curv = 0.0f32;
+        if let (Ok(pos), Ok(ori)) = (m.get_position(), m.get_orientation_rate()) {
+          if let (Ok(ts), Ok(oz)) = (pos.get_t(), ori.get_z()) {
+            let n = ts.len().min(oz.len()).min(self.model.vel_x.len() as u32);
+            for i in 0..n {
+              let t = ts.get(i);
+              let vx = self.model.vel_x[i as usize];
+              let yaw_rate = oz.get(i);
+              if (0.2..=5.0).contains(&t) && vx.is_finite() && yaw_rate.is_finite() && vx > 3.0 {
+                let k = (yaw_rate / vx).abs();
+                if k.is_finite() && k > max_curv {
+                  max_curv = k;
+                }
+              }
+            }
+          }
+        }
+        self.model.vision_max_curvature = max_curv;
         if let Ok(acc) = m.get_acceleration() {
           if let Ok(xs) = acc.get_x() {
             self.model.accel_x = (0..xs.len()).map(|i| xs.get(i)).collect();
@@ -1713,6 +1734,11 @@ mod tests {
     assert!((st.model.desire_state[1] - 0.85).abs() < 1e-6);
     assert_eq!(st.model.disengage_brake_max, 1.0, "empty brake probs must fall back to 1.0");
     assert_eq!(st.model.disengage_steer_max, 1.0, "empty steer probs must fall back to 1.0");
+    assert!(
+      (st.model.vision_max_curvature - 0.006).abs() < 1e-5,
+      "expected peak curvature 0.006 in 0.2..5.0s, got {}",
+      st.model.vision_max_curvature
+    );
   }
 
   #[test]

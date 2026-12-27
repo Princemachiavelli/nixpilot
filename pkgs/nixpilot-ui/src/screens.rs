@@ -119,6 +119,16 @@ enum Screen {
     scroller: HScroller,
     last_scan: f64,
   },
+  WifiQrScan {
+    chrome: NavChrome,
+    last_scan_at: f64,
+    scan_busy: Arc<AtomicBool>,
+    scan_result: Arc<Mutex<Option<Result<WifiQrCreds, String>>>>,
+    status_text: String,
+    status_until: f64,
+    matched_at: Option<f64>,
+    center_crop: bool,
+  },
   EsimStatus {
     chrome: NavChrome,
     scroller: HScroller,
@@ -196,6 +206,7 @@ impl Screen {
       | Screen::InitialCruiseSpeed { chrome, .. }
       | Screen::Network { chrome, .. }
       | Screen::WifiList { chrome, .. }
+      | Screen::WifiQrScan { chrome, .. }
       | Screen::EsimStatus { chrome, .. }
       | Screen::Device { chrome, .. }
       | Screen::PrimeQr { chrome, .. }
@@ -222,6 +233,7 @@ impl Screen {
       | Screen::InitialCruiseSpeed { chrome, .. }
       | Screen::Network { chrome, .. }
       | Screen::WifiList { chrome, .. }
+      | Screen::WifiQrScan { chrome, .. }
       | Screen::EsimStatus { chrome, .. }
       | Screen::Device { chrome, .. }
       | Screen::PrimeQr { chrome, .. }
@@ -446,7 +458,10 @@ impl App {
   }
 
   fn clear_stack_clean(&mut self, st: &mut UiState) {
-    let had_cabin = self.stack.iter().any(|s| matches!(s, Screen::CabinPreview { .. }));
+    let had_cabin = self
+      .stack
+      .iter()
+      .any(|s| matches!(s, Screen::CabinPreview { .. } | Screen::WifiQrScan { .. }));
     self.stack.clear();
     if had_cabin {
       st.params.put_bool("IsDriverViewEnabled", false);
@@ -613,8 +628,8 @@ impl App {
     }
     self.prev_standstill = st.standstill;
 
-    // Cabin preview interactive timeout override (IsDriverViewEnabled written ONCE on enter/exit!)
-    let in_cabin = matches!(self.stack.last(), Some(Screen::CabinPreview { .. }));
+    // Cabin preview / QR scanner interactive timeout override (IsDriverViewEnabled written ONCE on enter/exit!)
+    let in_cabin = matches!(self.stack.last(), Some(Screen::CabinPreview { .. } | Screen::WifiQrScan { .. }));
     st.interactive_timeout_override = if in_cabin { Some(300.0) } else { None };
 
     // Handle touch events
@@ -698,6 +713,38 @@ impl App {
             self.net.refresh_async(true);
           }
         }
+        Screen::WifiQrScan {
+          scan_result,
+          status_text,
+          status_until,
+          matched_at,
+          ..
+        } => {
+          if let Some(m_at) = *matched_at {
+            if st.now - m_at >= 0.7 {
+              pop_top = true;
+            }
+          } else {
+            if *status_until > 0.0 && st.now >= *status_until {
+              status_text.clear();
+              *status_until = 0.0;
+            }
+            let decoded = scan_result.lock().ok().and_then(|mut g| g.take());
+            if let Some(res) = decoded {
+              match res {
+                Ok(creds) => {
+                  *status_text = format!("joining {}...", normalize_ssid(&creds.ssid));
+                  *matched_at = Some(st.now);
+                  self.net.connect_with_options_async(creds.ssid, creds.password, None, creds.hidden);
+                }
+                Err(msg) => {
+                  *status_text = msg;
+                  *status_until = st.now + 2.0;
+                }
+              }
+            }
+          }
+        }
         Screen::Confirm { slider, action, require_disengaged, .. } => {
           slider.update(st.now, dt);
           if slider.confirmed && !slider.fired {
@@ -720,7 +767,7 @@ impl App {
 
     if pop_top {
       let popped = self.stack.pop();
-      if matches!(popped, Some(Screen::CabinPreview { .. })) {
+      if matches!(popped, Some(Screen::CabinPreview { .. } | Screen::WifiQrScan { .. })) {
         st.params.put_bool("IsDriverViewEnabled", false);
       }
     }
@@ -817,7 +864,7 @@ impl App {
           dialog.handle_touch(ev);
           return;
         }
-        Screen::Dialog { .. } | Screen::CabinPreview { .. } => {
+        Screen::Dialog { .. } | Screen::CabinPreview { .. } | Screen::WifiQrScan { .. } => {
           return;
         }
         _ => {}
@@ -1230,7 +1277,11 @@ impl App {
       }
       Screen::WifiList { .. } => {
         let w = self.net.wifi.lock().map(|g| g.clone()).unwrap_or_default();
-        let mut items = Vec::new();
+        let mut items = vec![
+          CarouselItem::rect_btn("wifi_qr_scan", "scan qr", "join via camera")
+            .with_icon("icons_mici/settings/device/cameras.png", 64, 64)
+            .with_desc("Point a standard Wi-Fi QR code at the cabin camera to connect automatically."),
+        ];
         for n in &w.networks {
           let err_msg = w
             .connect_error
@@ -1770,6 +1821,19 @@ impl App {
           last_scan: now,
         });
       }
+      "wifi_qr_scan" => {
+        st.params.put_bool("IsDriverViewEnabled", true);
+        self.stack.push(Screen::WifiQrScan {
+          chrome: NavChrome::new(now),
+          last_scan_at: now - 1.0,
+          scan_busy: Arc::new(AtomicBool::new(false)),
+          scan_result: Arc::new(Mutex::new(None)),
+          status_text: String::new(),
+          status_until: 0.0,
+          matched_at: None,
+          center_crop: false,
+        });
+      }
       s if s.starts_with("wifi_conn:") => {
         let ssid = s.trim_start_matches("wifi_conn:").to_string();
         let (found, needs_reauth) = self
@@ -2149,29 +2213,29 @@ impl App {
 
     match ls.phase {
       LiveSwitchPhase::Switching => {
-        // High-visibility centered card that stays rock-solid even while comma.service stops/restarts
+        // High-visibility large centered card that stays rock-solid while comma.service stops/restarts
         canvas.fill_rect(
           RectF::new(0.0, 0.0, LOGICAL_W as f32, LOGICAL_H as f32),
-          Rgba::BLACK.with_alpha(0.38),
+          Rgba::BLACK.with_alpha(0.50),
         );
-        let card_w = 404.0f32;
-        let card_h = 112.0f32;
+        let card_w = 488.0f32;
+        let card_h = 168.0f32;
         let card = RectF::new(
           (LOGICAL_W as f32 - card_w) * 0.5,
           (LOGICAL_H as f32 - card_h) * 0.5,
           card_w,
           card_h,
         );
-        let accent = Rgba::new(0, 212, 255, 245);
-        canvas.fill_rounded_rect(card, 18.0, Rgba::new(12, 20, 32, 244));
-        canvas.stroke_rounded_rect(card, 18.0, 2.5, accent);
+        let accent = Rgba::new(0, 212, 255, 250);
+        canvas.fill_rounded_rect(card, 20.0, Rgba::new(10, 18, 30, 248));
+        canvas.stroke_rounded_rect(card, 20.0, 3.5, accent);
 
         canvas.draw_text_box(
           assets,
-          RectF::new(card.x + 14.0, card.y + 12.0, card.w - 28.0, 28.0),
+          RectF::new(card.x + 16.0, card.y + 14.0, card.w - 32.0, 38.0),
           "LIVE SWITCHING…",
           FontWeight::Bold,
-          22.0,
+          30.0,
           accent,
           AlignH::Center,
           AlignV::Middle,
@@ -2182,10 +2246,10 @@ impl App {
         );
         canvas.draw_text_box(
           assets,
-          RectF::new(card.x + 14.0, card.y + 42.0, card.w - 28.0, 26.0),
+          RectF::new(card.x + 16.0, card.y + 56.0, card.w - 32.0, 38.0),
           &ls.detail.to_uppercase(),
           FontWeight::Bold,
-          20.0,
+          26.0,
           Rgba::new(255, 208, 64, 255),
           AlignH::Center,
           AlignV::Middle,
@@ -2196,18 +2260,18 @@ impl App {
         );
 
         let sub = match (ls.profile.is_empty(), ls.nav_saved) {
-          (false, true) => format!("{}  •  Nav route preserved", ls.profile),
+          (false, true) => format!("{}  •  Nav preserved", ls.profile),
           (false, false) => ls.profile.clone(),
           (true, true) => "Nav route preserved".to_string(),
           (true, false) => "Applying NixOS generation".to_string(),
         };
         canvas.draw_text_box(
           assets,
-          RectF::new(card.x + 14.0, card.y + 72.0, card.w - 28.0, 20.0),
+          RectF::new(card.x + 16.0, card.y + 100.0, card.w - 32.0, 28.0),
           &sub,
-          FontWeight::Medium,
-          13.0,
-          Rgba::WHITE.with_alpha(0.78),
+          FontWeight::SemiBold,
+          19.0,
+          Rgba::WHITE.with_alpha(0.88),
           AlignH::Center,
           AlignV::Middle,
           false,
@@ -2217,52 +2281,49 @@ impl App {
         );
 
         // Smooth indeterminate sweep bar along bottom edge
-        let track = RectF::new(card.x + 18.0, card.y + card.h - 11.0, card.w - 36.0, 4.0);
-        canvas.fill_rounded_rect(track, 2.0, Rgba::WHITE.with_alpha(0.14));
-        let sweep_w = track.w * 0.34;
+        let track = RectF::new(card.x + 20.0, card.y + card.h - 18.0, card.w - 40.0, 7.0);
+        canvas.fill_rounded_rect(track, 3.5, Rgba::WHITE.with_alpha(0.16));
+        let sweep_w = track.w * 0.36;
         let phase = ((st.now * 1.4).sin() * 0.5 + 0.5) as f32;
         let bar = RectF::new(track.x + (track.w - sweep_w) * phase, track.y, sweep_w, track.h);
-        canvas.fill_rounded_rect(bar, 2.0, accent);
+        canvas.fill_rounded_rect(bar, 3.5, accent);
       }
       LiveSwitchPhase::Armed | LiveSwitchPhase::Done | LiveSwitchPhase::Failed => {
-        // Compact floating top pill: avoids left side panel AND avoids right nav panel when active
+        // Large, easily readable banner: spans available width while keeping right nav panel clear when active
         let (pill_x, pill_w) = if show_nav {
-          let avail = (LOGICAL_W as f32 - NAV_PANEL_WIDTH - 12.0).max(220.0);
-          (8.0, avail.min(258.0))
-        } else if on_onroad {
-          let w = 344.0f32;
-          (SIDE_PANEL_WIDTH + (LOGICAL_W as f32 - SIDE_PANEL_WIDTH - w) * 0.5, w)
+          let avail = (LOGICAL_W as f32 - NAV_PANEL_WIDTH - 12.0).max(260.0);
+          (6.0, avail)
         } else {
-          let w = 360.0f32;
+          let w = 492.0f32;
           ((LOGICAL_W as f32 - w) * 0.5, w)
         };
-        let pill_h = if ls.phase == LiveSwitchPhase::Armed { 54.0 } else { 48.0 };
+        let pill_h = if ls.phase == LiveSwitchPhase::Armed { 100.0 } else { 88.0 };
         let pill = RectF::new(pill_x, 8.0, pill_w, pill_h);
 
         let (accent, title, dot_alpha) = match ls.phase {
           LiveSwitchPhase::Armed => {
             let pulse = (0.58 + 0.42 * (st.now * 3.8).sin().abs()) as f32;
-            (Rgba::new(255, 184, 0, 240), "LIVE SWITCH ARMED", pulse)
+            (Rgba::new(255, 184, 0, 248), if show_nav { "SWITCH ARMED" } else { "LIVE SWITCH ARMED" }, pulse)
           }
-          LiveSwitchPhase::Done => (Rgba::new(48, 224, 118, 242), "LIVE SWITCH COMPLETE", 1.0),
-          LiveSwitchPhase::Failed => (Rgba::new(255, 82, 82, 242), "LIVE SWITCH FAILED", 1.0),
+          LiveSwitchPhase::Done => (Rgba::new(48, 224, 118, 248), "SWITCH COMPLETE", 1.0),
+          LiveSwitchPhase::Failed => (Rgba::new(255, 82, 82, 248), "SWITCH FAILED", 1.0),
           LiveSwitchPhase::Switching => unreachable!(),
         };
 
-        canvas.fill_rounded_rect(pill, 14.0, Rgba::new(14, 20, 30, 232));
-        canvas.stroke_rounded_rect(pill, 14.0, 2.0, accent);
+        canvas.fill_rounded_rect(pill, 16.0, Rgba::new(10, 16, 26, 244));
+        canvas.stroke_rounded_rect(pill, 16.0, 3.0, accent);
 
         // Status indicator dot
-        canvas.fill_circle(pill.x + 16.0, pill.y + 17.0, 4.8, accent.with_alpha(dot_alpha));
+        canvas.fill_circle(pill.x + 20.0, pill.y + 26.0, 7.0, accent.with_alpha(dot_alpha));
 
-        // Title + optional countdown on row 1
-        let right_reserve = if ls.phase == LiveSwitchPhase::Armed { 56.0 } else { 12.0 };
+        // Row 1: Large title + optional countdown
+        let right_reserve = if ls.phase == LiveSwitchPhase::Armed { 82.0 } else { 14.0 };
         canvas.draw_text_box(
           assets,
-          RectF::new(pill.x + 27.0, pill.y + 6.0, pill.w - 27.0 - right_reserve, 20.0),
+          RectF::new(pill.x + 36.0, pill.y + 8.0, pill.w - 36.0 - right_reserve, 34.0),
           title,
           FontWeight::Bold,
-          if show_nav { 14.0 } else { 15.0 },
+          if show_nav { 20.0 } else { 24.0 },
           accent,
           AlignH::Left,
           AlignV::Middle,
@@ -2276,11 +2337,11 @@ impl App {
           let timer = Self::format_live_switch_countdown(ls.remaining_secs);
           canvas.draw_text_box(
             assets,
-            RectF::new(pill.x + pill.w - 58.0, pill.y + 6.0, 48.0, 20.0),
+            RectF::new(pill.x + pill.w - 84.0, pill.y + 8.0, 72.0, 34.0),
             &timer,
-            FontWeight::SemiBold,
-            14.0,
-            Rgba::WHITE.with_alpha(0.95),
+            FontWeight::Bold,
+            if show_nav { 20.0 } else { 24.0 },
+            Rgba::WHITE,
             AlignH::Right,
             AlignV::Middle,
             false,
@@ -2290,15 +2351,15 @@ impl App {
           );
         }
 
-        // Row 2: action hint + optional NAV badge
-        let nav_reserve = if ls.nav_saved { 42.0 } else { 10.0 };
+        // Row 2: Large action hint + optional NAV badge
+        let nav_reserve = if ls.nav_saved { 58.0 } else { 14.0 };
         canvas.draw_text_box(
           assets,
-          RectF::new(pill.x + 27.0, pill.y + 25.0, pill.w - 27.0 - nav_reserve, 18.0),
+          RectF::new(pill.x + 16.0, pill.y + 44.0, pill.w - 16.0 - nav_reserve, 34.0),
           &ls.detail,
-          FontWeight::Medium,
-          if show_nav { 12.5 } else { 13.5 },
-          Rgba::WHITE.with_alpha(0.92),
+          FontWeight::Bold,
+          if show_nav { 18.0 } else { 22.0 },
+          Rgba::WHITE,
           AlignH::Left,
           AlignV::Middle,
           false,
@@ -2308,16 +2369,16 @@ impl App {
         );
 
         if ls.nav_saved {
-          let badge = RectF::new(pill.x + pill.w - 42.0, pill.y + 27.0, 32.0, 14.0);
-          canvas.fill_rounded_rect(badge, 4.0, Rgba::new(0, 200, 255, 55));
-          canvas.stroke_rounded_rect(badge, 4.0, 1.0, Rgba::new(0, 212, 255, 190));
+          let badge = RectF::new(pill.x + pill.w - 56.0, pill.y + 49.0, 44.0, 22.0);
+          canvas.fill_rounded_rect(badge, 6.0, Rgba::new(0, 200, 255, 65));
+          canvas.stroke_rounded_rect(badge, 6.0, 1.5, Rgba::new(0, 212, 255, 210));
           canvas.draw_text_box(
             assets,
             badge,
             "NAV",
             FontWeight::Bold,
-            9.5,
-            Rgba::new(140, 235, 255, 255),
+            13.0,
+            Rgba::new(150, 240, 255, 255),
             AlignH::Center,
             AlignV::Middle,
             false,
@@ -2329,13 +2390,13 @@ impl App {
 
         // Bottom countdown progress bar when Armed
         if ls.phase == LiveSwitchPhase::Armed {
-          let track = RectF::new(pill.x + 12.0, pill.y + pill.h - 7.0, pill.w - 24.0, 3.0);
-          canvas.fill_rounded_rect(track, 1.5, Rgba::WHITE.with_alpha(0.15));
+          let track = RectF::new(pill.x + 14.0, pill.y + pill.h - 13.0, pill.w - 28.0, 6.0);
+          canvas.fill_rounded_rect(track, 3.0, Rgba::WHITE.with_alpha(0.18));
           let frac = (ls.remaining_secs as f32 / ls.total_secs.max(1) as f32).clamp(0.0, 1.0);
           if frac > 0.01 {
             canvas.fill_rounded_rect(
-              RectF::new(track.x, track.y, (track.w * frac).max(3.0), track.h),
-              1.5,
+              RectF::new(track.x, track.y, (track.w * frac).max(6.0), track.h),
+              3.0,
               accent,
             );
           }
@@ -2512,6 +2573,47 @@ impl App {
     match &mut self.stack[idx] {
       Screen::CabinPreview { .. } => {
         self.onroad.render_cabin_preview(canvas, assets, st, y_off, dt);
+        self.stack[idx].chrome().draw_handle(canvas, st.now);
+        return;
+      }
+      Screen::WifiQrScan {
+        last_scan_at,
+        scan_busy,
+        scan_result,
+        status_text,
+        matched_at,
+        center_crop,
+        ..
+      } => {
+        let is_matched = matched_at.is_some();
+        let want_sample = !is_matched && (st.now - *last_scan_at) >= 0.22 && !scan_busy.load(Ordering::Relaxed);
+        let use_crop = *center_crop;
+        let sample = self.onroad.render_wifi_qr_scanner(
+          canvas,
+          assets,
+          y_off,
+          status_text,
+          is_matched,
+          want_sample,
+          use_crop,
+        );
+        if let Some((dw, dh, luma)) = sample {
+          *last_scan_at = st.now;
+          *center_crop = !*center_crop;
+          if !scan_busy.swap(true, Ordering::SeqCst) {
+            let busy = scan_busy.clone();
+            let out = scan_result.clone();
+            std::thread::spawn(move || {
+              if let Some(raw) = decode_qr_from_luma(dw, dh, &luma) {
+                let parsed = parse_wifi_qr(&raw).map_err(|e| e.to_string());
+                if let Ok(mut g) = out.lock() {
+                  *g = Some(parsed);
+                }
+              }
+              busy.store(false, Ordering::SeqCst);
+            });
+          }
+        }
         self.stack[idx].chrome().draw_handle(canvas, st.now);
         return;
       }

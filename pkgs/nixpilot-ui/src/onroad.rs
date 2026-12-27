@@ -28,6 +28,162 @@ const DIMMED_ICON_ALPHA: f32 = 0.32;
 const TORQUE_ANGLE_SPAN: f32 = 12.7;
 const SET_SPEED_PERSISTENCE: f64 = 2.5;
 const WHEEL_PERSISTENCE: f64 = 3.0;
+
+/// Target cornering lateral acceleration (m/s^2) for the upcoming-turn speed indicator.
+/// Strictly road/curve physics (ISO 11270 = 3.0; Panda/opendbc VM safety cap = 3.59).
+pub const TURN_TARGET_LAT_ACCEL: f32 = 3.0;
+/// Orange threshold: +5% above target lateral acceleration (3.15 m/s^2).
+pub const TURN_ORANGE_LAT_ACCEL: f32 = 3.15;
+/// Red threshold: +10% above target lateral acceleration (3.30 m/s^2, ~+5% speed).
+pub const TURN_RED_LAT_ACCEL: f32 = 3.30;
+/// Hold Green confirmation for 4.0 s after slowing into the safe zone, then smoothly fade out.
+const TURN_GREEN_HOLD_SECS: f32 = 4.0;
+const TURN_GREEN_FADE_SECS: f32 = 0.6;
+/// Minimum ego speed (m/s, ~15 mph) to arm the turn-speed warning (avoids parking-lot noise).
+const TURN_MIN_SPEED_MPS: f32 = 6.7;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnSpeedZone {
+  Hidden,
+  Red,
+  Orange,
+  Green,
+}
+
+#[derive(Clone, Debug)]
+struct TurnSpeedIndicator {
+  zone: TurnSpeedZone,
+  display_speed_mps: f32,
+  green_elapsed: f32,
+}
+
+impl TurnSpeedIndicator {
+  fn new() -> Self {
+    Self {
+      zone: TurnSpeedZone::Hidden,
+      display_speed_mps: 0.0,
+      green_elapsed: 0.0,
+    }
+  }
+
+  fn reset(&mut self) {
+    self.zone = TurnSpeedZone::Hidden;
+    self.display_speed_mps = 0.0;
+    self.green_elapsed = 0.0;
+  }
+
+  fn fused_curvature(st: &UiState) -> f32 {
+    let vision_curv = if st.model.vision_max_curvature.is_finite() && st.model.vision_max_curvature > 0.0 {
+      st.model.vision_max_curvature
+    } else {
+      0.0
+    };
+    let map_curv = if st.mapd.tile_loaded && st.mapd.curve_speed.is_finite() && st.mapd.curve_speed > 0.5 {
+      // Recover road curvature from mapd's personality-specific M-TSC speed (v = sqrt(a_mapd / k)).
+      let mapd_lat_a = match st.personality {
+        0 => 2.4, // aggressive
+        2 => 1.9, // relaxed
+        _ => 2.2, // standard
+      };
+      mapd_lat_a / (st.mapd.curve_speed * st.mapd.curve_speed)
+    } else {
+      0.0
+    };
+    vision_curv.max(map_curv)
+  }
+
+  fn smooth_speed(&mut self, target_mps: f32, dt: f32) {
+    if !target_mps.is_finite() || target_mps <= 0.5 {
+      return;
+    }
+    if self.display_speed_mps <= 0.5 {
+      self.display_speed_mps = target_mps;
+      return;
+    }
+    // Fast-drop when upcoming curve tightens; gentle rise when loosening to prevent number flicker.
+    let tc = if target_mps < self.display_speed_mps { 0.12 } else { 0.45 };
+    let alpha = (dt.max(0.0) / (tc + dt.max(0.0))).clamp(0.0, 1.0);
+    self.display_speed_mps += (target_mps - self.display_speed_mps) * alpha;
+  }
+
+  fn update(&mut self, st: &UiState, dt: f32) {
+    let dt = dt.clamp(0.0, 0.25);
+    let v_ego = if st.v_ego.is_finite() { st.v_ego.max(0.0) } else { 0.0 };
+    let max_curv = Self::fused_curvature(st);
+    let a_pred = v_ego * v_ego * max_curv;
+    let v_turn = if max_curv > 1e-4 {
+      (TURN_TARGET_LAT_ACCEL / max_curv).sqrt()
+    } else {
+      0.0
+    };
+    let fast_enough = v_ego >= TURN_MIN_SPEED_MPS && max_curv > 1e-4;
+
+    match self.zone {
+      TurnSpeedZone::Hidden => {
+        if fast_enough && a_pred > TURN_ORANGE_LAT_ACCEL {
+          self.zone = if a_pred > TURN_RED_LAT_ACCEL {
+            TurnSpeedZone::Red
+          } else {
+            TurnSpeedZone::Orange
+          };
+          self.display_speed_mps = v_turn;
+          self.green_elapsed = 0.0;
+        }
+      }
+      TurnSpeedZone::Red | TurnSpeedZone::Orange => {
+        if fast_enough && a_pred > TURN_RED_LAT_ACCEL {
+          self.zone = TurnSpeedZone::Red;
+          self.smooth_speed(v_turn, dt);
+          self.green_elapsed = 0.0;
+        } else if fast_enough && a_pred > TURN_TARGET_LAT_ACCEL {
+          // Hysteresis: once armed (>3.15), stay Orange until slowed to <=3.00 m/s^2.
+          self.zone = TurnSpeedZone::Orange;
+          self.smooth_speed(v_turn, dt);
+          self.green_elapsed = 0.0;
+        } else {
+          self.zone = TurnSpeedZone::Green;
+          self.green_elapsed = 0.0;
+          if v_turn > 1.0 && v_turn <= self.display_speed_mps * 1.15 {
+            self.smooth_speed(v_turn, dt);
+          }
+        }
+      }
+      TurnSpeedZone::Green => {
+        if fast_enough && a_pred > TURN_ORANGE_LAT_ACCEL {
+          self.zone = if a_pred > TURN_RED_LAT_ACCEL {
+            TurnSpeedZone::Red
+          } else {
+            TurnSpeedZone::Orange
+          };
+          self.smooth_speed(v_turn, dt);
+          self.green_elapsed = 0.0;
+        } else {
+          self.green_elapsed += dt;
+          if v_turn > 1.0 && v_turn <= self.display_speed_mps * 1.15 {
+            self.smooth_speed(v_turn, dt);
+          }
+          if self.green_elapsed >= TURN_GREEN_HOLD_SECS + TURN_GREEN_FADE_SECS {
+            self.reset();
+          }
+        }
+      }
+    }
+  }
+
+  fn alpha(&self) -> f32 {
+    match self.zone {
+      TurnSpeedZone::Hidden => 0.0,
+      TurnSpeedZone::Red | TurnSpeedZone::Orange => 1.0,
+      TurnSpeedZone::Green => {
+        if self.green_elapsed <= TURN_GREEN_HOLD_SECS {
+          1.0
+        } else {
+          (1.0 - (self.green_elapsed - TURN_GREEN_HOLD_SECS) / TURN_GREEN_FADE_SECS).clamp(0.0, 1.0)
+        }
+      }
+    }
+  }
+}
 const RADAR_TO_CAMERA: f32 = 1.52;
 const MAX_DRAW_DISTANCE: f32 = 100.0;
 const CAM_Y_OFFSET: f32 = 20.0;
@@ -639,6 +795,7 @@ pub struct OnroadRenderer {
   long_fade: FirstOrderFilter,
   stop_point: StopPoint,
   chestnut_active_since: Option<f64>,
+  turn_indicator: TurnSpeedIndicator,
 
   alert_y: BounceFilter,
   alert_alpha: FirstOrderFilter,
@@ -711,6 +868,7 @@ impl OnroadRenderer {
       long_fade: FirstOrderFilter::new(1.0, 0.1, true),
       stop_point: StopPoint::new(),
       chestnut_active_since: None,
+      turn_indicator: TurnSpeedIndicator::new(),
       alert_y: BounceFilter::new(-50.0, 0.1),
       alert_alpha: FirstOrderFilter::new(0.0, 0.05, true),
       prev_alert: None,
@@ -769,10 +927,12 @@ impl OnroadRenderer {
       self.set_speed_changed_at = -10.0;
       self.personality_last = None;
       self.chestnut_active_since = None;
+      self.turn_indicator.reset();
     }
     self.was_started = st.started;
 
     self.status.update_at(st.status, st.now, dt);
+    self.turn_indicator.update(st, dt);
 
     // Torque estimation (angle/curvature vs direct torque)
     let raw_torque = if st.lat_is_angle_or_curv {
@@ -858,6 +1018,8 @@ impl OnroadRenderer {
       if st.navigation_enabled && st.nav_destination_set {
         self.map_cam.poll();
       }
+    } else {
+      self.cam_bg_cache.invalidate();
     }
 
     // StopPoint update
@@ -1050,8 +1212,6 @@ impl OnroadRenderer {
         self.cam_bg_cache.invalidate();
         canvas.fill_rect(content, Rgba::new(14, 16, 20, 255));
       }
-    } else {
-      self.cam_bg_cache.invalidate();
     }
 
     // 2. 3D->2D Model overlays (aligned with blitted frame via shared `model_m`)
@@ -1076,7 +1236,16 @@ impl OnroadRenderer {
     self.render_dsp_vision_hud(canvas, assets, st, content);
     self.render_model_source(canvas, assets, st, content);
     let top_text_active = self.render_set_speed(canvas, assets, st, content, !has_alert, dt);
-    self.render_right_badges(canvas, assets, st, content, !show_nav && !has_alert);
+    let right_badge_left = self.render_right_badges(canvas, assets, st, content, !show_nav && !has_alert);
+    self.render_turn_speed_indicator(
+      canvas,
+      assets,
+      st,
+      content,
+      top_text_active,
+      right_badge_left,
+      has_alert && alert_is_critical,
+    );
 
     // 6. Confidence orb (shown only when engaged/overriding and confidence is low, i.e., not green)
     self.render_confidence_ball(canvas, st, content, show_nav || resolved_alert.is_some(), dt);
@@ -1484,14 +1653,15 @@ impl OnroadRenderer {
     alpha > 0.05 || pers_alpha > 0.05
   }
 
-  fn render_right_badges(&self, canvas: &mut Canvas, assets: &mut Assets, st: &UiState, rect: RectF, show_conf_rail: bool) {
+  fn render_right_badges(&self, canvas: &mut Canvas, assets: &mut Assets, st: &UiState, rect: RectF, show_conf_rail: bool) -> f32 {
     let conv = if st.is_metric { MS_TO_KPH } else { MS_TO_MPH };
     let v_ego = if st.v_ego_cluster_seen { st.v_ego_cluster } else { st.v_ego };
     let speed = (v_ego * conv).max(0.0);
     // Reserve rightmost 48px vertical rail for the confidence ball so badges never overlap it
     let right_pad = if show_conf_rail { 48.0 } else { 14.0 };
+    let mut top_right_left = rect.x + rect.w - right_pad;
 
-    // mapd LIMIT / NEXT / CRV at top-right
+    // mapd LIMIT / NEXT at top-right
     let sign_w = 68.0;
     let sign_h = 82.0;
     let sx = rect.x + rect.w - sign_w - right_pad;
@@ -1502,6 +1672,7 @@ impl OnroadRenderer {
       0.0
     };
     if mapd_lim > 0.5 {
+      top_right_left = sx;
       let over = speed > mapd_lim + 5.0;
       let bg = if over { Rgba::new(255, 240, 210, 235) } else { Rgba::new(245, 245, 245, 235) };
       let border = if over { Rgba::new(235, 90, 20, 255) } else { Rgba::new(25, 25, 25, 255) };
@@ -1514,24 +1685,13 @@ impl OnroadRenderer {
       if next_lim > 0.5 && (next_lim - mapd_lim).abs() >= 3.0 && st.mapd.next_speed_limit_dist > 0.0 && st.mapd.next_speed_limit_dist < 300.0 {
         let (nw, nh) = (54.0, 58.0);
         let (nx, ny) = (sx - nw - 8.0, sy + 12.0);
+        top_right_left = nx;
         let nb = if next_lim < mapd_lim { Rgba::new(245, 155, 25, 255) } else { Rgba::new(90, 180, 255, 255) };
         canvas.fill_rounded_rect(RectF::new(nx, ny, nw, nh), 10.0, Rgba::new(20, 20, 20, 195));
         canvas.stroke_rounded_rect(RectF::new(nx, ny, nw, nh), 10.0, 2.0, nb);
         canvas.draw_text_box(assets, RectF::new(nx, ny + 4.0, nw, 16.0), "NEXT", FontWeight::SemiBold, 13.0, nb, AlignH::Center, AlignV::Top, false, 1.0, 0.0, false);
         canvas.draw_text_box(assets, RectF::new(nx, ny + 22.0, nw, 32.0), &format!("{}", next_lim.round() as i32), FontWeight::Bold, 28.0, Rgba::WHITE, AlignH::Center, AlignV::Top, false, 1.0, 0.0, false);
       }
-    }
-
-    let crv = if st.mapd.tile_loaded && st.mapd.curve_speed > 0.0 { st.mapd.curve_speed * conv } else { 0.0 };
-    let ref_sp = if mapd_lim > 0.5 { mapd_lim } else { speed };
-    if st.has_longitudinal_control() && crv > 0.5 && crv < ref_sp - 4.0 {
-      let lbl = format!("CRV {}", crv.round() as i32);
-      let (tw, _) = assets.measure_text(FontWeight::Bold, 16.0, &lbl, 0.0);
-      let cw = sign_w.max(tw + 14.0);
-      let cx = rect.x + rect.w - cw - right_pad;
-      let cy = sy + if mapd_lim > 0.5 { sign_h + 6.0 } else { 0.0 };
-      canvas.fill_rounded_rect(RectF::new(cx, cy, cw, 28.0), 9.0, Rgba::new(245, 185, 25, 235));
-      canvas.draw_text_box(assets, RectF::new(cx, cy, cw, 28.0), &lbl, FontWeight::Bold, 16.0, Rgba::new(20, 20, 20, 255), AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
     }
 
     // Bottom-right stack positioned cleanly above the curved torque bar (top ~rect.h - 36).
@@ -1613,6 +1773,87 @@ impl OnroadRenderer {
       canvas.fill_rounded_rect(RectF::new(px, pill_y, pw, pill_h), 10.0, bg);
       canvas.draw_text_box(assets, RectF::new(px, pill_y, pw, pill_h), &lbl, FontWeight::SemiBold, 15.0, Rgba::WHITE, AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
     }
+    top_right_left
+  }
+
+  /// Medium-sized Red / Orange / Green upcoming-turn safe-speed indicator (road/curve physics only).
+  /// Active regardless of openpilot longitudinal control so stock-ACC cars get turn-speed guidance too.
+  fn render_turn_speed_indicator(
+    &self,
+    canvas: &mut Canvas,
+    assets: &mut Assets,
+    st: &UiState,
+    rect: RectF,
+    top_text_active: bool,
+    right_badge_left: f32,
+    hidden: bool,
+  ) {
+    if hidden {
+      return;
+    }
+    let alpha = self.turn_indicator.alpha();
+    if alpha < 0.02 || self.turn_indicator.display_speed_mps <= 0.5 {
+      return;
+    }
+    let conv = if st.is_metric { MS_TO_KPH } else { MS_TO_MPH };
+    let spd = (self.turn_indicator.display_speed_mps * conv).round().max(1.0) as i32;
+
+    let (bg, border, fg) = match self.turn_indicator.zone {
+      TurnSpeedZone::Red => (
+        Rgba::new(210, 32, 32, (238.0 * alpha) as u8),
+        Rgba::new(255, 220, 220, (245.0 * alpha) as u8),
+        Rgba::WHITE.with_alpha(alpha),
+      ),
+      TurnSpeedZone::Orange => (
+        Rgba::new(225, 118, 12, (238.0 * alpha) as u8),
+        Rgba::new(255, 235, 190, (245.0 * alpha) as u8),
+        Rgba::WHITE.with_alpha(alpha),
+      ),
+      TurnSpeedZone::Green => (
+        Rgba::new(26, 165, 72, (238.0 * alpha) as u8),
+        Rgba::new(215, 255, 225, (245.0 * alpha) as u8),
+        Rgba::WHITE.with_alpha(alpha),
+      ),
+      TurnSpeedZone::Hidden => return,
+    };
+
+    let (w, h) = (88.0, 68.0);
+    let min_x = rect.x + if top_text_active { 150.0 } else { 14.0 };
+    let max_x = (right_badge_left - w - 10.0).max(min_x);
+    let ideal_x = rect.x + (rect.w - w) * 0.5;
+    let x = ideal_x.clamp(min_x, max_x);
+    let y = rect.y + 12.0;
+
+    canvas.fill_rounded_rect(RectF::new(x, y, w, h), 12.0, bg);
+    canvas.stroke_rounded_rect(RectF::new(x, y, w, h), 12.0, 3.0, border);
+    canvas.draw_text_box(
+      assets,
+      RectF::new(x, y + 5.0, w, 17.0),
+      "TURN",
+      FontWeight::SemiBold,
+      15.0,
+      fg,
+      AlignH::Center,
+      AlignV::Top,
+      false,
+      1.0,
+      0.0,
+      false,
+    );
+    canvas.draw_text_box(
+      assets,
+      RectF::new(x, y + 22.0, w, 42.0),
+      &format!("{spd}"),
+      FontWeight::Bold,
+      38.0,
+      fg,
+      AlignH::Center,
+      AlignV::Top,
+      false,
+      1.0,
+      0.0,
+      false,
+    );
   }
 
   fn render_confidence_ball(&mut self, canvas: &mut Canvas, st: &UiState, rect: RectF, hidden: bool, dt: f32) {
@@ -2065,6 +2306,138 @@ impl OnroadRenderer {
       if phone > 0.4 { Rgba::ORANGE.with_alpha(0.9) } else { Rgba::GREY.with_alpha(0.5) },
     );
   }
+
+  /// Live cabin camera Wi-Fi QR scanner overlay.
+  /// When `want_sample` is true and a cabin frame is available, returns a downsampled grayscale
+  /// `(width, height, luma)` buffer (alternating full-frame and center-crop) for background QR decoding.
+  pub fn render_wifi_qr_scanner(
+    &mut self,
+    canvas: &mut Canvas,
+    assets: &mut Assets,
+    y_off: f32,
+    status_text: &str,
+    matched: bool,
+    want_sample: bool,
+    center_crop: bool,
+  ) -> Option<(usize, usize, Vec<u8>)> {
+    self.cabin_cam.poll();
+    let full = RectF::new(0.0, y_off, LOGICAL_W as f32, LOGICAL_H as f32);
+    canvas.fill_rect(full, Rgba::BLACK);
+
+    let mut sample: Option<(usize, usize, Vec<u8>)> = None;
+
+    if let Some(frame) = self.cabin_cam.latest() {
+      // Slightly zoomed center crop (1.35x) so phone QR codes fill the viewfinder cleanly.
+      let cw = (frame.width as f32) / 1.35;
+      let ch = (cw * (full.h / full.w)).min(frame.height as f32);
+      let src_r = RectF::new(
+        (frame.width as f32 - cw) * 0.5,
+        (frame.height as f32 - ch) * 0.5,
+        cw,
+        ch,
+      );
+      canvas.blit_nv12_src(
+        frame.y_plane(),
+        frame.uv_plane(),
+        frame.width,
+        frame.height,
+        frame.stride,
+        src_r,
+        full,
+        true,
+        256,
+        &self.cabin_lut,
+      );
+
+      if want_sample && frame.width >= 64 && frame.height >= 64 {
+        let y_plane = frame.y_plane();
+        let (x0, y0, rw, rh, step) = if center_crop {
+          let rw = (frame.width * 2) / 3;
+          let rh = (frame.height * 2) / 3;
+          ((frame.width - rw) / 2, (frame.height - rh) / 2, rw, rh, 2usize)
+        } else {
+          (0usize, 0usize, frame.width, frame.height, 2usize)
+        };
+        let dw = rw / step;
+        let dh = rh / step;
+        if dw >= 32 && dh >= 32 && (y0 + (dh - 1) * step) * frame.stride + x0 + (dw - 1) * step < y_plane.len() {
+          let mut luma = Vec::with_capacity(dw * dh);
+          for dy in 0..dh {
+            let row = (y0 + dy * step) * frame.stride + x0;
+            for dx in 0..dw {
+              luma.push(y_plane[row + dx * step]);
+            }
+          }
+          sample = Some((dw, dh, luma));
+        }
+      }
+    } else {
+      canvas.fill_rect(full, Rgba::new(16, 18, 22, 255));
+      canvas.draw_text_box(
+        assets,
+        full,
+        "starting cabin camera...",
+        FontWeight::Medium,
+        28.0,
+        Rgba::GREY,
+        AlignH::Center,
+        AlignV::Middle,
+        false,
+        1.0,
+        0.0,
+        false,
+      );
+    }
+
+    // Centered square QR viewfinder (172x172) with dark scrim outside and crisp corner brackets
+    let box_sz = 172.0;
+    let bx = (LOGICAL_W as f32 - box_sz) * 0.5;
+    let by = y_off + 16.0;
+    let scrim = Rgba::new(0, 0, 0, 115);
+    canvas.fill_rect(RectF::new(0.0, y_off, LOGICAL_W as f32, by - y_off), scrim);
+    canvas.fill_rect(RectF::new(0.0, by + box_sz, LOGICAL_W as f32, (y_off + LOGICAL_H as f32) - (by + box_sz)), scrim);
+    canvas.fill_rect(RectF::new(0.0, by, bx, box_sz), scrim);
+    canvas.fill_rect(RectF::new(bx + box_sz, by, LOGICAL_W as f32 - (bx + box_sz), box_sz), scrim);
+
+    let bracket_col = if matched { Rgba::GREEN } else { Rgba::WHITE.with_alpha(0.95) };
+    let bl = 26.0;
+    let bt = 4.0;
+    let (x0, y0, x1, y1) = (bx, by, bx + box_sz, by + box_sz);
+    canvas.fill_rounded_rect(RectF::new(x0, y0, bl, bt), 2.0, bracket_col);
+    canvas.fill_rounded_rect(RectF::new(x0, y0, bt, bl), 2.0, bracket_col);
+    canvas.fill_rounded_rect(RectF::new(x1 - bl, y0, bl, bt), 2.0, bracket_col);
+    canvas.fill_rounded_rect(RectF::new(x1 - bt, y0, bt, bl), 2.0, bracket_col);
+    canvas.fill_rounded_rect(RectF::new(x0, y1 - bt, bl, bt), 2.0, bracket_col);
+    canvas.fill_rounded_rect(RectF::new(x0, y1 - bl, bt, bl), 2.0, bracket_col);
+    canvas.fill_rounded_rect(RectF::new(x1 - bl, y1 - bt, bl, bt), 2.0, bracket_col);
+    canvas.fill_rounded_rect(RectF::new(x1 - bt, y1 - bl, bt, bl), 2.0, bracket_col);
+
+    // Bottom status pill
+    let lbl = if status_text.is_empty() { "hold wi-fi qr in view" } else { status_text };
+    let pill_bg = if matched { Rgba::new(26, 165, 72, 230) } else { Rgba::new(15, 15, 15, 200) };
+    let (tw, _) = assets.measure_text(FontWeight::SemiBold, 22.0, lbl, 0.0);
+    let pw = (tw + 28.0).clamp(180.0, LOGICAL_W as f32 - 32.0);
+    let ph = 34.0;
+    let px = (LOGICAL_W as f32 - pw) * 0.5;
+    let py = y_off + LOGICAL_H as f32 - ph - 10.0;
+    canvas.fill_rounded_rect(RectF::new(px, py, pw, ph), 12.0, pill_bg);
+    canvas.draw_text_box(
+      assets,
+      RectF::new(px + 8.0, py, pw - 16.0, ph),
+      lbl,
+      FontWeight::SemiBold,
+      22.0,
+      Rgba::WHITE,
+      AlignH::Center,
+      AlignV::Middle,
+      false,
+      1.0,
+      0.0,
+      false,
+    );
+
+    sample
+  }
 }
 
 #[cfg(test)]
@@ -2400,6 +2773,87 @@ mod tests {
     }
     let alert_red = count_matching_pixels(&canvas, 100, 2, 480, 50, |r, g, b| r > 160 && g < 50 && b < 50);
     assert!(alert_red > 2000, "expected red critical alert banner at top, got {alert_red}");
+  }
+
+  #[test]
+  fn turn_speed_indicator_state_machine_and_rendering() {
+    // Stock-ACC car (openpilot_longitudinal_control = false) must still get turn speed warnings!
+    let mut st = route67_state();
+    st.cp.openpilot_long = false;
+    st.mapd.tile_loaded = false;
+    st.v_ego = 26.0; // ~58.2 mph
+
+    let mut ind = TurnSpeedIndicator::new();
+
+    // 1. Gentle curve (a_pred = 26^2 * 0.0040 = 2.704 m/s^2 <= 3.15) -> stays Hidden
+    st.model.vision_max_curvature = 0.0040;
+    ind.update(&st, 0.05);
+    assert_eq!(ind.zone, TurnSpeedZone::Hidden);
+    assert_eq!(ind.alpha(), 0.0);
+
+    // 2. Orange band (a_pred = 26^2 * 0.00475 = 3.211 m/s^2 in (3.15, 3.30]) -> arms Orange
+    st.model.vision_max_curvature = 0.00475;
+    ind.update(&st, 0.05);
+    assert_eq!(ind.zone, TurnSpeedZone::Orange);
+    assert!((ind.alpha() - 1.0).abs() < 1e-6);
+
+    // 3. Red band (a_pred = 26^2 * 0.0052 = 3.515 m/s^2 > 3.30) -> escalates to Red
+    st.model.vision_max_curvature = 0.0052;
+    ind.update(&st, 0.05);
+    assert_eq!(ind.zone, TurnSpeedZone::Red);
+
+    // 4. Hysteresis: slowing slightly to a_pred = 3.08 m/s^2 (between 3.00 and 3.15) stays Orange
+    st.v_ego = (3.08f32 / 0.0052).sqrt();
+    ind.update(&st, 0.05);
+    assert_eq!(ind.zone, TurnSpeedZone::Orange);
+
+    // 5. Slowing to safe target (a_pred = 2.90 m/s^2 <= 3.00) -> turns Green, holds 4.0s then fades
+    st.v_ego = (2.90f32 / 0.0052).sqrt();
+    ind.update(&st, 0.05);
+    assert_eq!(ind.zone, TurnSpeedZone::Green);
+    assert!((ind.alpha() - 1.0).abs() < 1e-6);
+
+    // Hold for 3.9s -> still full opacity Green
+    for _ in 0..39 {
+      ind.update(&st, 0.1);
+    }
+    assert_eq!(ind.zone, TurnSpeedZone::Green);
+    assert!((ind.alpha() - 1.0).abs() < 1e-6);
+
+    // At 4.3s -> mid-fade (alpha ~ 0.5)
+    for _ in 0..4 {
+      ind.update(&st, 0.1);
+    }
+    assert_eq!(ind.zone, TurnSpeedZone::Green);
+    assert!(ind.alpha() > 0.3 && ind.alpha() < 0.7, "expected mid-fade alpha, got {}", ind.alpha());
+
+    // At 4.7s -> Hidden
+    for _ in 0..4 {
+      ind.update(&st, 0.1);
+    }
+    assert_eq!(ind.zone, TurnSpeedZone::Hidden);
+    assert_eq!(ind.alpha(), 0.0);
+
+    // 6. Mapd curvature fusion (standard personality: mapd_lat_a = 2.2) without vision curvature
+    st.model.vision_max_curvature = 0.0;
+    st.mapd.tile_loaded = true;
+    st.mapd.curve_speed = 18.0; // k = 2.2 / 324 = 0.00679 -> at 26 m/s, a_pred = 4.59 > 3.30 -> Red
+    st.v_ego = 26.0;
+    st.personality = 1;
+    ind.update(&st, 0.05);
+    assert_eq!(ind.zone, TurnSpeedZone::Red);
+    let expected_v = (3.0f32 / (2.2 / (18.0 * 18.0))).sqrt();
+    assert!((ind.display_speed_mps - expected_v).abs() < 0.1);
+
+    // 7. Headless render test: verify Red TURN card renders cleanly in top-center on stock-ACC car
+    let mut assets = Assets::new(Assets::resolve_assets_dir());
+    let mut canvas = Canvas::new();
+    let mut renderer = OnroadRenderer::new();
+    let full = RectF::new(0.0, 0.0, LOGICAL_W as f32, LOGICAL_H as f32);
+    renderer.update(&st, 1.0 / 60.0);
+    renderer.render_with_nv12(&mut canvas, &mut assets, &st, full, 1.0 / 60.0, None);
+    let turn_red = count_matching_pixels(&canvas, 240, 12, 360, 82, |r, g, b| r > 175 && g < 60 && b < 60);
+    assert!(turn_red > 1500, "expected red TURN card in top-center, got {turn_red}");
   }
 
   #[test]
