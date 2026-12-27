@@ -1,0 +1,143 @@
+diff -ruN a/maps/road_name_pref_test.go b/maps/road_name_pref_test.go
+--- a/maps/road_name_pref_test.go	1969-12-31 16:00:00.000000000 -0800
++++ b/maps/road_name_pref_test.go	2026-12-26 16:44:15.970262139 -0800
+@@ -0,0 +1,32 @@
++package maps
++
++import (
++	"testing"
++
++	"pfeifer.dev/mapd/cereal/offline"
++)
++
++func TestPreferRoadDisplayName(t *testing.T) {
++	cases := []struct {
++		name, ref string
++		cls       offline.HighwayClass
++		fwy       bool
++		want      string
++	}{
++		{"Grand Army of the Republic Highway", "US 6", offline.HighwayClass_unknown, false, "US 6"},
++		{"Three Flags Highway", "US-395", offline.HighwayClass_unknown, false, "US 395"},
++		{"Golden State Freeway", "I 5", offline.HighwayClass_motorway, true, "I-5"},
++		{"San Diego Freeway", "I-405", offline.HighwayClass_unknown, true, "I-405"},
++		{"Antelope Valley Freeway", "CA-14", offline.HighwayClass_trunk, true, "CA 14"},
++		{"US 6 / US 395 Concurrency", "US 6;US 395", offline.HighwayClass_unknown, false, "US 6 / US 395"},
++		{"E Willow St", "", offline.HighwayClass_unknown, false, "E Willow St"},
++		{"Lakewood Blvd", "CR S2", offline.HighwayClass_unknown, false, "Lakewood Blvd"},
++		{"", "CR S2", offline.HighwayClass_unknown, false, "CR S2"},
++	}
++	for _, tc := range cases {
++		got := preferRoadDisplayName(tc.name, tc.ref, tc.cls, tc.fwy)
++		if got != tc.want {
++			t.Fatalf("preferRoadDisplayName(%q, %q) = %q, want %q", tc.name, tc.ref, got, tc.want)
++		}
++	}
++}
+diff -ruN a/maps/way.go b/maps/way.go
+--- a/maps/way.go	2026-12-26 16:44:15.965909123 -0800
++++ b/maps/way.go	2026-12-26 16:44:15.969634939 -0800
+@@ -619,22 +619,94 @@
+ 	return w.distance.Value(w._distance)
+ }
+ 
+-func (w *Way) _name() string {
+-	name, err := w.Way.Name()
+-	if err == nil {
+-		if len(name) > 0 {
+-			return name
++func isDigitByte(b byte) bool {
++	return b >= '0' && b <= '9'
++}
++
++func isUpperAlphaByte(b byte) bool {
++	return b >= 'A' && b <= 'Z'
++}
++
++func formatHighwayRef(raw string) string {
++	parts := strings.Split(raw, ";")
++	out := make([]string, 0, len(parts))
++	seen := make(map[string]struct{}, len(parts))
++	for _, part := range parts {
++		tok := strings.TrimSpace(part)
++		if tok == "" {
++			continue
++		}
++		u := strings.ToUpper(tok)
++		switch {
++		case len(tok) > 2 && u[0] == 'I' && (tok[1] == ' ' || tok[1] == '-') && isDigitByte(tok[2]):
++			tok = "I-" + strings.TrimSpace(tok[2:])
++		case len(tok) > 3 && u[:2] == "US" && (tok[2] == ' ' || tok[2] == '-') && isDigitByte(tok[3]):
++			tok = "US " + strings.TrimSpace(tok[3:])
++		case len(tok) > 3 && isUpperAlphaByte(u[0]) && isUpperAlphaByte(u[1]) && tok[2] == '-' && isDigitByte(tok[3]):
++			tok = u[:2] + " " + strings.TrimSpace(tok[3:])
++		}
++		if _, dup := seen[tok]; !dup {
++			seen[tok] = struct{}{}
++			out = append(out, tok)
++		}
++	}
++	return strings.Join(out, " / ")
++}
++
++func isHighwayRef(raw string) bool {
++	for _, part := range strings.Split(raw, ";") {
++		u := strings.ToUpper(strings.TrimSpace(part))
++		if len(u) < 3 {
++			continue
++		}
++		// Interstate: I-5, I 405
++		if u[0] == 'I' && (u[1] == '-' || u[1] == ' ') && isDigitByte(u[2]) {
++			return true
++		}
++		// Highway prefix: HWY 395, HWY-14
++		if len(u) > 4 && strings.HasPrefix(u, "HWY") && (u[3] == ' ' || u[3] == '-') && isDigitByte(u[4]) {
++			return true
++		}
++		// US / State route: US 6, CA 14, SR 91, NV 375 (exclude CR county roads)
++		if len(u) > 3 && isUpperAlphaByte(u[0]) && isUpperAlphaByte(u[1]) && (u[2] == ' ' || u[2] == '-') && isDigitByte(u[3]) {
++			if u[:2] != "CR" {
++				return true
++			}
+ 		}
+ 	}
+-	ref, err := w.Way.Ref()
+-	if err == nil {
+-		if len(ref) > 0 {
+-			return ref
++	return false
++}
++
++func preferRoadDisplayName(name, ref string, hwClass offline.HighwayClass, isFreeway bool) string {
++	name = strings.TrimSpace(name)
++	ref = strings.TrimSpace(ref)
++	if ref != "" {
++		formatted := formatHighwayRef(ref)
++		switch hwClass {
++		case offline.HighwayClass_motorway, offline.HighwayClass_motorwayLink,
++			offline.HighwayClass_trunk, offline.HighwayClass_trunkLink,
++			offline.HighwayClass_primary, offline.HighwayClass_primaryLink:
++			return formatted
++		}
++		if isFreeway || isHighwayRef(ref) {
++			return formatted
+ 		}
+ 	}
++	if name != "" {
++		return name
++	}
++	if ref != "" {
++		return formatHighwayRef(ref)
++	}
+ 	return ""
+ }
+ 
++func (w *Way) _name() string {
++	name, _ := w.Way.Name()
++	ref, _ := w.Way.Ref()
++	return preferRoadDisplayName(name, ref, w.HighwayClass(), w.IsFreeway())
++}
++
+ func (w *Way) Name() string {
+ 	return w.name.Value(w._name)
+ }

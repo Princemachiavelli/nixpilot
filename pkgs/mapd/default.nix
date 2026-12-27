@@ -63,7 +63,10 @@ buildGoModule (finalAttrs: {
   nativeBuildInputs = [ pkg-config ] ++ lib.optional isStarpilot buildPackages.python3;
   buildInputs = [ zlib ];
 
-  patches = lib.optionals (!isStarpilot) [ ./nix-paths.patch ];
+  patches = lib.optionals (!isStarpilot) [
+    ./nix-paths.patch
+    ./prefer-highway-ref.patch
+  ];
 
   # sourceDigest: StarPilot's own function (standard library only), over the source as the tree has it.
   # In standalone mode, `overrideModAttrs` clears `postPatch` so both modes share one vendorHash,
