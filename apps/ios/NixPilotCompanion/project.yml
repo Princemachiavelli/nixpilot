@@ -26,8 +26,6 @@ targets:
     sources:
       - path: Sources
       - path: Resources/Assets.xcassets
-    info:
-      path: Resources/Info.plist
     settings:
       base:
         PRODUCT_NAME: NixPilot

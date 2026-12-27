@@ -85,13 +85,19 @@ public final class BleManager: NSObject, ObservableObject {
             ?? "https://comma-f5cd3186.ratfish-morpho.ts.net"
         super.init()
         UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
+        var cbOptions: [String: Any] = [
+            CBCentralManagerOptionShowPowerAlertKey: true,
+        ]
+        #if !targetEnvironment(simulator)
+        if let bgModes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String],
+           bgModes.contains("bluetooth-central") {
+            cbOptions[CBCentralManagerOptionRestoreIdentifierKey] = "com.nixpilot.companion.ble.central"
+        }
+        #endif
         central = CBCentralManager(
             delegate: self,
             queue: nil,
-            options: [
-                CBCentralManagerOptionShowPowerAlertKey: true,
-                CBCentralManagerOptionRestoreIdentifierKey: "com.nixpilot.companion.ble.central",
-            ]
+            options: cbOptions
         )
     }
 
