@@ -1,0 +1,204 @@
+name: ios-companion
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "apps/ios/NixPilotCompanion/**"
+      - ".github/workflows/ios-companion.yml"
+  pull_request:
+    paths:
+      - "apps/ios/NixPilotCompanion/**"
+      - ".github/workflows/ios-companion.yml"
+  workflow_dispatch:
+    inputs:
+      upload_testflight:
+        description: "Archive, sign, and upload build to TestFlight (requires Apple Developer secrets)"
+        type: boolean
+        default: false
+      carplay_entitlement:
+        description: "Enable CarPlay Driving Task scene & entitlement (requires approved Apple CarPlay profile)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: iOS build & XCTest (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: apps/ios/NixPilotCompanion
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run XCTest unit tests on iOS Simulator
+        run: |
+          set -euo pipefail
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for runtime, devs in sorted(data["devices"].items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      print(d["udid"])
+                      sys.exit(0)
+          sys.exit(1)
+          ')
+          echo "Using iOS Simulator UDID: $SIM_ID"
+          xcodebuild test \
+            -project NixPilotCompanion.xcodeproj \
+            -scheme NixPilotCompanion \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -only-testing:NixPilotCompanionTests \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Verify arm64 Release device build (unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project NixPilotCompanion.xcodeproj \
+            -scheme NixPilotCompanion \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            CODE_SIGNING_ALLOWED=NO
+
+  testflight:
+    name: Archive & Upload to TestFlight
+    needs: build-and-test
+    if: github.event_name == 'workflow_dispatch' && inputs.upload_testflight == true
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/ios/NixPilotCompanion
+    env:
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      IOS_BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID }}
+      IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+      IOS_DIST_CERT_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+      IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
+      ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+      ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+      ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+      CARPLAY_ENTITLEMENT: ${{ inputs.carplay_entitlement }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate required Apple Developer secrets
+        run: |
+          for v in APPLE_TEAM_ID IOS_BUNDLE_ID IOS_DIST_CERT_P12_BASE64 IOS_DIST_CERT_PASSWORD IOS_PROVISION_PROFILE_BASE64 ASC_API_KEY_ID ASC_API_ISSUER_ID ASC_API_KEY_P8_BASE64; do
+            if [ -z "${!v}" ]; then
+              echo "::error::Missing required secret: $v (see apps/ios/NixPilotCompanion/README.md)"
+              exit 1
+            fi
+          done
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Optionally inject CarPlay scene configuration
+        if: env.CARPLAY_ENTITLEMENT == 'true'
+        run: |
+          set -euo pipefail
+          PLIST="Resources/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :UIApplicationSceneManifest:UIApplicationSupportsMultipleScenes true" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest:UISceneConfigurations dict" "$PLIST" || true
+          /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0 dict" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneConfigurationName string NixPilotCarPlay" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UIApplicationSceneManifest:UISceneConfigurations:CPTemplateApplicationSceneSessionRoleApplication:0:UISceneDelegateClassName string \$(PRODUCT_MODULE_NAME).CarPlaySceneDelegate" "$PLIST"
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Import signing certificate and provisioning profile
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASS=$(uuidgen)
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          CERT_PATH="$RUNNER_TEMP/dist.p12"
+          echo "$IOS_DIST_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+          security import "$CERT_PATH" -P "$IOS_DIST_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PROFILE_DIR"
+          PROFILE_PATH="$RUNNER_TEMP/profile.mobileprovision"
+          echo "$IOS_PROVISION_PROFILE_BASE64" | base64 --decode > "$PROFILE_PATH"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c "Print Name" /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")
+          cp "$PROFILE_PATH" "$PROFILE_DIR/$PROFILE_UUID.mobileprovision"
+          echo "PROFILE_UUID=$PROFILE_UUID" >> "$GITHUB_ENV"
+          echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
+
+      - name: Archive IPA
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "$CARPLAY_ENTITLEMENT" = "true" ]; then
+            EXTRA_ARGS+=("CODE_SIGN_ENTITLEMENTS=Resources/CarPlay.entitlements")
+          fi
+          xcodebuild archive \
+            -project NixPilotCompanion.xcodeproj \
+            -scheme NixPilotCompanion \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/NixPilot.xcarchive" \
+            PRODUCT_BUNDLE_IDENTIFIER="$IOS_BUNDLE_ID" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Export App Store IPA
+        run: |
+          set -euo pipefail
+          python3 -c '
+          import os, plistlib
+          opts = {
+              "method": "app-store-connect",
+              "teamID": os.environ["APPLE_TEAM_ID"],
+              "signingStyle": "manual",
+              "provisioningProfiles": {
+                  os.environ["IOS_BUNDLE_ID"]: os.environ["PROFILE_NAME"],
+              },
+          }
+          with open(os.path.join(os.environ["RUNNER_TEMP"], "ExportOptions.plist"), "wb") as f:
+              plistlib.dump(opts, f)
+          '
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/NixPilot.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+
+      - name: Upload to TestFlight
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.private_keys"
+          echo "$ASC_API_KEY_P8_BASE64" | base64 --decode > "$HOME/.private_keys/AuthKey_${ASC_API_KEY_ID}.p8"
+          IPA_PATH=$(find "$RUNNER_TEMP/export" -name "*.ipa" | head -n 1)
+          xcrun altool --upload-app \
+            -f "$IPA_PATH" \
+            -t ios \
+            --apiKey "$ASC_API_KEY_ID" \
+            --apiIssuer "$ASC_API_ISSUER_ID"
