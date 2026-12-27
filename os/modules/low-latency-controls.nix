@@ -44,7 +44,7 @@ in
     };
     pllTargetLeadMs = lib.mkOption {
       type = lib.types.number;
-      default = 1.5;
+      default = 2.5;
       description = "Target lead time (ms) for modelV2 arrival ahead of the 100 Hz carState tick.";
     };
     pllPeriodMs = lib.mkOption {

@@ -254,6 +254,7 @@ def do_switch(moving: bool):
     else:
       clear_banner()
 
+    post_stop_ns = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
     subprocess.run(["sudo", "ln", "-sfn", f"{target_spec}/init", "/sbin/init"], check=True)
     subprocess.run(["sudo", "systemctl", "reset-failed", "nixpilot-deploy-switch.service"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -263,10 +264,39 @@ def do_switch(moving: bool):
       check=True,
     )
     if moving:
+      # Keep the switching banner up until the restarted driving stack is actually publishing
+      # modelV2 (green driving path) + carState + selfdriveState, so the UI doesn't claim
+      # "SWITCH COMPLETE" ~6s before openpilot is ready to drive.
+      ready = False
+      ready_deadline = time.monotonic() + 25.0
+      write_banner("switching", 30.0, detail="Loading driving model...", nav_saved=nav_saved, force=True)
+      try:
+        ready_sm = messaging.SubMaster(["modelV2", "carState", "selfdriveState"])
+        model_frames = cs_frames = sd_frames = 0
+        while time.monotonic() < ready_deadline:
+          ready_sm.update(100)
+          if ready_sm.updated["modelV2"] and ready_sm.logMonoTime["modelV2"] > post_stop_ns:
+            model_frames += 1
+          if ready_sm.updated["carState"] and ready_sm.logMonoTime["carState"] > post_stop_ns:
+            cs_frames += 1
+          if ready_sm.updated["selfdriveState"] and ready_sm.logMonoTime["selfdriveState"] > post_stop_ns:
+            sd_frames += 1
+          if model_frames >= 2 and cs_frames >= 2 and sd_frames >= 2:
+            ready = True
+            break
+          rem_ready = max(3.0, ready_deadline - time.monotonic() + 2.0)
+          write_banner("switching", rem_ready, detail="Loading driving model...", nav_saved=nav_saved)
+      except Exception as e:
+        print(f"warning: post-switch readiness wait failed: {e}", file=sys.stderr)
+      done_detail = (
+        ("Nav restored · Ready" if nav_saved else "Ready to engage")
+        if ready else
+        ("Nav route restored" if nav_saved else (profile or "Update active"))
+      )
       write_banner(
         "done",
-        6.0,
-        detail="Nav route restored" if nav_saved else (profile or "Update active"),
+        5.0,
+        detail=done_detail,
         nav_saved=nav_saved,
         force=True,
       )

@@ -17,19 +17,20 @@ diff -ruN o_a/openpilot/selfdrive/pandad/panda.cc o_b/openpilot/selfdrive/pandad
 diff -ruN o_a/openpilot/selfdrive/pandad/pandad.cc o_b/openpilot/selfdrive/pandad/pandad.cc
 --- a/openpilot/selfdrive/pandad/pandad.cc	2026-12-26 17:56:57.518891524 -0800
 +++ b/openpilot/selfdrive/pandad/pandad.cc	2026-12-26 17:56:57.525860970 -0800
-@@ -392,10 +392,48 @@
+@@ -392,10 +392,50 @@
    }
  }
  
 +struct FsyncPhasePll {
-+  std::array<double, 5> err_win{};
++  std::array<double, 9> err_win{};
 +  size_t count = 0;
 +  size_t idx = 0;
 +
 +  void reset() { count = 0; idx = 0; }
 +
 +  uint16_t step(double age_s, double target_lead_s, double period_s) {
-+    // Signed phase error in [-period_s/2, +period_s/2]; 5-frame median rejects 4 Hz dm_fused GPU spikes.
++    // Signed phase error in [-period_s/2, +period_s/2]; 9-frame median (0.45 s) rejects
++    // 4 Hz dm_fused GPU spikes (at most 2 of 9 frames) and normal +-1.5 ms modelExec jitter.
 +    const double err_s = std::remainder(age_s - target_lead_s, period_s);
 +    err_win[idx] = err_s;
 +    idx = (idx + 1U) % err_win.size();
@@ -39,16 +40,17 @@ diff -ruN o_a/openpilot/selfdrive/pandad/pandad.cc o_b/openpilot/selfdrive/panda
 +    }
 +    auto sorted = err_win;
 +    std::sort(sorted.begin(), sorted.end());
-+    const double med_err_s = sorted[2];
++    const double med_err_s = sorted[4];
 +    double delay_s = (med_err_s >= 0.0) ? med_err_s : (med_err_s + period_s);
-+    // Asymmetric deadband: +0.4 ms early, -1.0 ms late holds nominal 50.0 ms.
-+    constexpr double kEarlyDeadbandS = 0.0004;
-+    constexpr double kLateDeadbandS = 0.0010;
++    // Wide late deadband (-2.5 ms) prevents one-sided delay-only wrap-around cycle slips
++    // when real modelExec fluctuates +-1.5..2.0 ms; early deadband (+0.6 ms) holds 50.0 ms.
++    constexpr double kEarlyDeadbandS = 0.0006;
++    constexpr double kLateDeadbandS = 0.0025;
 +    if (delay_s <= kEarlyDeadbandS || delay_s >= (period_s - kLateDeadbandS)) {
 +      return 500U;
 +    }
-+    // Overdamped gain (0.12 ms per 1.0 ms error, max +0.5 ms/frame) for zero overshoot with 5-frame median + 2-frame pipeline lag.
-+    const long extra = std::clamp(std::lround((delay_s * 1000.0) * 1.2), 1L, 5L);
++    // Gentle overdamped gain (0.08 ms per 1.0 ms error, max +0.4 ms/frame) for zero overshoot.
++    const long extra = std::clamp(std::lround((delay_s * 1000.0) * 0.8), 1L, 4L);
 +    return static_cast<uint16_t>(500L + extra);
 +  }
 +};
@@ -60,13 +62,13 @@ diff -ruN o_a/openpilot/selfdrive/pandad/pandad.cc o_b/openpilot/selfdrive/panda
 +  const bool fsync_pll_env = (getenv("NIXPILOT_PANDA_FSYNC_PLL") != nullptr &&
 +                              std::string(getenv("NIXPILOT_PANDA_FSYNC_PLL")) == "1");
 +  const double fsync_lead_s = getenv("NIXPILOT_PANDA_FSYNC_PLL_LEAD_MS")
-+    ? std::clamp(atof(getenv("NIXPILOT_PANDA_FSYNC_PLL_LEAD_MS")), 0.5, 4.0) * 1e-3 : 0.0015;
++    ? std::clamp(atof(getenv("NIXPILOT_PANDA_FSYNC_PLL_LEAD_MS")), 0.5, 4.0) * 1e-3 : 0.0025;
 +  const double fsync_period_s = getenv("NIXPILOT_PANDA_FSYNC_PLL_PERIOD_MS")
 +    ? std::clamp(atof(getenv("NIXPILOT_PANDA_FSYNC_PLL_PERIOD_MS")), 5.0, 20.0) * 1e-3 : 0.01;
  
    // Start helper thread for event-driven sendcan.
    std::thread send_thread(can_send_thread, panda, fake_send);
-@@ -424,6 +462,19 @@
+@@ -424,6 +464,19 @@
    };
    constexpr double kModelTargetOffsetS = 0.0015;  // fire ~1.5 ms after modelV2 so plannerd finishes longitudinalPlan
    constexpr double kCtrlPeriodS = 0.01;
@@ -86,7 +88,7 @@ diff -ruN o_a/openpilot/selfdrive/pandad/pandad.cc o_b/openpilot/selfdrive/panda
  
    // Main loop: receive CAN first, then process lower priority panda and peripheral state.
    while (!do_exit) {
-@@ -432,17 +483,40 @@
+@@ -432,17 +485,40 @@
        can_recv(panda, &pm);
      }
  
@@ -130,7 +132,7 @@ diff -ruN o_a/openpilot/selfdrive/pandad/pandad.cc o_b/openpilot/selfdrive/panda
        }
      }
  
-@@ -491,6 +565,11 @@
+@@ -491,6 +567,11 @@
      rk.keepTime();
    }
  
