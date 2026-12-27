@@ -188,6 +188,12 @@ Verify each step matches the resistance table above (`~4,020 Ω` idle → `~1,47
 
 Combine this interposer with the inline Bus-1 Red Panda bridge in [DUAL_BUS_HARNESS.md](DUAL_BUS_HARNESS.md):
 
+![Complete Dual-Harness + Red Panda + Cruise Switch Interposer Wiring](full_system_wiring.svg)
+
+- **Physical hookup order:** `EyeSight Camera → Swapped Konik Harness #2 (Red Panda on P/U1 CAN) → Stock Comma Harness #1 (comma 4 Port 1 OBD-C) → Vehicle Roof Harness`.
+  - Tap `Pin 19 (CR+) → BB400 L+`, `Pin 7 (CRG) → BB400 L-`, and optional `Pin 20 (CRM) → BB400 A24` with zero-cut Posi-Taps on **Harness #2**'s pass-through wires (keeps stock comma Harness #1 unmodified; beep continuity to `Rf21` Pins `7/19/20` first).
+  - Plug the BB400 Arduino Nano straight into **comma four Port 2 (standard 5 V USB-C data cable — NEVER OBD-C!)**. Because the CAN-bridged Red Panda talks to the comma over Bus 1 CAN (`0x223`–`0x22F`), Port 2 has **zero USB conflict** while driving (only unplug the Nano offroad when reflashing the Red Panda).
+  - Leave Harness #2's extra OBD-II power plug unused, and keep BB400 `L-` (`CRG`) and `R-` (`MCU GND`) galvanically isolated.
 - **Eliminate fixed set-speed ceiling:** Openpilot taps `RES/+` to move EyeSight's cluster set speed upward whenever openpilot wants to accelerate higher, preventing EyeSight downhill overspeed braking from fighting openpilot's `0x221`/`0x22C` throttle.
 - **Safe OEM-native non-lead hydraulic braking (`>= 20 mph`):** When openpilot requests deceleration stronger than CVT engine braking (and no lead car is tracked), step `SET/-` slightly below `vEgo` (`v_set = v_ego - Δv`) to recruit EyeSight's own hydraulic brakes smoothly—zero `Wheel_Speeds` spoofing and zero AEB/TTC corruption.
 - **Keep optional `A0` sense (`SENSE 1`) or upgrade to full inline interpose** (NC fail-safe relay cutting `PT10`) if we later want openpilot to own/remap physical steering-wheel `RES/+` and `SET/-` clicks independently of EyeSight's cluster set speed.

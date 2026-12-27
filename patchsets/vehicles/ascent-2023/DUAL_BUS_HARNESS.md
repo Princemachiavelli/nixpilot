@@ -22,30 +22,49 @@ Architecture, wiring diagram, and parts list for intercepting **Bus 1 (`P/U1 CAN
 
 ---
 
-## Inline Wiring Order (`mpurnell1` CAN-Bridged Layout — No Runtime USB)
+## Inline Wiring Order (`mpurnell1` CAN-Bridged Layout + Cruise Switch Interposer)
 
-Reference: [`mpurnell1/sunnypilot` `docs/SUBARU_GEN2_INSTALL.md`](https://github.com/mpurnell1/sunnypilot/blob/subaru-gen2-long-aeb/docs/SUBARU_GEN2_INSTALL.md).
+Reference: [`mpurnell1/sunnypilot` `docs/SUBARU_GEN2_INSTALL.md`](https://github.com/mpurnell1/sunnypilot/blob/subaru-gen2-long-aeb/docs/SUBARU_GEN2_INSTALL.md) and [CRUISE_SWITCH_INTERPOSER.md](CRUISE_SWITCH_INTERPOSER.md).
 
-Chain the two harnesses in series between the EyeSight camera and the vehicle harness. **The order matters for CAN-bridged mode:**
+![Complete Dual-Harness + Red Panda + Cruise Switch Interposer Wiring](full_system_wiring.svg)
+
+Chain both Subaru D harnesses in series between the EyeSight camera and the vehicle roof harness, and parallel-tap the BB400 cruise-switch interposer onto the pass-through cruise switch wires (`Rf21` Pins `19`, `7`, `20`). **The series order matters for CAN-bridged mode:**
 
 ```text
-  [EyeSight Camera (24-pin)]
+  [EyeSight Camera (24-pin Rf21)]
          |
-   [Swapped v1 Subaru D Harness (26-pin)] ---> [v1 Harness Box #2] <--- OBD-C / full-pin USB-C ---> [Red Panda USB-C port]
-         |                                      (breaks P/U1 CAN)                                    (USB-A port: unplugged
-         |                                                                                            while driving; connects
-         |                                                                                            to comma Port 2 offroad
-         |                                                                                            for flashing only)
-   [Stock comma Subaru D Harness] -----------> [Stock Harness Box #1] <--- comma OBD-C cable ------> [comma 4 main port]
-         |                                      (breaks Chassis CAN;
-         |                                       taps car-side P/U1 CAN on Bus 1)
-  [Vehicle Wiring Harness]
+   [Harness #2: Swapped Konik v1 Subaru D (26-pin)] ---> [v1 Harness Box #2] <--- OBD-C / full-pin USB-C ---> [Red Panda USB-C (OBD-C)]
+         |  • Breaks P/U1 CAN (14/2) across Relay #2      (NC fail-safe relay)                                 • Standalone bridge FW
+         |  • Passes Chassis CAN (13/1) & Cruise (19/20/7)                                                     • USB-A unplugged driving
+         |  • Leave extra OBD-II power plug UNUSED                                                             • Offroad flash via Port 2
+         |
+         +==[Zero-cut Posi-Taps on Harness #2 pass-through wires]==> [BB400 Cruise Switch Interposer (Nano + 6× G3VM-61A1)]
+         |     • Pin 19 CR+ (PT10 grn/wht) -> BB400 L+                  ▲
+         |     • Pin 7  CRG (PT2 white)    -> BB400 L-                  | Standard USB-C data cable
+         |     • Pin 20 CRM (PT9 purp/wht) -> BB400 A24 (opt)           | (5V ONLY — NEVER OBD-C!)
+         |                                                              ▼
+   [Harness #1: Stock comma Subaru D] -----------------> [Stock Harness Box #1] <--- comma OBD-C cable ------> [comma 4 Port 1 (OBD-C)]
+         |  • Breaks Chassis CAN (13/1) across Relay #1   (NC fail-safe relay)                                 [comma 4 Port 2 (USB-C)]
+         |  • Taps car-side P/U1 CAN (14/2) on Bus 1                                                             (dedicated to BB400 Nano;
+         |  • Passes Cruise (19/20/7) straight through                                                            no USB hub needed!)
+  [Vehicle Wiring Harness (24-pin roof plug)]
 ```
 
-**Why this order is required (CAN-bridged mode):**
+### Why All Three Subsystems Coexist Cleanly
 
-- The swapped v1 harness box + Red Panda sit **closest to the EyeSight camera** and break `P/U1 CAN` across Relay #2.
-- The comma's stock harness sits on the **car side** of the Red Panda so the comma intercepts Chassis/Steering CAN on Bus 0/2 while tapping the car-side `P/U1 CAN` on Bus 1, where both pandas exchange bridge frames (`0x223`–`0x227`, `0x229`, `0x22E`, `0x22F`).
+1. **Exact series order (`Camera → Harness #2 → Harness #1 → Vehicle`):**
+   - Harness #2 + Red Panda sit **closest to the EyeSight camera** and break `P/U1 CAN` (Pins `14/2`) across Relay #2.
+   - Harness #1 + comma four sit on the **car side** of the Red Panda so the comma intercepts Chassis/Steering CAN (Pins `13/1`) on Bus 0/2 while tapping car-side `P/U1 CAN` on Bus 1, where both pandas exchange bridge frames (`0x223`–`0x227`, `0x229`, `0x22E`, `0x22F`).
+2. **Zero USB port conflict on comma four:**
+   - Because the Red Panda communicates over **Bus 1 CAN** (its USB-A port stays unplugged while driving), **comma four Port 2 (USB-C 3.1 Gen 2)** is completely free for the BB400 Arduino Nano over a standard 5 V USB-C data cable—no USB hub needed.
+   - To reflash Red Panda firmware **offroad**, simply unplug the Nano from Port 2, plug the Red Panda's USB-A→USB-C cable into Port 2, flash, and reconnect the Nano.
+   - *(If using the alternative USB-attached 2-panda `pandad` topology below, add a compact USB-C hub on Port 2 to share Port 2 between the Red Panda and Nano.)*
+3. **Where to tap `Pin 19 (CR+)`, `Pin 7 (CRG)`, and `Pin 20 (CRM)`:**
+   - The 4-pair Konik 26-pin pin swap only moves the two CAN pairs (`green/orange` ↔ `blue/pink`); Pins `7`, `19`, and `20` pass straight through **both** harnesses untouched.
+   - Tapping **Harness #2 (Konik v1)** with zero-cut Posi-Taps keeps your stock comma Harness #1 completely unmodified (and unplugging Harness #2 reverts the car to stock comma Harness #1 in seconds). Always beep continuity to `Rf21` Pins `7`, `19`, `20` before tapping in case third-party wire colors differ.
+4. **Unified fail-safe across all three modules:**
+   - On comma crash or key-off: Relay #1 closes (Chassis CAN straight-through), Red Panda loses `0x22E` heartbeat within **250 ms** and closes Relay #2 (`P/U1 CAN` straight-through), and Nano's `WDTO_250MS` + `MAX_PULSE_MS` opens all 6× `G3VM-61A1` PhotoMOS relays (returning EyeSight to the steering wheel's native `4,020 Ω`).
+   - Keep BB400 `L-` (Car `CRG`) and `R-` (MCU `GND`) galvanically isolated so zero ground-loop noise enters Bus 1 CAN or Port 2 USB.
 
 ### Konik 26-Pin v1 Harness-Box Pin Swap (Center Connector of the Y)
 
