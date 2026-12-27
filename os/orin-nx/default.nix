@@ -135,6 +135,7 @@ in
   imports = [
     ../modules/android-auto-gadget.nix
     ../modules/dashcam.nix
+    ../modules/jetlink-server.nix
   ];
 
   networking.hostName = lib.mkDefault "orin-nx-aa";

@@ -87,6 +87,17 @@ in
     };
   };
 
+  nixpilot.jetlinkServer = {
+    enable = true;
+    # Dial comma4 over the Jetlink composite USB-C CDC-NCM gadget (192.168.60.1:5599)
+    # so Jetlink inference and USB SSH/HUD networking coexist on one cable.
+    usb = false;
+    dial = "192.168.60.1:5599";
+    listen = true;
+    statusPort = 5600;
+    preloadModel = "impala-v1_3";
+  };
+
   nixpilot.dashcam = {
     enable = true;
     desktopUser = "jhoffer";
