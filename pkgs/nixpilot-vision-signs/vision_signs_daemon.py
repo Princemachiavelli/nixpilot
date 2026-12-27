@@ -52,6 +52,7 @@ class VisionSignsConfig:
     followup_interval_seconds: float = 0.10
     require_onroad: bool = True
     require_forward_gear: bool = True
+    filter_truck_speed_signs: bool = True
 
 
 def parse_config(doc: dict[str, Any]) -> VisionSignsConfig:
@@ -69,7 +70,23 @@ def parse_config(doc: dict[str, Any]) -> VisionSignsConfig:
         ),
         require_onroad=bool(doc.get("requireOnroad", True)),
         require_forward_gear=bool(doc.get("requireForwardGear", True)),
+        filter_truck_speed_signs=bool(doc.get("filterTruckSpeedSigns", True)),
     )
+
+
+def is_likely_truck_towing_speed_sign(
+    detected_mph: int,
+    mapd_limit_mph: float,
+) -> bool:
+    """Reject California/US white 'AUTOS WITH TRAILERS / TRUCKS 55 MAXIMUM' signs on 65+ mph highways.
+
+    StarPilot's DSP numeric classifier reads only digits (not header text), so white regulatory
+    55 mph truck/trailer signs posted along 65/70 mph freeways look identical to a normal 55 sign.
+    When mapd confirms the passenger-car highway limit is >= 65 mph, suppress 55 mph vision reads
+    while preserving legitimate 55 mph roads (where mapd is <= 60 mph or unavailable) and all
+    other speed values.
+    """
+    return detected_mph == 55 and mapd_limit_mph >= 64.5
 
 
 def nv12_to_bgr(
@@ -180,6 +197,15 @@ class VisionSignsService:
             if close is not None:
                 close()
             self.core = None
+
+    def _mapd_speed_limit_mph(self) -> float:
+        if self._sm is None or not self._sm.alive.get("mapdOut", False):
+            return 0.0
+        mp = self._sm["mapdOut"]
+        if not bool(getattr(mp, "tileLoaded", True)):
+            return 0.0
+        mps = float(getattr(mp, "speedLimit", 0.0) or 0.0)
+        return (mps / MPH_TO_MS) if mps > 0.0 else 0.0
 
     def _authority_ready(self) -> tuple[bool, str]:
         if self._sm is None:
@@ -356,10 +382,20 @@ class VisionSignsService:
             strong = bool(getattr(detection, "strong_consensus", False))
             mph = int(getattr(detection, "speed_limit_mph", 0))
             if mph > 0 and (conf >= self.config.min_speed_confidence or strong):
-                self._speed_mph = mph
-                self._speed_conf = conf
-                self._speed_expiry = t1 + self.config.speed_hold_seconds
-                self._last_candidate = t1
+                mapd_mph = self._mapd_speed_limit_mph()
+                if self.config.filter_truck_speed_signs and is_likely_truck_towing_speed_sign(
+                    mph, mapd_mph
+                ):
+                    LOG.debug(
+                        "Filtered likely truck/towing %d mph sign (mapd limit=%.1f mph)",
+                        mph,
+                        mapd_mph,
+                    )
+                else:
+                    self._speed_mph = mph
+                    self._speed_conf = conf
+                    self._speed_expiry = t1 + self.config.speed_hold_seconds
+                    self._last_candidate = t1
 
         if self.config.stop_sign_enabled:
             stops = getattr(self.core, "stop_detections", None) or ()
@@ -531,11 +567,18 @@ def main(argv: list[str] | None = None) -> int:
     _sd_notify(b"READY=1")
 
     from openpilot.cereal import messaging
+    from openpilot.cereal.services import SERVICE_LIST
+
+    sub_topics = ["deviceState", "carState"]
+    ignore_topics = ["carState"]
+    if "mapdOut" in SERVICE_LIST:
+        sub_topics.append("mapdOut")
+        ignore_topics.append("mapdOut")
 
     sm = messaging.SubMaster(
-        ["deviceState", "carState"],
-        ignore_alive=["carState"],
-        ignore_valid=["carState"],
+        sub_topics,
+        ignore_alive=ignore_topics,
+        ignore_valid=ignore_topics,
     )
     service = VisionSignsService(
         config=config,

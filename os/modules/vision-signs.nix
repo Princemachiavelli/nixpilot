@@ -40,6 +40,7 @@ let
       inherit (cfg) followupIntervalSeconds;
       inherit (cfg) requireOnroad;
       inherit (cfg) requireForwardGear;
+      inherit (cfg) filterTruckSpeedSigns;
     }
   );
 
@@ -128,6 +129,12 @@ in
       type = lib.types.bool;
       default = true;
       description = "Pause sign inference while carState.gearShifter is Park or Reverse.";
+    };
+
+    filterTruckSpeedSigns = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Ignore 55 mph vision sign reads on 65+ mph highways (California truck/towing 55 MAXIMUM signs).";
     };
   };
 

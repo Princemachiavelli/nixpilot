@@ -353,6 +353,50 @@ class TestVisionSignsDaemon(unittest.TestCase):
             self.assertFalse(res3["speedLimitValid"])
             self.assertEqual(res3["speedLimitMph"], 0)
 
+    def test_truck_towing_55_mph_sign_filtered_on_65_plus_freeway(self):
+        now = [200.0]
+        boot_ns = [200_000_000_000]
+        cfg = SIGNS_MOD.parse_config({"speedHoldSeconds": 10.0, "intervalSeconds": 0.20})
+        det_55 = SimpleNamespace(speed_limit_mph=55, confidence=0.95, strong_consensus=True)
+        det_65 = SimpleNamespace(speed_limit_mph=65, confidence=0.94, strong_consensus=True)
+        core = FakeSignCore(detection=det_65, stops=[], used_dsp=True)
+        sm = FakeSubMaster(started=True, gear="drive")
+        sm.alive["mapdOut"] = True
+        sm.data["mapdOut"] = SimpleNamespace(tileLoaded=True, speedLimit=65.0 * 0.44704)
+        buf = FakeVisionBuf(320, 240)
+        client = FakeVisionClient(buf, frame_id=10, eof_boot_ns=boot_ns[0])
+
+        svc = SIGNS_MOD.VisionSignsService(
+            config=cfg,
+            core_factory=lambda: core,
+            client_factory=lambda: client,
+            submaster=sm,
+            frame_converter=lambda raw, **kw: np.zeros((240, 320, 3), dtype=np.uint8),
+            mono_clock=lambda: now[0],
+            boot_clock=lambda: boot_ns[0],
+        )
+
+        # Confirm 65 mph freeway sign is accepted
+        now[0] += 0.25
+        res = svc.tick()
+        self.assertEqual(res["speedLimitMph"], 65)
+
+        # California 'TRUCKS / AUTOS WITH TRAILERS 55 MAXIMUM' sign on 65 mph highway -> rejected, 65 hold preserved
+        core.detection = det_55
+        now[0] += 0.5
+        boot_ns[0] += 500_000_000
+        client.timestamp_eof = boot_ns[0]
+        res2 = svc.tick()
+        self.assertEqual(res2["speedLimitMph"], 65)
+
+        # Legitimate 55 mph highway (mapd says 55 mph) -> 55 mph sign IS accepted
+        sm.data["mapdOut"] = SimpleNamespace(tileLoaded=True, speedLimit=55.0 * 0.44704)
+        now[0] += 0.5
+        boot_ns[0] += 500_000_000
+        client.timestamp_eof = boot_ns[0]
+        res3 = svc.tick()
+        self.assertEqual(res3["speedLimitMph"], 55)
+
 
 class TestOpenpilotPatchIntegration:
     def test_cereal_schema_and_hud_state(self, monkeypatch: pytest.MonkeyPatch):
