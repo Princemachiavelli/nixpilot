@@ -7,7 +7,7 @@ import Foundation
 struct SendDestinationToNixPilotIntent: AppIntent {
     static var title: LocalizedStringResource = "Send Destination to NixPilot"
     static var description = IntentDescription(
-        "Parses an Apple Maps / Google Maps link or coordinates and sends it to your comma device over Bluetooth LE."
+        "Parses a map link or coordinates and sends the destination to your comma device over Bluetooth LE."
     )
     static var openAppWhenRun: Bool = false
 
