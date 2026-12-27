@@ -96,6 +96,27 @@ in
     listen = true;
     statusPort = 5600;
     preloadModel = "impala-v1_3";
+    # Car-battery sweet spot: 40W CPU ceiling (1.50 GHz) + 918 MHz GPU cap cuts
+    # active GPU/CPU power in half (~9.8 W avg, 19 W peak) while keeping Impala v1.3
+    # at 21.4 ms (12-20 ms headroom under Jetlink's 46 ms cutoff), and simple_ondemand
+    # drops idle module draw to ~4.6 W when comma4 is disconnected.
+    powerMode = "40W";
+    clocks = "on";
+    gpuMax = 918;
+    gpuIdleGovernor = "simple_ondemand";
+    allowedCPUs = "6-7";
+    pinUsbIrqToCpu = 6;
+  };
+
+  # Confine Phosh/AA/CarPlay/Waydroid to cores 0-5 and cap Waydroid memory so
+  # background UI or Android apps cannot contend with or evict Jetlink (cores 6-7).
+  systemd.services.nixpilot-aa-cage.serviceConfig.AllowedCPUs = "0-5";
+  systemd.services.nixpilot-aa-sender.serviceConfig.AllowedCPUs = "0-5";
+  systemd.services.waydroid-container.serviceConfig = {
+    AllowedCPUs = "0-5";
+    CPUWeight = 50;
+    MemoryHigh = "4G";
+    MemoryMax = "6G";
   };
 
   nixpilot.dashcam = {

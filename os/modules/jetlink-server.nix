@@ -64,17 +64,37 @@ let
       "--dial"
       cfg.dial
     ]
-    ++ lib.optionals (cfg.clocks != null && cfg.powerMode != null) [
-      "--clocks"
-      cfg.clocks
-      "--power-mode"
-      cfg.powerMode
-    ]
+    ++ lib.optionals (cfg.clocks != null && cfg.powerMode != null) (
+      [
+        "--clocks"
+        cfg.clocks
+        "--power-mode"
+        cfg.powerMode
+      ]
+      ++ lib.optionals (cfg.gpuMax != null) [
+        "--gpu-max"
+        (toString cfg.gpuMax)
+      ]
+    )
     ++ cfg.extraArgs;
 
   prepareScript = pkgs.writeShellScript "jetlink-server-prepare" ''
     set -euo pipefail
     export LD_LIBRARY_PATH="${ldLibraryPath}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+    ${lib.optionalString (cfg.gpuIdleGovernor != null) ''
+      if [ -w /sys/class/devfreq/17000000.gpu/governor ]; then
+        echo "${cfg.gpuIdleGovernor}" > /sys/class/devfreq/17000000.gpu/governor || true
+      fi
+    ''}
+
+    ${lib.optionalString (cfg.pinUsbIrqToCpu != null) ''
+      # Route Tegra on-chip XUSB (comma4 USB-C link) interrupts to Jetlink's CPU cluster.
+      xusb_irq=$(${pkgs.gawk}/bin/awk -F: '/xhci-hcd:usb1/ {gsub(/ /, "", $1); print $1; exit}' /proc/interrupts 2>/dev/null || true)
+      if [ -n "$xusb_irq" ] && [ -w "/proc/irq/$xusb_irq/smp_affinity_list" ]; then
+        echo "${toString cfg.pinUsbIrqToCpu}" > "/proc/irq/$xusb_irq/smp_affinity_list" || true
+      fi
+    ''}
 
     CACHE="${cfg.cacheDir}"
     mkdir -p "$CACHE/models" "$CACHE/engines" "$CACHE/registry"
@@ -204,7 +224,55 @@ in
     powerMode = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "Optional nvpmodel power mode name passed to --power-mode (e.g. MAXN_SUPER).";
+      description = "Optional nvpmodel power mode name passed to --power-mode (e.g. 40W or MAXN_SUPER).";
+    };
+
+    gpuMax = lib.mkOption {
+      type = lib.types.nullOr lib.types.int;
+      default = null;
+      description = "Optional GPU frequency cap in MHz passed to --gpu-max (requires clocks + powerMode; e.g. 918 for low-power sweet spot).";
+    };
+
+    gpuIdleGovernor = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = "simple_ondemand";
+      description = "Devfreq governor written to /sys/class/devfreq/17000000.gpu/governor so idle GPU power drops to ~306 MHz.";
+    };
+
+    allowedCPUs = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = "6-7";
+      description = "Systemd cgroup v2 AllowedCPUs cpuset for jetlink-server.service (null to disable pinning).";
+    };
+
+    pinUsbIrqToCpu = lib.mkOption {
+      type = lib.types.nullOr lib.types.int;
+      default = 6;
+      description = "Optional CPU index to pin the Tegra XUSB (xhci-hcd:usb1) IRQ to for cache locality with jetlink-server.";
+    };
+
+    nice = lib.mkOption {
+      type = lib.types.int;
+      default = -10;
+      description = "Process nice priority for jetlink-server.service.";
+    };
+
+    cpuWeight = lib.mkOption {
+      type = lib.types.int;
+      default = 1000;
+      description = "Systemd cgroup CPUWeight for jetlink-server.service.";
+    };
+
+    memoryLow = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = "3G";
+      description = "Systemd cgroup MemoryLow protection for the resident TensorRT CUDA engine.";
+    };
+
+    oomScoreAdjust = lib.mkOption {
+      type = lib.types.int;
+      default = -900;
+      description = "OOMScoreAdjust for jetlink-server.service to protect it from background app memory spikes.";
     };
 
     preloadModel = lib.mkOption {
@@ -283,6 +351,15 @@ in
         TimeoutStartSec = "25min";
         Restart = "always";
         RestartSec = 2;
+        Nice = cfg.nice;
+        CPUWeight = cfg.cpuWeight;
+        OOMScoreAdjust = cfg.oomScoreAdjust;
+      }
+      // lib.optionalAttrs (cfg.allowedCPUs != null) {
+        AllowedCPUs = cfg.allowedCPUs;
+      }
+      // lib.optionalAttrs (cfg.memoryLow != null) {
+        MemoryLow = cfg.memoryLow;
       };
     };
   };
