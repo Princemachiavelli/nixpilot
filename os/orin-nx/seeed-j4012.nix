@@ -233,6 +233,29 @@
               };
             };
           };
+
+          fragment@11 {
+            target-path = "/gpio-keys";
+
+            board_config {
+              sw-modules = "kernel", "uefi";
+            };
+
+            __overlay__ {
+              /* Seeed J401 v1.0 schematic sheet 21: M.2 Key-E pin 55 (PEWAKE0#) wires to
+                 PCIE_WAKE (TEGRA234_MAIN_GPIO(L, 2) = 0x5a, active-low). Mainline Linux
+                 pcie-tegra194 ignores L4T's downstream nvidia,pex-wake-gpios property, so
+                 expose it as a KEY_WAKEUP gpio-keys wakeup-source for WoWLAN resume. */
+              key-pcie-wake {
+                label = "PCIe WAKE# (M.2 Key-E WoWLAN)";
+                gpios = <&gpio 0x5a 1>; /* TEGRA234_MAIN_GPIO(L, 2) GPIO_ACTIVE_LOW */
+                linux,input-type = <1>; /* EV_KEY */
+                linux,code = <143>;     /* KEY_WAKEUP */
+                wakeup-event-action = <1>; /* EV_ACT_ASSERTED */
+                wakeup-source;
+              };
+            };
+          };
         };
         EOF
         dtc -I dts -O dtb -@ seeed-robotics-j4012.dts -o $out
