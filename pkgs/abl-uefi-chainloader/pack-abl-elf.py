@@ -71,9 +71,8 @@ def make_ffs(file_guid_le: bytes, file_type: int, body: bytes, attrs: int = 0x00
     return bytes(hdr_no_chk) + body
 
 
-def make_fv_header(fv_len: int, ext_header_offset: int = 0) -> bytes:
+def make_fv_header(fv_len: int, ext_header_offset: int = 0, block_size: int = 0x200) -> bytes:
     # EFI_FIRMWARE_VOLUME_HEADER (56B) + 2 block map entries (16B) = 72B (0x48)
-    block_size = 0x1000
     assert fv_len % block_size == 0
     num_blocks = fv_len // block_size
     hdr = bytearray(
@@ -165,15 +164,15 @@ def build_abl_elf(pe_bytes: bytes) -> bytes:
         0,              # e_shstrndx
     )
 
-    hash_seg_size = 0x1988
-    phdr0 = struct.pack("<IIIIIIII", 0, 0x0000, 0x00000000, 0x00000000, 0x0094, 0x00000, 0, 0)
+    hash_seg_size = 40 + 96  # MBN v5 header (40B) + 3 * SHA-256 hashes (96B), unsigned (sig_size=0, cert=0)
+    phdr0 = struct.pack("<IIIIIIII", 0, 0x0000, 0x00000000, 0x00000000, 0x0094, 0x00000, 0x07000000, 0)
     phdr1 = struct.pack("<IIIIIIII", 0, 0x1000, ABL_HASH_ADDR, ABL_HASH_ADDR, hash_seg_size, 0x02000, 0x02200000, 0x1000)
     phdr2 = struct.pack("<IIIIIIII", 1, 0x3000, ABL_LOAD_ADDR, ABL_LOAD_ADDR, OUTER_FV_SIZE, OUTER_FV_SIZE, 7, 0x1000)
 
     elf_hdr_block = ehdr + phdr0 + phdr1 + phdr2
     assert len(elf_hdr_block) == 0x94
 
-    # Qualcomm MBN v5 hash segment (unsigned: valid SHA-256 table, zeroed sig/cert)
+    # Qualcomm MBN v5 hash segment (unsigned: valid SHA-256 table, sig_size=0, cert_chain_size=0)
     h0 = hashlib.sha256(elf_hdr_block).digest()
     h1 = b"\x00" * 32
     h2 = hashlib.sha256(outer_fv).digest()
@@ -183,14 +182,14 @@ def build_abl_elf(pe_bytes: bytes) -> bytes:
         5,          # version = 5
         0,          # qti_sig_size
         0,          # qti_cert_chain_size
-        0x1960,     # image_size (hash_table + sig + cert)
+        0x60,       # image_size (hash_table only)
         0x60,       # code_size (3 * 32B SHA-256 hashes)
         0xFFFFFFFF, # sig_ptr
-        0x100,      # sig_size
+        0,          # sig_size
         0xFFFFFFFF, # cert_chain_ptr
-        0x1800,     # cert_chain_size
+        0,          # cert_chain_size
     )
-    hash_seg = mbn_hdr + h0 + h1 + h2 + b"\x00" * (hash_seg_size - 40 - 96)
+    hash_seg = mbn_hdr + h0 + h1 + h2
     assert len(hash_seg) == hash_seg_size
 
     out = bytearray(0x3000 + OUTER_FV_SIZE)
@@ -204,7 +203,7 @@ def verify_abl_elf(elf_bytes: bytes, orig_pe: bytes) -> None:
     assert elf_bytes[:4] == b"\x7fELF"
     h0 = hashlib.sha256(elf_bytes[0:0x94]).digest()
     h2 = hashlib.sha256(elf_bytes[0x3000 : 0x3000 + OUTER_FV_SIZE]).digest()
-    mbn = elf_bytes[0x1000 : 0x1000 + 0x1988]
+    mbn = elf_bytes[0x1000 : 0x1000 + 136]
     assert mbn[40:72] == h0, "MBN hash0 mismatch"
     assert mbn[104:136] == h2, "MBN hash2 mismatch"
 
