@@ -97,16 +97,16 @@ let
     stdout=${if enableUsbConsole then "serial,usbacm" else if enableDebugVideo then "serial,vidconsole" else "serial"}
     stderr=${if enableUsbConsole then "serial,usbacm" else if enableDebugVideo then "serial,vidconsole" else "serial"}
     bootmeths=efi_mgr efi
-    preboot=${if (enableDebugVideo || enableUsbConsole) then "" else "scsi scan"}
+    preboot=${if (enableDebugVideo || enableUsbConsole) then "" else "ubstamp init; scsi scan; ubstamp ufs"}
     bootcmd=${
       if enableUsbConsole then
         ''echo "=== U-Boot XBL USB-ACM console ready ==="; scsi scan; scsi info; ls scsi 0:b /EFI/BOOT; bootflow scan -le; echo "=== Interactive USB-ACM shell ready ==="''
       else if enableDebugVideo then
         ''scsi scan; scsi info; ls scsi 0:b /EFI/BOOT; bootflow scan -le; bootflow scan -lb; echo "=== TRYING bootefi bootmgr ==="; bootefi bootmgr; echo "=== ALL FAILED - reset in 15s ==="; sleep 15; reset''
       else if enableRamdumpLog then
-        "ubdiag; ${boardPrep}; fatwrite scsi 0:b 0x80001000 /UB_QUP.LOG 0x4000; bootefi bootmgr; fatwrite scsi 0:b 0x80001000 /UBOOT_FAIL.LOG 0x4000; reset"
+        "ubdiag; ubstamp guard; ${boardPrep}; ubstamp board; fatwrite scsi 0:b 0x80001000 /UB_QUP.LOG 0x4000; bootefi bootmgr; fatwrite scsi 0:b 0x80001000 /UBOOT_FAIL.LOG 0x4000; reset"
       else
-        "ubguard; ${boardPrep}; bootefi bootmgr; reset"
+        "ubguard; ubstamp guard; ${boardPrep}; ubstamp board; bootefi bootmgr; reset"
     }
     ${lib.optionalString (enableDevUsb || enableUsbConsole) ''
       fastboot=fastboot -l $fastboot_addr_r usb 0
@@ -154,6 +154,8 @@ in
     # UEFI + PSCI reset + hardware watchdog (APSS_WDT_TMR1 30s auto-reset on early hang)
     CONFIG_EFI_LOADER=y
     CONFIG_EFI_BOOTMGR=y
+    # ft_system_setup() in ubstamp.c adds the boot timestamps to the device tree
+    CONFIG_OF_SYSTEM_SETUP=y
     CONFIG_SYSRESET_PSCI=y
     CONFIG_WDT=y
     CONFIG_WDT_QCOM=y
@@ -278,7 +280,8 @@ in
     cp ${./qupfw.c} cmd/qupfw.c
     cp ${./rpmhvote.c} cmd/rpmhvote.c
     cp ${./ubdiag.c} cmd/ubdiag.c
-    printf '\nobj-y += qupfw.o rpmhvote.o ubdiag.o\n' >> cmd/Makefile
+    cp ${./ubstamp.c} cmd/ubstamp.c
+    printf '\nobj-y += qupfw.o rpmhvote.o ubdiag.o ubstamp.o\n' >> cmd/Makefile
     ${lib.optionalString enableRamdumpLog ''
       ${buildPackages.python3}/bin/python3 ${./patch-diag.py}
     ''}

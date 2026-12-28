@@ -139,27 +139,18 @@ def _dmesg_mono_ts(pattern: str) -> tuple[float | None, str | None]:
     return None, None
 
 
-def _read_qcom_boot_stats() -> dict[str, Any] | None:
-    kv = _read_kv("/sys/kernel/qcom_boot_stats")
-    if not kv:
-        return None
-    out: dict[str, Any] = {}
-    for k, v in kv.items():
+def _read_uboot_stamps() -> dict[str, float]:
+    """U-Boot stage times in ms on the Arm system counter (pkgs/xbl-uboot/ubstamp.c).
+
+    Empty when the device booted with the fallback XBL, which does not write them.
+    """
+    out: dict[str, float] = {}
+    for stage in ("start", "init", "ufs", "guard", "board", "dtb"):
+        path = pathlib.Path(f"/proc/device-tree/chosen/u-boot,stamp-{stage}-us")
         try:
-            out[k] = int(v)
-        except ValueError:
-            out[k] = v
-    # On SDM845, ABL leaves IMEM offset +0x08 (bootloader_display) unpopulated because XBL draws
-    # the splash before ABL; drop bogus/uninitialized ticks (> bootloader_end_ticks or == 0).
-    end_t = out.get("bootloader_end_ticks")
-    disp_t = out.get("bootloader_display_ticks")
-    if (
-        isinstance(end_t, int)
-        and isinstance(disp_t, int)
-        and (disp_t == 0 or disp_t > end_t)
-    ):
-        out["bootloader_display_ticks"] = None
-        out["bootloader_display_ms"] = None
+            out[stage] = int.from_bytes(path.read_bytes(), "big") / 1000
+        except OSError:
+            continue
     return out
 
 
@@ -267,8 +258,8 @@ def main() -> None:
         ]
     )
 
-    # Qualcomm IMEM boot_stats
-    qcom_boot = _read_qcom_boot_stats()
+    # U-Boot stage times before Linux
+    uboot = _read_uboot_stamps()
 
     # UI timings
     magic_u = _unit_timestamps("magic.service")
@@ -347,7 +338,7 @@ def main() -> None:
             "ext4_root_clean": ext4_root_clean,
             "ext4_dirty_msg": ext4_dirty_msg,
         },
-        "qcom_boot_stats": qcom_boot,
+        "uboot_stamps_ms": uboot,
         "systemd_analyze": sa,
         "ui": {
             "magic": magic_u,
@@ -410,22 +401,10 @@ def main() -> None:
         + (f"(+{rtc_delta_s}s)" if rtc_delta_s is not None else "")
         + f" modem={modem_boot_type} ext4_clean={ext4_root_clean}"
     )
-    if qcom_boot:
-        disp_str = (
-            f" display={qcom_boot['bootloader_display_ms']}ms"
-            if qcom_boot.get("bootloader_display_ms") is not None
-            else ""
-        )
-        print(
-            f"qcom_boot_stats: pre_abl={qcom_boot.get('bootloader_start_ms')}ms "
-            f"abl={qcom_boot.get('abl_duration_ms')}ms{disp_str} "
-            f"load_kernel={qcom_boot.get('bootloader_load_kernel_ms')}ms "
-            f"total_pre_linux={qcom_boot.get('bootloader_end_ms')}ms"
-        )
+    if uboot:
+        print("U-Boot: " + " ".join(f"{k}={v:.1f}ms" for k, v in uboot.items()))
     else:
-        print(
-            "qcom_boot_stats: unavailable (kernel without /sys/kernel/qcom_boot_stats)"
-        )
+        print("U-Boot: no stamps (fallback XBL)")
     print(
         f"systemd-analyze: {sa.get('summary', 'n/a')} "
         f"[linux={_fmt_s(sa.get('linux_kernel_s'))} stage2={_fmt_s(sa.get('stage2_init_s'))}]"

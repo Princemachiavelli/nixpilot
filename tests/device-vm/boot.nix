@@ -165,29 +165,47 @@ let
     "agnos-debug"
     "adb-param-watcher"
     "ssh-param-watcher"
+    # the backlight, the u-blox GNSS receiver, the LTE modem
+    "brightnessd"
+    "nixpilot-gnss-timesync"
+    "modem"
+    # exits 1 when comma.service (it needs the device) is not active
+    "nixpilot-boot-confirm"
   ];
-  cmdline = lib.concatStringsSep " " [
-    "root=/dev/vda"
-    "rootfstype=ext4"
-    "rw"
-    "console=ttyAMA0"
-    "init=/sbin/init"
-    "loglevel=5"
-    # to a file, then to the kernel log: serial-getty@ttyAMA0 starts when the boot ends, and after its vhangup() writes
-    # to ttyAMA0 do not arrive. sed -u: one write per line (one record, default level 4); dmesg -n 8: the console
-    # shows it (NixOS sets kernel.printk to boot.consoleLogLevel 4); devkmsg=on: no rate limit for these writes
-    "printk.devkmsg=on"
-    # boot-img.nix: the IRQs on CPUs 0,1 (AGNOS: /usr/comma/init)
-    "irqaffinity=0-1"
-    # a generated unit has systemd's default PATH (/usr/bin, /bin): on NixOS only /bin/sh is there
-    # udev makes the link of the check disk
-    "systemd.run=\"/bin/sh -c 'PATH=/run/current-system/sw/bin:\$PATH; until [ -e /dev/disk/by-id/virtio-nixpilot-check ]; do sleep 1; done; exec /bin/sh /dev/disk/by-id/virtio-nixpilot-check'\""
-    "systemd.run_success_action=poweroff"
-    "systemd.run_failure_action=poweroff"
-    # the run generator links default.target to kernel-command-line.target in /run/systemd/generator, but the
-    # default.target of NixOS in /etc has priority: pull the unit into the normal boot target instead
-    "systemd.wants=kernel-command-line.service"
-  ];
+  cmdline = lib.concatStringsSep " " (
+    [
+      "root=/dev/vda"
+      "rootfstype=ext4"
+      "rw"
+      "console=ttyAMA0"
+      "init=/sbin/init"
+      "loglevel=5"
+      # to a file, then to the kernel log: serial-getty@ttyAMA0 starts when the boot ends, and after its vhangup() writes
+      # to ttyAMA0 do not arrive. sed -u: one write per line (one record, default level 4); dmesg -n 8: the console
+      # shows it (NixOS sets kernel.printk to boot.consoleLogLevel 4); devkmsg=on: no rate limit for these writes
+      "printk.devkmsg=on"
+      # boot-img.nix: the IRQs on CPUs 0,1 (AGNOS: /usr/comma/init)
+      "irqaffinity=0-1"
+      # a generated unit has systemd's default PATH (/usr/bin, /bin): on NixOS only /bin/sh is there
+      # the check disk by its virtio serial in sysfs: the image has no udev by-id links for [sv]d[a-f]
+      # (59-nixpilot-skip-blkid.rules)
+      "systemd.run=\"/bin/sh -c 'PATH=/run/current-system/sw/bin:\$PATH; cd /sys/block; until f=$(grep -lx nixpilot-check */serial 2>/dev/null); do sleep 1; done; exec /bin/sh /dev/$(dirname $f)'\""
+      "systemd.run_success_action=poweroff"
+      "systemd.run_failure_action=poweroff"
+      # the run generator links default.target to kernel-command-line.target in /run/systemd/generator, but the
+      # default.target of NixOS in /etc has priority: pull the unit into the normal boot target instead
+      "systemd.wants=kernel-command-line.service"
+    ]
+    # no LTE modem and no Wi-Fi in the VM: their start jobs only wait and time out, and can still run at the check
+    ++ map (u: "systemd.mask=${u}.service") [
+      "lte"
+      "lte-reset"
+      "modem"
+      "wifi"
+      "rmtfs"
+      "wpa_supplicant-wlan0"
+    ]
+  );
 in
 runCommand
   "agnos-vm-test-${kernelType}-${camera}-systemd${lib.versions.major systemdVersion}${
@@ -230,7 +248,9 @@ runCommand
     check "nixpilot-vm: systemd ${lib.versions.major systemdVersion} "
     check "nixpilot-vm: cgroup cgroup2fs unified-dir no"
     ${lib.optionalString mainline ''check "nixpilot-vm: system-slice cpus 0-1"''}
-    check "nixpilot-vm: pid1-cpus 0-1"
+    # mainline: PID 1 has no CPUAffinity= (isolation.nix: the big cores in early boot), system.slice has the limit.
+    # All CPUs of the VM: 4 (TCG) or 8 (KVM)
+    check "nixpilot-vm: pid1-cpus ${if mainline then "0-[37]" else "0-1"}"
     check "nixpilot-vm: background cpus 0-1 nice 10 io idle rtprio 0 end"
     check "nixpilot-vm: irq-default 0*3 end"
     check "nixpilot-vm: app CPUAffinity=0-7 IOSchedulingClass=2 IOSchedulingPriority=4 Nice=0 Slice=app.slice end"

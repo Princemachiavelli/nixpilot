@@ -12,9 +12,17 @@ completely bypassing Qualcomm `XBL_Core` (85 EDK2 DXEs) and `abl`.
 
 ## 1. Current Status
 
-**Direct boot works (2026-12-28).** The production build is installed in `xbl_b` on `comma4`. It passed 6 boots in a row: 0 failed units, 0 kernel warnings, display, touch, panda SPI, Bluetooth, Wi-Fi, audio card and camera streaming.
+**Direct boot works (2026-12-28).** The production build is installed in `xbl_b` on `comma4`. Each boot of the last two production builds had 0 failed units and 0 kernel warnings, with panda SPI, Bluetooth, touch controller and audio card present. Display, Wi-Fi and camera streaming also work.
 
-Not tested yet: a cold start after power removal, cellular data, and a drive.
+Also passed: a cold start after power removal, LTE data, the speaker, and touch by hand. Not tested yet: a drive.
+
+Open question: with the harness connected, one cold start showed a dark screen for about 20 s and the user removed power again. The second start was good. The first start left no kernel log, so the cause is not known. A failure before `ubguard` leaves no trace. If this occurs again, wait at least 60 s: the watchdog needs 30 s for each try.
+
+**Which firmware did this boot use?** `Das U-Boot` = this U-Boot. `Qualcomm Technologies` = the fallback trim XBL.
+```bash
+dmesg | grep 'efi: EFI'                                  # this boot
+journalctl _TRANSPORT=kernel --grep 'efi: EFI v'         # earlier boots
+```
 
 ### Proven Working on Live `comma4` Hardware
 - **Trampoline path (100% end-to-end to SSH):**
@@ -32,10 +40,10 @@ Not tested yet: a cold start after power removal, cellular data, and a drive.
     8. Linux 7.3.9 EFI stub executes and calls **`ExitBootServices()`** (`[UB:efi_exit_boot_services]` confirmed in `/UBOOT_EBS.LOG`).
 - **Display dark-screen regression (fixed & verified live):**
   - Patched `pkgs/kernels/patches/panel-dwo-cont-splash.patch` (`0x28 → 50 ms → 0x29` wake pulse on `cont_splash` handoff) and installed rebuilt `/EFI/nixos/Image` on `/dev/sda11`.
-  - Mandatory `AGENTS.md` VM boot test still pending before final commit.
+  - The mandatory `AGENTS.md` VM boot test passed with this patch on 2026-12-28.
 
 ### Current Device State
-- `xbl_b` (`/dev/sdc1`, active Boot LUN) has the production U-Boot, SHA-256 `87bbec41b1f3b7d80b859027aff5edd8f67d497d858b179adc3b7cfb9c641af6`.
+- `xbl_b` (`/dev/sdc1`, active Boot LUN) has the production U-Boot, SHA-256 `ddd3a367d47e5de48bbedc687de7e0d48d30acc7e4f5a6b73ae4423d427e9dea`.
 - The fallback image is the trim XBL (stock `XBL_Core` minus `DisplayDxe`), SHA-256 `554246d6a973cf0c822fe89c621927ae8a0bb4f9cb11853f9d303be400bdda93`. It is on the ESP (`/dev/sda11`) as `/XBLREST.IMG` + `/XBLREST.CRC`, and on `air1` as `~/qdl-recovery/xbl_b_trim.img`. **Do not delete the ESP files. `ubguard` needs them.**
 - **`xbl_a` (`/dev/sdb1`) is NOT stock.** SHA-256 is `b2567240…`, stock is `d4c95e35…`. No boot test of this image is recorded. Do not count on Section 4.4 (`set_lun1.xml`) before you restore and test it.
 - The loader entry has its original options again. The temporary log files are removed.
@@ -72,6 +80,26 @@ Limits: a failure before `ubguard` runs (early U-Boot or UFS) has no automatic r
 3. Write the packed image to `xbl_b`, read it back, compare, and reboot.
 4. When the boot is good, delete `/UBTRIAL.BIN`. **If you do not, the fourth boot restores the trim XBL.** No service does this yet.
 
+### Boot timestamps (`ubstamp`)
+U-Boot adds its stage times to `/chosen` of the Linux device tree. `nixpilot-boot-confirm` reports them as `U-Boot: ...` and as `uboot_stamps_ms` in `boot-metrics.jsonl`. The fallback XBL does not write them.
+```bash
+for s in start init ufs guard board dtb; do echo "$s $((16#$(od -An -tx1 /proc/device-tree/chosen/u-boot,stamp-$s-us | tr -d ' \n'))) us"; done
+```
+
+| Stage | Warm boot | Meaning |
+|---|---|---|
+| `start` | 807 ms | Start of U-Boot. The time before it is PBL + `XBL_SC`. |
+| `init` | 1630 ms | U-Boot init done: relocation, driver model (823 ms, the longest stage) |
+| `ufs` | 1732 ms | UFS scan done (102 ms) |
+| `guard` | 1735 ms | `ubguard` done |
+| `board` | 1795 ms | Board setup done, `systemd-boot` starts |
+| `dtb` | 2066 ms | Device tree fixup |
+| (Linux clock zero) | 2189 ms | Measured by hand from `cntvct_el0`, not reported |
+
+The time base is the Arm system counter. The exact time between power-on and counter zero is not measured. The first boot after a flash was 60 to 150 ms slower.
+
+This replaces the `qcom_boot_stats` kernel driver, which read IMEM values that only ABL wrote. A first version that read the MPM sleep counter (`0x0C221000`), wrote IMEM (`0x146bf6b0`) and used an `ExitBootServices` event failed 3 boots, and `ubguard` restored the trim XBL. Which of the three was the cause is not known. `XBL_SC` keeps its own timing log at `0x1489F040`. **Do not read that address from Linux: the SoC resets.**
+
 ### Test history
 | Build | Result |
 |---|---|
@@ -83,6 +111,9 @@ Limits: a failure before `ubguard` runs (early U-Boot or UFS) has no automatic r
 | `v21` | LDO28 on, touch works. Stale RPMh interrupt WARNING. One `late IOMMU probe` WARNING, not seen again. |
 | `v22` | RPMh WARNING fixed. |
 | production | `ubguard` added, 6 good boots in a row. |
+| `stamp1` | IMEM timestamps. 3 failed boots, self-restore in 40 s. |
+| `stamp2` | Device tree timestamps, 3 good boots in a row. 480 of 480 QEMU starts good. |
+| `stamp3` (production) | `init` stage added, 2 good boots in a row. 160 of 160 QEMU starts good. |
 
 The modem remoteproc sometimes crashes once at about 46 s and recovers. This also occurs with stock `XBL_Core`, so U-Boot is not the cause.
 
@@ -205,8 +236,9 @@ ssh -i /run/secrets/ssh/personal 192.168.4.21 '
 
 ## 5. Planned Next Steps
 
-1. Test a cold start after power removal, cellular data, and a drive.
+1. Test a drive. Connect the harness directly: through the USB-C extender the panda reports `harness=notConnected`.
 2. Add a NixOS service that deletes `/UBTRIAL.BIN` after a good boot, and an install script for Section 2.
 3. Restore `xbl_a` to a tested image, so that Section 4.4 is a real fallback.
-4. Get a clean pass of `vms.device-tcg.example-ascent-2023.boot`. The run on 2026-12-28 reached the login prompt, then stopped at the 1500 s time limit. It tests the Linux image, not U-Boot.
-5. Measure boot time and remove unused U-Boot commands and drivers.
+4. Make U-Boot init faster (823 ms between `start` and `init`). Possible cause, not tested: this code runs with the CPU caches off. A change there runs before `ubguard`, so a failure needs EDL by hand.
+5. Deploy the kernel without `qcom_boot_stats` and the new `boot-metrics.py`. Until then the installed OS still reports invalid `qcom_boot_stats` values.
+6. Remove unused U-Boot commands and drivers.

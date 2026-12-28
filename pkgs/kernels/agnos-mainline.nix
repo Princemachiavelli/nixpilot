@@ -53,14 +53,6 @@ let
       memory-region = <&splash_region>;
     };
 
-    &{/soc@0/sram@14680000} {
-      boot-stats@3f6b0 {
-        compatible = "qcom,sdm845-boot-stats";
-        reg = <0x3f6b0 0x20>;
-        clocks = <&sleep_clk>;
-      };
-    };
-
     &pmi8998_charger {
       interrupts = <0x2 0x13 0x4 IRQ_TYPE_EDGE_BOTH>,
                    <0x2 0x12 0x2 IRQ_TYPE_EDGE_BOTH>,
@@ -163,7 +155,6 @@ let
     "NFT_FIB"
     "NFT_FIB_IPV4"
     "NFT_FIB_IPV6"
-    "QCOM_BOOT_STATS"
     "QCOM_WDT"
     "WATCHDOG_NOWAYOUT"
     "WATCHDOG_SYSFS"
@@ -367,7 +358,6 @@ in
       ++ [
         ./patches/qcom-smbx-typec-force-sink.patch
         ./patches/ath-user-regd-linux73.patch
-        ./patches/qcom-sdm845-boot-stats.patch
         ./patches/drm-msm-sdm845-cont-splash.patch
         ./patches/qcom-sdm845-kexec.patch
         ./patches/qcom-wdt-boot-arm-nowayout.patch
@@ -473,7 +463,7 @@ in
               POWER_RESET_MSM=y POWER_RESET_QCOM_PON=y \
               SERIAL_QCOM_GENI_CONSOLE=y I2C_QCOM_GENI=y SPI_QCOM_GENI=y SPI_SPIDEV=y \
               TOUCHSCREEN_EDT_FT5X06=y LEDS_QCOM_FLASH=y \
-              QCOM_TSENS=y QCOM_LMH=y QCOM_LLCC=y QCOM_OCMEM=y QCOM_BOOT_STATS=y KEXEC=y KEXEC_FILE=y ARM_QCOM_CPUFREQ_HW=y \
+              QCOM_TSENS=y QCOM_LMH=y QCOM_LLCC=y QCOM_OCMEM=y KEXEC=y KEXEC_FILE=y ARM_QCOM_CPUFREQ_HW=y \
               QCOM_WDT=y WATCHDOG_NOWAYOUT=y WATCHDOG_HANDLE_BOOT_ENABLED=y WATCHDOG_OPEN_TIMEOUT=60 WATCHDOG_SYSFS=y \
               PANIC_ON_OOPS=y PANIC_TIMEOUT=5 SOFTLOCKUP_DETECTOR=y BOOTPARAM_SOFTLOCKUP_PANIC=1 \
               HARDLOCKUP_DETECTOR=y HARDLOCKUP_DETECTOR_BUDDY=y BOOTPARAM_HARDLOCKUP_PANIC=y \
