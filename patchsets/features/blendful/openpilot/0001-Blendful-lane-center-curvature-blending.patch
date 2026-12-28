@@ -324,7 +324,7 @@ diff -ruN a/openpilot/selfdrive/modeld/modeld.py b/openpilot/selfdrive/modeld/mo
 +      blendful_active = (
 +        sm['carControl'].latActive
 +        and desire == log.Desire.none
-+        and DH.lane_change_state == log.LaneChangeState.off
++        and DH.lane_change_state in (log.LaneChangeState.off, log.LaneChangeState.preLaneChange)
 +        and turn_or_lc_prob < 0.25
 +        and abs(approach_curvature_bias) < 1e-6
 +      )
