@@ -12,9 +12,9 @@ completely bypassing Qualcomm `XBL_Core` (85 EDK2 DXEs) and `abl`.
 
 ## 1. Current Status
 
-**Direct boot works (2026-12-28).** The production build is installed in `xbl_b` on `comma4`. The installed build passed 11 boots in a row, with 0 failed units and 0 kernel warnings. Panda SPI, Bluetooth, touch controller and audio card are present. Display, Wi-Fi and camera streaming also work.
+**Direct boot works (2026-12-28).** The production build is installed in `xbl_b` on `comma4`. The installed build passed more than 25 warm boots, with 0 failed units and 0 kernel warnings. Panda SPI, Bluetooth, touch controller and audio card are present. Display, Wi-Fi and camera streaming also work.
 
-Also passed: a cold start after power removal, LTE data, the speaker, and touch by hand. Not tested yet: a drive.
+Also passed: 3 cold starts after power removal (with `dcache1`), LTE data, the speaker, and touch by hand. Not tested yet: a drive.
 
 Open question: with the harness connected, one cold start showed a dark screen for about 20 s and the user removed power again. The second start was good. The first start left no kernel log, so the cause is not known. The U-Boot of that start armed the watchdog only at the end of its init, so a hang before that point stayed dark. The installed build arms it at the start (see below). If this occurs again, wait at least 60 s, then read `/proc/device-tree/chosen/u-boot,early-failures`.
 
@@ -43,7 +43,7 @@ journalctl _TRANSPORT=kernel --grep 'efi: EFI v'         # earlier boots
   - The mandatory `AGENTS.md` VM boot test passed with this patch on 2026-12-28.
 
 ### Current Device State
-- `xbl_b` (`/dev/sdc1`, active Boot LUN) has the production U-Boot, SHA-256 `8399da60efc9ac56dee29fdd667050415e43031f736a77e9507a90fa101fb1e8`.
+- `xbl_b` (`/dev/sdc1`, active Boot LUN) has the production U-Boot, SHA-256 `a68d40bad8585769079e18955eb5f1af80320b0e4293e97062800727aa0d6bd0`.
 - The fallback image is the trim XBL (stock `XBL_Core` minus `DisplayDxe`), SHA-256 `554246d6a973cf0c822fe89c621927ae8a0bb4f9cb11853f9d303be400bdda93`. It is on the ESP (`/dev/sda11`) as `/XBLREST.IMG` + `/XBLREST.CRC`, and on `air1` as `~/qdl-recovery/xbl_b_trim.img`. **Do not delete the ESP files. `ubguard` needs them.**
 - **`xbl_a` (`/dev/sdb1`) is NOT stock.** SHA-256 is `b2567240…`, stock is `d4c95e35…`. No boot test of this image is recorded. Do not count on Section 4.4 (`set_lun1.xml`) before you restore and test it.
 - The loader entry has its original options again. The temporary log files are removed.
@@ -78,7 +78,7 @@ If the restore is not possible, it goes to EDL. Tests: QEMU (both counts, cold c
 
 Limits:
 - A failure in PBL or `XBL_SC`, before U-Boot, has no automatic recovery.
-- An early failure that occurs on each start cannot restore `xbl_b`, because UFS is not usable there. A hang goes to EDL. A crash that resets the board can clear the count in DDR, and then the board only tries again.
+- An early failure that occurs on each start cannot restore `xbl_b`, because UFS is not usable there. A hang goes to EDL. A crash waits for the watchdog (`CONFIG_PANIC_HANG`), because a direct reset can clear the count in DDR. The crash case is tested only in QEMU.
 - After `/UBTRIAL.BIN` is deleted, a failure in the Linux start does not restore the trim XBL.
 
 ### Install a new U-Boot build
@@ -129,10 +129,15 @@ This replaces the `qcom_boot_stats` kernel driver, which read IMEM values that o
 | `ehang1` | Hangs on purpose in the early start. The watchdog recovered it, but the old hang count then restored the trim XBL. Linux on the trim XBL had one UFS timeout (20 s) and recovered. |
 | `ehang2` | Same with the start history. Recovered in 2 of 2 boots. |
 | `icache1` | Hang count fixed, instruction cache on early: no gain. 3 good boots in a row. |
-| `dcache1` (production) | Data cache on early: 690 ms faster. 11 good boots. QEMU: 320 of 320 starts at EL1, 160 of 160 at EL2. |
+| `dcache1` | Data cache on early: 690 ms faster. 11 good boots. QEMU: 320 of 320 starts at EL1, 160 of 160 at EL2. |
 | `ehang3` | Early hang with the data cache on. Recovered. |
+| `panichang1` (production) | A crash waits for the watchdog. More than 25 good boots. |
 
-The modem remoteproc sometimes crashes once at about 46 s and recovers. This also occurs with stock `XBL_Core`, so U-Boot is not the cause.
+**Wi-Fi missing after a boot (fixed 2026-12-28, kernel):** on about one third of the boots, the modem DSP crashed about 40 s after its start, one or more times, and `wlan0` came late. The cause is in Linux, not in U-Boot: `qcom_smd_qrtr` can drop the first message (HELLO) of the DSP while the driver starts. Linux then never announced `rmtfs`, `tqftpserv` and `pd-mapper` to the DSP. Fix: `pkgs/kernels/patches/qrtr-lost-hello.patch`. With the fix, Wi-Fi started in 14 of 14 boots. The same crash also occurred with stock `XBL_Core`.
+
+**Shutdown hang (open):** in 1 of about 30 reboots, Linux hung at the end of its shutdown. The hardware watchdog reset the board after 30 s, and the next boot was good.
+
+**Kernel on the ESP:** U-Boot starts the kernel from the ESP. `scripts/deploy-device` updates only `boot_a`, so a deploy does not change the kernel that boots. Until this is automatic, copy the `Image` to `/EFI/nixos/` by hand and add a new entry with a try counter, for example `loader/entries/nixos-uefi-05+2.conf`. `systemd-boot` goes back to the previous entry after 2 failed tries (the counter itself is tested on `comma4`; the return to the previous entry is not). After a good boot, rename the entry to remove the counter.
 
 ---
 

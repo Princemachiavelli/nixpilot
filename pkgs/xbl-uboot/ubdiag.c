@@ -414,6 +414,9 @@ static int guard_early(void)
 	}
 	/* After all uncached writes. The driver model init is slow without caches. */
 	ubcache_enable();
+#ifdef UBGUARD_TEST_EARLY_CRASH
+	asm volatile("brk #0");
+#endif
 #ifdef UBGUARD_TEST_EARLY_HANG
 	/* The watchdog must end this. If it does not, the boot goes on after 40 s. */
 	if (n == 1) {

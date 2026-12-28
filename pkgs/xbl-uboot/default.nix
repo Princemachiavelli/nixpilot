@@ -162,6 +162,9 @@ in
     CONFIG_WDT=y
     CONFIG_WDT_QCOM=y
     CONFIG_WATCHDOG_AUTOSTART=y
+    # A crash waits for the watchdog. A watchdog bite keeps the failure counts in DDR (ubdiag.c),
+    # a direct reset can lose them.
+    CONFIG_PANIC_HANG=y
     CONFIG_WATCHDOG_TIMEOUT_MSECS=${if enableRamdumpLog then "15000" else "30000"}
 
     # We flash xbl_a/xbl_b directly from Linux; UEFI capsule updates are unnecessary

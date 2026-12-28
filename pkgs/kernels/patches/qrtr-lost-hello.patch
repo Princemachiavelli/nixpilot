@@ -1,0 +1,25 @@
+net: qrtr: announce local servers when the HELLO of the remote was lost
+
+The name server sends the list of local servers to a remote node only when it
+receives a HELLO from it. The rpmsg endpoint opens before qcom_smd_qrtr has set
+its driver data (and glink before it has set the callback), so a HELLO that
+arrives in this time is dropped. The remote then never learns about rmtfs,
+tqftpserv and pd-mapper: the SDM845 modem waits for rmtfs, asserts after 40 s,
+and there is no Wi-Fi until a later restart of the modem works.
+
+Any other packet also shows that the remote is up. If one arrives before a
+HELLO, let the hello work give a HELLO to the local name server.
+
+--- a/net/qrtr/af_qrtr.c
++++ b/net/qrtr/af_qrtr.c
+@@ -546,6 +546,10 @@
+ 	if (cb->type == QRTR_TYPE_HELLO) {
+ 		/* Pairs with smp_load_acquire() in qrtr_hello_work() */
+ 		smp_store_release(&node->hello_rcvd, true);
++	} else if (!READ_ONCE(node->hello_rcvd)) {
++		/* The HELLO of the remote was lost before the endpoint was ready */
++		smp_store_release(&node->hello_rcvd, true);
++		schedule_delayed_work(&node->say_hello, 0);
+ 	}
+ 
+ 	if (cb->type == QRTR_TYPE_RESUME_TX) {
