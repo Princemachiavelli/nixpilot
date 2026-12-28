@@ -883,9 +883,9 @@ in
         assert specs ? e2e-rust;
         assert specs ? e2e-stock;
         assert e2eRtCfg.nixpilot.jetlink.enable;
-        assert e2eRtCfg.nixpilot.jetlink.mode == "ios";
+        assert e2eRtCfg.nixpilot.jetlink.mode == "wifi";
         assert !e2eRtCfg.nixpilot.usbGadget.enable;
-        assert e2eRtCfg.nixpilot.params.force.JetlinkLink == 2;
+        assert e2eRtCfg.nixpilot.params.defaults.JetlinkLink == 3;
         assert e2eRtCfg.systemd.services ? nixpilot-jetlink-prep;
         assert e2eRtCfg.nixpilot.lowLatency.syncCarControlTx;
         assert e2eRtCfg.nixpilot.lowLatency.fusedControls;
@@ -895,6 +895,7 @@ in
         assert e2eRtCfg.nixpilot.lowLatency.nativeSubaruCan;
         assert e2eRtCfg.nixpilot.lowLatency.rtMemlock;
         assert e2eRtCfg.nixpilot.lowLatency.dmGpuPhaseLock;
+        assert e2eRtCfg.nixpilot.lowLatency.dmGpuChunked;
         assert e2eRtCfg.nixpilot.extraEnv.NIXPILOT_CARD_SYNC_TX == "1";
         assert e2eRtCfg.nixpilot.extraEnv.NIXPILOT_FUSED_CONTROLS == "1";
         assert !(e2eRtCfg.nixpilot.extraEnv ? NIXPILOT_CAM_CAN_PLL);
@@ -903,6 +904,7 @@ in
         assert e2eRtCfg.nixpilot.extraEnv.NIXPILOT_NATIVE_SUBARU_CAN == "1";
         assert e2eRtCfg.nixpilot.extraEnv.NIXPILOT_RT_MEMLOCK == "1";
         assert e2eRtCfg.nixpilot.extraEnv.NIXPILOT_DM_PHASE_LOCK == "1";
+        assert e2eRtCfg.nixpilot.extraEnv.NIXPILOT_DM_GPU_CHUNKED == "1";
         assert e2eRustCfg.nixpilot.lowLatency.syncCarControlTx;
         assert e2eRustCfg.nixpilot.lowLatency.fusedControls;
         assert !e2eRustCfg.nixpilot.lowLatency.cameraCanPll;

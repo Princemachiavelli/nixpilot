@@ -161,7 +161,7 @@ in
               # Option 1: 0-latency /dev/shm futex TDMA phase-lock right after modeld copy_outputs() (~21 ms idle window vs 15.8 ms dm_fused).
               dmGpuPhaseLock = true;
               # Option 2 (opt-in feature flag): split dm_fused into 2 balanced ~7.8 ms GPU chunks across consecutive modeld idle windows.
-              dmGpuChunked = false;
+              dmGpuChunked = true;
               # Raise onroad Gold cluster (CPUs 4-7) cap from 1.69 GHz -> 2.48 GHz (+47% CPU clock for
               # fused_controlsd Core 4, nixpilot-ui Core 5, camerad/plannerd Core 6, modeld Core 7).
               goldMaxFreqKhz = 2476800;
