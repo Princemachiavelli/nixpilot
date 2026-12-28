@@ -1,0 +1,212 @@
+# Mainline U-Boot Direct `XBL_SC` Replacement (`comma4` / SDM845)
+
+Status, solved issues, recovery, and headless debugging techniques for booting `comma4` (`mici`) directly via:
+
+```
+PBL → XBL_SC → Mainline U-Boot 2026.10 (PHDR[11] @ 0x9FC00000) → systemd-bootaa64.efi → Linux 7.3.9-mici
+```
+
+completely bypassing Qualcomm `XBL_Core` (85 EDK2 DXEs) and `abl`.
+
+---
+
+## 1. Current Status
+
+**Direct boot works (2026-12-28).** The production build is installed in `xbl_b` on `comma4`. It passed 6 boots in a row: 0 failed units, 0 kernel warnings, display, touch, panda SPI, Bluetooth, Wi-Fi, audio card and camera streaming.
+
+Not tested yet: a cold start after power removal, cellular data, and a drive.
+
+### Proven Working on Live `comma4` Hardware
+- **Trampoline path (100% end-to-end to SSH):**
+  - `PBL → XBL_SC → stock XBL_Core (xbl_b_trim.img) → uboot-trampoline → U-Boot 2026.10 → systemd-bootaa64.efi → Linux 7.3.9-mici`
+  - Confirmed `dmesg`: `efi: EFI v2.11 by Das U-Boot`, `MemTotal = 3,742,380 KiB`, `0` failed systemd units.
+- **Direct `XBL_SC → U-Boot` path (proven all the way to Linux `ExitBootServices()`):**
+  - Verified live via on-device FAT16 console dumps (`/UBOOT_IMG1.LOG`, `/UBOOT_IMG2.LOG`, `/UBOOT_EBS.LOG` on `/dev/sda11`):
+    1. `XBL_SC` loads and jumps into U-Boot `2026.10` inside `xbl_b` `PHDR[11]` (`0x9FC00000`, 2 MiB window).
+    2. `save_boot_params` disables MMU/caches cleanly without touching `SP`, zeroes `reg0`, and selects `QCOM_BOOT_SOURCE_XBL` + internal `sdm845-comma-mici` DTB.
+    3. `DRAM: 4 GiB`, `Core: 193 devices, 24 uclasses`, `WDT: Started watchdog@17980000` (`APSS_WDT_TMR1`).
+    4. `qcom-ufshcd ufshc@1d84000` initializes UFS PHY & link directly from `XBL_SC` at **HS-G3, 2 lanes, FAST MODE, rate 2** — all 6 LUNs (`Device 0..5`) enumerate cleanly.
+    5. FAT16 read & write on `/dev/sda11` works at 15–31 MiB/s; `ubootefi.var` persists `Boot0000 = scsi 0`.
+    6. `bootefi bootmgr` starts **EFI Image #1** (`\EFI\BOOT\BOOTAA64.EFI` = `systemd-bootaa64.efi`).
+    7. `systemd-boot` loads `/EFI/nixos/Image` + `/EFI/nixos/sdm845-comma-mici-reclaim.dtb` and starts **EFI Image #2** (Linux 7.3.9 EFI stub).
+    8. Linux 7.3.9 EFI stub executes and calls **`ExitBootServices()`** (`[UB:efi_exit_boot_services]` confirmed in `/UBOOT_EBS.LOG`).
+- **Display dark-screen regression (fixed & verified live):**
+  - Patched `pkgs/kernels/patches/panel-dwo-cont-splash.patch` (`0x28 → 50 ms → 0x29` wake pulse on `cont_splash` handoff) and installed rebuilt `/EFI/nixos/Image` on `/dev/sda11`.
+  - Mandatory `AGENTS.md` VM boot test still pending before final commit.
+
+### Current Device State
+- `xbl_b` (`/dev/sdc1`, active Boot LUN) has the production U-Boot, SHA-256 `87bbec41b1f3b7d80b859027aff5edd8f67d497d858b179adc3b7cfb9c641af6`.
+- The fallback image is the trim XBL (stock `XBL_Core` minus `DisplayDxe`), SHA-256 `554246d6a973cf0c822fe89c621927ae8a0bb4f9cb11853f9d303be400bdda93`. It is on the ESP (`/dev/sda11`) as `/XBLREST.IMG` + `/XBLREST.CRC`, and on `air1` as `~/qdl-recovery/xbl_b_trim.img`. **Do not delete the ESP files. `ubguard` needs them.**
+- **`xbl_a` (`/dev/sdb1`) is NOT stock.** SHA-256 is `b2567240…`, stock is `d4c95e35…`. No boot test of this image is recorded. Do not count on Section 4.4 (`set_lun1.xml`) before you restore and test it.
+- The loader entry has its original options again. The temporary log files are removed.
+
+---
+
+## 2. What Stock `XBL_Core` Did That U-Boot Must Do
+
+Upstream U-Boot supports SDM845 (`qcom_defconfig`), but its documentation covers only a start from ABL, after stock `XBL_Core` has set up the board. `linux-msm/xbltools` documents the same `xbl_core` replacement as this project, but it is a repack tool and has no board setup. These four items were missing:
+
+| Item | Symptom in Linux | Fix |
+|---|---|---|
+| SMMU stream mask | `arm-smmu 15000000.iommu: error -EINVAL`, no root disk | U-Boot `qcom-hyp-smmu.c` wrote the UFS stream entry with mask 0. Linux needs `0x100/0xf` and rejects the partial overlap. `fix-smmu-stream-mask.patch` writes the mask from the device tree. (The older theory, that `XBL_SC` leaves an entry, was wrong.) |
+| QUPv3 serial-engine firmware | No panda SPI, I2C or Bluetooth | `qupfw.c` gives the `qupfw` partition to TrustZone with PIL SCM calls (PAS ID `0x13`). |
+| PM8998 GPIO10 and GPIO13 drive strength | 3.3 V enable pins are not driven | `pmic write 0xc945 1`, `pmic write 0xcc45 1`. |
+| PM8998 LDO28 (3.3 V) | `edt_ft5x06 5-0038: touchscreen probe failed` | `rpmhvote ldoa28 3300`. The Linux device tree does not describe this rail. |
+
+**Warnings**
+- Do not read or write `SE + 0x2000` (`SE_GENI_CLK_CTRL`) of a serial engine, from U-Boot or from Linux `/dev/mem`. TrustZone blocks that page and the SoC resets or hangs.
+- Send RPMh commands one at a time. `rpmh_rsc_send_data()` waits only for the first command of a request. A longer request leaves a stale interrupt, and Linux prints a WARNING in `tcs_tx_done()`.
+
+### Automatic fallback (`ubguard`)
+`ubguard` is the first command in the production `bootcmd`. It restores `/XBLREST.IMG` to `xbl_b` in two cases:
+- **Trial:** while `/UBTRIAL.BIN` is on the ESP, each boot adds one to it. The fourth boot restores. This also finds a Linux panic loop.
+- **Hang:** a count in DDR survives a watchdog bite, but not a normal reboot. The fourth start without a cold reset restores.
+
+If the restore is not possible, it goes to EDL. Tests: QEMU (both counts, cold cycles, bad CRC), and on `comma4` with a build that crashes after `ubguard`: 3 failed boots, then the trim XBL was back, 52 s in total.
+
+Limits: a failure before `ubguard` runs (early U-Boot or UFS) has no automatic recovery and needs EDL by hand. The hang count also counts watchdog bites in Linux.
+
+### Install a new U-Boot build
+1. Make sure that `/XBLREST.IMG` and `/XBLREST.CRC` (CRC-32, 4 bytes, little-endian) are on the ESP and correct.
+2. Write `/UBTRIAL.BIN`: `UBTR` + 60 zero bytes.
+3. Write the packed image to `xbl_b`, read it back, compare, and reboot.
+4. When the boot is good, delete `/UBTRIAL.BIN`. **If you do not, the fourth boot restores the trim XBL.** No service does this yet.
+
+### Test history
+| Build | Result |
+|---|---|
+| `v15` | Linux starts, SMMU `-EINVAL`, self-restore in 81 s. A watchdog bite resets the board and DDR keeps its data. |
+| `v16` | SMMU fixed, full boot to SSH. No QUP firmware. |
+| `v17`, `v18` | Hang on `SE + 0x2000`, self-restore. |
+| `v19` | QUP firmware through TrustZone works. Touch fails. |
+| `v20` | PMIC drive strength same as stock. Touch still fails. |
+| `v21` | LDO28 on, touch works. Stale RPMh interrupt WARNING. One `late IOMMU probe` WARNING, not seen again. |
+| `v22` | RPMh WARNING fixed. |
+| production | `ubguard` added, 6 good boots in a row. |
+
+The modem remoteproc sometimes crashes once at about 46 s and recovers. This also occurs with stock `XBL_Core`, so U-Boot is not the cause.
+
+---
+
+## 3. Issues Encountered & Solved
+
+| # | Symptom | Root Cause | Fix |
+|---|---|---|---|
+| 1 | Instant crash before `_main` on direct `XBL_SC` entry | `XBL_SC` jumps to `0x9FC00000` with **`SP = 0`** and MMU/caches possibly enabled; C `save_boot_params()` emitted a stack prologue (`stp x29, x30, [sp, #-16]!`). Also `x0` held arbitrary `XBL_SC` garbage, crashing `board_fdt_blob_setup()`. | Replaced `save_boot_params()` in `pkgs/xbl-uboot/fix-save-boot-params.patch` with pure stack-free AArch64 asm: mask DAIF, clear `SCTLR.{M,C,I}` for EL1/EL2, `tlbi`/`ic iallu`, zero `reg0` via `adrp`+`add`. Added `objdump` postInstall guard rejecting any `[sp` reference. |
+| 2 | Early stack overflow out of `PHDR[11]` | Default `CONFIG_SYS_INIT_SP_BSS_OFFSET` placed initial SP outside the 2 MiB `0x9FC00000..0x9FE00000` segment. | Set `CONFIG_SYS_INIT_SP_BSS_OFFSET=0x100000`. |
+| 3 | Autoboot aborted into interactive prompt and hung | `CONFIG_BOOTDELAY=0` still calls `tstc()`, and floating noise on `comma4`'s unconnected UART0 RX line triggered keypress abort (`Hit any key to stop autoboot: 0`). | Set `CONFIG_BOOTDELAY=-2` (completely compiles out `abortboot()` / interactive prompt interruption). |
+| 4 | Hard SoC hang before `wdt_init` under direct `XBL_SC` | Without `XBL_Core` `ClockDxe`/`SerialDxe`, QUPv3 wrapper1 (`0xA84000`) AHB clock & `qupfw` are uninitialized; `serial_msm_geni` MMIO read hangs the bus. | Replaced `CONFIG_MSM_GENI_SERIAL` / `CONFIG_QCOM_GENI` with **`CONFIG_NULLDEV_SERIAL=y`** (`nulldev-serial` in `sdm845-comma-mici-u-boot.dtsi`). Zero MMIO, zero RX noise, smaller binary. |
+| 5 | `bootflow scan -lb` failed immediately | `CONFIG_BOOTSTD_FULL=n` rejects flags (`Flags not supported: enable CONFIG_BOOTSTD_FULL`). | Use plain `bootflow scan` (no flags) or `bootefi bootmgr` / direct `load`+`bootefi`. Production now uses `bootefi bootmgr`. |
+| 6 | Unaligned store / missing SMC flags in early probes | (a) 64-bit `str` to 4-byte-aligned address with MMU off triggers alignment fault. (b) Qualcomm SCM calls require `ARM_SMCCC_FAST_CALL` (`0x80000000`) and `x4..x7 = 0` (`ARM_SMCCC_QUIRK_QCOM_A6`). (c) Raw `APSS_WDT_TMR1` arm with `bark == bite` misbehaves. | Always use 8-byte-aligned DDR addresses when MMU is off; use `0xC2000502`/`0x82000502` with `x4..x7 = 0`; always set `bark < bite` (or let `qcom_wdt` driver arm WDT). |
+| 7 | Display booted black until 30 s sleep cycle | `panel-dwo-240x536` `cont_splash` handoff needed explicit `0x28 → 50 ms → 0x29` wake pulse. | Fixed in `pkgs/kernels/patches/panel-dwo-cont-splash.patch` and verified on live `comma4`. |
+
+---
+
+## 4. Headless Debugging Constraints & Proven Techniques
+
+### Hardware Constraints on `comma4`
+- **No external UART headers, no JTAG, no hardware buttons** for fastboot/menu navigation.
+- In headless `XBL_Core` mode (`CONFIG_VIDEO=n`, no `DisplayDxe`), the OLED panel is completely off until Linux `panel-dwo-240x536` initializes DSI.
+- When `xbl_b` fails to boot Linux, recovery requires **EDL (`9008`)** via USB-C attached to `air1` (`192.168.4.21`, macOS ARM64).
+
+### Proven Technique 1 — Persistent FAT16 Console Capture (`CONFIG_FAT_WRITE=y`)
+Capture full U-Boot + EFI serial output with **zero UART hardware** and survive cold resets & `qdl`:
+1. In `save_boot_params`, zero cursor at `0x80000FF8` (`dc cvac; dsb sy`).
+2. Hook `nulldev_serial_putc()` in `drivers/serial/serial_nulldev.c` to append every character into DDR at `0x80001000` (up to 60 KiB).
+3. Flush to the FAT16 ESP (`/dev/sda11`, `scsi 0:b`) at any checkpoint:
+   ```
+   fatwrite scsi 0:b 0x80001000 /UBOOT.LOG 0x4000
+   ```
+4. Read `/UBOOT.LOG` back after recovering to Linux (or via `qdl` / EDL). Works at 15–31 MiB/s (~1 ms per 16 KiB snapshot).
+
+### Proven Technique 2 — Hands-Free Auto-EDL from U-Boot (Zero Physical Unplug)
+Trigger Qualcomm EDL mode programmatically from U-Boot/EL1 via TZ SCM + PSCI (proven live in `v7` — `air1` enumerated `0x3801:9008` with zero `cableChangeOccurred`):
+- Write `0x01` to the SDM845 TCSR download-mode cookie **`0x01FD3000`** using `QCOM_SCM_IO_WRITE`:
+  - SMC64: `arm_smccc_smc(0xC2000502, 2, 0x01FD3000, 1, 0, 0, 0, 0, &res)`
+  - SMC32 fallback: `arm_smccc_smc(0x82000502, 2, 0x01FD3000, 1, 0, 0, 0, 0, &res)`
+- Issue `PSCI_SYSTEM_RESET`:
+  - `arm_smccc_smc(0x84000009, 0, 0, 0, 0, 0, 0, 0, &res)`
+- **Important:** Always zero `x4..x7` (`ARM_SMCCC_QUIRK_QCOM_A6`).
+
+### Proven Technique 3 — `ramoops@b0000000` Warm-Reset Extraction
+Capture Linux kernel crash/hang `dmesg` even when Linux dies long before rootfs/SSH:
+- **Exact `sdm845-comma-mici` `ramoops` layout** (`reg = <0 0xB0000000 0 0x3FF000>`, `ecc-size = 0`):
+  - `dmesg` (5 zones × `0x4C998`): `0xB0000000..0xB017EFF7`
+  - `console-ramoops-0` (256 KiB): **`0xB017EFF8`** (header: `u32 sig="DBGC"`, `u32 start`, `u32 size`, `u8 data[]`)
+  - `ftrace` (256 KiB): `0xB01BEFF8`
+  - `pmsg` (2 MiB): `0xB01FEFF8..0xB03FEFF7` (`0xB03FE000` is in the last 4 KiB of this zone; it works as a warm-reset scratchpad because nothing writes `pmsg`)
+- **Critical pitfalls:**
+  1. `qdl` Firehose `<power value="reset"/>` triggers a **cold PMIC reset that wipes DDR**. Therefore, **U-Boot must copy `0xB017EFF8` to FAT16 (`/dev/sda11`) on Boot #2 after a warm reset (`APSS_WDT_TMR1` bite or Linux `panic=5`)**, *before* dropping to EDL!
+  2. `quiet loglevel=3` suppresses almost all `console-ramoops` output. Temporarily switch the loader entry to **`loglevel=7 ignore_loglevel`** when capturing early boot failures.
+
+### Proven Technique 3b — Self-Restore Without EDL (`ubdiag`)
+`ubdiag` does one step per boot. The step number is in `/UBSTAGE.BIN` on the ESP, so a power cycle also moves it forward.
+- Stage 0: hang on purpose to prove the watchdog bite. Stage 1: start Linux. Stage 2: save ramoops, write `/XBLREST.IMG` to `xbl_b`, compare, reset.
+- Before each test, put these on the ESP: `XBLREST.IMG` (good `xbl_b` image), `XBLREST.CRC` (its CRC-32, 4 bytes, little-endian), `UBSTAGE.BIN` (`UBST` + 252 zero bytes).
+- If a step fails, it goes to EDL. If Linux boots correctly, the next reboot still restores `xbl_b`. To keep U-Boot, set the stage to 0 or flash a build without `enableRamdumpLog`.
+
+### Proven Technique 4 — `air1` EDL Detection & `qdl` Recovery over SSH
+
+`comma4` uses **comma.ai USB VID `0x3801`** (not Qualcomm `0x05C6`), so `air1` runs a patched `qdl` (`~/qdl-recovery/qdl-comma4.nix` replaces `0x05c6` → `0x3801`):
+- EDL: `0x3801:9008` (`QUSB_BULK_CID:0402_SN:C41D1393`)
+- Ramdump: `0x3801:900e`
+
+#### 1. Check whether `comma4` is enumerated in EDL on `air1`
+On `air1` (macOS ARM64), `zsh` shadows `log` with a shell builtin, so always invoke `/usr/bin/log`:
+```bash
+ssh -i /run/secrets/ssh/personal 192.168.4.21 \
+  '/usr/bin/log show --last 2m --predicate "subsystem == \"com.apple.iokit.IOUSBHostFamily\"" | grep -iE "3801|9008|900e|QUSB" | tail -n 20'
+```
+Also verify no stale `qdl` process is holding the USB device:
+```bash
+ssh -i /run/secrets/ssh/personal 192.168.4.21 'pgrep -af qdl || echo "no stale qdl"'
+```
+
+#### 2. Recover `xbl_b` (LUN 2) to known-good `xbl_b_trim.img`
+`~/qdl-recovery/rawprogram_lun2.xml` always flashes **`xbl_b.img`** to UFS LUN 2 (`physical_partition_number="2"`, `start_sector="6"`, `num_partition_sectors="896"`, 4096 B sectors = `3,670,016` bytes), and `qdl` resets the device automatically afterward:
+```bash
+ssh -i /run/secrets/ssh/personal 192.168.4.21 '
+  cd ~/qdl-recovery &&
+  cp xbl_b_trim.img xbl_b.img &&
+  ./qdl --storage ufs programmer.bin rawprogram_lun2.xml set_lun2.xml
+'
+```
+
+#### 3. Upload and flash a new `xbl_b` U-Boot test image via `qdl`
+```bash
+scp -i /run/secrets/ssh/personal xbl_b_uboot_test.img 192.168.4.21:~/qdl-recovery/xbl_b.img
+ssh -i /run/secrets/ssh/personal 192.168.4.21 '
+  cd ~/qdl-recovery &&
+  ./qdl --storage ufs programmer.bin rawprogram_lun2.xml set_lun2.xml
+'
+```
+
+#### 4. Emergency fallback to untouched stock `xbl_a` (Boot LUN 1)
+Without rewriting any partition, just switch the active UFS boot LUN back to `1` (`xbl_a`):
+```bash
+ssh -i /run/secrets/ssh/personal 192.168.4.21 '
+  cd ~/qdl-recovery &&
+  ./qdl --storage ufs programmer.bin set_lun1.xml
+'
+```
+
+#### 5. Notes & gotchas
+- **`qdl` reset wipes DDR:** Firehose `<power value="reset"/>` performs a cold PMIC reset, which erases `ramoops` in DDR. Dump `ramoops` to FAT16 from U-Boot *before* entering EDL.
+- **Fast flashing when Linux is already up:** No `qdl` or EDL needed — write `xbl_b` directly over SSH as user **`comma`** (not `root`):
+  ```bash
+  scp -i /run/secrets/ssh/personal -o ControlMaster=no -o ControlPath=none \
+    xbl_b_uboot_test.img comma@100.102.238.81:/tmp/xbl_b.img
+  ssh -i /run/secrets/ssh/personal -o ControlMaster=no -o ControlPath=none comma@100.102.238.81 \
+    'sudo dd if=/tmp/xbl_b.img of=/dev/disk/by-partlabel/xbl_b bs=4096 conv=fsync && sync && sudo reboot'
+  ```
+- **Rebuilding patched `qdl` on `air1`** (if needed): `nix-build ~/qdl-recovery/qdl-comma4.nix -o ~/qdl-recovery/qdl-pkg && ln -sfn ~/qdl-recovery/qdl-pkg/bin/qdl ~/qdl-recovery/qdl`.
+
+---
+
+## 5. Planned Next Steps
+
+1. Test a cold start after power removal, cellular data, and a drive.
+2. Add a NixOS service that deletes `/UBTRIAL.BIN` after a good boot, and an install script for Section 2.
+3. Restore `xbl_a` to a tested image, so that Section 4.4 is a real fallback.
+4. Get a clean pass of `vms.device-tcg.example-ascent-2023.boot`. The run on 2026-12-28 reached the login prompt, then stopped at the 1500 s time limit. It tests the Linux image, not U-Boot.
+5. Measure boot time and remove unused U-Boot commands and drivers.

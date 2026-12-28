@@ -6,7 +6,8 @@
 # initializes UFS via upstream ufs-qcom + phy-qcom-qmp-ufs, exposes the full 3.65 GiB DDR
 # memory map (carving out all no-map TZ/HYP/PIL reserved-memory regions as PTE_TYPE_FAULT),
 # and launches unmodified upstream \EFI\BOOT\BOOTAA64.EFI (systemd-bootaa64.efi) via
-# modern bootstd (`bootflow scan -lb` -> scsi_bootdev -> efi_bootmgr), bypassing ABL entirely.
+# `bootefi bootmgr`, bypassing ABL entirely. `ubguard` (ubdiag.c) runs first and restores the
+# fallback xbl_b image from the ESP after repeated failed boots. See uboot.md.
 {
   lib,
   buildUBoot,
@@ -14,6 +15,9 @@
   buildPackages,
   writeText,
   enableDevUsb ? false,
+  enableDebugVideo ? false,
+  enableUsbConsole ? false,
+  enableRamdumpLog ? false,
 }:
 let
   miciUbootDtsi = writeText "sdm845-comma-mici-u-boot.dtsi" ''
@@ -25,13 +29,46 @@ let
         device_type = "memory";
         reg = <0x00 0x80000000 0x00 0xfdfa0000>;
       };
+
+      /* comma four has no external UART; under direct XBL_SC -> U-Boot (without XBL_Core
+       * ClockDxe/SerialDxe), QUPv3 wrapper1 AHB clock & qupfw are uninitialized so reading
+       * 0xA84000 inside serial_msm_geni hangs/fails before wdt_init. Use nulldev-serial. */
+      nulldev_serial: serial-null {
+        compatible = "nulldev-serial";
+        bootph-all;
+      };
+
+      chosen {
+        stdout-path = &nulldev_serial;
+        ${lib.optionalString enableDebugVideo ''
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        framebuffer@9d400000 {
+          compatible = "simple-framebuffer";
+          reg = <0x0 0x9d400000 0x0 0x00200000>;
+          width = <240>;
+          height = <536>;
+          stride = <960>;
+          format = "a8r8g8b8";
+          rot = <3>;
+        };
+        ''}
+      };
     };
 
     /* Match our Linux 7.3.9 reclaimed reserved-memory layout (+54 MiB over stock Android ABL):
-     * delete unused downstream camera-mem (5 MiB), disabled SLPI (20 MiB), and full 36 MiB
-     * framebuffer (no DisplayDxe splash when U-Boot replaces XBL_Core). */
+     * delete unused downstream camera-mem (5 MiB), disabled SLPI (20 MiB), and (in headless
+     * XBL_Core mode) the full 36 MiB framebuffer (no DisplayDxe splash). */
     &{/reserved-memory} {
+      ${if enableDebugVideo then ''
+      framebuffer@9d400000 {
+        reg = <0x00 0x9d400000 0x00 0x00200000>;
+      };
+      '' else ''
       /delete-node/ framebuffer@9d400000;
+      ''}
       /delete-node/ camera-mem@8bf00000;
       /delete-node/ slpi@96700000;
     };
@@ -39,21 +76,39 @@ let
     &slpi_pas {
       /delete-property/ memory-region;
     };
+    ${lib.optionalString (!enableDebugVideo) ''
 
     &mdss {
       /delete-property/ memory-region;
     };
+    ''}
   '';
 
+  # Board setup that stock XBL_Core does and Linux does not repeat:
+  # - PM8998 GPIO10 and GPIO13 (3.3 V enables for touch and panel): output drive strength
+  #   "low" (DIG_OUT_CTL = 1). The reset value is "no", so the pins are not driven, and
+  #   Linux keeps the value that it finds.
+  # - PM8998 LDO28 at 3.3 V (touchscreen supply). The Linux device tree does not describe it.
+  # - QUPv3 serial engine firmware.
+  boardPrep = "pmic dev pmic@0 && pmic write 0xc945 1 && pmic write 0xcc45 1; rpmhvote ldoa28 3300; qupfw";
+
   commaEnv = writeText "comma-mici.env" ''
-    stdin=serial
-    stdout=serial
-    stderr=serial
-    boot_targets=scsi
+    stdin=${if enableUsbConsole then "usbacm" else "serial"}
+    stdout=${if enableUsbConsole then "serial,usbacm" else if enableDebugVideo then "serial,vidconsole" else "serial"}
+    stderr=${if enableUsbConsole then "serial,usbacm" else if enableDebugVideo then "serial,vidconsole" else "serial"}
     bootmeths=efi_mgr efi
-    preboot=scsi scan
-    bootcmd=bootflow scan -lb
-    ${lib.optionalString enableDevUsb ''
+    preboot=${if (enableDebugVideo || enableUsbConsole) then "" else "scsi scan"}
+    bootcmd=${
+      if enableUsbConsole then
+        ''echo "=== U-Boot XBL USB-ACM console ready ==="; scsi scan; scsi info; ls scsi 0:b /EFI/BOOT; bootflow scan -le; echo "=== Interactive USB-ACM shell ready ==="''
+      else if enableDebugVideo then
+        ''scsi scan; scsi info; ls scsi 0:b /EFI/BOOT; bootflow scan -le; bootflow scan -lb; echo "=== TRYING bootefi bootmgr ==="; bootefi bootmgr; echo "=== ALL FAILED - reset in 15s ==="; sleep 15; reset''
+      else if enableRamdumpLog then
+        "ubdiag; ${boardPrep}; fatwrite scsi 0:b 0x80001000 /UB_QUP.LOG 0x4000; bootefi bootmgr; fatwrite scsi 0:b 0x80001000 /UBOOT_FAIL.LOG 0x4000; reset"
+      else
+        "ubguard; ${boardPrep}; bootefi bootmgr; reset"
+    }
+    ${lib.optionalString (enableDevUsb || enableUsbConsole) ''
       fastboot=fastboot -l $fastboot_addr_r usb 0
     ''}
   '';
@@ -63,9 +118,19 @@ in
 
   extraConfig = ''
     CONFIG_TEXT_BASE=0x9fc00000
+    # Keep initial SP strictly inside the 2 MiB PHDR[11] window (0x9FC00000..0x9FE00000)
+    CONFIG_SYS_INIT_SP_BSS_OFFSET=0x100000
     CONFIG_DEFAULT_DEVICE_TREE="qcom/sdm845-comma-mici"
     CONFIG_ENV_DEFAULT_ENV_TEXT_FILE="board/qualcomm/comma-mici.env"
-    CONFIG_BOOTDELAY=${if enableDevUsb then "1" else "0"}
+    # CRITICAL: BOOTDELAY=-2 skips abortboot()/tstc() completely. With BOOTDELAY=0,
+    # floating noise on comma4's unconnected UART0 RX pin trips tstc() and aborts autoboot
+    # into the interactive CLI prompt forever!
+    CONFIG_BOOTDELAY=${if enableDevUsb then "1" else "-2"}
+
+    # Note: ARCH_SNAPDRAGON hard-selects SAVE_PREV_BL_FDT_ADDR in arch/arm/Kconfig,
+    # so we patch arch/arm/lib/save_prev_bl_data.c in postPatch to make save_boot_params()
+    # a naked stack-free asm stub (XBL_SC jumps to 0x9FC00000 with SP=0!).
+    CONFIG_SAVE_PREV_BL_INITRAMFS_START_ADDR=n
 
     # Modern bootstd (bootflow -> scsi_bootdev -> efi_mgr/efi) — drop legacy OS/script loaders
     CONFIG_BOOTSTD=y
@@ -93,7 +158,7 @@ in
     CONFIG_WDT=y
     CONFIG_WDT_QCOM=y
     CONFIG_WATCHDOG_AUTOSTART=y
-    CONFIG_WATCHDOG_TIMEOUT_MSECS=30000
+    CONFIG_WATCHDOG_TIMEOUT_MSECS=${if enableRamdumpLog then "15000" else "30000"}
 
     # We flash xbl_a/xbl_b directly from Linux; UEFI capsule updates are unnecessary
     CONFIG_EFI_RUNTIME_UPDATE_CAPSULE=n
@@ -101,7 +166,29 @@ in
     CONFIG_EFI_CAPSULE_FIRMWARE_RAW=n
 
     # Trim non-SDM845 SoC clock drivers and unused peripherals
-    CONFIG_VIDEO=n
+    # Replace Qualcomm GENI UART with nulldev-serial (zero MMIO on unclocked QUPv3 when
+    # booting directly from XBL_SC, zero floating UART0 RX noise, smaller & faster).
+    CONFIG_REQUIRE_SERIAL_CONSOLE=n
+    CONFIG_NULLDEV_SERIAL=y
+    CONFIG_MSM_GENI_SERIAL=n
+    CONFIG_MSM_SERIAL=n
+    CONFIG_QCOM_GENI=n
+    CONFIG_CMD_PMIC=y
+    CONFIG_SYS_I2C_GENI=n
+    ${if enableDebugVideo then ''
+      CONFIG_VIDEO=y
+      CONFIG_VIDEO_SIMPLE=y
+      CONFIG_CONSOLE_ROTATION=y
+      CONFIG_VIDEO_DAMAGE=n
+      CONFIG_NO_FB_CLEAR=n
+      CONFIG_VIDEO_SYNC_MS=0
+      CONFIG_VIDEO_LOGO=n
+      CONFIG_VIDEO_FONT_16X32=n
+      CONFIG_VIDEO_FONT_8X16=y
+      CONFIG_CMD_SLEEP=y
+    '' else ''
+      CONFIG_VIDEO=n
+    ''}
     CONFIG_MMC=n
     CONFIG_CMD_MMC=n
     CONFIG_NET=n
@@ -134,7 +221,17 @@ in
     CONFIG_CLK_QCOM_SM8650=n
     CONFIG_CLK_QCOM_SC7280=n
     CONFIG_CLK_QCOM_X1E80100=n
-    ${lib.optionalString (!enableDevUsb) ''
+    ${lib.optionalString enableUsbConsole ''
+      CONFIG_USB_FUNCTION_ACM=y
+      CONFIG_CONSOLE_MUX=y
+      CONFIG_PRE_CONSOLE_BUFFER=y
+      CONFIG_PRE_CON_BUF_SZ=4096
+      CONFIG_PRE_CON_BUF_ADDR=0x82000000
+      CONFIG_CMD_DM=y
+      CONFIG_CMD_REGULATOR=y
+      CONFIG_CMD_CLK=y
+    ''}
+    ${lib.optionalString (!enableDevUsb && !enableUsbConsole) ''
       CONFIG_USB=n
       CONFIG_USB_GADGET=n
       CONFIG_USB_FUNCTION_FASTBOOT=n
@@ -155,6 +252,12 @@ in
   ];
 
   postInstall = ''
+    # Guard against GCC emitting a stack prologue in save_boot_params() before _main sets SP
+    if aarch64-unknown-linux-gnu-objdump -d $out/u-boot | awk '/<save_boot_params>:/,/^$/' | grep -q '\[sp'; then
+      echo "ERROR: save_boot_params touches SP before _main initializes the stack!" >&2
+      aarch64-unknown-linux-gnu-objdump -d $out/u-boot | awk '/<save_boot_params>:/,/^$/' >&2
+      exit 1
+    fi
     mkdir -p $out/bin
     install -m 0755 ${./pack-xbl-uboot.py} $out/bin/pack-xbl-uboot
     sed -i "1s|.*|#!${buildPackages.python3}/bin/python3|" $out/bin/pack-xbl-uboot
@@ -163,10 +266,21 @@ in
   extraMeta.platforms = [ "aarch64-linux" ];
 }).overrideAttrs (old: {
   nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ buildPackages.xxd ];
+  patches = (old.patches or [ ]) ++ [
+    ./fix-save-boot-params.patch
+    ./fix-smmu-stream-mask.patch
+  ];
   postPatch = (old.postPatch or "") + ''
     cp ${agnos-builder-mainline}/kernel/dts/sdm845-comma-mici.dts dts/upstream/src/arm64/qcom/sdm845-comma-mici.dts
     chmod u+w dts/upstream/src/arm64/qcom/sdm845-comma-mici.dts
     cp ${miciUbootDtsi} arch/arm/dts/sdm845-comma-mici-u-boot.dtsi
     cp ${commaEnv} board/qualcomm/comma-mici.env
+    cp ${./qupfw.c} cmd/qupfw.c
+    cp ${./rpmhvote.c} cmd/rpmhvote.c
+    cp ${./ubdiag.c} cmd/ubdiag.c
+    printf '\nobj-y += qupfw.o rpmhvote.o ubdiag.o\n' >> cmd/Makefile
+    ${lib.optionalString enableRamdumpLog ''
+      ${buildPackages.python3}/bin/python3 ${./patch-diag.py}
+    ''}
   '';
 })

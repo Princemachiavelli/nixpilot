@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: GPL-2.0+
+/*
+ * ubdiag - headless boot diagnostic for direct XBL_SC -> U-Boot on comma four (SDM845).
+ *
+ * The board has no UART, no JTAG and no buttons, so each boot does one step of a fixed
+ * plan. The step number is in /UBSTAGE.BIN on the ESP. It survives a cold reset, so a
+ * power cycle always moves the plan forward and stage 2 always restores xbl_b.
+ *
+ *   stage 0: prove that a watchdog bite resets the board (hang on purpose).
+ *   stage 1: start Linux.
+ *   stage 2: save the ramoops logs, restore xbl_b from the ESP, reset to normal boot.
+ *   stage 3+ or any error: go to EDL (9008).
+ *
+ * The EDL cookie is armed while this command runs, so a hang here ends in EDL.
+ *
+ * ubguard - automatic fallback for the installed U-Boot. Run it first in bootcmd.
+ *
+ *   Trial: while /UBTRIAL.BIN exists, each boot adds one to it. Linux deletes the file when
+ *   the boot is good. The fourth boot without that restores xbl_b. This also finds a
+ *   Linux panic loop, because a normal reset clears DDR but not the file.
+ *   Hang: a count in DDR survives only a watchdog bite. The fourth start without a cold
+ *   reset between restores xbl_b. This needs no writes on a normal boot.
+ */
+
+#include <blk.h>
+#include <command.h>
+#include <cpu_func.h>
+#include <env.h>
+#include <fs.h>
+#include <irq_func.h>
+#include <part.h>
+#include <vsprintf.h>
+#include <watchdog.h>
+#include <asm/cache.h>
+#include <asm/io.h>
+#include <linux/arm-smccc.h>
+#include <linux/compiler.h>
+#include <linux/delay.h>
+#include <linux/string.h>
+#include <u-boot/crc.h>
+
+#define ESP_DEV		"0:b"
+#define STAGE_FILE	"/UBSTAGE.BIN"
+#define IMG_FILE	"/XBLREST.IMG"
+#define CRC_FILE	"/XBLREST.CRC"
+#define REC_MAGIC	0x54534255U	/* "UBST" */
+#define TRIAL_FILE	"/UBTRIAL.BIN"
+#define TRIAL_MAGIC	0x52544255U	/* "UBTR" */
+#define MAX_TRIES	3
+
+/* Last 4 KiB of the pmsg zone in ramoops@b0000000. Nothing writes pmsg on this device. */
+#define DDR_STATE	0xb03fe000UL
+#define DDR_MAGIC	0x55425354U
+#define DDR_GUARD	(DDR_STATE + 0x100)
+#define GUARD_MAGIC	0x44475542U
+#define LOG_BUF		0x80001000UL
+#define CONSOLE_ZONE	0xb017eff8UL
+#define DMESG_ZONE	0xb0000000UL
+#define CMD_DB		0x85fe0000UL
+
+#define APPS_SMMU	0x15000000UL
+
+#define XBL_DEV		2		/* UFS LUN 2 = xbl_b */
+#define XBL_BLKS	896
+#define XBL_SIZE	(XBL_BLKS * 4096)
+
+#define TCSR_DLOAD	0x01fd3000UL
+#define DLOAD_EDL	0x01
+
+/* Words of /UBSTAGE.BIN */
+enum {
+	R_MAGIC, R_STAGE, R_BOOTS, R_EDL_RC,
+	R_SDI_RC0, R_SDI_RC1,		/* SDI disable result in stage 0 and 1 */
+	R_BITE_DDR,			/* stage 1: 1 = DDR kept its data across the bite */
+	R_CMDDB,			/* stage 1: command DB magic word, expect 0x0c0330db */
+	R_LINUX_DDR,			/* stage 2: 1 = DDR kept its data across the Linux reset */
+	R_IMAGES, R_EBS_RET, R_EBS_SEEN,	/* stage 2: EFI markers from DDR */
+	R_RESTORE,			/* stage 2: 0x600d = restored, else error step */
+	R_ENTRY = 16,			/* 8 words: CurrentEL, SCTLR, x0, SP (64-bit each) */
+	R_WORDS = 64,
+};
+
+static u32 rec[R_WORDS] __aligned(ARCH_DMA_MINALIGN);
+
+static long scm(u32 svc_cmd, ulong arginfo, ulong a, ulong b, ulong *val)
+{
+	struct arm_smccc_res res;
+
+	arm_smccc_smc(0xc2000000UL | svc_cmd, arginfo, a, b, 0, 0, 0, 0, &res);
+	if (res.a0)
+		arm_smccc_smc(0x82000000UL | svc_cmd, arginfo, a, b, 0, 0, 0, 0, &res);
+	if (val)
+		*val = res.a1;
+	return (long)res.a0;
+}
+
+/* Write the download-mode cookie and read it back. Returns 0 when it holds @val. */
+static int set_cookie(u32 val)
+{
+	ulong got = ~0UL;
+	long rc;
+
+	rc = scm(0x0502, 2, TCSR_DLOAD, val, NULL);
+	if (rc)
+		return (int)rc;
+	rc = scm(0x0501, 1, TCSR_DLOAD, 0, &got);
+	if (rc)
+		return (int)rc;
+	return (u32)got == val ? 0 : -1000;
+}
+
+/* TZ debug mode (SDI) can hold the SoC after a watchdog bite. Linux also turns it off. */
+static int disable_sdi(void)
+{
+	return (int)scm(0x0109, 2, 1, 0, NULL);
+}
+
+static void __noreturn psci_reset(void)
+{
+	struct arm_smccc_res res;
+
+	mdelay(200);
+	arm_smccc_smc(0x84000009UL, 0, 0, 0, 0, 0, 0, 0, &res);
+	for (;;)
+		;
+}
+
+static void __noreturn to_edl(const char *why)
+{
+	printf("ubdiag: EDL: %s\n", why);
+	set_cookie(DLOAD_EDL);
+	psci_reset();
+}
+
+static int esp_read(const char *name, void *buf, loff_t max, loff_t *len)
+{
+	*len = 0;
+	if (fs_set_blk_dev("scsi", ESP_DEV, FS_TYPE_FAT))
+		return -1;
+	return fs_read(name, (ulong)buf, 0, max, len);
+}
+
+static int esp_write(const char *name, ulong addr, loff_t size)
+{
+	loff_t done = 0;
+
+	if (fs_set_blk_dev("scsi", ESP_DEV, FS_TYPE_FAT))
+		return -1;
+	if (fs_write(name, addr, 0, size, &done) || done != size)
+		return -2;
+	return 0;
+}
+
+/* Save the record, then read it back. The plan must not go on with a stale stage. */
+static int save_rec(void *tmp)
+{
+	loff_t len;
+
+	if (esp_write(STAGE_FILE, (ulong)rec, sizeof(rec)))
+		return -1;
+	if (esp_read(STAGE_FILE, tmp, sizeof(rec), &len) || len != sizeof(rec))
+		return -2;
+	return memcmp(tmp, rec, sizeof(rec)) ? -3 : 0;
+}
+
+static u32 restore_xbl(u8 *buf)
+{
+	u8 *back = buf + 2 * XBL_SIZE;
+	struct disk_partition part;
+	struct blk_desc *desc;
+	loff_t len;
+	u32 want, i;
+
+	if (esp_read(CRC_FILE, buf, 4, &len) || len != 4)
+		return 1;
+	memcpy(&want, buf, 4);
+	if (esp_read(IMG_FILE, buf, XBL_SIZE + 4096, &len) || len != XBL_SIZE)
+		return 2;
+	if (memcmp(buf, "\177ELF", 4) || crc32(0, buf, XBL_SIZE) != want)
+		return 3;
+
+	desc = blk_get_dev("scsi", XBL_DEV);
+	if (!desc || desc->lun != XBL_DEV || desc->blksz != 4096)
+		return 4;
+	if (part_get_info_by_name(desc, "xbl_b", &part) < 0 || part.size != XBL_BLKS)
+		return 5;
+
+	/* 64 KiB writes: the size already proven on this UFS path. FUA is always set. */
+	for (i = 0; i < XBL_BLKS; i += 16) {
+		schedule();
+		if (blk_dwrite(desc, part.start + i, 16, buf + i * 4096) != 16)
+			return 6;
+	}
+	if (blk_dread(desc, part.start, XBL_BLKS, back) != XBL_BLKS)
+		return 7;
+	return memcmp(buf, back, XBL_SIZE) ? 8 : 0x600d;
+}
+
+/* List the stream entries that Linux will find. Read-only. */
+static void show_smrs(void)
+{
+	int i, n;
+
+	if (!IS_ENABLED(CONFIG_ARCH_SNAPDRAGON))
+		return;
+	n = readl(APPS_SMMU + 0x20) & 0xff;
+	for (i = 0; i < n; i++) {
+		u32 smr = readl(APPS_SMMU + 0x800 + 4 * i);
+
+		if (smr & BIT(31))
+			printf("ubdiag: SMR%d id 0x%04x mask 0x%04x s2cr 0x%08x\n", i,
+			       smr & 0xffff, (smr >> 16) & 0x7fff,
+			       readl(APPS_SMMU + 0xc00 + 4 * i));
+	}
+}
+
+static int do_ubdiag(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	volatile u32 *st = (volatile u32 *)DDR_STATE;
+	u8 *buf = (u8 *)env_get_hex("loadaddr", 0);
+	int edl_rc, ddr_ok, i;
+	loff_t len;
+
+	edl_rc = set_cookie(DLOAD_EDL);
+
+	if (!buf || !blk_get_dev("scsi", 0))
+		to_edl("no load address or no UFS");
+	if (esp_read(STAGE_FILE, buf, sizeof(rec), &len) || len != sizeof(rec))
+		to_edl("cannot read " STAGE_FILE);
+	memcpy(rec, buf, sizeof(rec));
+	if (rec[R_MAGIC] != REC_MAGIC)
+		to_edl("bad " STAGE_FILE);
+
+	ddr_ok = st[0] == DDR_MAGIC && st[1] == rec[R_STAGE];
+	rec[R_BOOTS]++;
+	rec[R_EDL_RC] = edl_rc;
+	for (i = 0; i < 8; i++)
+		rec[R_ENTRY + i] = st[8 + i];
+	printf("ubdiag: stage %u boot %u ddr_ok %d edl_rc %d\n",
+	       rec[R_STAGE], rec[R_BOOTS], ddr_ok, edl_rc);
+
+	switch (rec[R_STAGE]) {
+	case 0:
+		rec[R_SDI_RC0] = disable_sdi();
+		rec[R_STAGE] = 1;
+		if (save_rec(buf))
+			to_edl("cannot save stage 1");
+		esp_write("/UB_S0.LOG", LOG_BUF, 0x4000);
+		st[0] = DDR_MAGIC;
+		st[1] = 1;
+		flush_dcache_range(DDR_STATE, DDR_STATE + 0x100);
+		set_cookie(0);
+		printf("ubdiag: hang on purpose, wait for watchdog bite\n");
+		disable_interrupts();
+		for (;;)
+			;
+	case 1:
+		rec[R_BITE_DDR] = ddr_ok;
+		rec[R_SDI_RC1] = disable_sdi();
+		rec[R_STAGE] = 2;
+		if (save_rec(buf))
+			to_edl("cannot save stage 2");
+		/* After the save, so a fault here cannot repeat this stage. */
+		rec[R_CMDDB] = *(volatile u32 *)(CMD_DB + 4);
+		printf("ubdiag: cmd-db magic 0x%08x sdi_rc %d\n",
+		       rec[R_CMDDB], (int)rec[R_SDI_RC1]);
+		if (save_rec(buf))
+			to_edl("cannot save cmd-db result");
+		show_smrs();
+		esp_write("/UB_S1.LOG", LOG_BUF, 0x4000);
+		st[0] = DDR_MAGIC;
+		st[1] = 2;
+		st[5] = 0;
+		st[6] = 0xdeadbeefU;
+		st[7] = 0;
+		flush_dcache_range(DDR_STATE, DDR_STATE + 0x100);
+		set_cookie(0);
+		return 0;
+	case 2:
+		rec[R_LINUX_DDR] = ddr_ok;
+		rec[R_IMAGES] = st[5];
+		rec[R_EBS_RET] = st[6];
+		rec[R_EBS_SEEN] = st[7];
+		esp_write("/RAMOOPS_CON.LOG", CONSOLE_ZONE, 0x40000);
+		esp_write("/RAMOOPS_DMESG.LOG", DMESG_ZONE, 0x4c998);
+		rec[R_RESTORE] = restore_xbl(buf);
+		printf("ubdiag: restore result 0x%x\n", rec[R_RESTORE]);
+		if (rec[R_RESTORE] == 0x600d)
+			rec[R_STAGE] = 3;
+		i = save_rec(buf);
+		esp_write("/UB_S2.LOG", LOG_BUF, 0x4000);
+		if (rec[R_RESTORE] != 0x600d || i)
+			to_edl("restore failed");
+		set_cookie(0);
+		psci_reset();
+	default:
+		to_edl("plan is complete, xbl_b restore did not take effect");
+	}
+	return 0;
+}
+
+static void set_hangs(u32 n)
+{
+	volatile u32 *g = (volatile u32 *)DDR_GUARD;
+
+	g[0] = GUARD_MAGIC;
+	g[1] = n;
+	g[2] = ~n;
+	flush_dcache_range(DDR_GUARD, DDR_GUARD + 0x40);
+}
+
+static int do_ubguard(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	volatile u32 *g = (volatile u32 *)DDR_GUARD;
+	u32 *trial = (u32 *)rec;
+	u8 *buf = (u8 *)env_get_hex("loadaddr", 0);
+	u32 hangs = 1, tries = 0, rc;
+	loff_t len;
+
+	/* A bite must reset the SoC, also when a later step hangs. */
+	disable_sdi();
+	if (g[0] == GUARD_MAGIC && g[1] == ~g[2])
+		hangs = g[1] + 1;
+	set_hangs(hangs);
+
+	if (!buf)
+		return CMD_RET_FAILURE;
+	if (!esp_read(TRIAL_FILE, buf, 64, &len) && len == 64) {
+		memcpy(trial, buf, 64);
+		if (trial[0] == TRIAL_MAGIC) {
+			tries = ++trial[1];
+			if (esp_write(TRIAL_FILE, (ulong)trial, 64))
+				printf("ubguard: cannot save the trial count\n");
+		}
+	}
+	printf("ubguard: start %u, trial boot %u\n", hangs, tries);
+	if (hangs <= MAX_TRIES && tries <= MAX_TRIES)
+		return CMD_RET_SUCCESS;
+
+	rc = restore_xbl(buf);
+	printf("ubguard: restore result 0x%x\n", rc);
+	if (rc == 0x600d) {
+		set_hangs(0);
+		psci_reset();
+	}
+	/* Errors 1 to 5 come before the first write, so xbl_b is still this U-Boot. */
+	if (rc >= 6 || hangs > 2 * MAX_TRIES || tries > 2 * MAX_TRIES)
+		to_edl("cannot restore xbl_b");
+	return CMD_RET_FAILURE;
+}
+
+U_BOOT_CMD(ubdiag, 1, 0, do_ubdiag, "staged headless boot diagnostic", "");
+U_BOOT_CMD(ubguard, 1, 0, do_ubguard, "restore xbl_b after repeated failed boots", "");

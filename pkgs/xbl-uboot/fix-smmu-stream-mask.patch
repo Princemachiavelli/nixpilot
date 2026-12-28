@@ -1,0 +1,83 @@
+From: nixpilot <nixpilot@local>
+Subject: [PATCH] iommu: qcom-hyp-smmu: use the stream mask from the iommus property
+
+The driver writes each new SMR with the stream ID only and mask 0. SDM845 describes UFS
+as <&apps_smmu 0x100 0xf>. Linux keeps the SMRs that firmware left valid, and
+arm_smmu_find_sme() returns -EINVAL when a new ID/mask only partly overlaps a kept entry.
+The whole APPS SMMU probe then fails ("Failed to register iommu"), UFS never probes, and
+the root disk is missing.
+
+Stock XBL_Core leaves a full UFS entry, so find_smr() skips this code when U-Boot is
+chainloaded. The bug shows only when U-Boot starts directly from XBL_SC.
+
+Write the mask too. Linux then finds an exact match and uses the entry again.
+
+--- a/drivers/iommu/qcom-hyp-smmu.c
++++ b/drivers/iommu/qcom-hyp-smmu.c
+@@ -62,7 +62,7 @@
+ 
+ #define ARM_SMMU_GR0_SMR(n) (0x800 + ((n) << 2))
+ #define ARM_SMMU_SMR_VALID BIT(31)
+-#define ARM_SMMU_SMR_MASK GENMASK(31, 16) // Always 0 for now??
++#define ARM_SMMU_SMR_MASK GENMASK(31, 16)
+ #define ARM_SMMU_SMR_ID GENMASK(15, 0)
+ 
+ #define ARM_SMMU_GR0_S2CR(n) (0xc00 + ((n) << 2))
+@@ -106,6 +106,7 @@
+ 	struct list_head li;
+ 	struct udevice *dev;
+ 	u16 sid;
++	u16 mask;
+ 	u16 cbx;
+ 	u16 smr;
+ };
+@@ -130,7 +131,7 @@
+ #define gr1_setbits(priv, offset, value) \
+ 	gr1_writel(priv, offset, gr1_readl(priv, offset) | (value))
+ 
+-static int get_stream_id(struct udevice *dev)
++static int get_stream_id(struct udevice *dev, u16 *mask)
+ {
+ 	ofnode node = dev_ofnode(dev);
+ 	struct ofnode_phandle_args args;
+@@ -143,16 +144,20 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	return args.args[0]; // Some mask from bit 16 onward?
++	/* With two cells, the second one is the SMR mask */
++	*mask = args.args_count > 1 ? args.args[1] : 0;
++
++	return args.args[0];
+ }
+ 
+ static struct mmu_dev *alloc_dev(struct udevice *dev)
+ {
+ 	struct qcom_smmu_priv *priv = dev_get_priv(dev->iommu);
+ 	struct mmu_dev *mmu_dev;
++	u16 mask = 0;
+ 	int sid;
+ 
+-	sid = get_stream_id(dev);
++	sid = get_stream_id(dev, &mask);
+ 	debug("%s %s has SID %#x\n", dev->iommu->name, dev->name, sid);
+ 	if (sid < 0 || sid > 0xffff) {
+ 		printf("\tSMMU: Invalid stream ID for %s\n", dev->name);
+@@ -171,6 +176,7 @@
+ 
+ 	mmu_dev->dev = dev;
+ 	mmu_dev->sid = sid;
++	mmu_dev->mask = mask & ~(ARM_SMMU_SMR_VALID >> 16);
+ 
+ 	list_add_tail(&mmu_dev->li, &priv->devices);
+ 
+@@ -243,7 +249,8 @@
+ 		if (val & ARM_SMMU_SMR_VALID)
+ 			continue;
+ 
+-		val = mdev->sid | ARM_SMMU_SMR_VALID;
++		val = mdev->sid | FIELD_PREP(ARM_SMMU_SMR_MASK, mdev->mask) |
++		      ARM_SMMU_SMR_VALID;
+ 		gr0_writel(priv, ARM_SMMU_GR0_SMR(i), val);
+ 
+ 		/*

@@ -1,0 +1,77 @@
+From: nixpilot <nixpilot@local>
+Subject: [PATCH] arm: save_prev_bl_data: make save_boot_params() pure stack-free asm and disable MMU/caches on XBL entry
+
+When U-Boot replaces Qualcomm SDM845 XBL_Core (QCOM_BOOT_SOURCE_XBL), XBL_SC
+jumps to 0x9FC00000 with SP=0 and may leave SCTLR_EL1.{M,C,I} enabled (stock
+XBL_Core SEC immediately masks DAIF, clears SCTLR_EL1.{M,C,I}, and invalidates
+TLB + I-cache at 0x9FC0C32C before initializing SP).
+
+Because arch/arm/cpu/armv8/start.S branches directly to save_boot_params()
+before _main initializes SP (and assumes MMU/caches are disabled when
+CONFIG_SKIP_LOWLEVEL_INIT=y), replace C save_boot_params() with a pure
+stack-free AArch64 assembly stub that:
+  1. Masks DAIF and clears SCTLR_EL1.{M,C,I} + TLB/I-cache (matching stock XBL_Core)
+  2. Stores x0 into reg0 via PC-relative adrp+add without ever touching SP
+  3. Branches to save_boot_params_ret
+
+--- a/arch/arm/lib/save_prev_bl_data.c
++++ b/arch/arm/lib/save_prev_bl_data.c
+@@ -14,16 +14,52 @@
+ #include <asm/system.h>
+ #include <asm/armv8/mmu.h>
+ 
+-static ulong reg0 __section(".data");
++ulong reg0 __section(".data");
+ 
+ /**
+  * Save x0 register value, assuming previous bootloader set it to
+  * point on loaded fdt or (for older linux kernels)atags.
++ * Must be pure assembly with no stack prologue because XBL_SC enters
++ * 0x9FC00000 with SP=0 before _main initializes the initial stack.
++ * Also disables MMU/D-cache/I-cache in EL1/EL2 (matching stock XBL_Core SEC)
++ * and zeroes reg0 so board_fdt_blob_setup() never dereferences arbitrary
++ * XBL_SC x0 values (always selecting QCOM_BOOT_SOURCE_XBL + internal FDT).
+  */
+-void save_boot_params(ulong r0)
+-{
+-	reg0 = r0;
+-	save_boot_params_ret();
+-}
++__asm__(
++	".pushsection .text.save_boot_params, \"ax\", %progbits\n"
++	".globl save_boot_params\n"
++	".type save_boot_params, %function\n"
++	"save_boot_params:\n"
++	"\tmsr  daifset, #0xf\n"
++	"\tmrs  x2, currentel\n"
++	"\tcmp  x2, #0x8\n"
++	"\tb.eq 2f\n"
++	"\tmrs  x1, sctlr_el1\n"
++	"\tbic  x1, x1, #(1 << 0)\n"
++	"\tbic  x1, x1, #(1 << 2)\n"
++	"\tbic  x1, x1, #(1 << 12)\n"
++	"\tmsr  sctlr_el1, x1\n"
++	"\tisb\n"
++	"\ttlbi vmalle1\n"
++	"\tb    3f\n"
++	"2:\n"
++	"\tmrs  x1, sctlr_el2\n"
++	"\tbic  x1, x1, #(1 << 0)\n"
++	"\tbic  x1, x1, #(1 << 2)\n"
++	"\tbic  x1, x1, #(1 << 12)\n"
++	"\tmsr  sctlr_el2, x1\n"
++	"\tisb\n"
++	"\ttlbi alle2\n"
++	"3:\n"
++	"\tic   iallu\n"
++	"\tdsb  sy\n"
++	"\tisb\n"
++	"\tadrp x1, reg0\n"
++	"\tadd  x1, x1, :lo12:reg0\n"
++	"\tstr  xzr, [x1]\n"
++	"\tb    save_boot_params_ret\n"
++	".size save_boot_params, .-save_boot_params\n"
++	".popsection\n"
++);
+ 
+ bool is_addr_accessible(phys_addr_t addr)
