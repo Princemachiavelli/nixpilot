@@ -163,6 +163,8 @@ let
     "HARDLOCKUP_DETECTOR"
     "BOOTPARAM_HARDLOCKUP_PANIC"
     "NO_HZ_FULL"
+    "EFI"
+    "EFI_STUB"
     "RCU_NOCB_CPU"
     "KEXEC"
     "KEXEC_FILE"
@@ -213,7 +215,6 @@ let
     "DRM_MSM_DSI_14NM_PHY"
     "DRM_MSM_DSI_7NM_PHY"
     "PCI"
-    "EFI"
     "DMI"
     "ATA"
     "MD"
@@ -484,11 +485,12 @@ in
               EROFS_FS=y OVERLAY_FS=y OVERLAY_FS_REDIRECT_DIR=y OVERLAY_FS_METACOPY=y BLK_DEV_LOOP=y \
               SCSI_SCAN_ASYNC=y CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y \
               VIRTIO_MMIO=y VIRTIO_BLK=y SERIAL_AMBA_PL011_CONSOLE=y \
+              EFI=y EFI_STUB=y \
               HW_RANDOM_VIRTIO=y AUTOFS_FS=y DEVTMPFS=y CGROUPS=y \
               ${lib.concatStringsSep " " cameraRequired}; do
             grep -qx "CONFIG_$o" .config || { echo "missing CONFIG_$o" >&2; exit 1; }
           done
-          for o in PCI EFI FRAMEBUFFER_CONSOLE DRM_FBDEV_EMULATION NUMA ATA MD MTD MMC CROSS_EC SERIAL_8250 DRM_MSM_MDP4 DRM_MSM_MDP5 DRM_MSM_DP DRM_MSM_HDMI PINCTRL_SM8550 INTERCONNECT_QCOM_SM8550 KALLSYMS_ALL; do
+          for o in PCI FRAMEBUFFER_CONSOLE DRM_FBDEV_EMULATION NUMA ATA MD MTD MMC CROSS_EC SERIAL_8250 DRM_MSM_MDP4 DRM_MSM_MDP5 DRM_MSM_DP DRM_MSM_HDMI PINCTRL_SM8550 INTERCONNECT_QCOM_SM8550 KALLSYMS_ALL; do
             ! grep -q "^CONFIG_$o=" .config || { echo "CONFIG_$o must be disabled" >&2; exit 1; }
           done
         ''

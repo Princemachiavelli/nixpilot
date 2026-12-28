@@ -78,6 +78,7 @@ lib.makeScope pkgs.newScope (
     qcom-dcache-flush = self.callPackage ./qcom-dcache-flush.nix { };
     nixpilot-controls = self.callPackage ./nixpilot-controls { };
     nixpilot-powersave = self.callPackage ./nixpilot-powersave { };
+    abl-uefi-chainloader = pkgs.buildPackages.callPackage ./abl-uefi-chainloader { };
     tinymesa = self.callPackage ./tinymesa.nix { };
     inherit crane;
   }

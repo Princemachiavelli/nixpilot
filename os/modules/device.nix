@@ -18,6 +18,7 @@
     ./r2-sync.nix
     ./rust-ui.nix
     ./systemd-legacy.nix
+    ./uefi-boot.nix
     ./usb-gadget.nix
     ./vasm.nix
     ./vision-signs.nix

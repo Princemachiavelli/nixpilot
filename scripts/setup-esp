@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Safely convert the unused 128 MiB `cache` partition (/dev/sda11 on comma four) into a
+# FAT32 EFI System Partition (ESP, GPT type GUID C12A7328-F81F-11D2-BA4B-00A0C93EC93B)
+# for native systemd-boot UEFI booting.
+#
+# Leaves boot_a/b, abl_b, system_a/b, persist, and userdata untouched.
+# Defaults to --dry-run; pass --apply to actually modify the partition table and format.
+set -euo pipefail
+
+APPLY=0
+PART_LABEL="cache"
+ESP_GUID="C12A7328-F81F-11D2-BA4B-00A0C93EC93B"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --apply) APPLY=1; shift ;;
+    --dry-run) APPLY=0; shift ;;
+    --partlabel) PART_LABEL=${2:?}; shift 2 ;;
+    -h|--help)
+      echo "usage: $0 [--dry-run | --apply] [--partlabel cache]"
+      exit 0
+      ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+DEV=$(readlink -f "/dev/disk/by-partlabel/$PART_LABEL")
+if [ ! -b "$DEV" ]; then
+  echo "ERROR: /dev/disk/by-partlabel/$PART_LABEL not found" >&2
+  exit 1
+fi
+
+if findmnt -n "$DEV" >/dev/null 2>&1; then
+  echo "ERROR: $DEV is currently mounted; unmount first" >&2
+  exit 1
+fi
+
+SIZE_BYTES=$(blockdev --getsize64 "$DEV")
+SIZE_MIB=$((SIZE_BYTES / 1024 / 1024))
+if [ "$SIZE_MIB" -lt 64 ] || [ "$SIZE_MIB" -gt 512 ]; then
+  echo "ERROR: unexpected partition size ${SIZE_MIB} MiB for $DEV (expected 64..512 MiB)" >&2
+  exit 1
+fi
+
+# Extract parent disk and partition number (e.g. /dev/sda11 -> /dev/sda, 11)
+BASE=$(basename "$DEV")
+DISK="/dev/$(basename "$(readlink -f "/sys/class/block/$BASE/..")")"
+PARTNUM=$(cat "/sys/class/block/$BASE/partition")
+
+echo "Target:    $DEV (PARTLABEL=$PART_LABEL, ${SIZE_MIB} MiB)"
+echo "Disk/Part: $DISK partition #$PARTNUM"
+echo "Action:    set GPT type GUID -> $ESP_GUID (EF00 / EFI System Partition) and mkfs.vfat -F 32 -n ESP"
+
+if [ "$APPLY" -eq 0 ]; then
+  echo "[dry-run] Would run:"
+  echo "  sgdisk --typecode=${PARTNUM}:${ESP_GUID} ${DISK}"
+  echo "  partprobe ${DISK}"
+  echo "  mkfs.vfat -F 32 -n ESP ${DEV}"
+  echo "Re-run with --apply to execute."
+  exit 0
+fi
+
+sgdisk --typecode="${PARTNUM}:${ESP_GUID}" "$DISK"
+partprobe "$DISK" || true
+mkfs.vfat -F 32 -n ESP "$DEV"
+blkid "$DEV"
+echo "ESP ready at $DEV (PARTLABEL=$PART_LABEL). Mount at /boot and run nixos-rebuild / bootctl."

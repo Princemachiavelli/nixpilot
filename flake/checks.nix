@@ -7,6 +7,7 @@ in
   perSystem =
     {
       pkgs,
+      pkgsDevice,
       npPkgs,
       npPkgsDevice,
       python,
@@ -1242,6 +1243,132 @@ in
             echo "OK deploy-method1-${psName}: commit=$head1 os_ver=$os_ver symlinks=clean" | tee $out
           '';
 
+      # End-to-end aarch64 QEMU/OVMF UEFI boot test:
+      # 1. OVMF runs our compiled LinuxLoader.efi (the exact PE/COFF inside abl-uefi-chainloader.img)
+      # 2. LinuxLoader.efi locates \EFI\systemd\systemd-bootaa64.efi on the FAT32 ESP and chainloads it
+      # 3. Unmodified upstream systemd-bootaa64.efi decrements boot counting (+3 -> +2-1) on the ESP
+      # 4. Linux 7.3 agnos-mainline kernel boots via CONFIG_EFI_STUB=y and reaches early kernel console
+      uefiAblBootTest =
+        let
+          kernel = npPkgsDevice.agnosMainlineKernel;
+          chainloader = npPkgsDevice.abl-uefi-chainloader;
+          sdBoot = "${pkgsDevice.systemd}/lib/systemd/boot/efi/systemd-bootaa64.efi";
+          ovmf = "${pkgsDevice.OVMF.fd}/FV/QEMU_EFI.fd";
+        in
+        pkgs.runCommand "uefi-abl-boot-test"
+          {
+            nativeBuildInputs = [
+              pkgs.qemu
+              pkgs.dosfstools
+              pkgs.mtools
+              pkgs.gptfdisk
+              pkgs.python3
+            ];
+          }
+          ''
+            set -euo pipefail
+            # Build a 64 MiB GPT disk with a single FAT32 ESP (type EF00)
+            truncate -s 64M esp-disk.img
+            sgdisk -o -n 1:2048:0 -t 1:EF00 -c 1:cache esp-disk.img
+            # Format the partition slice (offset 1 MiB, size 62 MiB) as FAT32
+            truncate -s 62M esp-part.img
+            mkfs.vfat -F 32 -n ESP esp-part.img
+
+            mmd -i esp-part.img ::/EFI ::/EFI/BOOT ::/EFI/systemd ::/EFI/nixos ::/loader ::/loader/entries
+            mcopy -i esp-part.img ${chainloader}/LinuxLoader.efi ::/EFI/BOOT/BOOTAA64.EFI
+            mcopy -i esp-part.img ${sdBoot} ::/EFI/systemd/systemd-bootaa64.efi
+            mcopy -i esp-part.img ${kernel}/Image ::/EFI/nixos/Image
+
+            cat <<'EOF' > loader.conf
+            timeout 0
+            default nixos-*
+            EOF
+            mcopy -i esp-part.img loader.conf ::/loader/loader.conf
+
+            cat <<'EOF' > nixos-good.conf
+            title NixOS Blessed Fallback
+            sort-key nixos
+            version 1
+            linux /efi/nixos/Image
+            options console=ttyAMA0,115200n8 earlycon=pl011,0x09000000 panic=-1
+            EOF
+            mcopy -i esp-part.img nixos-good.conf ::/loader/entries/nixos-good.conf
+
+            cat <<'EOF' > nixos-new.conf
+            title NixOS Candidate
+            sort-key nixos
+            version 2
+            linux /efi/nixos/Image
+            options console=ttyAMA0,115200n8 earlycon=pl011,0x09000000 panic=-1
+            EOF
+            mcopy -i esp-part.img nixos-new.conf ::/loader/entries/nixos-new+3.conf
+
+            dd if=esp-part.img of=esp-disk.img bs=1M seek=1 conv=notrunc status=none
+
+            # Boot QEMU aarch64 + OVMF and stop as soon as Linux 7.3 prints its banner (or timeout 90s)
+            python3 - <<'PY'
+            import subprocess, sys, time
+
+            cmd = [
+              "qemu-system-aarch64",
+              "-machine", "virt",
+              "-cpu", "cortex-a57",
+              "-m", "1024",
+              "-nographic",
+              "-no-reboot",
+              "-bios", "${ovmf}",
+              "-drive", "file=esp-disk.img,format=raw,if=virtio",
+            ]
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+            log_lines = []
+            deadline = time.monotonic() + 90.0
+            seen_chainload = False
+            seen_linux = False
+            try:
+              while time.monotonic() < deadline:
+                line = proc.stdout.readline()
+                if not line:
+                  if proc.poll() is not None:
+                    break
+                  continue
+                log_lines.append(line)
+                if "nixpilot ABL: chainloading" in line:
+                  seen_chainload = True
+                if "Linux version 7." in line or "Booting Linux on physical CPU" in line:
+                  seen_linux = True
+                  break
+            finally:
+              proc.terminate()
+              try:
+                proc.wait(timeout=5)
+              except subprocess.TimeoutExpired:
+                proc.kill()
+
+            log_text = "".join(log_lines)
+            open("qemu.log", "w").write(log_text)
+            if not (seen_chainload and seen_linux):
+              print(log_text, file=sys.stderr)
+              raise SystemExit(
+                f"FAIL: chainload={seen_chainload} linux={seen_linux}"
+              )
+            PY
+
+            # Extract the ESP partition back out and verify systemd-boot decremented +3 -> +2-1
+            dd if=esp-disk.img of=esp-part-after.img bs=1M skip=1 count=62 status=none
+            mdir -i esp-part-after.img ::/loader/entries | tee entries-after.txt
+            grep -qi "nixos-new+2-1.conf" entries-after.txt || {
+              echo "FAIL: expected systemd-boot to decrement nixos-new+3.conf -> nixos-new+2-1.conf" >&2
+              cat entries-after.txt >&2
+              exit 1
+            }
+
+            {
+              echo "UEFI ABL -> systemd-boot -> bootCounting (+3 -> +2-1) -> Linux 7.3 EFI_STUB: PASS"
+              grep -E "nixpilot ABL:|EFI stub:|Linux version" qemu.log | head -n 10
+              cat entries-after.txt
+            } | tee $out
+          '';
+
       deployRegressionChecks = {
         deploy-method0-upstream = mkDeployMethod0Check "upstream";
         deploy-method0-starpilot = mkDeployMethod0Check "starpilot";
@@ -1314,6 +1441,7 @@ in
           nixpilot-ui-test = nixpilotUiTest;
           openpilot-core-tests = openpilotCoreTests;
           panda-fw-determinism = pandaFwDeterminismCheck;
+          uefi-abl-boot-test = uefiAblBootTest;
         };
     };
 }

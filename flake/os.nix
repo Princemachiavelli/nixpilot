@@ -37,6 +37,7 @@ in
     rust-ui = ../os/modules/rust-ui.nix;
     systemd-legacy = ../os/modules/systemd-legacy.nix;
     tailscale = ../os/modules/tailscale.nix;
+    uefi-boot = ../os/modules/uefi-boot.nix;
     usb-gadget = ../os/modules/usb-gadget.nix;
     vasm = ../os/modules/vasm.nix;
     vision-signs = ../os/modules/vision-signs.nix;
@@ -100,7 +101,7 @@ in
           };
 
           # Standalone Hexagon v65 CDSP runtime & vision models (V-ASM + Speed/STOP signs)
-          inherit (npPkgsDevice) qcom-fastrpc;
+          inherit (npPkgsDevice) qcom-fastrpc abl-uefi-chainloader;
           dsp-vision-agnos = npPkgsDevice.nixpilot-dsp-vision-agnos;
           dsp-vision-mainline = npPkgsDevice.nixpilot-dsp-vision-mainline;
 
