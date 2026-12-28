@@ -316,6 +316,8 @@ in
     # Prevent usb-storage from grabbing Realtek USB Wi-Fi CDROM-mode dongles (e.g. 0bda:1a2b)
     options usb_storage quirks=0bda:1a2b:i,0bda:a192:i
     options rtw89_usb_git switch_usb_mode=y
+    # Disable RTL8832CU firmware LPS/IPS power-saving so dedicated 5 GHz AP mode never stalls TX queues on idle
+    options rtw89_core_git disable_ps_mode=y
 
     # Blacklist in-kernel rtw89 modules so morrownr/rtw89 (rtw89_*_git) owns both USB and PCIe chips
     blacklist rtw89_8851bu

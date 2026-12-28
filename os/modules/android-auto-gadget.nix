@@ -347,12 +347,12 @@ let
     dtim_period=1
     uapsd_advertisement_enabled=0
     wmm_enabled=1
-    wmm_ac_vo_aifs=1
+    wmm_ac_vo_aifs=2
     wmm_ac_vo_cwmin=1
     wmm_ac_vo_cwmax=2
     wmm_ac_vo_txop_limit=150
     wmm_ac_vo_acm=0
-    wmm_ac_vi_aifs=1
+    wmm_ac_vi_aifs=2
     wmm_ac_vi_cwmin=1
     wmm_ac_vi_cwmax=2
     wmm_ac_vi_txop_limit=150
