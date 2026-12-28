@@ -16,6 +16,8 @@ completely bypassing Qualcomm `XBL_Core` (85 EDK2 DXEs) and `abl`.
 
 Also passed: 3 cold starts after power removal (with `dcache1`), LTE data, the speaker, and touch by hand. Not tested yet: a drive.
 
+**Pre-drive check passed (2026-12-28, parked, ignition on, cold start with the harness connected):** panda `normal` harness, ignition seen, frames on all 3 CAN buses with no bus errors, no steer fault. All 3 cameras and `modelV2` at 20 Hz, `carState` and `controlsState` at 100 Hz, all messages valid, `comma.service` with 0 restarts. One SMMU context fault (SID 0x818) occurred at 13.5 s, about when the cameras started. It did not repeat, and its cause is not known.
+
 Open question: with the harness connected, one cold start showed a dark screen for about 20 s and the user removed power again. The second start was good. The first start left no kernel log, so the cause is not known. The U-Boot of that start armed the watchdog only at the end of its init, so a hang before that point stayed dark. The installed build arms it at the start (see below). If this occurs again, wait at least 60 s, then read `/proc/device-tree/chosen/u-boot,early-failures`.
 
 **Which firmware did this boot use?** `Das U-Boot` = this U-Boot. `Qualcomm Technologies` = the fallback trim XBL.
