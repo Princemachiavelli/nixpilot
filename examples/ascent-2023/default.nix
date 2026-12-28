@@ -114,86 +114,75 @@ in
   inherit baseNixosModule;
 
   # Personal NixOS device module applied to the multi-profile `example-ascent-2023` closure.
-  mkNixosModule =
-    {
-      stacks,
-      withModels ? false,
-    }:
-    let
-      opOf =
-        s:
-        if withModels then (s.openpilot-device-with-models or s.openpilot-device) else s.openpilot-device;
-    in
-    {
-      imports = [ baseNixosModule ];
+  nixosModule = {
+    imports = [ baseNixosModule ];
 
-      nixpilot = {
-        experimentalLongitudinal = false;
-        earlyE2e = false;
+    nixpilot = {
+      experimentalLongitudinal = false;
+      earlyE2e = false;
 
-        # Mainline-only NixOS closure on Linux 7.3 `agnos-mainline` + CAMSS PIX (no legacy AGNOS 4.9):
-        # Short names fit cleanly on the comma four's 536x240 profile carousel:
-        # - `e2e-rt`: default active spec — Phases 1-4 constant-time stack (Rust controls + Rust Subaru CAN TX,
-        #   mlockall/mallopt, 4 Hz DM, 2.48 GHz Gold cap, cameraCanPll=false, Bluefy BLE + Model Debug HUD)
-        # - `e2e-rust`: backup #1 — Fixes 1-4 Rust controlsd + fused (Python CarController, cameraCanPll=false)
-        # - `e2e-stock`: backup #2 — stock Python openpilot controls baseline
-        profiles =
-          let
-            sngE2eBase = {
-              kernel = "agnos-mainline";
-              camera = "camss-pix";
-              openpilot = opOf stacks.example-ascent-2023-mainline-pix-sng;
-              experimentalLongitudinal = false;
-              navigationEnabled = true;
-              earlyE2e = true;
-              navBridge = true;
-              navBridgeBle = true;
-              wifiAp = false;
-              blendful = true;
-              vasm = true;
-              visionSigns = true;
-              jetlink = true;
-              jetlinkMode = "ios";
-            };
-          in
-          {
-            e2e-rt = sngE2eBase // {
-              lowLatency = {
-                syncCarControlTx = true;
-                fusedControls = true;
-                # Disabled on comma four os04c10: external 20 Hz (50.0 ms) FSYNC makes VBLANK phase-shifting
-                # impossible; any VTS > 2360 (>50.0 ms) misses every other FSYNC edge and drops all 3 cameras to 10 FPS.
-                cameraCanPll = false;
-                # Method 2: phase-lock comma four panda STM32H7 TIM1/TIM8 FSYNC via shadow-buffered 0xe9 (50.0..50.6 ms).
-                pandaFsyncPll = true;
-                nativeControls = true;
-                nativeSubaruCan = true;
-                rtMemlock = true;
-                # Option 1: 0-latency /dev/shm futex TDMA phase-lock right after modeld copy_outputs() (~21 ms idle window vs 15.8 ms dm_fused).
-                dmGpuPhaseLock = true;
-                # Option 2 (opt-in feature flag): split dm_fused into 2 balanced ~7.8 ms GPU chunks across consecutive modeld idle windows.
-                dmGpuChunked = false;
-                # Raise onroad Gold cluster (CPUs 4-7) cap from 1.69 GHz -> 2.48 GHz (+47% CPU clock for
-                # fused_controlsd Core 4, nixpilot-ui Core 5, camerad/plannerd Core 6, modeld Core 7).
-                goldMaxFreqKhz = 2476800;
-              };
-            };
-            e2e-rust = sngE2eBase // {
-              lowLatency = {
-                syncCarControlTx = true;
-                fusedControls = true;
-                cameraCanPll = false;
-                nativeControls = true;
-                nativeSubaruCan = false;
-                rtMemlock = false;
-                dmGpuPhaseLock = false;
-              };
-            };
-            e2e-stock = sngE2eBase;
+      # Mainline-only NixOS closure on Linux 7.3 `agnos-mainline` + CAMSS PIX (no legacy AGNOS 4.9):
+      # Short names fit cleanly on the comma four's 536x240 profile carousel:
+      # - `e2e-rt`: default active spec — Phases 1-4 constant-time stack (Rust controls + Rust Subaru CAN TX,
+      #   mlockall/mallopt, 4 Hz DM, 2.48 GHz Gold cap, cameraCanPll=false, Bluefy BLE + Model Debug HUD)
+      # - `e2e-rust`: backup #1 — Fixes 1-4 Rust controlsd + fused (Python CarController, cameraCanPll=false)
+      # - `e2e-stock`: backup #2 — stock Python openpilot controls baseline
+      profiles =
+        let
+          sngE2eBase = {
+            kernel = "agnos-mainline";
+            camera = "camss-pix";
+            experimentalLongitudinal = false;
+            navigationEnabled = true;
+            earlyE2e = true;
+            navBridge = true;
+            navBridgeBle = true;
+            wifiAp = false;
+            blendful = true;
+            vasm = true;
+            visionSigns = true;
+            jetlink = true;
+            jetlinkMode = "wifi";
           };
-      };
+        in
+        {
+          e2e-rt = sngE2eBase // {
+            lowLatency = {
+              syncCarControlTx = true;
+              fusedControls = true;
+              # Disabled on comma four os04c10: external 20 Hz (50.0 ms) FSYNC makes VBLANK phase-shifting
+              # impossible; any VTS > 2360 (>50.0 ms) misses every other FSYNC edge and drops all 3 cameras to 10 FPS.
+              cameraCanPll = false;
+              # Method 2: phase-lock comma four panda STM32H7 TIM1/TIM8 FSYNC via shadow-buffered 0xe9 (50.0..50.6 ms).
+              pandaFsyncPll = true;
+              nativeControls = true;
+              nativeSubaruCan = true;
+              rtMemlock = true;
+              # Option 1: 0-latency /dev/shm futex TDMA phase-lock right after modeld copy_outputs() (~21 ms idle window vs 15.8 ms dm_fused).
+              dmGpuPhaseLock = true;
+              # Option 2 (opt-in feature flag): split dm_fused into 2 balanced ~7.8 ms GPU chunks across consecutive modeld idle windows.
+              dmGpuChunked = false;
+              # Raise onroad Gold cluster (CPUs 4-7) cap from 1.69 GHz -> 2.48 GHz (+47% CPU clock for
+              # fused_controlsd Core 4, nixpilot-ui Core 5, camerad/plannerd Core 6, modeld Core 7).
+              goldMaxFreqKhz = 2476800;
+            };
+          };
+          e2e-rust = sngE2eBase // {
+            lowLatency = {
+              syncCarControlTx = true;
+              fusedControls = true;
+              cameraCanPll = false;
+              nativeControls = true;
+              nativeSubaruCan = false;
+              rtMemlock = false;
+              dmGpuPhaseLock = false;
+            };
+          };
+          e2e-stock = sngE2eBase;
+        };
     };
+  };
 
-  # Personal fork owner for the example-ascent-2023* deploy apps
+  # Personal fork owner for the example-ascent-2023 deploy apps
   fork = "Princemachiavelli";
 }

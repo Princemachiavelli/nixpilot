@@ -199,7 +199,16 @@ let
           if [ -d "/sys/class/net/$BASE" ]; then
             break
           fi
-          # Fallback to first non-AP wireless interface (e.g. predictable USB Wi-Fi name wlx*)
+          # Prefix match (e.g. baseInterface = "wlu" matches predictable USB Wi-Fi wlu1u4/wlu2u4)
+          for cand in /sys/class/net/"$BASE"*/wireless; do
+            [ -d "$cand" ] || continue
+            cand_if=$(basename "$(dirname "$cand")")
+            if [ "$cand_if" != "$IFACE" ]; then
+              BASE="$cand_if"
+              break 2
+            fi
+          done
+          # Fallback to first non-AP wireless interface
           for cand in /sys/class/net/*/wireless; do
             [ -d "$cand" ] || continue
             cand_if=$(basename "$(dirname "$cand")")
@@ -215,18 +224,31 @@ let
           exit 1
         fi
 
-        ${pkgs.iw}/bin/iw reg set ${lib.escapeShellArg cfg.countryCode} || true
-        BASE_MAC=$(tr '[:upper:]' '[:lower:]' < "/sys/class/net/$BASE/address")
-        FIRST_OCTET=$(( (0x''${BASE_MAC%%:*} | 0x02) & 0xfe ))
-        AP_MAC=$(printf '%02x:%s' "$FIRST_OCTET" "''${BASE_MAC#*:}")
-        if [ "$AP_MAC" = "$BASE_MAC" ]; then
-          FIRST_OCTET=$(( (FIRST_OCTET ^ 0x04) & 0xfe ))
-          AP_MAC=$(printf '%02x:%s' "$FIRST_OCTET" "''${BASE_MAC#*:}")
-        fi
+        ${lib.optionalString apCfg.dedicatedRadio ''
+          # Dedicated AP radio: stop station wpa_supplicant and run hostapd directly on $BASE
+          # (avoids secondary VIF MAC filter drops on rtw89 USB adapters and eliminates MCC hopping).
+          ${config.systemd.package}/bin/systemctl stop "wpa_supplicant-wlan@$BASE.service" 2>/dev/null || true
+          if [ "$BASE" != "$IFACE" ] && [ -d "/sys/class/net/$IFACE" ]; then
+            ${pkgs.iw}/bin/iw dev "$IFACE" del 2>/dev/null || true
+          fi
+          IFACE="$BASE"
+          ${pkgs.iproute2}/bin/ip addr flush dev "$IFACE" 2>/dev/null || true
+        ''}
 
-        if [ ! -d "/sys/class/net/$IFACE" ]; then
-          ${pkgs.iw}/bin/iw dev "$BASE" interface add "$IFACE" type __ap addr "$AP_MAC"
-        fi
+        ${pkgs.iw}/bin/iw reg set ${lib.escapeShellArg cfg.countryCode} || true
+        ${lib.optionalString (!apCfg.dedicatedRadio) ''
+          BASE_MAC=$(tr '[:upper:]' '[:lower:]' < "/sys/class/net/$BASE/address")
+          FIRST_OCTET=$(( (0x''${BASE_MAC%%:*} | 0x02) & 0xfe ))
+          AP_MAC=$(printf '%02x:%s' "$FIRST_OCTET" "''${BASE_MAC#*:}")
+          if [ "$AP_MAC" = "$BASE_MAC" ]; then
+            FIRST_OCTET=$(( (FIRST_OCTET ^ 0x04) & 0xfe ))
+            AP_MAC=$(printf '%02x:%s' "$FIRST_OCTET" "''${BASE_MAC#*:}")
+          fi
+
+          if [ ! -d "/sys/class/net/$IFACE" ]; then
+            ${pkgs.iw}/bin/iw dev "$BASE" interface add "$IFACE" type __ap addr "$AP_MAC"
+          fi
+        ''}
 
         ${pkgs.iproute2}/bin/ip link set "$IFACE" up
         ${pkgs.iproute2}/bin/ip addr replace ${lib.escapeShellArg "${apCfg.address}/${toString apCfg.prefixLength}"} dev "$IFACE"
@@ -361,13 +383,15 @@ let
     set -euo pipefail
     IFACE=${lib.escapeShellArg apCfg.interface}
     rm -f /run/nixpilot-aa-ap/hostapd.conf
-    if [ -d "/sys/class/net/$IFACE" ]; then
-      ${pkgs.iw}/bin/iw dev "$IFACE" del || true
-    fi
+    ${lib.optionalString (!apCfg.dedicatedRadio) ''
+      if [ -d "/sys/class/net/$IFACE" ]; then
+        ${pkgs.iw}/bin/iw dev "$IFACE" del || true
+      fi
+    ''}
   '';
 
   phoneApDnsmasqConf = pkgs.writeText "nixpilot-aa-phone-ap-dnsmasq.conf" ''
-    interface=${apCfg.interface}
+    ${if apCfg.dedicatedRadio then "listen-address=${apCfg.address}" else "interface=${apCfg.interface}"}
     bind-dynamic
     port=0
     dhcp-range=${apCfg.dhcpRangeStart},${apCfg.dhcpRangeEnd},255.255.255.0,12h
@@ -1609,7 +1633,13 @@ in
           baseInterface = lib.mkOption {
             type = lib.types.str;
             default = "wlan0";
-            description = "Underlying wireless interface for the virtual Wireless AA AP.";
+            description = "Underlying wireless interface (or prefix, e.g. wlu) for the Wireless AA / Jetlink AP.";
+          };
+
+          dedicatedRadio = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+            description = "Dedicate baseInterface exclusively to this AP (stops station wpa_supplicant on that radio to avoid MCC channel hopping).";
           };
 
           interface = lib.mkOption {
@@ -1779,10 +1809,13 @@ in
       "d /run/nixpilot-aa/wayland 0755 ${cfg.desktopUser} users -"
     ];
 
-    # Open Wireless AA TCP port when phone bridge wireless mode is enabled
+    # Open Wireless AA TCP port (and DHCP UDP 67 when local AP is enabled)
     networking.firewall.allowedTCPPorts = lib.optionals (pbCfg.enable && pbCfg.wireless.enable) [
       pbCfg.wireless.tcpPort
     ];
+    networking.firewall.allowedUDPPorts = lib.optionals (
+      pbCfg.enable && pbCfg.wireless.enable && apCfg.enable
+    ) [ 67 ];
 
     networking.networkmanager.unmanaged = lib.optionals (
       pbCfg.enable && pbCfg.wireless.enable && apCfg.enable

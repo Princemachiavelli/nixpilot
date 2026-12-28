@@ -314,13 +314,15 @@ in
     networking.firewall = lib.mkIf cfg.openFirewall {
       allowedTCPPorts =
         lib.optionals cfg.listen [ cfg.port ] ++ lib.optionals (cfg.statusPort > 0) [ cfg.statusPort ];
-      # Allow ephemeral UDP JFRM frame datagrams (FrameDatagrams.swift) from comma4 over
-      # the Jetlink USB CDC-NCM subnet (192.168.60.0/24).
+      # Allow Jetlink traffic (including ephemeral UDP JFRM frame datagrams) from comma4
+      # over both the USB CDC-NCM subnet (192.168.60.0/24) and the 5 GHz AP subnet (172.20.10.0/24).
       extraCommands = ''
         iptables -I nixos-fw 1 -s 192.168.60.0/24 -j nixos-fw-accept
+        iptables -I nixos-fw 1 -s 172.20.10.0/24 -j nixos-fw-accept
       '';
       extraStopCommands = ''
         iptables -D nixos-fw -s 192.168.60.0/24 -j nixos-fw-accept 2>/dev/null || true
+        iptables -D nixos-fw -s 172.20.10.0/24 -j nixos-fw-accept 2>/dev/null || true
       '';
     };
 

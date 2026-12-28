@@ -1138,6 +1138,19 @@ impl App {
               .with_desc("Require matching turn signal before firing 90-degree nav turns."),
           );
         }
+        let jl_on = st.jetlink_link != 0;
+        let jl_sub = match st.jetlink_link {
+          1 => "usb",
+          2 => "ios",
+          3 => "5ghz wifi",
+          _ => "local only",
+        };
+        items.push(
+          CarouselItem::rect_btn("jetlink_toggle", "jetlink", jl_sub)
+            .with_toggle(jl_on)
+            .with_enabled(!st.started)
+            .with_desc("Offload large driving model to Orin NX over 5 GHz Wi-Fi; falls back to local model automatically if unreachable."),
+        );
         items.push(
           CarouselItem::rect_btn("p:AlwaysOnDM", "always-on driver monitor", "")
             .with_toggle(st.always_on_dm)
@@ -1552,10 +1565,11 @@ impl App {
         } else {
           st.github_username.clone()
         };
-        let jl_idx = st.jetlink_link.clamp(0, 2) as usize;
+        let jl_idx = st.jetlink_link.clamp(0, 3) as usize;
         let jl = match jl_idx {
           1 => "usb",
           2 => "ios",
+          3 => "wifi",
           _ => "off",
         };
         let mut items = vec![
@@ -1611,9 +1625,9 @@ impl App {
         }
         items.push(
           CarouselItem::rect_btn("jetlink_cycle", "jetlink", jl)
-            .with_multi_toggle(jl_idx, 3)
+            .with_multi_toggle(jl_idx, 4)
             .with_enabled(!st.started)
-            .with_desc("Run large driving models over USB-C on an external host (off / usb / ios)."),
+            .with_desc("Run large driving models on an external host (off / usb / ios / wifi)."),
         );
         items
       }
@@ -2051,9 +2065,15 @@ impl App {
           require_disengaged: true,
         });
       }
+      "jetlink_toggle" => {
+        let cur = st.params.get_int("JetlinkLink").unwrap_or(0);
+        let next = if cur == 0 { 3 } else { 0 };
+        st.params.put_str("JetlinkLink", &next.to_string());
+        st.refresh_params();
+      }
       "jetlink_cycle" => {
         let cur = st.params.get_int("JetlinkLink").unwrap_or(0);
-        let next = (cur + 1) % 3;
+        let next = (cur + 1) % 4;
         st.params.put_str("JetlinkLink", &next.to_string());
         st.refresh_params();
       }

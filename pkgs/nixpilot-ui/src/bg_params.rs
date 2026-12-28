@@ -171,7 +171,7 @@ fn read_offroad(params: &Params, prev: Option<&OffroadParamsSnap>) -> OffroadPar
       .and_then(|v| v.get("firehose").and_then(|x| x.as_i64()))
       .unwrap_or(0),
     github_username: params.get_str("GithubUsername").unwrap_or_default(),
-    jetlink_link: params.get_int("JetlinkLink").unwrap_or(0).clamp(0, 2),
+    jetlink_link: params.get_int("JetlinkLink").unwrap_or(0).clamp(0, 3),
     adb_enabled: params.get_bool("AdbEnabled"),
     ssh_enabled: params.get_bool("SshEnabled"),
     joystick_debug_mode: params.get_bool("JoystickDebugMode"),

@@ -64,7 +64,8 @@ in
     # Jetlink owns the USB-C DWC3 gadget controller (FunctionFS + optional CDC-NCM); disable comma_eth.
     nixpilot.usbGadget.enable = lib.mkForce false;
 
-    nixpilot.params.force = {
+    # Use defaults (not force) so toggling Jetlink off/mode from the Drive or Developer UI persists.
+    nixpilot.params.defaults = {
       JetlinkLink = modeInt;
       JetlinkChargePhone = cfg.chargePhone;
     };
@@ -81,12 +82,15 @@ in
       allowedUDPPorts = [ 67 ];
       extraInputRules = lib.mkIf config.networking.nftables.enable ''
         ip saddr 192.168.60.0/24 accept
+        ip saddr 172.20.10.0/24 accept
       '';
       extraCommands = lib.mkIf (!config.networking.nftables.enable) ''
         iptables -I nixos-fw 1 -s 192.168.60.0/24 -j nixos-fw-accept
+        iptables -I nixos-fw 1 -s 172.20.10.0/24 -j nixos-fw-accept
       '';
       extraStopCommands = lib.mkIf (!config.networking.nftables.enable) ''
         iptables -D nixos-fw -s 192.168.60.0/24 -j nixos-fw-accept 2>/dev/null || true
+        iptables -D nixos-fw -s 172.20.10.0/24 -j nixos-fw-accept 2>/dev/null || true
       '';
     };
 

@@ -806,7 +806,7 @@ impl UiState {
       .and_then(|v| v.get("firehose").and_then(|x| x.as_i64()))
       .unwrap_or(0);
     self.github_username = self.params.get_str("GithubUsername").unwrap_or_default();
-    self.jetlink_link = self.params.get_int("JetlinkLink").unwrap_or(0).clamp(0, 2);
+    self.jetlink_link = self.params.get_int("JetlinkLink").unwrap_or(0).clamp(0, 3);
     self.adb_enabled = self.params.get_bool("AdbEnabled");
     self.ssh_enabled = self.params.get_bool("SshEnabled");
     self.joystick_debug_mode = self.params.get_bool("JoystickDebugMode");

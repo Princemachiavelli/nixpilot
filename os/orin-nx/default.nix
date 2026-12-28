@@ -151,7 +151,12 @@ in
 
   systemd.network.networks = lib.mkIf config.networking.useNetworkd {
     "05-unmanaged-virtual" = {
-      matchConfig.Name = "aa-ap* waydroid* veth* docker* podman*";
+      matchConfig.Name =
+        "aa-ap* waydroid* veth* docker* podman*"
+        + lib.optionalString (
+          config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap.enable
+          && config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap.dedicatedRadio
+        ) " ${config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap.baseInterface}*";
       linkConfig.Unmanaged = true;
     };
     "06-usb-gadget-unmanaged" = {
@@ -343,11 +348,18 @@ in
     ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="1a2b", TAG+="systemd", ENV{SYSTEMD_WANTS}+="usb-modeswitch-realtek@1a2b.service"
     ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="b711", TAG+="systemd", ENV{SYSTEMD_WANTS}+="usb-modeswitch-realtek@b711.service"
   ''
-  + lib.optionalString (!config.networking.networkmanager.enable) ''
-    # Event-driven wpa_supplicant for station wireless interfaces (USB Wi-Fi & onboard PCIe, excluding aa-ap*).
-    # Match add|move so interfaces renamed by 80-net-setup-link (e.g. wlan0 -> wlu1u4) bind under their final name.
-    SUBSYSTEM=="net", ACTION=="add|move", ENV{DEVTYPE}=="wlan", KERNEL!="aa-ap*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="wpa_supplicant-wlan@$name.service"
-  '';
+  + lib.optionalString (!config.networking.networkmanager.enable) (
+    let
+      apCfg = config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap;
+      skipDedicatedAp =
+        if apCfg.enable && apCfg.dedicatedRadio then ", KERNEL!=\"${apCfg.baseInterface}*\"" else "";
+    in
+    ''
+      # Event-driven wpa_supplicant for station wireless interfaces (USB Wi-Fi & onboard PCIe, excluding aa-ap* and any dedicated AP radio).
+      # Match add|move so interfaces renamed by 80-net-setup-link (e.g. wlan0 -> wlu1u4) bind under their final name.
+      SUBSYSTEM=="net", ACTION=="add|move", ENV{DEVTYPE}=="wlan", KERNEL!="aa-ap*"${skipDedicatedAp}, TAG+="systemd", ENV{SYSTEMD_WANTS}+="wpa_supplicant-wlan@$name.service"
+    ''
+  );
 
   systemd.services = {
     "usb-modeswitch-realtek@" = {
@@ -422,7 +434,7 @@ in
             [ -d "$w" ] || continue
             iface=$(basename "$(dirname "$w")")
             case "$iface" in
-              aa-ap*) continue ;;
+              aa-ap*${lib.optionalString (config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap.enable && config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap.dedicatedRadio) "|${config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap.baseInterface}*"}) continue ;;
             esac
             ${config.systemd.package}/bin/systemctl start --no-block "wpa_supplicant-wlan@$iface.service" || true
           done

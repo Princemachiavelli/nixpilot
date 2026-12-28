@@ -68,9 +68,19 @@ in
         tcpPort = 5288;
         ap = {
           enable = true;
+          # Dedicate the BrosTrend AXE5400 USB adapter (wlu*) to a single-channel 5 GHz VHT80 AP
+          # so wlP1p1s0 (M.2) stays free for station Wi-Fi / dashcam with zero MCC channel hopping.
+          baseInterface = "wlu";
+          dedicatedRadio = true;
+          band = "5g";
           # UNII-3 ch 149 (5745 MHz, 30 dBm) stays non-overlapping with CarlinKit CarPlay (UNII-1 ch 40).
           channel5g = 149;
           vhtCenterChannel = 155;
+          # 172.20.10.1/24 matches upstream Jetlink Wi-Fi mode (JetlinkLink=3 -> 172.20.10.1:5599)
+          # natively while dnsmasq omits router/DNS options so comma4 keeps LTE + Tailscale.
+          address = "172.20.10.1";
+          dhcpRangeStart = "172.20.10.10";
+          dhcpRangeEnd = "172.20.10.50";
         };
       };
     };
@@ -89,20 +99,19 @@ in
 
   nixpilot.jetlinkServer = {
     enable = true;
-    # Dial comma4 over the Jetlink composite USB-C CDC-NCM gadget (192.168.60.1:5599)
-    # so Jetlink inference and USB SSH/HUD networking coexist on one cable.
+    # 5 GHz Wi-Fi primary (Orin NX in rear of car, no USB-C cable to comma4):
+    # listen on 0.0.0.0:5599 for comma4 dialing 172.20.10.1:5599 over aa-ap0 (ch 149).
     usb = false;
-    dial = "192.168.60.1:5599";
+    dial = null;
     listen = true;
     statusPort = 5600;
     preloadModel = "impala-v1_3";
-    # Car-battery sweet spot: 40W CPU ceiling (1.50 GHz) + 918 MHz GPU cap cuts
-    # active GPU/CPU power in half (~9.8 W avg, 19 W peak) while keeping Impala v1.3
-    # at 21.4 ms (12-20 ms headroom under Jetlink's 46 ms cutoff), and simple_ondemand
-    # drops idle module draw to ~4.6 W when comma4 is disconnected.
+    # Car-battery sweet spot for 5 GHz Wi-Fi: 40W CPU ceiling (1.50 GHz) + 1020 MHz GPU cap
+    # keeps active draw low (~10.1 W avg) while running Impala v1.3 in 19.7 ms for extra
+    # headroom under Jetlink's 46 ms cutoff, and simple_ondemand drops idle to ~4.6 W.
     powerMode = "40W";
     clocks = "on";
-    gpuMax = 918;
+    gpuMax = 1020;
     gpuIdleGovernor = "simple_ondemand";
     allowedCPUs = "6-7";
     pinUsbIrqToCpu = 6;
