@@ -590,4 +590,4 @@ if [ "$SKIP_GC" -eq 0 ]; then
 fi
 
 # Verify core openpilot + modeld/tinygrad imports, rollback watcher, and disk usage
-"${SSH_CMD[@]}" 'nixpilot-python -c "from openpilot.selfdrive.controls.controlsd import Controls; from openpilot.selfdrive.car.car_events import Events; from openpilot.selfdrive.car.card import Car; from openpilot.selfdrive.modeld.helpers import load_model; print(\"CORE IMPORTS OK\")"; nixpilot-last-working status || true; df -h / /nix/store'
+"${SSH_CMD[@]}" 'nixpilot-python -c "from panda import Panda; from openpilot.selfdrive.controls.controlsd import Controls; from openpilot.selfdrive.car.car_events import Events; from openpilot.selfdrive.car.card import Car; from openpilot.selfdrive.modeld.helpers import load_model; print(\"CORE IMPORTS OK\")"; nixpilot-last-working status || true; df -h / /nix/store'

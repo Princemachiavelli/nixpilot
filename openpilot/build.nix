@@ -270,7 +270,7 @@ stdenv.mkDerivation {
       find $out/panda/board/obj -name '*.elf' -delete 2>/dev/null || true
       find $out -type f \( -name '*.o' -o -name '*.os' -o -name '*.a' \) -delete
       find $out -type f \( -name '*.c' -o -name '*.cc' -o -name '*.cpp' -o -name '*.h' -o -name '*.hpp' -o -name '*.pyx' -o -name '*.pxd' \) \
-        ! -path "$out/panda/board/health.h" ! -path "$out/panda/board/can.h" ! -path "$out/openpilot/common/version.h" -delete
+        ! -path "$out/panda/board/health.h" ! -path "$out/panda/board/can.h" ! -path "$out/opendbc_repo/opendbc/safety/can.h" ! -path "$out/openpilot/common/version.h" -delete
       rm -f $out/compile_commands.json
       # Keep openpilot/tools/lib/helpers.py (RE patterns imported at runtime by athenad.py);
       # strip all other PC-only tools and docs from the device closure.
