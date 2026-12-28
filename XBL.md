@@ -124,19 +124,67 @@ PBL (ROM)
 
 ---
 
-## 5. Feasibility of Replacing XBL vs Fixing It in ABL
+## 5. Replacing XBL_Core: Exact Binary Layout & Implementation Plan
 
-### What is inside `xbl_a` / `xbl_b` (3.5 MiB ELF)?
-1. **XBL_SC / SBL1 (early loader):** Initializes LPDDR4X (DDR training), PMIC/RPMh rails, UFS, and loads AOP, TZ, HYP, and XBL_Core. **Not realistically replaceable from scratch** — Qualcomm's SDM845 LPDDR4X PHY training and TZ/HYP authentication are proprietary binary blobs with no public documentation.
-2. **XBL_Core (EDK2 UEFI DXE environment at `0x9FC00000`):** Runs on top of XBL_SC.
-   - **Can XBL_Core be replaced?** Yes — projects like Renegade Project (`edk2-sdm845` / Project Mu) and `edk2-qcom` build a replacement **XBL_Core / UEFI FD** (often loaded from `boot`/`abl` or repacked into `xbl` keeping stock XBL_SC intact, since `comma4` is unfused!).
-   - **Pros of replacing XBL_Core (or repacking `uefiplatLA.cfg` in `xbl`):**
-     - Could drop `QcomChargerApp` / unused Android DXE drivers for faster boot (potentially shaving ~1–2 s off XBL boot time).
-     - Native 4 GiB `EfiConventionalMemory` + `WRITE_BACK` (no `XN`) + modern EDK2 `EFI_MEMORY_ATTRIBUTE_PROTOCOL` + clean `systemd-boot` support directly from XBL without any ABL shim!
-   - **Cons / risks of replacing XBL:**
-     - `xbl_a` / `xbl_b` lives on UFS Boot LUN 1/2 — a broken XBL requires EDL/QDL recovery (easy on bench with `air1`, risky in-vehicle).
-     - `edk2-sdm845` still relies on binary Qualcomm DXE drivers (`UFSDxe`, `DisplayDxe`, `PMICDxe`, `ButtonsDxe`, `ScmDxe`) extracted from stock XBL anyway.
-   - **Pragmatic middle ground (already in progress):**
-     - Keep stock XBL intact on LUN 1/2 for rock-solid DDR/PMIC/TZ/HYP/UFS/Display init.
-     - Have our tiny 6 KiB `abl-uefi-chainloader` fix `PXN` (`EFI_CPU_ARCH_PROTOCOL`) and register the full 4 GiB DDR (`EFI_DXE_SERVICES` + `EFI_RAMPARTITION_PROTOCOL`), then chainload unmodified upstream `systemd-bootaa64.efi`.
-     - Optionally, once working, benchmark XBL boot time (`uefiplatLA.cfg` / `QcomChargerApp` / `DisplayDxe`) to see if patching `uefiplatLA.cfg` or replacing XBL_Core in `xbl_b` is worth pursuing for boot speed.
+### 5.1 Audited `xbl_a.img` ELF64 Structure (3,670,016 bytes)
+Inspecting `comma4`'s `xbl_a.img` shows a clean split between `XBL_SC` (early silicon loader) and `XBL_Core` (the EDK2 UEFI firmware device):
+
+- **`PHDR[0..1]`:** ELF headers + MBN v5 hash/signature segment (`qtestsign -v5 xbl`).
+- **`PHDR[2..10, 12..15]` (~750 KiB):** **`XBL_SC` / SBL1** (`entry = 0x148492F8`, loads into OCIMEM `0x14699000..0x148E0000` and DDR `0x85E00000..0x85EF3000`). Performs LPDDR4X PHY training, PMIC/RPMh rail init, UFS link init, and loads AOP, TZ, HYP, then jumps into `PHDR[11]` at `0x9FC00000` in EL1. **Keep stock `XBL_SC` intact** (DDR training & TZ/HYP auth are silicon-proprietary).
+- **`PHDR[11]` (`paddr = 0x9FC00000`, `filesz = 0x200000` = 2 MiB):** **`XBL_Core`** — a single standard EDK2 UEFI Firmware Volume (`_FVH`) containing just 3 FFS files:
+  1. `0x000FE8` (`type=0x03`, `160 KiB`): Qualcomm `SEC` module
+  2. `0x029000` (`type=0x02`, `9.4 KiB`): `uefiplat.cfg` (`uefiplatLA.cfg`, uncompressed)
+  3. `0x02B4D8` (`type=0x0B`, `1.56 MiB` gzip → `5.37 MiB` uncompressed): `MainFV` containing **85 modules**:
+     - **~25 standard upstream EDK2 modules:** `DxeCore`, `ArmCpuDxe`, `ArmGicDxe`, `ArmTimerDxe`, `RuntimeDxe`, `WatchdogTimer`, `EmuVariableRuntimeDxe`, `ResetRuntimeDxe`, `MetronomeDxe`, `DevicePathDxe`, `DiskIoDxe`, `PartitionDxe`, `Fat`, `SimpleTextInOutSerial`, `GraphicsConsoleDxe`, `ConSplitterDxe`, `HiiDatabase`, `FontDxe`, etc.
+     - **~30 Qualcomm SDM845 platform/silicon DXEs:** `UFSDxe`, `DisplayDxe`, `PmicDxe`, `ClockDxe`, `SPMI`, `DALTLMM`, `GpiDxe`, `I2C`, `DALSys`, `RpmhDxe`, `CmdDbDxe`, `SmemDxe`, `NpaDxe`, `CPRDxe`, `PdcDxe`, `HALIOMMU`, `ChipInfo`, `DDRInfoDxe`, `TzDxe`, `RngDxe`, `QcomBds`, etc.
+     - **~25+ dead phone/Android modules (~1.5+ MiB of boot bloat on `comma4`):**
+       - `QcomChargerApp`, `QcomChargerDxeLA`, `ChargerExDxe`, `QcomChargerCfg.cfg`, `BATTERY.PROVISION`, and **9 battery/thermal `.bmp` files (~800 KiB)** — `comma4` has no phone battery!
+       - `SdccDxe` (106 KiB — no SD card slot)
+       - `UsbfnDwc3Dxe`, `UsbMsdDxe`, `UsbDeviceDxe`, `UsbConfigDxe` (~275 KiB — UEFI USB fastboot/mass-storage gadget)
+       - `VerifiedBootDxe`, `SecRSADxe`, `ASN1X509Dxe`, `SecurityDxe`, `HashDxe` (~260 KiB — Android AVB/Keymaster)
+       - `ButtonsDxe`, `CapsuleRuntimeDxe`, `BDS_Menu.cfg`, `logo1.bmp` (180 KiB)
+
+---
+
+### 5.2 Phased Plan to Build Our Own `XBL_Core` (Tested Safely on `xbl_b` / UFS Boot LUN 2)
+
+Keeping `xbl_a` (LUN 1) untouched as instant fallback, all work targets **`xbl_b` (LUN 2)** using `PHDR[11]` (`0x9FC00000`, 2 MiB):
+
+#### Phase 1 — `xbl_b` ELF Repack & Hash Verification Gate (**PASSED on live `comma4`!**)
+- **Verified fact:** `xbl_a.img` and `xbl_b.img` have **`sig_size = 0, cert_chain_size = 0`** in `PHDR[1]` (`0x1000..0x1228`) — **no RSA signature at all**, only a 16×32-byte SHA-256 segment hash table starting at `0x1028` (`PHDR[11]` hash is at `0x1188`).
+- **Live gate test PASSED:** Patched `PHDR[11]` (`uefiplat.cfg` comment `DDR` → `NIX`) on `xbl_b`, updated the 32-byte SHA-256 at `0x1188`, flashed `xbl_b` (leaving `xbl_a` untouched), and booted cleanly all the way into NixOS Linux 7.3.9 (`MemTotal = 3,738,056 KiB`, `0` failed units).
+- *(Side note: stock Qualcomm `SEC` asserts if `"DXE Heap"` is changed from `WRITE_BACK_XN` → `WRITE_BACK` in `uefiplat.cfg`, dropping to `05c6:900e` crashdump — confirming `PBL` loaded `xbl_b` and our own `PHDR[11]` won't have that assert.)*
+- **Optional quick win before Phase 2:** Prune the ~25 dead phone modules (`QcomCharger*`, `*.bmp`, `SdccDxe`, `Usb*`, `VerifiedBoot*`) from `MainFV` to benchmark XBL boot-time savings immediately.
+
+#### Phase 2 — From-Source Mainline EDK2 `XBL_Core` (`tianocore/edk2` + `edk2-platforms`)
+Replace `PHDR[11]` (`0x9FC00000`, 2 MiB) entirely with a minimal, 100%-from-source **mainline EDK2 AArch64 FD** built in Nix (`pkgs/xbl-edk2/`):
+
+1. **`SEC` + Early Entry (`0x9FC00000`):**
+   - Minimal AArch64 `PrePi` (`ArmPlatformPkg/PrePi`) entered directly by `XBL_SC` at `0x9FC00000` in EL1 with MMU/caches configured cleanly (`WRITE_BACK`, **no `PXN=1`**!).
+   - Memory map HOBs: directly publish the verified `comma4` 3.65 GiB DDR layout (excluding `hyp`, `tz`, `smem`, `mpss`, `adsp`, `venus`, `ramoops`, `rmtfs` — **no `abl` memory-fixup shim needed!**).
+   - Optionally query Qualcomm SMEM (`0x86000000`) for dynamic DDR size if supporting 4 GiB / 6 GiB variants.
+2. **Core Mainline EDK2 DXE Stack (all upstream `tianocore/edk2`):**
+   - `DxeCore`, `ArmCpuDxe` (with modern `EFI_MEMORY_ATTRIBUTE_PROTOCOL`!), `ArmGicDxe` (`GICD=0x17A00000`, `GICR=0x17A60000`), `ArmTimerDxe`, `RuntimeDxe`, `MetronomeDxe`, `WatchdogTimer`, `ResetSystemRuntimeDxe` (PSCI `SYSTEM_RESET` / `SYSTEM_OFF`, plus `DloadCookieAddr = 0x01FD3000` for `reboot edl`), `DevicePathDxe`, `DiskIoDxe`, `PartitionDxe`, `FatDxe`, `BdsDxe`.
+   - `SerialDxe`: ~80-line Qualcomm GENI UART driver (`0x00A84000`, `115200n8`) for early debug console.
+3. **Storage Driver (The Only Hardware Driver Needed to Boot Linux!):**
+   - Upstream EDK2 **`MdeModulePkg/Bus/Ufs/UfsPassThruDxe`** + `ScsiBusDxe` + `ScsiDiskDxe`!
+   - Write a small platform driver (`Sdm845UfsHcDxe`, ~200–300 LoC) implementing `EDK2_UFS_HOST_CONTROLLER_PROTOCOL` for SDM845 `0x01D84000`:
+     - **Key advantage:** `XBL_SC` has *already* powered up the UFS rails, clocks, and PHY link before jumping to `0x9FC00000`, so `Sdm845UfsHcDxe` only needs UFSHCI MMIO base (`0x01D84000`) + UTRL/UTMRL setup (no complex UFS PHY calibration needed — matching how mainline U-Boot's `ufs-qcom` works when chainloaded after `XBL_SC`!).
+4. **Display / Splash (Optional — Decide by Speed vs Menu):**
+   - **Fastest / simplest:** Omit `DisplayDxe` entirely (let Linux `msm_dpu` initialize the DWO panel directly — saves ~250–400 ms and drops 230 KiB of closed DSI init code; `systemd-boot` runs headless with `timeout 0`).
+   - **If on-screen `systemd-boot` menu is desired:** Either keep a tiny `SimpleFbDxe` (if `XBL_SC` leaves DSI on — note `XBL_SC` does NOT turn on DSI, stock `DisplayDxe` does) OR port minimal DWO 240×536 DSI init (~300 LoC from our mainline `panel-dwo-240x536` driver).
+5. **Direct `systemd-boot` Launch (Eliminates `abl` Partition Entirely!):**
+   - Minimal `PlatformBootManagerLib` in `BdsDxe` mounts UFS LUN 0 `/dev/sda11` ESP and executes `\EFI\systemd\systemd-bootaa64.efi` directly — **no `abl_a`/`abl_b` partition needed at all**.
+   - Bonus: include a built-in hardware fallback (if `systemd-boot` fails or a button/cookie triggers, write `DloadCookieAddr = 0x01FD3000 = 0x10` + PSCI warm reset straight into EDL — zero USB-C unplugs!).
+
+#### Phase 3 — Verify & Benchmark vs Stock XBL
+- Verify `ExitBootServices()` → Linux 7.3.9 `CONFIG_EFI_STUB=y` with `efi=noruntime`, KASLR, full `3,738+ MiB` `MemTotal`, `mpss` (LTE+GPS), `adsp`, `venus`, `camss`, `adreno`, `panel-dwo-240x536`, and `systemd-boot` boot counting.
+- **Check TZ/SCM side effects carefully:** Confirm whether dropping stock `TzDxe` / `ScmDxe` / `PmicDxe` / `ClockDxe` affects `mpss`/`adsp`/`venus` PIL loading, `qcom_scm` calls, or `panel-dwo` init in Linux (since `XBL_SC` already loads TZ/HYP/AOP and Linux `qcom_scm` + `rpmh` + `gcc` drivers re-initialize clocks/regulators themselves, most should work — any single missing init like `UFS` or `DSI` power rail can be isolated cleanly!).
+- Benchmark cold power-on → `openpilot` UI time (expected **~1.5–2.5 s faster** than stock XBL by eliminating `QcomChargerApp`, `VerifiedBoot`, `UsbConfig`, `Sdcc`, and 80+ DXE dispatches!).
+
+### 5.3 Alternative Worth Considering: Mainline U-Boot (`CONFIG_EFI_LOADER=y`) in `PHDR[11]`
+- Instead of writing `Sdm845UfsHcDxe` from scratch in EDK2, **mainline U-Boot (`qcom_defconfig`)** already has upstream, silicon-tested **SDM845 `ufs-qcom`**, **GENI UART**, **SMEM RAM detection**, **PSCI reset**, **FAT16/FAT32**, and a complete **UEFI `EFI_LOADER`** that natively boots unmodified `systemd-bootaa64.efi` — all in ~400 KiB and 100% open source.
+- **Comparison:**
+  - **Mainline EDK2 (`XBL_Core`):** True native UEFI implementation, `EFI_MEMORY_ATTRIBUTE_PROTOCOL`, zero translation layer, matches Qualcomm's architecture, requires writing ~250 LoC `Sdm845UfsHcDxe`.
+  - **Mainline U-Boot (`EFI_LOADER`):** Zero custom hardware drivers to write (SDM845 UFS/UART/SMEM already upstream in U-Boot!), fastest path to 100% open-source `PHDR[11]`, still runs unmodified `systemd-bootaa64.efi` + Linux `CONFIG_EFI_STUB=y`.
+
