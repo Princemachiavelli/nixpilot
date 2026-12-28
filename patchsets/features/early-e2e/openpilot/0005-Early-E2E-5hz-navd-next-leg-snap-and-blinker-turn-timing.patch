@@ -6,11 +6,11 @@ Subject: [PATCH 5/5] Early E2E: 5 Hz navd with GPS+vEgo dead-reckoning, next-leg
 - Run navd at 5 Hz (matching u-blox GNSS) with GPS+carState.vEgo fix-age dead-reckoning
 - Advance navd step_idx immediately once ego turns >=3m onto the next leg (fixes -1m stuck-step lag on back-to-back 90-deg turns like 00000087 seg 1)
 - Close 15-20 mph blinker turn dead zone (BLINKER_TURN_MAX_SPEED = 20 mph)
-- Widen blinker-confirmed nav turn arming windows (25m L / 24m R) while keeping unconfirmed conservative
+- Keep proven 18m left / 20m right-blinker / 32m max turn distances (5 Hz navd already removes ~1s lag)
 - Tighten TURN_DESIRE_REPULSE_TIME (2.5s -> 1.2s) and add blinker-as-final-say fallback when nav is stuck on a just-passed step
 ---
 diff --git a/openpilot/selfdrive/controls/lib/desire_helper.py b/openpilot/selfdrive/controls/lib/desire_helper.py
-index 7668110..48c5671 100644
+index 7668110..7ac0808 100644
 --- a/openpilot/selfdrive/controls/lib/desire_helper.py
 +++ b/openpilot/selfdrive/controls/lib/desire_helper.py
 @@ -8,12 +8,12 @@ LaneChangeState = log.LaneChangeState
@@ -28,83 +28,7 @@ index 7668110..48c5671 100644
  TURN_PROB_ACTIVE = 0.05
  TURN_EXECUTED_STEER_DEG = 45.0
  STOP_PAUSE_MAX_SPEED = 0.8
-@@ -26,11 +26,13 @@ NAV_TURN_MAX_SPEED = 25 * CV.MPH_TO_MS
- NAV_KEEP_MAX_SPEED = 75 * CV.MPH_TO_MS
- NAV_TURN_DIST_MIN = 15.0
- NAV_LEFT_TURN_DIST_MIN = 18.0
-+NAV_LEFT_TURN_BLINKER_DIST_MIN = 25.0
-+NAV_LEFT_TURN_BLINKER_DIST_TIME = 2.4
- NAV_RIGHT_TURN_DIST_MIN = 15.0
--NAV_RIGHT_TURN_BLINKER_DIST_MIN = 20.0
--NAV_RIGHT_TURN_BLINKER_DIST_TIME = 2.0
-+NAV_RIGHT_TURN_BLINKER_DIST_MIN = 24.0
-+NAV_RIGHT_TURN_BLINKER_DIST_TIME = 2.4
- NAV_RIGHT_TURN_BLINKER_MIN_SPEED = 1.5
--NAV_TURN_DIST_MAX = 32.0
-+NAV_TURN_DIST_MAX = 38.0
- NAV_TURN_DIST_TIME = 1.6
- NAV_LEFT_TURN_DIST_TIME = 2.0
- NAV_RIGHT_TURN_DIST_TIME = 1.6
-@@ -76,7 +78,7 @@ def has_active_nav_route(nav_instruction) -> bool:
- 
- 
- def classify_nav_maneuver(maneuver_type: str, maneuver_modifier: str, maneuver_distance: float,
--                          v_ego: float, right_blinker: bool = False) -> tuple[int, bool]:
-+                          v_ego: float, right_blinker: bool = False, left_blinker: bool = False) -> tuple[int, bool]:
-   """Map Mapbox navInstruction fields + ego speed into (log.Desire, is_90deg_turn).
- 
-   Returns (Desire.none, False) when out of range, straight/uturn, too fast for a 90-deg turn,
-@@ -97,8 +99,12 @@ def classify_nav_maneuver(maneuver_type: str, maneuver_modifier: str, maneuver_d
- 
-   if mtype in NAV_TURN_TYPES and mmod in NAV_TURN_MODS:
-     if is_left:
--      dist_min = NAV_LEFT_TURN_DIST_MIN
--      dist_time = NAV_LEFT_TURN_DIST_TIME
-+      if left_blinker and v_ego >= NAV_RIGHT_TURN_BLINKER_MIN_SPEED:
-+        dist_min = NAV_LEFT_TURN_BLINKER_DIST_MIN
-+        dist_time = NAV_LEFT_TURN_BLINKER_DIST_TIME
-+      else:
-+        dist_min = NAV_LEFT_TURN_DIST_MIN
-+        dist_time = NAV_LEFT_TURN_DIST_TIME
-     elif right_blinker and v_ego >= NAV_RIGHT_TURN_BLINKER_MIN_SPEED:
-       dist_min = NAV_RIGHT_TURN_BLINKER_DIST_MIN
-       dist_time = NAV_RIGHT_TURN_BLINKER_DIST_TIME
-@@ -432,7 +438,9 @@ class DesireHelper:
-       # If the driver completes the upcoming 90-deg turn manually while lateral is paused,
-       # mark the step executed so resuming latActive never emits a stale 1-frame re-pulse.
-       target_paused, is_turn_paused = classify_nav_maneuver(
--        mtype, mmod, dist, carstate.vEgo, right_blinker=bool(getattr(carstate, "rightBlinker", False))
-+        mtype, mmod, dist, carstate.vEgo,
-+        right_blinker=bool(getattr(carstate, "rightBlinker", False)),
-+        left_blinker=bool(getattr(carstate, "leftBlinker", False)),
-       )
-       if is_turn_paused:
-         steer_deg = float(getattr(carstate, "steeringAngleDeg", 0.0))
-@@ -447,7 +455,9 @@ class DesireHelper:
-       return log.Desire.none
- 
-     target, is_turn = classify_nav_maneuver(
--      mtype, mmod, dist, carstate.vEgo, right_blinker=bool(getattr(carstate, "rightBlinker", False))
-+      mtype, mmod, dist, carstate.vEgo,
-+      right_blinker=bool(getattr(carstate, "rightBlinker", False)),
-+      left_blinker=bool(getattr(carstate, "leftBlinker", False)),
-     )
-     if target == log.Desire.none:
-       if self.nav_turn_executed:
-@@ -615,7 +625,11 @@ class DesireHelper:
-       nav_step = self._sync_nav_step(nav_instruction, v_ego)
-       if nav_step is not None:
-         mtype, mmod, est_dist = nav_step
--        nav_target, nav_is_turn = classify_nav_maneuver(mtype, mmod, est_dist, v_ego)
-+        nav_target, nav_is_turn = classify_nav_maneuver(
-+          mtype, mmod, est_dist, v_ego,
-+          right_blinker=bool(carstate.rightBlinker and not carstate.leftBlinker),
-+          left_blinker=bool(carstate.leftBlinker and not carstate.rightBlinker),
-+        )
-         mtype_l = mtype.strip().lower()
-         mmod_l = mmod.strip().lower()
-         step_is_turn_type = mtype_l in NAV_TURN_TYPES and mmod_l in NAV_TURN_MODS
-@@ -734,10 +748,24 @@ class DesireHelper:
+@@ -734,10 +734,24 @@ class DesireHelper:
          self.desire = log.Desire.laneChangeRight
      elif self.early_e2e_nav:
        if nav_step is not None:
@@ -134,26 +58,9 @@ index 7668110..48c5671 100644
          self.desire = self._update_blinker_turn(carstate, lateral_active, turn_prob, desire_state)
      else:
 diff --git a/openpilot/selfdrive/controls/tests/test_desire_helper.py b/openpilot/selfdrive/controls/tests/test_desire_helper.py
-index 0d53a55..2f1da2b 100644
+index 0d53a55..474ff8a 100644
 --- a/openpilot/selfdrive/controls/tests/test_desire_helper.py
 +++ b/openpilot/selfdrive/controls/tests/test_desire_helper.py
-@@ -161,12 +161,12 @@ class TestDesireHelper:
-               nav_instruction=_nav("turn", "left", 100.0, "South Street"))
-     assert dh.desire == log.Desire.none
- 
--    # Still outside 15m window at 20m with blinker on -> still none (no pre-crosswalk pull)
--    dh.update(_cs(v_mph=15.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 20.0, "South Street"))
-+    # Still outside 25m blinker-confirmed window at 35m -> still none (no early driveway pull)
-+    dh.update(_cs(v_mph=15.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 35.0, "South Street"))
-     assert dh.desire == log.Desire.none
- 
--    # Enters 15m window -> turnLeft fires cleanly!
--    dh.update(_cs(v_mph=13.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 14.0, "South Street"))
-+    # Enters 25m blinker-confirmed window -> turnLeft fires cleanly!
-+    dh.update(_cs(v_mph=13.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 24.0, "South Street"))
-     assert dh.desire == log.Desire.turnLeft
- 
-   def test_freeway_traffic_jam_low_speed_blinker_never_turns(self):
 @@ -273,7 +273,7 @@ class TestDesireHelper:
      assert dh.desire == log.Desire.turnRight
  
@@ -172,25 +79,6 @@ index 0d53a55..2f1da2b 100644
        dh.update(_cs(v_mph=2.0, steer_deg=2.0), True, 0.0, nav_instruction=_nav("turn", "left", 12.0, "Wardlow"),
                  desire_state=_ds(turnLeft=0.0))
        assert dh.desire == log.Desire.turnLeft
-@@ -547,14 +547,14 @@ class TestDesireHelper:
-   def test_stop_bar_does_not_cut_early_and_dead_reckons_1hz_nav(self):
-     """Route 00000048 seg 6 (Wardlow Rd): 19m back at 5 mph waits until dead-reckoned <= 15m."""
-     dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=True)
--    # Rolling off red light at 19m, 5 mph (2.23 m/s) -> must NOT cut corner early
--    dh.update(_cs(v_mph=5.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 19.0, "West Wardlow Road"))
-+    # Rolling off red light at 27m, 5 mph (2.23 m/s) -> outside 25m blinker-confirmed window
-+    dh.update(_cs(v_mph=5.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 27.0, "West Wardlow Road"))
-     assert dh.desire == log.Desire.none
- 
--    # 1 Hz navd reports 17m while car moves at 12 mph (5.36 m/s); dead-reckoning crosses 15m within ~0.4s
-+    # Dead-reckoning crosses 25m blinker-confirmed window within ~0.4s at 12 mph (5.36 m/s)
-     fired = False
-     for _ in range(10):
--      dh.update(_cs(v_mph=12.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 17.0, "West Wardlow Road"))
-+      dh.update(_cs(v_mph=12.0, left=True), True, 0.0, nav_instruction=_nav("turn", "left", 26.5, "West Wardlow Road"))
-       if dh.desire == log.Desire.turnLeft:
-         fired = True
-         break
 @@ -565,9 +565,9 @@ class TestDesireHelper:
      for is_left in (True, False):
        dh = DesireHelper(early_e2e_nav=True)
@@ -203,17 +91,10 @@ index 0d53a55..2f1da2b 100644
        assert dh.lane_change_state == log.LaneChangeState.off
  
        # Slows to 14 mph -> clean manual turn desire
-@@ -722,3 +722,50 @@ class TestDesireHelper:
+@@ -722,3 +722,41 @@ class TestDesireHelper:
      dh.update(_cs(v_mph=35.0, right=True, steer_deg=5.0, pressed=False, torque=0.0), True, 0.0)
      dh.update(_cs(v_mph=35.0, right=True, steer_deg=5.0, pressed=True, torque=-120.0), True, 0.0)
      assert dh.lane_change_state == log.LaneChangeState.laneChangeStarting
-+
-+  def test_blinker_confirmed_left_and_right_nav_windows(self):
-+    """Blinker-confirmed turns arm earlier (25m L / 24m R) while unconfirmed stays conservative."""
-+    assert classify_nav_maneuver("turn", "left", 24.0, 10.0 * CV.MPH_TO_MS) == (log.Desire.none, False)
-+    assert classify_nav_maneuver("turn", "left", 24.0, 10.0 * CV.MPH_TO_MS, left_blinker=True) == (log.Desire.turnLeft, True)
-+    assert classify_nav_maneuver("turn", "right", 23.0, 10.0 * CV.MPH_TO_MS) == (log.Desire.none, False)
-+    assert classify_nav_maneuver("turn", "right", 23.0, 10.0 * CV.MPH_TO_MS, right_blinker=True) == (log.Desire.turnRight, True)
 +
 +  def test_stale_nav_step_falls_back_to_opposite_blinker_turn(self):
 +    """Route 00000087 seg 1: nav stuck on previous left turn (-1m) must NOT block right blinker turn."""
@@ -245,12 +126,10 @@ index 0d53a55..2f1da2b 100644
 +        np.array([[0.0, 100.0 * m], [100.0 * m, 100.0 * m]]),
 +      ]
 +      engine.step_idx = 0
-+      # Still approaching intersection (10m before corner): stays on step 0
 +      engine.last_position = (0.0, 90.0 * m)
 +      engine._maybe_advance_step()
 +      assert engine.step_idx == 0
 +
-+      # Turned 6m east onto leg 1 (cur_dist would be ~ -6m > -10m, previously stuck!): advances immediately!
 +      engine.last_position = (6.0 * m, 100.0 * m)
 +      engine._maybe_advance_step()
 +      assert engine.step_idx == 1
