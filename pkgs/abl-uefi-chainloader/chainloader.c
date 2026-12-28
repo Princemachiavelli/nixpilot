@@ -36,6 +36,13 @@ typedef uint16_t CHAR16;
 #define BY_PROTOCOL 2
 #define EfiLoaderData 2
 
+#define EFI_GCD_MEMORY_TYPE_SYSTEM_MEMORY 2
+#define EFI_MEMORY_UC 0x0000000000000001ULL
+#define EFI_MEMORY_WC 0x0000000000000002ULL
+#define EFI_MEMORY_WT 0x0000000000000004ULL
+#define EFI_MEMORY_WB 0x0000000000000008ULL
+#define EFI_MEMORY_CAPS (EFI_MEMORY_UC | EFI_MEMORY_WC | EFI_MEMORY_WT | EFI_MEMORY_WB)
+
 typedef struct {
   uint32_t Data1;
   uint16_t Data2;
@@ -124,6 +131,26 @@ typedef struct {
 } EFI_BOOT_SERVICES;
 
 typedef struct {
+  EFI_GUID VendorGuid;
+  void *VendorTable;
+} EFI_CONFIGURATION_TABLE;
+
+typedef struct {
+  EFI_TABLE_HEADER Hdr;
+  EFI_STATUS (*AddMemorySpace)(uint32_t GcdMemoryType,
+                               uint64_t BaseAddress,
+                               uint64_t Length,
+                               uint64_t Capabilities);
+  void *AllocateMemorySpace;
+  void *FreeMemorySpace;
+  EFI_STATUS (*RemoveMemorySpace)(uint64_t BaseAddress, uint64_t Length);
+  void *GetMemorySpaceDescriptor;
+  EFI_STATUS (*SetMemorySpaceAttributes)(uint64_t BaseAddress,
+                                         uint64_t Length,
+                                         uint64_t Attributes);
+} EFI_DXE_SERVICES;
+
+typedef struct {
   EFI_TABLE_HEADER Hdr;
   CHAR16 *FirmwareVendor;
   uint32_t FirmwareRevision;
@@ -135,6 +162,8 @@ typedef struct {
   void *StdErr;
   void *RuntimeServices;
   EFI_BOOT_SERVICES *BootServices;
+  UINTN NumberOfTableEntries;
+  EFI_CONFIGURATION_TABLE *ConfigurationTable;
 } EFI_SYSTEM_TABLE;
 
 static EFI_GUID gEfiSimpleFileSystemProtocolGuid = {
@@ -143,6 +172,10 @@ static EFI_GUID gEfiSimpleFileSystemProtocolGuid = {
 
 static EFI_GUID gEfiDevicePathProtocolGuid = {
   0x09576e91, 0x6d3f, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}
+};
+
+static EFI_GUID gEfiDxeServicesTableGuid = {
+  0x05ad34ba, 0x6f02, 0x4214, {0x95, 0x2e, 0x4d, 0xa0, 0x39, 0x8e, 0x2b, 0xb9}
 };
 
 static EFI_GUID gEfiRamPartitionProtocolGuid = {
@@ -235,17 +268,67 @@ static EFI_STATUS wrapped_exit_boot_services(EFI_HANDLE image_handle, UINTN map_
   return s;
 }
 
-static void prepare_qcom_xbl(EFI_BOOT_SERVICES *bs) {
+static int guid_eq(const EFI_GUID *a, const EFI_GUID *b) {
+  if (a->Data1 != b->Data1 || a->Data2 != b->Data2 || a->Data3 != b->Data3) return 0;
+  for (int i = 0; i < 8; i++) {
+    if (a->Data4[i] != b->Data4[i]) return 0;
+  }
+  return 1;
+}
+
+static EFI_DXE_SERVICES *find_dxe_services(EFI_SYSTEM_TABLE *st) {
+  if (!st || !st->ConfigurationTable) return NULL;
+  for (UINTN i = 0; i < st->NumberOfTableEntries; i++) {
+    if (guid_eq(&st->ConfigurationTable[i].VendorGuid, &gEfiDxeServicesTableGuid)) {
+      return (EFI_DXE_SERVICES *)st->ConfigurationTable[i].VendorTable;
+    }
+  }
+  return NULL;
+}
+
+static void add_gcd_ram(EFI_DXE_SERVICES *ds, uint64_t base, uint64_t len, int remove_first) {
+  if (!ds || !ds->AddMemorySpace || !ds->SetMemorySpaceAttributes) return;
+  if (remove_first && ds->RemoveMemorySpace) {
+    if (ds->RemoveMemorySpace(base, len) != EFI_SUCCESS) return;
+  }
+  if (ds->AddMemorySpace(EFI_GCD_MEMORY_TYPE_SYSTEM_MEMORY, base, len, EFI_MEMORY_CAPS) != EFI_SUCCESS) {
+    return;
+  }
+  if (ds->SetMemorySpaceAttributes(base, len, EFI_MEMORY_WB) != EFI_SUCCESS) {
+    if (ds->RemoveMemorySpace) ds->RemoveMemorySpace(base, len);
+  }
+}
+
+static void prepare_qcom_xbl(EFI_SYSTEM_TABLE *st) {
+  EFI_BOOT_SERVICES *bs = st->BootServices;
   void *ram_part = NULL;
   if (bs->LocateProtocol(&gEfiRamPartitionProtocolGuid, NULL, &ram_part) != EFI_SUCCESS || !ram_part) {
     return;
   }
   gIsQcom = 1;
 
-  /* Reclaim unused Android reservations ("Kernel" 86 MiB + "MLVM" 120 MiB = +206 MiB). */
+  /* 1. Reclaim unused Android SYS_MEM reservations ("Kernel" 86 MiB + "MLVM" 120 MiB +
+   *    "ABOOT FV" 2 MiB when our PE32 runs in DXE Heap rather than 0x9FA00000). */
   if (bs->FreePages) {
     bs->FreePages(0x80000000ULL, 0x05600000ULL / 4096ULL);
     bs->FreePages(0xA0000000ULL, 0x07800000ULL / 4096ULL);
+    uintptr_t self = (uintptr_t)&prepare_qcom_xbl;
+    if (self < 0x9FA00000ULL || self >= 0x9FC00000ULL) {
+      bs->FreePages(0x9FA00000ULL, 0x00200000ULL / 4096ULL);
+    }
+  }
+
+  /* 2. Reclaim unused HLOS RAM omitted or over-reserved by uefiplatLA.cfg (+87 MiB):
+   *    - 0x9D600000..0x9F800000 (34 MiB): tail of 36 MiB Display Reserved (mici 240x536 FB < 1 MiB)
+   *    - 0x88F00000..0x8AB00000 (28 MiB): clean HLOS gap between TZ and QSEECOM
+   *    - 0x8BF00000..0x8C400000 ( 5 MiB): unused downstream camera-mem (mainline uses CAMSS)
+   *    - 0x96700000..0x97B00000 (20 MiB): disabled SLPI remoteproc memory */
+  EFI_DXE_SERVICES *ds = find_dxe_services(st);
+  if (ds) {
+    add_gcd_ram(ds, 0x9D600000ULL, 0x02200000ULL, 1);
+    add_gcd_ram(ds, 0x88F00000ULL, 0x01C00000ULL, 0);
+    add_gcd_ram(ds, 0x8BF00000ULL, 0x00500000ULL, 0);
+    add_gcd_ram(ds, 0x96700000ULL, 0x01400000ULL, 0);
   }
 
   clear_all_ddr_pxn();
@@ -388,7 +471,7 @@ static EFI_STATUS try_boot_candidate(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *
 EFI_STATUS efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *st) {
   EFI_BOOT_SERVICES *bs = st->BootServices;
 
-  prepare_qcom_xbl(bs);
+  prepare_qcom_xbl(st);
   connect_all_controllers(bs);
 
   static CHAR16 *candidates[] = {

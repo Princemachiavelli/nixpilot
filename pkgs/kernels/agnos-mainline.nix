@@ -30,14 +30,23 @@ let
   #   `a6xx-gmu-clamp-mx-dep-votes.patch` clamps secondary mx.lvl to TURBO = 384, matching AGNOS 4.9).
   miciUsbOtgDtsi = final.writeText "sdm845-comma-mici-usb-otg.dtsi" ''
     /* Qualcomm ABL looks up `/reserved-memory/splash_region` (not `framebuffer@9d400000`) to
-     * patch continuous-splash FB address/size and preserve display handoff across ExitBootServices. */
+     * patch continuous-splash FB address/size and preserve display handoff across ExitBootServices.
+     * Under native UEFI (systemd-boot), shrink splash_region from 36 MiB -> 2 MiB (mici 240x536x4
+     * FB is 514 KiB; stock Android ABL overrides this size automatically if booted via boot_a) and
+     * reclaim unused downstream camera-mem (5 MiB) + disabled SLPI remoteproc memory (20 MiB). */
     &{/reserved-memory} {
       /delete-node/ framebuffer@9d400000;
+      /delete-node/ camera-mem@8bf00000;
+      /delete-node/ slpi@96700000;
 
       splash_region: splash_region@9d400000 {
-        reg = <0x0 0x9d400000 0x0 0x2400000>;
+        reg = <0x0 0x9d400000 0x0 0x200000>;
         no-map;
       };
+    };
+
+    &slpi_pas {
+      /delete-property/ memory-region;
     };
 
     &mdss {

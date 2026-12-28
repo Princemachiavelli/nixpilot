@@ -110,10 +110,13 @@ PBL (ROM)
   - `0xA7800000 .. 0x140000000` (2,440 MiB): `Type 7` (`EfiConventionalMemory`)
   - `0x140005000 .. 0x17DF9FFFF` (~991 MiB): `Type 7` (`EfiConventionalMemory` + `Loader Code`)
   - `0x9D400000 .. 0x9F800000` (36 MiB): `Type 0` (Reserved — Display continuous splash)
-- Calling `bs->FreePages(0x80000000, 0x05600000/4096)` and `bs->FreePages(0xA0000000, 0x07800000/4096)` in `chainloader.c` reclaims the unused +206 MiB `"Kernel"` + `"MLVM"` reservations back into usable Linux RAM — verified live: **`3,495,424 KiB` (`3.5 GiB`) available** (`212,388 KiB` reserved, up from `3,284,892 KiB` / `422,920 KiB` reserved).
+- Calling `bs->FreePages()` for `"Kernel"` (86 MiB), `"MLVM"` (120 MiB), and `"ABOOT FV"` (2 MiB) plus `gDS->AddMemorySpace()` for the unused HLOS gap (`0x88F00000..0x8AB00000`, 28 MiB), tail of `"Display Reserved"` (`0x9D600000..0x9F800000`, 34 MiB, shrinking `splash_region` to 2 MiB for the 514 KiB 240×536 panel), unused `camera-mem@8bf00000` (5 MiB), and disabled `slpi@96700000` (20 MiB) reclaims **+295 MiB total** — verified live (with 2.2 GiB RAM read/write stress test, zero SError/XPU faults):
+  - **Stock Android ABL (`boot -2`):** `3,529,012 KiB` available (`MemTotal ~3,682.7 MiB`)
+  - **Native UEFI (`abl-uefi-chainloader`):** **`3,584,340 KiB` available (`MemTotal = 3,738,056 KiB` = `3,650.4 MiB`, `+54.0 MiB` MORE usable RAM than stock Android ABL!)**
+- **SLPI note:** On `comma4` (`mici`), IMU/magnetometer sit on main AP I2C/SPI buses (not SSC), no `slpi.mdt` firmware ships in `/firmware/image`, and `slpi_pas` is `status = "disabled"` — reclaiming its 20 MiB has zero functional cost.
 - **KASLR works natively** (no `nokaslr` needed!) using XBL's `EFI_RNG_PROTOCOL` once `PXN` is cleared.
-- **Boot speed verified:** `systemd-analyze` reports **`784 ms (kernel) + 8.461 s (userspace) = 9.245 s`** (down from ~11.37 s under stock Android ABL).
-- **Splash screen note:** XBL initializes the DSI panel to black at `0x9D400000`; the comma splash logo is drawn by stock Android ABL (from the `splash` partition), not XBL — so our minimal `abl-uefi-chainloader` keeps the screen cleanly black until openpilot UI starts (while preserving `DPU continuous splash handoff complete`).
+- **Boot speed verified:** `systemd-analyze` reports **`784–961 ms (kernel) + 8.32–8.46 s (userspace) = 9.25–9.28 s`** (down from ~11.37 s under stock Android ABL).
+- **Splash screen note:** XBL initializes the DSI panel to black at `0x9D400000`; the comma splash logo is drawn by stock Android ABL (from the `splash` partition), not XBL — so our minimal `abl-uefi-chainloader` keeps the screen cleanly black until openpilot UI starts (while preserving `DPU continuous splash handoff complete` in the 2 MiB `0x9D400000..0x9D600000` window).
 
 ### 4.4 UEFI Runtime Services
 - `VariableServicesFlag` is `0` in `uefiplatLA.cfg`, and calling `SetVirtualAddressMap()` on Qualcomm SDM845 XBL is notoriously fragile under mainline Linux.
