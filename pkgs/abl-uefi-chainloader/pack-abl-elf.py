@@ -106,16 +106,15 @@ def build_inner_fv(pe_bytes: bytes) -> bytes:
 
     # Pad file (0x48..0x60) + ExtHeader at 0x60 (20B) + 4B pad -> FFS starts at 0x78
     ext_hdr = INNER_EXT_GUID + struct.pack("<I", 0x14)
-    # Pad FFS covering bytes 0x48..0x78 (type 0xF0 = EFI_FV_FILETYPE_FFS_PAD) with ExtHeader inside
-    pad_body = ext_hdr + b"\xff" * 4
-    pad_ffs = make_ffs(b"\xff" * 16, 0xF0, pad_body)
-    assert len(pad_ffs) == 0x30  # 0x48 + 0x30 = 0x78
+    # Pad FFS covering bytes 0x48..0x74 (size 0x2c, 8-byte aligned to 0x78) with ExtHeader at 0x60
+    pad_ffs = make_ffs(b"\xff" * 16, 0xF0, ext_hdr)
+    assert len(pad_ffs) == 0x2C  # 0x48 + 0x2c = 0x74; 4 bytes of 0xff align next FFS to 0x78
 
     fv_len = align_up(0x78 + len(app_ffs), 0x1000)
     fv_hdr = make_fv_header(fv_len, ext_header_offset=0x60)
     fv = bytearray(b"\xff" * fv_len)
     fv[0:0x48] = fv_hdr
-    fv[0x48:0x78] = pad_ffs
+    fv[0x48:0x74] = pad_ffs
     fv[0x78 : 0x78 + len(app_ffs)] = app_ffs
     return bytes(fv)
 
@@ -127,7 +126,11 @@ def build_outer_fv(pe_bytes: bytes) -> bytes:
     fv_sec = make_section(0x17, inner_fv)
     uncompressed = raw_sec + fv_sec
 
-    compressed = lzma.compress(uncompressed, format=lzma.FORMAT_ALONE)
+    compressed = bytearray(lzma.compress(uncompressed, format=lzma.FORMAT_ALONE))
+    # EDK2 LzmaUefiDecompressGetInfo() requires the exact 8-byte uncompressed size in the LZMA header
+    # (bytes 5..13); Python's FORMAT_ALONE writes 0xFFFFFFFFFFFFFFFF (unknown), which EDK2 rejects!
+    struct.pack_into("<Q", compressed, 5, len(uncompressed))
+    compressed = bytes(compressed)
     # EFI_GUID_DEFINED_SECTION: 4B common header + 16B GUID + 2B DataOffset (24) + 2B Attrs (0x0001)
     guid_sec_payload = LZMA_SECTION_GUID + struct.pack("<HH", 24, 0x0001) + compressed
     guid_sec = make_section(0x02, guid_sec_payload)
@@ -212,7 +215,11 @@ def verify_abl_elf(elf_bytes: bytes, orig_pe: bytes) -> None:
     assert u16_checksum(fv[:0x48]) == 0, "Outer FV checksum mismatch"
     sec_sz = int.from_bytes(fv[0x60:0x63], "little")
     data_off = struct.unpack_from("<H", fv, 0x60 + 20)[0]
-    inner = lzma.decompress(fv[0x60 + data_off : 0x60 + sec_sz])
+    lzma_blob = fv[0x60 + data_off : 0x60 + sec_sz]
+    declared_sz = struct.unpack_from("<Q", lzma_blob, 5)[0]
+    assert declared_sz != 0xFFFFFFFFFFFFFFFF, "LZMA header has unknown size (EDK2 will reject)"
+    inner = lzma.decompress(lzma_blob)
+    assert declared_sz == len(inner), f"LZMA declared size {declared_sz} != {len(inner)}"
     ifv = inner[8:]
     assert ifv[0x28:0x2C] == b"_FVH"
     assert u16_checksum(ifv[:0x48]) == 0, "Inner FV checksum mismatch"

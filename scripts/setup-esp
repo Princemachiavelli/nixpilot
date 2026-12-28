@@ -36,10 +36,20 @@ if findmnt -n "$DEV" >/dev/null 2>&1; then
 fi
 
 SIZE_BYTES=$(blockdev --getsize64 "$DEV")
+SECTOR_BYTES=$(blockdev --getss "$DEV")
+SECTORS=$((SIZE_BYTES / SECTOR_BYTES))
 SIZE_MIB=$((SIZE_BYTES / 1024 / 1024))
 if [ "$SIZE_MIB" -lt 64 ] || [ "$SIZE_MIB" -gt 512 ]; then
   echo "ERROR: unexpected partition size ${SIZE_MIB} MiB for $DEV (expected 64..512 MiB)" >&2
   exit 1
+fi
+
+# EDK2 FatDxe rejects forced FAT32 volumes with < 65,525 clusters as EFI_VOLUME_CORRUPTED.
+# On 4096-byte-sector UFS, a 128 MiB partition has only 32,768 sectors -> must use FAT16.
+if [ "$SECTORS" -lt 66000 ]; then
+  MKFS_ARGS=(-F 16 -s 1 -n ESP)
+else
+  MKFS_ARGS=(-F 32 -n ESP)
 fi
 
 # Extract parent disk and partition number (e.g. /dev/sda11 -> /dev/sda, 11)
@@ -47,21 +57,21 @@ BASE=$(basename "$DEV")
 DISK="/dev/$(basename "$(readlink -f "/sys/class/block/$BASE/..")")"
 PARTNUM=$(cat "/sys/class/block/$BASE/partition")
 
-echo "Target:    $DEV (PARTLABEL=$PART_LABEL, ${SIZE_MIB} MiB)"
+echo "Target:    $DEV (PARTLABEL=$PART_LABEL, ${SIZE_MIB} MiB, ${SECTOR_BYTES}B sectors)"
 echo "Disk/Part: $DISK partition #$PARTNUM"
-echo "Action:    set GPT type GUID -> $ESP_GUID (EF00 / EFI System Partition) and mkfs.vfat -F 32 -n ESP"
+echo "Action:    set GPT type GUID -> $ESP_GUID (EF00 / EFI System Partition) and mkfs.vfat ${MKFS_ARGS[*]}"
 
 if [ "$APPLY" -eq 0 ]; then
   echo "[dry-run] Would run:"
   echo "  sgdisk --typecode=${PARTNUM}:${ESP_GUID} ${DISK}"
   echo "  partprobe ${DISK}"
-  echo "  mkfs.vfat -F 32 -n ESP ${DEV}"
+  echo "  mkfs.vfat ${MKFS_ARGS[*]} ${DEV}"
   echo "Re-run with --apply to execute."
   exit 0
 fi
 
 sgdisk --typecode="${PARTNUM}:${ESP_GUID}" "$DISK"
 partprobe "$DISK" || true
-mkfs.vfat -F 32 -n ESP "$DEV"
+mkfs.vfat "${MKFS_ARGS[@]}" "$DEV"
 blkid "$DEV"
 echo "ESP ready at $DEV (PARTLABEL=$PART_LABEL). Mount at /boot and run nixos-rebuild / bootctl."

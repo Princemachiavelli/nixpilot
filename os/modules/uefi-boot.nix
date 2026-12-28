@@ -80,8 +80,10 @@ in
     };
 
     # Provide androidboot.slot_suffix when booting via systemd-boot instead of stock Android ABL
-    # so stage2-init mounts /firmware (modem_<slot>) and /dsp (dsp_<slot>) cleanly.
+    # so stage2-init mounts /firmware (modem_<slot>) and /dsp (dsp_<slot>) cleanly, and pass
+    # efi=noruntime since Qualcomm SDM845 XBL disables UEFI VariableServices (SecurityFlag=0xC4).
     boot.kernelParams = [
+      "efi=noruntime"
       "androidboot.slot_suffix=${cfg.slotSuffix}"
     ];
 

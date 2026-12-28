@@ -4,19 +4,30 @@
 # (including boot counting and devicetree loading) runs unmodified.
 {
   stdenvNoCC,
+  fetchFromGitHub,
   llvmPackages,
   python3,
 }:
+let
+  qtestsign = fetchFromGitHub {
+    owner = "msm8916-mainline";
+    repo = "qtestsign";
+    rev = "0eef3b552b1ada848f22bad38ab2e40407307c5b";
+    sha256 = "07v4flih0iaddwiqp4lr6c9k3swnwqg4k584zsnr8j05cyw5a3r1";
+  };
+  py = python3.withPackages (ps: [ ps.cryptography ]);
+in
 stdenvNoCC.mkDerivation {
   pname = "nixpilot-abl-uefi-chainloader";
   version = "0.1.0";
 
   src = ./.;
+  dontFixup = true;
 
   nativeBuildInputs = [
     llvmPackages.clang-unwrapped
     llvmPackages.lld
-    python3
+    py
   ];
 
   buildPhase = ''
@@ -29,11 +40,13 @@ stdenvNoCC.mkDerivation {
     lld-link \
       /subsystem:efi_application \
       /nodefaultlib \
-      /dll \
+      /align:4096 \
+      /filealign:4096 \
       /entry:efi_main \
       /out:LinuxLoader.efi \
       chainloader.o
-    python3 pack-abl-elf.py LinuxLoader.efi abl-uefi-chainloader.img
+    python3 pack-abl-elf.py LinuxLoader.efi raw-abl.elf
+    python3 ${qtestsign}/qtestsign.py -v5 abl -o abl-uefi-chainloader.img raw-abl.elf
     runHook postBuild
   '';
 
