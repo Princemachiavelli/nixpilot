@@ -137,7 +137,7 @@ This replaces the `qcom_boot_stats` kernel driver, which read IMEM values that o
 
 **Shutdown hang (open):** in 1 of about 30 reboots, Linux hung at the end of its shutdown. The hardware watchdog reset the board after 30 s, and the next boot was good.
 
-**Kernel on the ESP:** U-Boot starts the kernel from the ESP. `scripts/deploy-device` updates only `boot_a`, so a deploy does not change the kernel that boots. Until this is automatic, copy the `Image` to `/EFI/nixos/` by hand and add a new entry with a try counter, for example `loader/entries/nixos-uefi-05+2.conf`. `systemd-boot` goes back to the previous entry after 2 failed tries (the counter itself is tested on `comma4`; the return to the previous entry is not). After a good boot, rename the entry to remove the counter.
+**Kernel on the ESP:** U-Boot starts the kernel from the ESP. `scripts/deploy-device` updates only `boot_a`, so a deploy does not change the kernel that boots. Until this is automatic, copy the `Image` to `/EFI/nixos/` by hand and add a new entry with a try counter, for example `loader/entries/nixos-uefi-05+2.conf`. `systemd-boot` goes back to the previous entry after 2 failed tries (tested on `comma4`: the counter goes down, and an entry with no tries left is skipped). After a good boot, rename the entry to remove the counter.
 
 ---
 
