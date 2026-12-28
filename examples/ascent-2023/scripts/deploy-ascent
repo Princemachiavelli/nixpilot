@@ -2,7 +2,7 @@
 # Example personal deploy wrapper for the Ascent 2023 comma four.
 # Populates personal hosts, SSH key, and R2 cache defaults and delegates to scripts/deploy-device.
 #
-# Usage: examples/ascent-2023/scripts/deploy-ascent [--copy-only] [--wait-disengaged [secs]] <toplevel-store-path> [profile=mainline-pix-sng]
+# Usage: examples/ascent-2023/scripts/deploy-ascent [--copy-only] [--wait-disengaged [secs]] <toplevel-store-path> [profile=e2e-rt]
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -35,8 +35,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-TOPLEVEL=${1:?usage: examples/ascent-2023/scripts/deploy-ascent [--copy-only] [--wait-disengaged [secs]] <toplevel-store-path> [profile=mainline-pix-sng]}
-PROFILE=${2:-mainline-pix-sng}
+TOPLEVEL=${1:?usage: examples/ascent-2023/scripts/deploy-ascent [--copy-only] [--wait-disengaged [secs]] <toplevel-store-path> [profile=e2e-rt]}
+PROFILE=${2:-e2e-rt}
 
 "$REPO_ROOT/scripts/deploy-device" "${EXTRA_ARGS[@]}" "$TOPLEVEL" "$PROFILE"
 if [ "$COPY_ONLY" -eq 0 ]; then

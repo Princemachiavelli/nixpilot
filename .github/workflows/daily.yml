@@ -121,13 +121,13 @@ jobs:
         run: |
           set -euo pipefail
           TARGETS=(
-            .#checks.x86_64-linux.opendbc-safety-tests-example-ascent-2023-mainline-pix-sng
-            .#checks.x86_64-linux.opendbc-car-tests-example-ascent-2023-mainline-pix-sng
-            .#checks.x86_64-linux.opendbc-misra-example-ascent-2023-mainline-pix-sng
-            .#checks.x86_64-linux.opendbc-safety-tests-example-ascent-2023-mainline-pix-long
-            .#checks.x86_64-linux.opendbc-car-tests-example-ascent-2023-mainline-pix-long
-            .#checks.x86_64-linux.opendbc-misra-example-ascent-2023-mainline-pix-long
-            .#checks.x86_64-linux.panda-renode-test-example-ascent-2023-mainline-pix-sng
+            .#checks.x86_64-linux.opendbc-safety-tests-example-ascent-2023
+            .#checks.x86_64-linux.opendbc-car-tests-example-ascent-2023
+            .#checks.x86_64-linux.opendbc-misra-example-ascent-2023
+            .#checks.x86_64-linux.opendbc-safety-tests-subaru-gen2-long
+            .#checks.x86_64-linux.opendbc-car-tests-subaru-gen2-long
+            .#checks.x86_64-linux.opendbc-misra-subaru-gen2-long
+            .#checks.x86_64-linux.panda-renode-test-example-ascent-2023
             .#checks.x86_64-linux.panda-fw-determinism
             .#checks.x86_64-linux.gpu-isp-math-test-mainline-pix
             .#checks.x86_64-linux.boot-rollback-test
@@ -137,6 +137,7 @@ jobs:
             .#checks.x86_64-linux.cruise-switch-test
             .#checks.x86_64-linux.sim-viewer-test
             .#checks.x86_64-linux.drive-index-test
+            .#checks.x86_64-linux.drive-analyze-test
             .#checks.x86_64-linux.blendful-test
             .#checks.x86_64-linux.early-e2e-test
             .#checks.x86_64-linux.lateral-maneuvers-test
@@ -154,10 +155,10 @@ jobs:
             .#checks.x86_64-linux.openpilot-core-tests
             .#checks.x86_64-linux.deploy-method0-upstream
             .#checks.x86_64-linux.deploy-method0-starpilot
-            .#checks.x86_64-linux.deploy-method0-example-ascent-2023-sng
+            .#checks.x86_64-linux.deploy-method0-example-ascent-2023
             .#checks.x86_64-linux.deploy-method1-upstream
             .#checks.x86_64-linux.deploy-method1-starpilot
-            .#checks.x86_64-linux.deploy-method1-example-ascent-2023-sng
+            .#checks.x86_64-linux.deploy-method1-example-ascent-2023
             .#checks.x86_64-linux.nix-branch-test-upstream
             .#os-toplevel-with-models-example-ascent-2023
           )

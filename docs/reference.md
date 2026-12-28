@@ -12,7 +12,7 @@ Complete reference for flake outputs, NixOS modules, library functions, checks, 
 | `mainline` | platform | vamOS mainline kernel (Linux 7.3) with DMA-BUF VisionIPC and the Spectra camera path. |
 | `mainline-camss` | platform | vamOS mainline kernel (Linux 7.3) with DMA-BUF VisionIPC and the mainline CAMSS V4L2 camera path. |
 | `mainline-pix` | platform | agnos-mainline Linux 7.3 kernel (`commaai/agnos-builder#779`, `mici` only) with CAMSS VFE170 PIX + GLES 3.1 GPU / NEON ISP (`camss-pix`), Venus V4L2, DMA-BUF VisionIPC, and open-source QRTR userspace. |
-| `example-ascent-2023*` | example vehicle | Complete real-world Subaru Ascent 2023 multi-profile example (see [`examples/ascent-2023/`](../examples/ascent-2023/) and [`patchsets/vehicles/ascent-2023/`](../patchsets/vehicles/ascent-2023/)). |
+| `example-ascent-2023` | example vehicle | Complete real-world Subaru Ascent 2023 multi-profile example (`e2e-rt` / `e2e-rust` / `e2e-stock` specialisations; see [`examples/ascent-2023/`](../examples/ascent-2023/) and [`patchsets/vehicles/ascent-2023/`](../patchsets/vehicles/ascent-2023/)). |
 
 ## Exported Flake Library (`flake.lib`)
 
@@ -100,8 +100,8 @@ nix flake check   # full check suite
 - `camera-backend-<ps>`: verifies compiled `camerad` objects, VisionIPC backend, and required shared libraries
 - `openpilot-core-tests`: upstream openpilot unit tests (`selfdrived`, `controls`, `car`, `navigation`)
 - `gpu-isp-math-test-mainline-pix`, `boot-rollback-test`, `nav-bridge-test`, `aa-sender-test`, `dsp-vision-test`, `dsp-vision-nixos-check`, `sim-viewer-test`, `drive-index-test`, `drive-analyze-test`, `mapd-preflight-starpilot`, `bundles-preflight-starpilot`
-- `deploy-method0-{upstream,starpilot,example-ascent-2023-sng}`: offline end-to-end Method (0) `deploy.sh` + `git clone --recurse-submodules` regression checks
-- `deploy-method1-{upstream,starpilot,example-ascent-2023-sng}` & `nix-branch-test-upstream`: Method (1) `/nix/store`-symlink hygiene, `compile_qcom_models.py --dry-run`, `os-branch` wiring, `deploy.sh --tree`, and full Ubuntu 24.04 read-only chroot `launch_openpilot.sh` runtime test
+- `deploy-method0-{upstream,starpilot,example-ascent-2023}`: offline end-to-end Method (0) `deploy.sh` + `git clone --recurse-submodules` regression checks
+- `deploy-method1-{upstream,starpilot,example-ascent-2023}` & `nix-branch-test-upstream`: Method (1) `/nix/store`-symlink hygiene, `compile_qcom_models.py --dry-run`, `os-branch` wiring, `deploy.sh --tree`, and full Ubuntu 24.04 read-only chroot `launch_openpilot.sh` runtime test
 - Example Ascent 2023 behavioral checks: `blendful-test`, `early-e2e-test`, `lateral-maneuvers-test`, `controlsd-mads-card-test`, `modeld-turn-blend-test`, `ascent-longitudinal-test`, `ascent-route-replay-test`, `mapd-profiles-test`, `panda-fw-determinism`
 
 ## VM, Container & Emulator Test Harnesses

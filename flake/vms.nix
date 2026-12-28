@@ -174,15 +174,13 @@ in
             # and Vision Speed/STOP Signs (live VisionIPC + OpenCV ONNX + cereal)
             nixos-dsp-vision = import ../tests/nixos-vm/dsp-vision.nix {
               inherit pkgs npPkgs;
-              os = osFor.example-ascent-2023-mainline-pix-sng;
-              stack = stacks.example-ascent-2023-mainline-pix-sng;
+              os = osFor.example-ascent-2023;
+              stack = stacks.example-ascent-2023;
             };
           };
 
         # Interactive comma four (mici) QEMU + noVNC mockup (waits for browser GUI click to start boot)
-        ui-mockup = deviceVmsFor.example-ascent-2023-mainline-pix-sng.tcg.ui-mockup (
-          nixosFor stacks.example-ascent-2023-mainline-pix-sng
-        );
+        ui-mockup = deviceVmsFor.example-ascent-2023.tcg.ui-mockup (nixosFor stacks.example-ascent-2023);
 
         # Type 3: systemd-nspawn container live simulation on the demo route
         sim = lib.mapAttrs (_: s: {
@@ -229,9 +227,7 @@ in
           ;
       };
 
-      ui-mockup = deviceVmsFor.example-ascent-2023-mainline-pix-sng.kvm.ui-mockup (
-        nixosFor stacks.example-ascent-2023-mainline-pix-sng
-      );
+      ui-mockup = deviceVmsFor.example-ascent-2023.kvm.ui-mockup (nixosFor stacks.example-ascent-2023);
     }
   );
 }

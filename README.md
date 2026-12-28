@@ -87,8 +87,8 @@ Every composed stack is verified automatically in Nix before touching a car—fr
 ```bash
 # Run the closed-loop sim & HIL checks, then open the interactive browser viewer on their real outputs
 sim=$(nix build --no-link --print-out-paths .#checks.x86_64-linux.lateral-maneuvers-test)
-panda=$(nix build --no-link --print-out-paths .#checks.x86_64-linux.panda-renode-test-example-ascent-2023-mainline-pix-sng)
-vm=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.vms.device-tcg.example-ascent-2023-mainline-pix-sng.boot)
+panda=$(nix build --no-link --print-out-paths .#checks.x86_64-linux.panda-renode-test-example-ascent-2023)
+vm=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.vms.device-tcg.example-ascent-2023.boot)
 
 nix run .#sim-viewer -- serve \
   --sim-dir "$sim/trajectories" \

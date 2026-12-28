@@ -285,28 +285,9 @@ let
   # commaai/msgq #726 (visionbuf_dmabuf.cc) is merged in pinned msgq 5ec72fdd.
   mainlinePixMsgq = [ ];
 
-  # QCOM tinygrad perf patches (mixed IR3/CL, EINTR retry, KGSL+MSM QCOM_GPU_PRIO + barrier-only sync,
-  # bilinear/ring/fused driving + fused DM compile, offline x86_64 QCOM:IR3 cross-compile) —
-  # shared between AGNOS (KGSL) and mainline (MSM).
-  qcomPerfTinygrad = [
-    ./mainline-pix/tinygrad/0001-qcom-support-mixed-IR3-and-CL-binaries.patch
-    ./mainline-pix/tinygrad/0002-qcom-retry-EINTR-EAGAIN-in-qcom_submit.patch
-    ./mainline-pix/tinygrad/0003-qcom-msm-submitqueue-prio-and-barrier-sync.patch
-    ./mainline-pix/tinygrad/0004-openpilot-bilinear-warp-ring-and-fused-compile.patch
-    ./mainline-pix/tinygrad/0006-qcom-offline-x86-cross-compile.patch
-  ];
-
-  # Mainline MSM tinygrad patches (includes 0005-dsp-mainline-fastrpc alongside qcomPerfTinygrad).
+  # Mainline MSM tinygrad patches (mixed IR3/CL, EINTR retry, QCOM_GPU_PRIO + barrier-only sync,
+  # bilinear/ring/fused driving + fused DM compile, mainline fastrpc, offline x86_64 cross-compile).
   mainlinePixTinygrad = patchesIn ./mainline-pix/tinygrad;
-
-  # AGNOS KGSL modeld + dmonitoring parity patches (zero-copy from_blob, fused warp+model, ring buffer,
-  # QCOM_GPU_PRIO=0/2, 10 Hz DM, sliced compile_copy, Core 0-3 DM affinity).
-  agnosVisionPerfOpenpilotPatches = [
-    ./mainline-pix/d54be480-modeld-mainline-msm-dmabuf-ingest-rebased.patch
-    ./features/vision-perf/openpilot/0001-services-dmonitoring-10hz.patch
-    ./features/vision-perf/openpilot/0002-modeld-fused-dmabuf-ring-gpu-prio.patch
-    ./features/vision-perf/openpilot/0003-dmonitoring-10hz-low-gpu-priority.patch
-  ];
 
   # Minimal comma-side Jetlink checkout (zoompilot/jetlink v0.11.2, docs/porting.md) patched for Linux 7.3 mainline.
   jetlinkCommaSrc =
@@ -476,82 +457,15 @@ in
     tinygrad.patches = mainlinePixTinygrad;
   };
 
-  # --- Personal vehicle examples (see examples/ascent-2023/ and patchsets/vehicles/) ---
-  # Subaru Ascent 2023: elkoled angle LKAS stack + typed vehicle constants & FW/quirk patches + mapd + Jetlink.
+  # --- Personal vehicle example (see examples/ascent-2023/ and patchsets/vehicles/) ---
+  # Single unified Subaru Ascent 2023 stack on Linux 7.3 mainline (agnos-mainline + camss-pix, mici only)
+  # with elkoled angle LKAS, Gen2 SNG + MADS, mapd, DSP vision, Jetlink, and opt-in low-latency controls;
+  # individual driving profiles (`e2e-rt`, `e2e-rust`, `e2e-stock`) are NixOS specialisations in examples/ascent-2023/.
   example-ascent-2023 = mkPatchset {
     kind = "vehicle";
     inherit (exampleAscent) fork;
     vehicle = vehicles.ascent-2023;
     bootstrapNix = true;
-    extraSubmodules = jetlinkSubmodules;
-    openpilot.patches = ascentOpenpilotPatches ++ agnosVisionPerfOpenpilotPatches;
-    panda.patches = upstreamPandaFixes;
-    tinygrad.patches = qcomPerfTinygrad;
-    opendbc.patches = ascentOpendbcBasePatches;
-  };
-
-  # Subaru Ascent 2023 + Gen2 SNG auto-resume + MADS (keeps stock EyeSight ACC & AEB/RAB).
-  example-ascent-2023-sng = mkPatchset {
-    kind = "vehicle";
-    inherit (exampleAscent) fork;
-    vehicle = vehicles.ascent-2023;
-    baseDevicePatchset = "example-ascent-2023";
-    bootstrapNix = true;
-    extraSubmodules = jetlinkSubmodules;
-    openpilot.patches = ascentOpenpilotPatches ++ agnosVisionPerfOpenpilotPatches;
-    panda.patches = upstreamPandaFixes;
-    tinygrad.patches = qcomPerfTinygrad;
-    opendbc = {
-      patches = ascentOpendbcBasePatches;
-      extraPatches =
-        patchesIn ./features/subaru-gen2-sng/opendbc ++ patchesIn ./features/subaru-gen2-mads/opendbc;
-    };
-  };
-
-  # Subaru Ascent 2023 + full openpilot longitudinal (DISABLE_EYESIGHT, speed-dependent limits, 0x22A Auto High Beam).
-  example-ascent-2023-long = mkPatchset {
-    kind = "vehicle";
-    inherit (exampleAscent) fork;
-    vehicle = vehicles.ascent-2023;
-    baseDevicePatchset = "example-ascent-2023";
-    bootstrapNix = true;
-    extraSubmodules = jetlinkSubmodules;
-    openpilot.patches = ascentOpenpilotPatches ++ agnosVisionPerfOpenpilotPatches;
-    panda.patches = upstreamPandaFixes;
-    tinygrad.patches = qcomPerfTinygrad;
-    opendbc = {
-      patches = ascentOpendbcBasePatches;
-      extraPatches = patchesIn ./features/subaru-gen2-long/opendbc;
-    };
-  };
-
-  # Subaru Ascent 2023 on suburbazine Linux 7.3 mainline (agnos-mainline + camss-pix, mici only) + mapd + Jetlink.
-  example-ascent-2023-mainline-pix = mkPatchset {
-    kind = "vehicle";
-    inherit (exampleAscent) fork;
-    vehicle = vehicles.ascent-2023;
-    deviceKernel = "agnos-mainline";
-    osCamera = "camss-pix";
-    osDevice = "mici";
-    extraSubmodules = jetlinkSubmodules;
-    openpilot.patches =
-      mainlinePixOpenpilot
-      ++ ascentOpenpilotPatches
-      ++ visionPerfOpenpilotPatches
-      ++ lowLatencyCameraPllPatch
-      ++ modernizeOpenpilotNetworkd;
-    panda.patches = upstreamPandaFixes;
-    msgq.patches = mainlinePixMsgq;
-    tinygrad.patches = mainlinePixTinygrad;
-    opendbc.patches = ascentOpendbcBasePatches;
-  };
-
-  # Subaru Ascent 2023 on Linux 7.3 mainline + Gen2 SNG auto-resume + MADS (keeps stock EyeSight ACC & AEB/RAB).
-  example-ascent-2023-mainline-pix-sng = mkPatchset {
-    kind = "vehicle";
-    inherit (exampleAscent) fork;
-    vehicle = vehicles.ascent-2023;
-    baseDevicePatchset = "example-ascent-2023-mainline-pix";
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";
@@ -569,31 +483,6 @@ in
       patches = ascentOpendbcBasePatches;
       extraPatches =
         patchesIn ./features/subaru-gen2-sng/opendbc ++ patchesIn ./features/subaru-gen2-mads/opendbc;
-    };
-  };
-
-  # Subaru Ascent 2023 on Linux 7.3 mainline + full openpilot longitudinal (DISABLE_EYESIGHT, 0x22A Auto High Beam).
-  example-ascent-2023-mainline-pix-long = mkPatchset {
-    kind = "vehicle";
-    inherit (exampleAscent) fork;
-    vehicle = vehicles.ascent-2023;
-    baseDevicePatchset = "example-ascent-2023-mainline-pix";
-    deviceKernel = "agnos-mainline";
-    osCamera = "camss-pix";
-    osDevice = "mici";
-    extraSubmodules = jetlinkSubmodules;
-    openpilot.patches =
-      mainlinePixOpenpilot
-      ++ ascentOpenpilotPatches
-      ++ visionPerfOpenpilotPatches
-      ++ lowLatencyCameraPllPatch
-      ++ modernizeOpenpilotNetworkd;
-    panda.patches = upstreamPandaFixes;
-    msgq.patches = mainlinePixMsgq;
-    tinygrad.patches = mainlinePixTinygrad;
-    opendbc = {
-      patches = ascentOpendbcBasePatches;
-      extraPatches = patchesIn ./features/subaru-gen2-long/opendbc;
     };
   };
 }

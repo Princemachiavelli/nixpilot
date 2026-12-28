@@ -158,34 +158,15 @@
 
           exampleAscent = import ../examples/ascent-2023 { inherit lib; };
 
-          # Example personal NixOS overlay modules (kept in examples/ascent-2023/)
-          extraModulesFor =
-            b: withModels:
-            if b.name == "example-ascent-2023" then
-              [ (exampleAscent.mkNixosModule { inherit stacks withModels; }) ]
-            else if lib.hasPrefix "example-ascent-2023-" b.name then
-              [ exampleAscent.baseNixosModule ]
-            else
-              [ ];
+          # Example personal NixOS overlay module (kept in examples/ascent-2023/)
+          extraModulesFor = b: if b.name == "example-ascent-2023" then [ exampleAscent.nixosModule ] else [ ];
 
-          nixosFor =
-            b:
-            if b.name == "example-ascent-2023" then
-              osFor.example-ascent-2023-mainline-pix-sng.nixosWith
-                stacks.example-ascent-2023-mainline-pix-sng.openpilot-device
-                (extraModulesFor b false)
-            else
-              osFor.${b.name}.nixosWith b.openpilot-device (extraModulesFor b false);
+          nixosFor = b: osFor.${b.name}.nixosWith b.openpilot-device (extraModulesFor b);
           nixosWithModelsFor =
             b:
-            if b.name == "example-ascent-2023" then
-              osFor.example-ascent-2023-mainline-pix-sng.nixosWith
-                stacks.example-ascent-2023-mainline-pix-sng.openpilot-device-with-models
-                (extraModulesFor b true)
-            else
-              osFor.${b.name}.nixosWith (b.openpilot-device-with-models or b.openpilot-device) (
-                extraModulesFor b true
-              );
+            osFor.${b.name}.nixosWith (b.openpilot-device-with-models or b.openpilot-device) (
+              extraModulesFor b
+            );
 
           # Public helper for downstream flakes: build a Native NixOS comma system from any patchset + custom NixOS modules.
           mkCommaSystem =
