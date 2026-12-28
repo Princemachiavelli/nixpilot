@@ -79,6 +79,7 @@ lib.makeScope pkgs.newScope (
     nixpilot-controls = self.callPackage ./nixpilot-controls { };
     nixpilot-powersave = self.callPackage ./nixpilot-powersave { };
     abl-uefi-chainloader = pkgs.buildPackages.callPackage ./abl-uefi-chainloader { };
+    xbl-uboot = self.callPackage ./xbl-uboot { inherit agnos-builder-mainline; };
     tinymesa = self.callPackage ./tinymesa.nix { };
     inherit crane;
   }

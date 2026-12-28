@@ -183,9 +183,16 @@ Replace `PHDR[11]` (`0x9FC00000`, 2 MiB) entirely with a minimal, 100%-from-sour
 - **Check TZ/SCM side effects carefully:** Confirm whether dropping stock `TzDxe` / `ScmDxe` / `PmicDxe` / `ClockDxe` affects `mpss`/`adsp`/`venus` PIL loading, `qcom_scm` calls, or `panel-dwo` init in Linux (since `XBL_SC` already loads TZ/HYP/AOP and Linux `qcom_scm` + `rpmh` + `gcc` drivers re-initialize clocks/regulators themselves, most should work — any single missing init like `UFS` or `DSI` power rail can be isolated cleanly!).
 - Benchmark cold power-on → `openpilot` UI time (expected **~1.5–2.5 s faster** than stock XBL by eliminating `QcomChargerApp`, `VerifiedBoot`, `UsbConfig`, `Sdcc`, and 80+ DXE dispatches!).
 
-### 5.3 Alternative Worth Considering: Mainline U-Boot (`CONFIG_EFI_LOADER=y`) in `PHDR[11]`
-- Instead of writing `Sdm845UfsHcDxe` from scratch in EDK2, **mainline U-Boot (`qcom_defconfig`)** already has upstream, silicon-tested **SDM845 `ufs-qcom`**, **GENI UART**, **SMEM RAM detection**, **PSCI reset**, **FAT16/FAT32**, and a complete **UEFI `EFI_LOADER`** that natively boots unmodified `systemd-bootaa64.efi` — all in ~400 KiB and 100% open source.
-- **Comparison:**
-  - **Mainline EDK2 (`XBL_Core`):** True native UEFI implementation, `EFI_MEMORY_ATTRIBUTE_PROTOCOL`, zero translation layer, matches Qualcomm's architecture, requires writing ~250 LoC `Sdm845UfsHcDxe`.
-  - **Mainline U-Boot (`EFI_LOADER`):** Zero custom hardware drivers to write (SDM845 UFS/UART/SMEM already upstream in U-Boot!), fastest path to 100% open-source `PHDR[11]`, still runs unmodified `systemd-bootaa64.efi` + Linux `CONFIG_EFI_STUB=y`.
+### 5.3 Chosen Path for Phase 2: Mainline U-Boot (`2026.10`, `qcom_defconfig` + `CONFIG_EFI_LOADER=y`) in `PHDR[11]`
+- Implemented in `pkgs/xbl-uboot/` (`nix build .#packages.x86_64-linux.xbl-uboot`):
+  - **Upstream U-Boot `2026.10`** already has native `QCOM_BOOT_SOURCE_XBL` (`board.c`), SDM845 `ufs-qcom` + `phy-qcom-qmp-ufs`, `clk-qcom-sdm845`, `qcom-rpmh`, `msm_geni_serial`, `rng-msm`, `carve_out_reserved_memory()` (maps all `no-map` TZ/HYP/PIL nodes as `PTE_TYPE_FAULT`), and full UEFI `EFI_LOADER` (`bootefi bootmgr`).
+  - **Built & verified offline:**
+    - `u-boot.bin` = **`1,081,632 bytes` (`1,056.3 KiB`)** at `CONFIG_TEXT_BASE=0x9FC00000` (entry `14000018` = `b +0x60`), initial stack at `0x9FE4C268`, well inside the 2 MiB `PHDR[11]` window.
+    - Embedded `sdm845-comma-mici.dtb` with exact `memory@80000000` (`0x80000000..0x17DFA0000`), unused `camera-mem`/`slpi`/`framebuffer` deleted, all essential `no-map` TZ/HYP/PIL nodes intact, `ufshc@1d84000` + `phy@1d87000` enabled.
+    - Embedded environment: `preboot=scsi scan`, `bootcmd=bootefi bootmgr`, `CONFIG_BOOTDELAY=0`.
+    - `pack-xbl-uboot` packed and hash-verified `air1:~/qdl-recovery/xbl_b_uboot.img` (`PHDR[11] sha256=fd4cc9d9...`), ready for hardware testing on `xbl_b` (with stock `xbl_a` untouched on LUN 1 and `xbl_b.img` / `xbl_b_trim.img` backed up on `air1`).
+- **Next hardware test checklist (when ready):**
+  1. Flash `xbl_b_uboot.img` to `xbl_b` (keeping `xbl_a` untouched on LUN 1).
+  2. Verify `XBL_SC → U-Boot @ 0x9FC00000 → scsi scan → bootefi bootmgr → \EFI\BOOT\BOOTAA64.EFI (systemd-boot) → Linux 7.3.9`.
+  3. Verify cold display init (`panel-dwo-240x536` without stock `DisplayDxe`), `mpss`/`adsp`/`venus`/`camss`/`adreno`, `MemTotal`, and pre-Linux boot speed!
 
