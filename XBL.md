@@ -127,11 +127,19 @@ PBL (ROM)
 ## 5. Replacing XBL_Core: Exact Binary Layout & Implementation Plan
 
 ### 5.1 Audited `xbl_a.img` ELF64 Structure (3,670,016 bytes)
-Inspecting `comma4`'s `xbl_a.img` shows a clean split between `XBL_SC` (early silicon loader) and `XBL_Core` (the EDK2 UEFI firmware device):
+Inspecting all 16 PHDRs of `comma4`'s `xbl_a.img` shows the exact memory & module split:
 
-- **`PHDR[0..1]`:** ELF headers + MBN v5 hash/signature segment (`qtestsign -v5 xbl`).
-- **`PHDR[2..10, 12..15]` (~750 KiB):** **`XBL_SC` / SBL1** (`entry = 0x148492F8`, loads into OCIMEM `0x14699000..0x148E0000` and DDR `0x85E00000..0x85EF3000`). Performs LPDDR4X PHY training, PMIC/RPMh rail init, UFS link init, and loads AOP, TZ, HYP, then jumps into `PHDR[11]` at `0x9FC00000` in EL1. **Keep stock `XBL_SC` intact** (DDR training & TZ/HYP auth are silicon-proprietary).
-- **`PHDR[11]` (`paddr = 0x9FC00000`, `filesz = 0x200000` = 2 MiB):** **`XBL_Core`** — a single standard EDK2 UEFI Firmware Volume (`_FVH`) containing just 3 FFS files:
+- **`PHDR[0]`** (`0x0`, `960 B`): ELF64 header + 16 program headers.
+- **`PHDR[1]`** (`0x9FE00000`, `552 B`): MBN v5 hash table (40-byte header + 16×32-byte SHA-256 segment hashes, `sig_size = 0`, `cert_chain_size = 0`).
+- **`PHDR[2..5]`** (`0x1483F000..0x148B7B00` OCIMEM, ~368 KiB): **`XBL_Loader` / `SBL1`** (`sbl1_target.c`, `sbl1_ddr_init`, early UFS/PMIC/RPMh init, loads AOP/TZ/HYP/XBL_Core).
+- **`PHDR[6]`** (`0x85E00000`, 159 KiB BSS): `XBL_Loader` DDR BSS/heap.
+- **`PHDR[7..8, 10]`** (`0x146AE000..0x146B4D34` IMEM, ~19 KiB): Boot IMEM shared runtime state.
+- **`PHDR[9]`** (`0x148BF000` OCIMEM, 134 KiB): **`DDR_DSF`** — LPDDR4X PHY training (`DDRSS_rd_dqdqs_1D_pbcf`, `DDRSS_rd_Vref_1D_hprx`).
+- **`PHDR[11]` (`paddr = 0x9FC00000`, `filesz = 0x200000` = 2 MiB):** **`XBL_Core`** — the EDK2 UEFI FD (replaced by our mainline U-Boot!). Stock contains 3 FFS files:
+- **`PHDR[12]`** (`0x14699000` IMEM, 79 KiB): **`XBL_SEC`** — early EL3/TrustZone security monitor stub before TZ takes over.
+- **`PHDR[13..15]`** (`0x85E35000..0x85EF2804` DDR, ~580 KiB): **`XBL_RamDump`** (`XBLRamDump.c`, `05c6:900e` Sahara/SD/raw crashdump handler) + early DDI/clock/display config blobs.
+
+Inside stock **`PHDR[11]` (`XBL_Core`)**:
   1. `0x000FE8` (`type=0x03`, `160 KiB`): Qualcomm `SEC` module
   2. `0x029000` (`type=0x02`, `9.4 KiB`): `uefiplat.cfg` (`uefiplatLA.cfg`, uncompressed)
   3. `0x02B4D8` (`type=0x0B`, `1.56 MiB` gzip → `5.37 MiB` uncompressed): `MainFV` containing **85 modules**:
@@ -187,10 +195,12 @@ Replace `PHDR[11]` (`0x9FC00000`, 2 MiB) entirely with a minimal, 100%-from-sour
 - Implemented in `pkgs/xbl-uboot/` (`nix build .#packages.x86_64-linux.xbl-uboot`):
   - **Upstream U-Boot `2026.10`** already has native `QCOM_BOOT_SOURCE_XBL` (`board.c`), SDM845 `ufs-qcom` + `phy-qcom-qmp-ufs`, `clk-qcom-sdm845`, `qcom-rpmh`, `msm_geni_serial`, `rng-msm`, `carve_out_reserved_memory()` (maps all `no-map` TZ/HYP/PIL nodes as `PTE_TYPE_FAULT`), and full UEFI `EFI_LOADER` (`bootefi bootmgr`).
   - **Built & verified offline:**
-    - `u-boot.bin` = **`1,081,632 bytes` (`1,056.3 KiB`)** at `CONFIG_TEXT_BASE=0x9FC00000` (entry `14000018` = `b +0x60`), initial stack at `0x9FE4C268`, well inside the 2 MiB `PHDR[11]` window.
+    - `u-boot.bin` = **`1,036,944 bytes` (`1,012.6 KiB`)** at `CONFIG_TEXT_BASE=0x9FC00000` (entry `14000018` = `b +0x60`), initial stack at `0x9FE4C268`, well inside the 2 MiB `PHDR[11]` window.
     - Embedded `sdm845-comma-mici.dtb` with exact `memory@80000000` (`0x80000000..0x17DFA0000`), unused `camera-mem`/`slpi`/`framebuffer` deleted, all essential `no-map` TZ/HYP/PIL nodes intact, `ufshc@1d84000` + `phy@1d87000` enabled.
-    - Embedded environment: `preboot=scsi scan`, `bootcmd=bootefi bootmgr`, `CONFIG_BOOTDELAY=0`.
-    - `pack-xbl-uboot` packed and hash-verified `air1:~/qdl-recovery/xbl_b_uboot.img` (`PHDR[11] sha256=fd4cc9d9...`), ready for hardware testing on `xbl_b` (with stock `xbl_a` untouched on LUN 1 and `xbl_b.img` / `xbl_b_trim.img` backed up on `air1`).
+    - **Modern `bootstd` (EFI-only):** `boot_targets=scsi`, `bootmeths=efi_mgr efi`, `preboot=scsi scan`, `bootcmd=bootflow scan -lb`, `CONFIG_BOOTDELAY=0` (legacy `EXTLINUX`/`SCRIPT`/`DISTRO`/`FIT`/`PLAN9`/`RTEMS`/`VXWORKS` loaders stripped).
+    - **Hardware watchdog armed:** `CONFIG_WDT_QCOM=y` + `CONFIG_WATCHDOG_AUTOSTART=y` + `CONFIG_WATCHDOG_TIMEOUT_MSECS=30000` (30 s `APSS_WDT_TMR1` auto-reset on early hang).
+    - **Dev USB option:** `enableDevUsb ? false` (override to `true` for USB-C fastboot + DFU dev builds; capsule updates stay disabled since Linux writes `xbl_a`/`xbl_b` directly).
+    - `pack-xbl-uboot` replaces `PHDR[11]` in stock `xbl_b.img` and updates & verifies all 16 MBN v5 PHDR SHA-256 hashes.
 - **Next hardware test checklist (when ready):**
   1. Flash `xbl_b_uboot.img` to `xbl_b` (keeping `xbl_a` untouched on LUN 1).
   2. Verify `XBL_SC → U-Boot @ 0x9FC00000 → scsi scan → bootefi bootmgr → \EFI\BOOT\BOOTAA64.EFI (systemd-boot) → Linux 7.3.9`.

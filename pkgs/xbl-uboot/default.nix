@@ -1,15 +1,19 @@
 # Mainline U-Boot (qcom_defconfig + CONFIG_EFI_LOADER=y) configured as a drop-in
 # replacement for Qualcomm SDM845 XBL_Core (PHDR[11] @ 0x9FC00000, 2 MiB) on comma four (mici).
 #
-# Boots directly from XBL_SC at 0x9FC00000 (QCOM_BOOT_SOURCE_XBL), initializes SDM845 UFS
-# via upstream ufs-qcom + phy-qcom-qmp-ufs, exposes the full 3.65 GiB DDR memory map
-# (carving out all no-map TZ/HYP/PIL reserved-memory regions as PTE_TYPE_FAULT), and
-# launches unmodified upstream \EFI\BOOT\BOOTAA64.EFI (systemd-bootaa64.efi) via bootefi bootmgr.
+# Boots directly from XBL_SC at 0x9FC00000 (QCOM_BOOT_SOURCE_XBL), arms the SDM845 APSS
+# hardware watchdog (APSS_WDT_TMR1, 30s) for automatic boot-counting fallback on hangs,
+# initializes UFS via upstream ufs-qcom + phy-qcom-qmp-ufs, exposes the full 3.65 GiB DDR
+# memory map (carving out all no-map TZ/HYP/PIL reserved-memory regions as PTE_TYPE_FAULT),
+# and launches unmodified upstream \EFI\BOOT\BOOTAA64.EFI (systemd-bootaa64.efi) via
+# modern bootstd (`bootflow scan -lb` -> scsi_bootdev -> efi_bootmgr), bypassing ABL entirely.
 {
+  lib,
   buildUBoot,
   agnos-builder-mainline,
   buildPackages,
   writeText,
+  enableDevUsb ? false,
 }:
 let
   miciUbootDtsi = writeText "sdm845-comma-mici-u-boot.dtsi" ''
@@ -45,8 +49,13 @@ let
     stdin=serial
     stdout=serial
     stderr=serial
+    boot_targets=scsi
+    bootmeths=efi_mgr efi
     preboot=scsi scan
-    bootcmd=bootefi bootmgr
+    bootcmd=bootflow scan -lb
+    ${lib.optionalString enableDevUsb ''
+      fastboot=fastboot -l $fastboot_addr_r usb 0
+    ''}
   '';
 in
 (buildUBoot {
@@ -56,29 +65,43 @@ in
     CONFIG_TEXT_BASE=0x9fc00000
     CONFIG_DEFAULT_DEVICE_TREE="qcom/sdm845-comma-mici"
     CONFIG_ENV_DEFAULT_ENV_TEXT_FILE="board/qualcomm/comma-mici.env"
-    CONFIG_BOOTDELAY=0
-    CONFIG_USE_PREBOOT=y
-    CONFIG_PREBOOT="scsi scan"
-    CONFIG_USE_BOOTCOMMAND=y
-    CONFIG_BOOTCOMMAND="bootefi bootmgr"
+    CONFIG_BOOTDELAY=${if enableDevUsb then "1" else "0"}
+
+    # Modern bootstd (bootflow -> scsi_bootdev -> efi_mgr/efi) — drop legacy OS/script loaders
+    CONFIG_BOOTSTD=y
+    CONFIG_BOOTSTD_FULL=n
+    CONFIG_BOOTSTD_DEFAULTS=n
+    CONFIG_BOOTSTD_BOOTCOMMAND=y
+    CONFIG_BOOTMETH_GLOBAL=y
+    CONFIG_BOOTMETH_EFI_BOOTMGR=y
+    CONFIG_BOOTMETH_EFILOADER=y
+    CONFIG_BOOTMETH_EXTLINUX=n
+    CONFIG_BOOTMETH_SCRIPT=n
+    CONFIG_BOOTMETH_DISTRO=n
+    CONFIG_BOOTMETH_ANDROID=n
+    CONFIG_BOOTM_PLAN9=n
+    CONFIG_BOOTM_RTEMS=n
+    CONFIG_BOOTM_VXWORKS=n
+    CONFIG_BOOTEFI_HELLO_COMPILE=n
+    CONFIG_BOOTEFI_TESTAPP_COMPILE=n
+    CONFIG_FIT=n
+
+    # UEFI + PSCI reset + hardware watchdog (APSS_WDT_TMR1 30s auto-reset on early hang)
     CONFIG_EFI_LOADER=y
     CONFIG_EFI_BOOTMGR=y
     CONFIG_SYSRESET_PSCI=y
-    # Trim non-SDM845 SoC clock drivers and unused phone/desktop subsystems so u-boot.bin
-    # stays lean (~500 KiB, well below the 0x180000 initial stack offset inside 2 MiB PHDR[11]).
-    CONFIG_VIDEO=n
-    CONFIG_USB=n
-    CONFIG_USB_GADGET=n
-    CONFIG_USB_FUNCTION_FASTBOOT=n
-    CONFIG_CMD_USB=n
-    CONFIG_CMD_USB_MASS_STORAGE=n
-    CONFIG_CMD_DFU=n
-    CONFIG_DFU=n
-    CONFIG_DFU_MMC=n
-    CONFIG_DFU_SCSI=n
+    CONFIG_WDT=y
+    CONFIG_WDT_QCOM=y
+    CONFIG_WATCHDOG_AUTOSTART=y
+    CONFIG_WATCHDOG_TIMEOUT_MSECS=30000
+
+    # We flash xbl_a/xbl_b directly from Linux; UEFI capsule updates are unnecessary
     CONFIG_EFI_RUNTIME_UPDATE_CAPSULE=n
     CONFIG_EFI_CAPSULE_ON_DISK=n
     CONFIG_EFI_CAPSULE_FIRMWARE_RAW=n
+
+    # Trim non-SDM845 SoC clock drivers and unused peripherals
+    CONFIG_VIDEO=n
     CONFIG_MMC=n
     CONFIG_CMD_MMC=n
     CONFIG_NET=n
@@ -111,6 +134,17 @@ in
     CONFIG_CLK_QCOM_SM8650=n
     CONFIG_CLK_QCOM_SC7280=n
     CONFIG_CLK_QCOM_X1E80100=n
+    ${lib.optionalString (!enableDevUsb) ''
+      CONFIG_USB=n
+      CONFIG_USB_GADGET=n
+      CONFIG_USB_FUNCTION_FASTBOOT=n
+      CONFIG_CMD_USB=n
+      CONFIG_CMD_USB_MASS_STORAGE=n
+      CONFIG_CMD_DFU=n
+      CONFIG_DFU=n
+      CONFIG_DFU_MMC=n
+      CONFIG_DFU_SCSI=n
+    ''}
   '';
 
   filesToInstall = [
