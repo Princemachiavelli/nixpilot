@@ -145,7 +145,7 @@ def _read_uboot_stamps() -> dict[str, float]:
     Empty when the device booted with the fallback XBL, which does not write them.
     """
     out: dict[str, float] = {}
-    for stage in ("start", "init", "ufs", "guard", "board", "dtb"):
+    for stage in ("start", "dm-f", "dm-r", "init", "ufs", "guard", "board", "dtb"):
         path = pathlib.Path(f"/proc/device-tree/chosen/u-boot,stamp-{stage}-us")
         try:
             out[stage] = int.from_bytes(path.read_bytes(), "big") / 1000

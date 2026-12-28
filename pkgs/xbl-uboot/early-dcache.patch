@@ -1,0 +1,23 @@
+Stop the early data cache of ubcache.c before the normal memory map is made.
+
+--- a/arch/arm/mach-snapdragon/board.c
++++ b/arch/arm/mach-snapdragon/board.c
+@@ -717,6 +717,8 @@
+ /* This function open-codes setup_all_pgtables() so that we can
+  * insert additional mappings *before* turning on the MMU.
+  */
++void ubcache_disable(void);
++
+ void enable_caches(void)
+ {
+ 	u64 tlb_addr = gd->arch.tlb_addr;
+@@ -724,6 +726,9 @@
+ 	u64 pt_size;
+ 	ulong carveout_start;
+ 
++	/* Stop the early data cache (ubcache.c) before the normal map is made */
++	ubcache_disable();
++
+ 	gd->arch.tlb_fillptr = tlb_addr;
+ 
+ 	build_mem_map();

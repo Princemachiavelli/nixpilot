@@ -18,16 +18,23 @@
  *   Trial: while /UBTRIAL.BIN exists, each boot adds one to it. Linux deletes the file when
  *   the boot is good. The fourth boot without that restores xbl_b. This also finds a
  *   Linux panic loop, because a normal reset clears DDR but not the file.
- *   Hang: a count in DDR survives only a watchdog bite. The fourth start without a cold
- *   reset between restores xbl_b. This needs no writes on a normal boot.
+ *   Hang: a count in DDR survives a watchdog bite. The fourth start in a row that does not
+ *   get to the Linux start restores xbl_b. This needs no UFS writes on a normal boot. DDR
+ *   sometimes also survives a normal reset, so the Linux start clears the count.
+ *   Early hang: guard_early() runs before the driver model, when UFS is not usable. It arms
+ *   the hardware watchdog, so a hang before ubguard resets the board and the start is tried
+ *   again. The sixth early start in a row goes to EDL.
  */
 
 #include <blk.h>
 #include <command.h>
 #include <cpu_func.h>
+#include <bootstage.h>
 #include <env.h>
+#include <event.h>
 #include <fs.h>
 #include <irq_func.h>
+#include <time.h>
 #include <part.h>
 #include <vsprintf.h>
 #include <watchdog.h>
@@ -53,6 +60,9 @@
 #define DDR_MAGIC	0x55425354U
 #define DDR_GUARD	(DDR_STATE + 0x100)
 #define GUARD_MAGIC	0x44475542U
+#define DDR_EARLY	(DDR_STATE + 0x200)
+#define EARLY_MAGIC	0x4c524145U
+#define MAX_EARLY	5
 #define LOG_BUF		0x80001000UL
 #define CONSOLE_ZONE	0xb017eff8UL
 #define DMESG_ZONE	0xb0000000UL
@@ -65,6 +75,26 @@
 #define XBL_SIZE	(XBL_BLKS * 4096)
 
 #define TCSR_DLOAD	0x01fd3000UL
+
+#define APSS_WDT	0x17980000UL
+#define WDT_RST		0x04
+#define WDT_EN		0x08
+#define WDT_BARK	0x10
+#define WDT_BITE	0x14
+#define WDT_HZ		32764
+#define EARLY_WDT_S	10
+
+/*
+ * Start history in DDR: 16 records of 8 words, kept across a watchdog bite. ubguard writes it to
+ * /UBGUARD.LOG before a restore. Words of a record: early start count, time of the early
+ * start (us), hang count, trial count, progress, time of the last progress (us), 0, 0.
+ */
+#define DDR_HIST	(DDR_STATE + 0x300)
+#define HIST_MAGIC	0x54534948U
+#define HIST_NUM	16
+#define HIST_SIZE	(0x20 + HIST_NUM * 0x20)
+#define LOG_FILE	"/UBGUARD.LOG"
+enum { H_EARLY, H_START_US, H_HANGS, H_TRIES, H_PROGRESS, H_LAST_US };
 #define DLOAD_EDL	0x01
 
 /* Words of /UBSTAGE.BIN */
@@ -309,9 +339,105 @@ static void set_hangs(u32 n)
 	flush_dcache_range(DDR_GUARD, DDR_GUARD + 0x40);
 }
 
+/* Early starts that ended in a watchdog bite before ubguard. In the device tree for Linux. */
+u32 ubguard_early_failures;
+
+/* Hang count of this start. In the device tree for Linux. */
+u32 ubguard_hangs;
+
+void ubcache_enable(void);
+
+static volatile u32 *hist_rec(void)
+{
+	volatile u32 *h = (volatile u32 *)DDR_HIST;
+
+	return h + 8 + 8 * ((h[1] - 1) % HIST_NUM);
+}
+
+/* Progress bits: 1 ubguard, 2 trial file read, 4 trial file written, 8 board, 16 dtb */
+void ubguard_progress(u32 bit)
+{
+	volatile u32 *r = hist_rec();
+
+	if (*(volatile u32 *)DDR_HIST != HIST_MAGIC)
+		return;
+	r[H_PROGRESS] |= bit;
+	r[H_LAST_US] = timer_get_boot_us();
+	flush_dcache_range(DDR_HIST, DDR_HIST + ALIGN(HIST_SIZE, ARCH_DMA_MINALIGN));
+}
+
+static void set_early(volatile u32 *e, u32 n)
+{
+	e[0] = EARLY_MAGIC;
+	e[1] = n;
+	e[2] = ~n;
+}
+
+/*
+ * Runs before relocation with the MMU and the data cache off: no writes to static data here.
+ * The watchdog driver arms the watchdog again (30 s) at the end of the U-Boot init.
+ */
+static int guard_early(void)
+{
+	volatile u32 *e = (volatile u32 *)DDR_EARLY;
+	volatile u32 *h = (volatile u32 *)DDR_HIST;
+	volatile u32 *r;
+	u32 n = 1;
+	int i;
+
+	disable_sdi();
+	writel(0, APSS_WDT + WDT_EN);
+	writel(1, APSS_WDT + WDT_RST);
+	writel((EARLY_WDT_S - 1) * WDT_HZ, APSS_WDT + WDT_BARK);
+	writel(EARLY_WDT_S * WDT_HZ, APSS_WDT + WDT_BITE);
+	writel(1, APSS_WDT + WDT_EN);
+
+	if (e[0] == EARLY_MAGIC && e[1] == ~e[2])
+		n = e[1] + 1;
+	set_early(e, n);
+	if (h[0] != HIST_MAGIC || h[2] != ~h[1]) {
+		for (i = 0; i < HIST_SIZE / 4; i++)
+			h[i] = 0;
+		h[0] = HIST_MAGIC;
+	}
+	h[1]++;
+	h[2] = ~h[1];
+	r = hist_rec();
+	for (i = 0; i < 8; i++)
+		r[i] = 0;
+	r[H_EARLY] = n;
+	r[H_START_US] = timer_get_boot_us();
+	if (n > MAX_EARLY) {
+		set_early(e, 0);
+		set_cookie(DLOAD_EDL);
+		psci_reset();
+	}
+	/* After all uncached writes. The driver model init is slow without caches. */
+	ubcache_enable();
+#ifdef UBGUARD_TEST_EARLY_HANG
+	/* The watchdog must end this. If it does not, the boot goes on after 40 s. */
+	if (n == 1) {
+		u64 end = get_ticks() + 40ULL * get_tbclk();
+
+		while (get_ticks() < end)
+			;
+	}
+#endif
+	return 0;
+}
+EVENT_SPY_SIMPLE(EVT_FSP_INIT_F, guard_early);
+
+/* systemd-boot starts Linux next: this start did not hang. */
+void ubguard_linux_start(void)
+{
+	set_hangs(0);
+	ubguard_progress(16);
+}
+
 static int do_ubguard(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 {
 	volatile u32 *g = (volatile u32 *)DDR_GUARD;
+	volatile u32 *e = (volatile u32 *)DDR_EARLY;
 	u32 *trial = (u32 *)rec;
 	u8 *buf = (u8 *)env_get_hex("loadaddr", 0);
 	u32 hangs = 1, tries = 0, rc;
@@ -319,24 +445,40 @@ static int do_ubguard(struct cmd_tbl *cmdtp, int flag, int argc, char *const arg
 
 	/* A bite must reset the SoC, also when a later step hangs. */
 	disable_sdi();
+	if (e[0] == EARLY_MAGIC && e[1] == ~e[2] && e[1])
+		ubguard_early_failures = e[1] - 1;
+	set_early(e, 0);
+	flush_dcache_range(DDR_EARLY, DDR_EARLY + 0x40);
 	if (g[0] == GUARD_MAGIC && g[1] == ~g[2])
 		hangs = g[1] + 1;
 	set_hangs(hangs);
+	ubguard_hangs = hangs;
+	hist_rec()[H_HANGS] = hangs;
+	ubguard_progress(1);
 
 	if (!buf)
 		return CMD_RET_FAILURE;
 	if (!esp_read(TRIAL_FILE, buf, 64, &len) && len == 64) {
+		ubguard_progress(2);
 		memcpy(trial, buf, 64);
 		if (trial[0] == TRIAL_MAGIC) {
 			tries = ++trial[1];
 			if (esp_write(TRIAL_FILE, (ulong)trial, 64))
 				printf("ubguard: cannot save the trial count\n");
+			else
+				ubguard_progress(4);
+			hist_rec()[H_TRIES] = tries;
+			ubguard_progress(0);
 		}
 	}
 	printf("ubguard: start %u, trial boot %u\n", hangs, tries);
 	if (hangs <= MAX_TRIES && tries <= MAX_TRIES)
 		return CMD_RET_SUCCESS;
 
+	/* A copy: the DMA buffer must be cache aligned and stable. */
+	memcpy(buf, (void *)DDR_HIST, HIST_SIZE);
+	if (esp_write(LOG_FILE, (ulong)buf, HIST_SIZE))
+		printf("ubguard: cannot save the start history\n");
 	rc = restore_xbl(buf);
 	printf("ubguard: restore result 0x%x\n", rc);
 	if (rc == 0x600d) {

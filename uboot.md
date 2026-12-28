@@ -12,11 +12,11 @@ completely bypassing Qualcomm `XBL_Core` (85 EDK2 DXEs) and `abl`.
 
 ## 1. Current Status
 
-**Direct boot works (2026-12-28).** The production build is installed in `xbl_b` on `comma4`. Each boot of the last two production builds had 0 failed units and 0 kernel warnings, with panda SPI, Bluetooth, touch controller and audio card present. Display, Wi-Fi and camera streaming also work.
+**Direct boot works (2026-12-28).** The production build is installed in `xbl_b` on `comma4`. The installed build passed 11 boots in a row, with 0 failed units and 0 kernel warnings. Panda SPI, Bluetooth, touch controller and audio card are present. Display, Wi-Fi and camera streaming also work.
 
 Also passed: a cold start after power removal, LTE data, the speaker, and touch by hand. Not tested yet: a drive.
 
-Open question: with the harness connected, one cold start showed a dark screen for about 20 s and the user removed power again. The second start was good. The first start left no kernel log, so the cause is not known. A failure before `ubguard` leaves no trace. If this occurs again, wait at least 60 s: the watchdog needs 30 s for each try.
+Open question: with the harness connected, one cold start showed a dark screen for about 20 s and the user removed power again. The second start was good. The first start left no kernel log, so the cause is not known. The U-Boot of that start armed the watchdog only at the end of its init, so a hang before that point stayed dark. The installed build arms it at the start (see below). If this occurs again, wait at least 60 s, then read `/proc/device-tree/chosen/u-boot,early-failures`.
 
 **Which firmware did this boot use?** `Das U-Boot` = this U-Boot. `Qualcomm Technologies` = the fallback trim XBL.
 ```bash
@@ -43,7 +43,7 @@ journalctl _TRANSPORT=kernel --grep 'efi: EFI v'         # earlier boots
   - The mandatory `AGENTS.md` VM boot test passed with this patch on 2026-12-28.
 
 ### Current Device State
-- `xbl_b` (`/dev/sdc1`, active Boot LUN) has the production U-Boot, SHA-256 `ddd3a367d47e5de48bbedc687de7e0d48d30acc7e4f5a6b73ae4423d427e9dea`.
+- `xbl_b` (`/dev/sdc1`, active Boot LUN) has the production U-Boot, SHA-256 `8399da60efc9ac56dee29fdd667050415e43031f736a77e9507a90fa101fb1e8`.
 - The fallback image is the trim XBL (stock `XBL_Core` minus `DisplayDxe`), SHA-256 `554246d6a973cf0c822fe89c621927ae8a0bb4f9cb11853f9d303be400bdda93`. It is on the ESP (`/dev/sda11`) as `/XBLREST.IMG` + `/XBLREST.CRC`, and on `air1` as `~/qdl-recovery/xbl_b_trim.img`. **Do not delete the ESP files. `ubguard` needs them.**
 - **`xbl_a` (`/dev/sdb1`) is NOT stock.** SHA-256 is `b2567240…`, stock is `d4c95e35…`. No boot test of this image is recorded. Do not count on Section 4.4 (`set_lun1.xml`) before you restore and test it.
 - The loader entry has its original options again. The temporary log files are removed.
@@ -68,11 +68,18 @@ Upstream U-Boot supports SDM845 (`qcom_defconfig`), but its documentation covers
 ### Automatic fallback (`ubguard`)
 `ubguard` is the first command in the production `bootcmd`. It restores `/XBLREST.IMG` to `xbl_b` in two cases:
 - **Trial:** while `/UBTRIAL.BIN` is on the ESP, each boot adds one to it. The fourth boot restores. This also finds a Linux panic loop.
-- **Hang:** a count in DDR survives a watchdog bite, but not a normal reboot. The fourth start without a cold reset restores.
+- **Hang:** a count in DDR survives a watchdog bite. The fourth start in a row that does not get to the Linux start restores. DDR sometimes also survives a normal reboot, so the Linux start clears the count. (Before `dcache1`, normal reboots could add up to a false restore.)
+
+Before a restore, `ubguard` writes the history of the last 16 starts to `/UBGUARD.LOG` on the ESP (format: `ubdiag.c`).
+
+**Early hang:** `guard_early()` runs at the start of U-Boot, before the driver model. It turns off the TrustZone debug mode (SDI) and arms the hardware watchdog with 10 s. A hang before `ubguard` resets the board and U-Boot tries again. The sixth early start in a row goes to EDL. Tested on `comma4` with a build that hangs on purpose at that point: it recovered in each of 4 boots, about 20 s slower.
 
 If the restore is not possible, it goes to EDL. Tests: QEMU (both counts, cold cycles, bad CRC), and on `comma4` with a build that crashes after `ubguard`: 3 failed boots, then the trim XBL was back, 52 s in total.
 
-Limits: a failure before `ubguard` runs (early U-Boot or UFS) has no automatic recovery and needs EDL by hand. The hang count also counts watchdog bites in Linux.
+Limits:
+- A failure in PBL or `XBL_SC`, before U-Boot, has no automatic recovery.
+- An early failure that occurs on each start cannot restore `xbl_b`, because UFS is not usable there. A hang goes to EDL. A crash that resets the board can clear the count in DDR, and then the board only tries again.
+- After `/UBTRIAL.BIN` is deleted, a failure in the Linux start does not restore the trim XBL.
 
 ### Install a new U-Boot build
 1. Make sure that `/XBLREST.IMG` and `/XBLREST.CRC` (CRC-32, 4 bytes, little-endian) are on the ESP and correct.
@@ -83,18 +90,23 @@ Limits: a failure before `ubguard` runs (early U-Boot or UFS) has no automatic r
 ### Boot timestamps (`ubstamp`)
 U-Boot adds its stage times to `/chosen` of the Linux device tree. `nixpilot-boot-confirm` reports them as `U-Boot: ...` and as `uboot_stamps_ms` in `boot-metrics.jsonl`. The fallback XBL does not write them.
 ```bash
-for s in start init ufs guard board dtb; do echo "$s $((16#$(od -An -tx1 /proc/device-tree/chosen/u-boot,stamp-$s-us | tr -d ' \n'))) us"; done
+for s in start dm-f dm-r init ufs guard board dtb; do echo "$s $((16#$(od -An -tx1 /proc/device-tree/chosen/u-boot,stamp-$s-us | tr -d ' \n'))) us"; done
 ```
 
-| Stage | Warm boot | Meaning |
-|---|---|---|
-| `start` | 807 ms | Start of U-Boot. The time before it is PBL + `XBL_SC`. |
-| `init` | 1630 ms | U-Boot init done: relocation, driver model (823 ms, the longest stage) |
-| `ufs` | 1732 ms | UFS scan done (102 ms) |
-| `guard` | 1735 ms | `ubguard` done |
-| `board` | 1795 ms | Board setup done, `systemd-boot` starts |
-| `dtb` | 2066 ms | Device tree fixup |
-| (Linux clock zero) | 2189 ms | Measured by hand from `cntvct_el0`, not reported |
+| Stage | Before | Installed | Meaning |
+|---|---|---|---|
+| `start` | 804 ms | 807 ms | Start of U-Boot. The time before it is PBL + `XBL_SC`. |
+| `dm-f` | 1313 ms | 811 ms | Driver model init before relocation |
+| `dm-r` | 1603 ms | 916 ms | Relocation and driver model init after it |
+| `init` | 1627 ms | 940 ms | U-Boot init done |
+| `ufs` | 1731 ms | 1043 ms | UFS scan done |
+| `guard` | 1733 ms | 1044 ms | `ubguard` done |
+| `board` | 1794 ms | 1105 ms | Board setup done, `systemd-boot` starts |
+| `dtb` | 2068 ms | 1379 ms | `systemd-boot` asks for the device tree fixup |
+
+**Early data cache (`ubcache.c`):** U-Boot normally turns the MMU and data cache on only after relocation, so the driver model read the device tree from uncached memory. A small temporary memory map turns them on at the start. This saves 690 ms. The instruction cache alone did not change the times.
+
+Linux starts about 0.12 s after `dtb` (measured by hand from `cntvct_el0`). Stock XBL + ABL needed about 1.85 s on the MPM sleep counter. The two counters can have different start points.
 
 The time base is the Arm system counter. The exact time between power-on and counter zero is not measured. The first boot after a flash was 60 to 150 ms slower.
 
@@ -113,7 +125,12 @@ This replaces the `qcom_boot_stats` kernel driver, which read IMEM values that o
 | production | `ubguard` added, 6 good boots in a row. |
 | `stamp1` | IMEM timestamps. 3 failed boots, self-restore in 40 s. |
 | `stamp2` | Device tree timestamps, 3 good boots in a row. 480 of 480 QEMU starts good. |
-| `stamp3` (production) | `init` stage added, 2 good boots in a row. 160 of 160 QEMU starts good. |
+| `stamp3` | `init` stage added, 2 good boots in a row. 160 of 160 QEMU starts good. |
+| `ehang1` | Hangs on purpose in the early start. The watchdog recovered it, but the old hang count then restored the trim XBL. Linux on the trim XBL had one UFS timeout (20 s) and recovered. |
+| `ehang2` | Same with the start history. Recovered in 2 of 2 boots. |
+| `icache1` | Hang count fixed, instruction cache on early: no gain. 3 good boots in a row. |
+| `dcache1` (production) | Data cache on early: 690 ms faster. 11 good boots. QEMU: 320 of 320 starts at EL1, 160 of 160 at EL2. |
+| `ehang3` | Early hang with the data cache on. Recovered. |
 
 The modem remoteproc sometimes crashes once at about 46 s and recovers. This also occurs with stock `XBL_Core`, so U-Boot is not the cause.
 
@@ -239,6 +256,6 @@ ssh -i /run/secrets/ssh/personal 192.168.4.21 '
 1. Test a drive. Connect the harness directly: through the USB-C extender the panda reports `harness=notConnected`.
 2. Add a NixOS service that deletes `/UBTRIAL.BIN` after a good boot, and an install script for Section 2.
 3. Restore `xbl_a` to a tested image, so that Section 4.4 is a real fallback.
-4. Make U-Boot init faster (823 ms between `start` and `init`). Possible cause, not tested: this code runs with the CPU caches off. A change there runs before `ubguard`, so a failure needs EDL by hand.
+4. Repeat cold starts (power removed) with the installed build.
 5. Deploy the kernel without `qcom_boot_stats` and the new `boot-metrics.py`. Until then the installed OS still reports invalid `qcom_boot_stats` values.
 6. Remove unused U-Boot commands and drivers.

@@ -18,6 +18,8 @@
   enableDebugVideo ? false,
   enableUsbConsole ? false,
   enableRamdumpLog ? false,
+  # Test only: hang once in the early start, to prove that the watchdog recovers it
+  enableEarlyHangTest ? false,
 }:
 let
   miciUbootDtsi = writeText "sdm845-comma-mici-u-boot.dtsi" ''
@@ -271,6 +273,7 @@ in
   patches = (old.patches or [ ]) ++ [
     ./fix-save-boot-params.patch
     ./fix-smmu-stream-mask.patch
+    ./early-dcache.patch
   ];
   postPatch = (old.postPatch or "") + ''
     cp ${agnos-builder-mainline}/kernel/dts/sdm845-comma-mici.dts dts/upstream/src/arm64/qcom/sdm845-comma-mici.dts
@@ -281,7 +284,9 @@ in
     cp ${./rpmhvote.c} cmd/rpmhvote.c
     cp ${./ubdiag.c} cmd/ubdiag.c
     cp ${./ubstamp.c} cmd/ubstamp.c
-    printf '\nobj-y += qupfw.o rpmhvote.o ubdiag.o ubstamp.o\n' >> cmd/Makefile
+    cp ${./ubcache.c} cmd/ubcache.c
+    printf '\nobj-y += qupfw.o rpmhvote.o ubdiag.o ubstamp.o ubcache.o\n' >> cmd/Makefile
+    ${lib.optionalString enableEarlyHangTest "echo 'CFLAGS_ubdiag.o += -DUBGUARD_TEST_EARLY_HANG' >> cmd/Makefile"}
     ${lib.optionalString enableRamdumpLog ''
       ${buildPackages.python3}/bin/python3 ${./patch-diag.py}
     ''}
