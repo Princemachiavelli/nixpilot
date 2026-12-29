@@ -1204,7 +1204,6 @@ class AscentClosedLoopHarness:
         CS = structs.CarState.new_message(
             vEgo=v_ego,
             vEgoRaw=v_ego,
-            vEgoRaw=v_ego,
             steeringAngleDeg=self.wheel_deg,
             steeringRateDeg=self.wheel_rate_deg,
             steeringPressed=steering_pressed,
