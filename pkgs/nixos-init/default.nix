@@ -7,6 +7,7 @@ nixos-init.overrideAttrs {
     ./etc-overlay.patch
     ./fixes.patch
     ./direct-init.patch
+    ./early-mounts.patch
   ];
   cargoDeps = rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
   binaries = [ "init" ];

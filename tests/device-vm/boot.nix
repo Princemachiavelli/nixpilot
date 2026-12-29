@@ -31,8 +31,10 @@
   version,
   systemdVersion,
   mainline ? false,
-  # also attach a disk with the GPT partitions of the device, and check nixpilot.init = "nixos-init" (init.nix)
+  # also attach a disk with the GPT partitions of the device, and check nixos-init as PID 1 (hardware/init.nix)
   nixosInit ? false,
+  # the slot in androidboot.slot_suffix= (ABL), or null for the slot of the system (U-Boot)
+  slot ? null,
   accel ? "tcg",
 }:
 let
@@ -122,31 +124,37 @@ let
     "echo nixpilot-vm: init-etc $(findmnt -no FSTYPE /etc) $(readlink /bin) $(test -x /usr/bin/env && test -x /bin/sh && echo ok) end"
     "for m in data firmware dsp persist; do echo nixpilot-vm: init-mount $m $(findmnt -no FSTYPE /$m) $(systemctl show -P ActiveState -P FragmentPath $m.mount | tr '\\n' ' ')end; done"
     "echo nixpilot-vm: init-journal $(findmnt -no FSTYPE /var/log/journal) shm $(findmnt -no OPTIONS /dev/shm | grep -o nr_inodes=[0-9]*) end"
-    "echo nixpilot-vm: init-build $(grep -cx system=$(readlink -f /run/booted-system) /BUILD) base $(test $(cat /etc/nixpilot-base-system) = $(readlink -f /run/booted-system) && echo ok) firmware $(ls /lib/firmware/ | grep -c .) path $(cat /sys/module/firmware_class/parameters/path) end"
+    "echo nixpilot-vm: init-build $(grep -cx system=$(readlink -f /run/booted-system) /BUILD) links $(readlink /VERSION /BUILD | tr '\\n' ' ')firmware $(ls /lib/firmware/ | grep -c .) path $(cat /sys/module/firmware_class/parameters/path) end"
     "echo nixpilot-vm: init-rate-limit $(grep -c MOUNT_RATE_LIMIT_BURST=1000 /etc/systemd/system.conf) end"
-    "echo nixpilot-vm: init-times $(systemctl show -P UserspaceTimestampMonotonic) $(systemctl show -P ActiveEnterTimestampMonotonic data.mount nixpilot-root-files.service local-fs.target sysinit.target | tr '\\n' ' ')"
+    "echo nixpilot-vm: init-times $(systemctl show -P UserspaceTimestampMonotonic) $(systemctl show -P ActiveEnterTimestampMonotonic data.mount local-fs.target sysinit.target | tr '\\n' ' ')"
+    "echo nixpilot-vm: init-slot $(for m in firmware dsp; do sed -n s/^PARTNAME=//p /sys/class/block/$(basename $(findmnt -no SOURCE /$m))/uevent; done | tr '\\n' ' ')end"
+    # PID 1 mounted them before systemd, so systemd has no job for them
+    "echo nixpilot-vm: init-mount-jobs $(journalctl -b -o cat _PID=1 | grep -cE '^Mount(ing|ed) /(data|firmware|dsp|persist|tmp|run/wrappers|var/log/journal)') end"
   ];
 
   # The partitions of the device with their real file systems (before the root disk: the root disk must be vda)
   partitionDisk = ''
-    mkdir -p part/data/log/journal part/persist/comma
+    mkdir -p part/data/log/journal part/data/tribuchet/agents part/persist/comma
     echo test > part/persist/comma/test
     mkfs.ext4 -q -d part/data data.img 64M
     mkfs.ext4 -q dsp.img 16M
     truncate -s 16M modem.img; mkfs.vfat modem.img > /dev/null; mmd -i modem.img ::image
     mksquashfs part/persist persist.img -quiet -no-progress
-    truncate -s 128M parts.img
-    printf 'label: gpt\nstart=1MiB, size=64MiB, name=userdata\nsize=16MiB, name=modem_a\nsize=16MiB, name=dsp_a\nsize=16MiB, name=persist\n' | sfdisk -q parts.img
+    truncate -s 160M parts.img
+    printf 'label: gpt\nstart=1MiB, size=64MiB, name=userdata\nsize=16MiB, name=modem_a\nsize=16MiB, name=dsp_a\nsize=16MiB, name=persist\nsize=16MiB, name=modem_b\nsize=16MiB, name=dsp_b\n' | sfdisk -q parts.img
     dd if=data.img of=parts.img bs=1M seek=1 conv=notrunc status=none
     dd if=modem.img of=parts.img bs=1M seek=65 conv=notrunc status=none
     dd if=dsp.img of=parts.img bs=1M seek=81 conv=notrunc status=none
     dd if=persist.img of=parts.img bs=1M seek=97 conv=notrunc status=none
+    dd if=modem.img of=parts.img bs=1M seek=113 conv=notrunc status=none
+    dd if=dsp.img of=parts.img bs=1M seek=129 conv=notrunc status=none
   '';
   partChecks =
     let
+      bootSlot = if slot == null then "_a" else slot;
       mount =
         name: type:
-        ''check "nixpilot-vm: init-mount ${name} ${type} active /run/systemd/generator.early/${name}.mount end"'';
+        ''check "nixpilot-vm: init-mount ${name} ${type} active /run/systemd/generator/${name}.mount end"'';
     in
     lib.concatMapStrings (c: "\n    " + c) [
       ''check "nixpilot-vm: init-log 1 errors 0 end"''
@@ -157,8 +165,11 @@ let
       (mount "dsp" "ext4")
       (mount "persist" "squashfs")
       ''check "nixpilot-vm: init-journal ext4 shm nr_inodes=1048576 end"''
-      ''check "nixpilot-vm: init-build 1 base ok firmware [1-9][0-9]* path /firmware/image end"''
+      ''check "nixpilot-vm: init-build 1 links /run/nixpilot-version /run/nixpilot-build firmware [1-9][0-9]* path /firmware/image end"''
       ''check "nixpilot-vm: init-rate-limit 1 end"''
+      ''check "nixpilot-vm: init-slot modem${bootSlot} dsp${bootSlot} end"''
+      ''check "nixpilot-vm: init-mount-jobs 0 end"''
+      ''check "nixpilot-vm: init-base ok end"''
     ];
   partitionDrive = lib.optionalString nixosInit " -drive file=parts.img,if=none,id=parts,format=raw,cache=unsafe -device virtio-blk-device,drive=parts";
 
@@ -192,6 +203,7 @@ let
         "systemctl list-jobs --no-legend | grep -v kernel-command-line > /run/nixpilot-vm-jobs"
         "sed s/^/nixpilot-vm-job:/ /run/nixpilot-vm-jobs"
         "sleep 5; (echo none; systemctl list-jobs --no-legend | grep -v kernel-command-line | grep running | sed s/[[:space:]].*//) > /run/nixpilot-vm-jobs-later"
+        (lib.optionalString nixosInit "echo nixpilot-vm: init-base $(test $(cat /etc/nixpilot-base-system) = $(readlink -f /run/booted-system) && echo ok) end")
         "echo nixpilot-vm: jobs-running $(grep running /run/nixpilot-vm-jobs | sed s/[[:space:]].*// | grep -cxFf /run/nixpilot-vm-jobs-later)"
         "systemctl --failed --no-legend --plain | sed s/^/nixpilot-vm-failed:/"
         "echo nixpilot-vm: done"
@@ -251,6 +263,7 @@ let
       # default.target of NixOS in /etc has priority: pull the unit into the normal boot target instead
       "systemd.wants=kernel-command-line.service"
     ]
+    ++ lib.optional (slot != null) "androidboot.slot_suffix=${slot}"
     # no LTE modem and no Wi-Fi in the VM: their start jobs only wait and time out, and can still run at the check
     ++ map (u: "systemd.mask=${u}.service") [
       "lte"
@@ -271,7 +284,9 @@ let
 in
 runCommand
   "agnos-vm-test-${kernelType}-${camera}-systemd${lib.versions.major systemdVersion}${
-    lib.optionalString nixosInit "-nixos-init" + lib.optionalString (kvm != null) "-kvm"
+    lib.optionalString nixosInit "-nixos-init"
+    + lib.optionalString (slot != null) "-slot${slot}"
+    + lib.optionalString (kvm != null) "-kvm"
   }"
   (
     {

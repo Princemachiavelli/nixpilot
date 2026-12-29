@@ -1,0 +1,29 @@
+--- a/magic.py
++++ b/magic.py
+@@ -179,6 +179,18 @@
+   except Exception as e:
+     print(f"Failed to setup screen calibration: {e}")
+ 
++def load_gamma_curves():
++  # systemd opens both files as root (OpenFile= in agnos-mainline.nix), and leaves out a missing one.
++  # The panel driver keeps the curves and applies them when the display starts.
++  names = os.getenv("LISTEN_FDNAMES", "").split(":")
++  if "gamma_curves" not in names or "panel_gamma_curves" not in names:
++    return
++  try:
++    curves = os.pread(3 + names.index("gamma_curves"), 4096, 0)
++    os.write(3 + names.index("panel_gamma_curves"), curves)
++  except OSError as e:
++    print(f"Failed to load the gamma curves: {e}")
++
+ def main():
+   # listen first so comma.sh can start setup while magic loads. clients wait for accept()
+   # below, which comes after the background is drawn
+@@ -193,6 +205,7 @@
+   server.listen(1)
+   sd_notify(b'READY=1')
+   _last_wd = time.monotonic()
++  load_gamma_curves()
+ 
+   # importing pyray takes ~0.3 s, so clients can connect before it
+   global rl

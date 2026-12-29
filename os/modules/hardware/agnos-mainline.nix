@@ -106,51 +106,6 @@ let
     sys.path.insert(0, "${netplanWifiLib}")
     ${builtins.readFile ../scripts/migrate-wifi-to-wpa.py}
   '';
-  slotMountScript = pkgs.writeShellScript "nixpilot-slot-mounts" ''
-    set -euo pipefail
-    mp=${pkgs.util-linux}/bin/mountpoint
-    if "$mp" -q /firmware && "$mp" -q /dsp; then
-      exit 0
-    fi
-    slot=$(${pkgs.gnused}/bin/sed -n 's/.*androidboot\.slot_suffix=\(_[ab]\)\([[:space:]]\|$\).*/\1/p' /proc/cmdline | ${pkgs.coreutils}/bin/head -n 1)
-    case "$slot" in
-      _a|_b) ;;
-      *) slot="_a" ;;
-    esac
-
-    find_part() {
-      local want="$1"
-      if [ -b "/dev/disk/by-partlabel/$want" ]; then
-        printf '%s\n' "/dev/disk/by-partlabel/$want"
-        return 0
-      fi
-      for uevent_file in /sys/class/block/[sv]d[a-f][0-9]*/uevent; do
-        [ -r "$uevent_file" ] || continue
-        local dev="''${uevent_file#/sys/class/block/}"
-        dev="''${dev%/uevent}"
-        while IFS='=' read -r k v; do
-          if [ "$k" = "PARTNAME" ] && [ "$v" = "$want" ] && [ -b "/dev/$dev" ]; then
-            printf '/dev/%s\n' "$dev"
-            return 0
-          fi
-        done < "$uevent_file"
-      done
-      return 1
-    }
-
-    if ! "$mp" -q /firmware; then
-      if dev=$(find_part "modem$slot"); then
-        ${pkgs.coreutils}/bin/mkdir -p /firmware
-        ${pkgs.util-linux}/bin/mount -t vfat -o ro "$dev" /firmware || true
-      fi
-    fi
-    if ! "$mp" -q /dsp; then
-      if dev=$(find_part "dsp$slot"); then
-        ${pkgs.coreutils}/bin/mkdir -p /dsp
-        ${pkgs.util-linux}/bin/mount -t ext4 -o ro "$dev" /dsp || true
-      fi
-    fi
-  '';
   tetherdHandler = pkgs.writeScript "nixpilot-tetherd" ''
     #!${cfg.python}/bin/python3
     import json, os, pathlib, re, subprocess, sys
@@ -531,6 +486,7 @@ in
           "nr_inodes=1M"
           "mode=1777"
         ];
+        neededForBoot = true;
       };
       "/dev/shm" = {
         device = "tmpfs";
@@ -541,8 +497,33 @@ in
           "nr_inodes=1M"
         ];
       };
-      # /firmware (modem_<slot>) and /dsp (dsp_<slot>) are mounted slot-aware by nixpilot.init (stage2-init.c
-      # with nixpilot-slot-mounts.service as fallback, or mount-generator.c) rather than hardcoded *_a fstab entries.
+      # neededForBoot: nixos-init mounts these before systemd starts (init.nix), so nothing waits for udev.
+      # It takes the slot of /firmware and /dsp from the kernel command line. If a partition is missing
+      # there, systemd tries the entry in fstab.
+      "/firmware" = {
+        device = "/dev/disk/by-partlabel/modem${cfg.uefiBoot.slotSuffix}";
+        fsType = "vfat";
+        noCheck = true;
+        options = [
+          "ro"
+          "nofail"
+          "x-systemd.device-timeout=5s"
+          "x-systemd.before=local-fs.target"
+        ];
+        neededForBoot = true;
+      };
+      "/dsp" = {
+        device = "/dev/disk/by-partlabel/dsp${cfg.uefiBoot.slotSuffix}";
+        fsType = "ext4";
+        noCheck = true;
+        options = [
+          "ro"
+          "nofail"
+          "x-systemd.device-timeout=5s"
+          "x-systemd.before=local-fs.target"
+        ];
+        neededForBoot = true;
+      };
       "/persist" = {
         device = "/dev/disk/by-partlabel/persist";
         fsType = "squashfs";
@@ -556,6 +537,7 @@ in
           "x-systemd.device-timeout=5s"
           "x-systemd.before=local-fs.target"
         ];
+        neededForBoot = true;
       };
       "/data" = {
         device = "/dev/disk/by-partlabel/userdata";
@@ -571,6 +553,7 @@ in
           "x-systemd.device-timeout=5s"
           "x-systemd.before=local-fs.target"
         ];
+        neededForBoot = true;
       };
       # Persist systemd journals on /data/log/journal/<slot-machine-id> so sda6/sda7 stay
       # write-quiescent while driving; `nofail` falls back to /var/log/journal on the root slot
@@ -584,6 +567,7 @@ in
           "x-systemd.requires-mounts-for=/data"
           "x-systemd.before=systemd-journal-flush.service"
         ];
+        neededForBoot = true;
       };
     };
 
@@ -797,31 +781,11 @@ in
         IOSchedulingPriority = 4;
       };
 
-      # Slot-aware fallback mount for /firmware (modem_<slot>) and /dsp (dsp_<slot>) when not
-      # already pre-mounted by stage2-init.c (e.g. init.sh fallback on slot _a or _b).
-      nixpilot-slot-mounts = lib.mkIf (cfg.init == "c") {
-        description = "Mount active A/B slot /firmware and /dsp partitions if not pre-mounted";
-        before = [
-          "local-fs.target"
-          "systemd-modules-load.service"
-          "nixpilot-dsp-wake.service"
-          "nixpilot-rmtfs-stage.service"
-          "shutdown.target"
-        ];
-        conflicts = [ "shutdown.target" ];
-        wantedBy = [ "local-fs.target" ];
-        unitConfig.DefaultDependencies = false;
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStart = "${slotMountScript}";
-        };
-      };
-
       # Ensure firmware-dependent modules (qcom_q6v5_pas, venus, snd_soc_sdm845) load after /firmware mounts.
+      # The device nodes come first: userborn, udev, magic and local-fs.target wait for them.
       systemd-modules-load.after = [
-        "nixpilot-slot-mounts.service"
         "firmware.mount"
+        "systemd-tmpfiles-setup-dev-early.service"
       ];
 
       # Declarative hostapd unit for openpilot UI tethering (atomically stops wpa_supplicant-wlan0 via Conflicts=).
@@ -926,9 +890,13 @@ in
         restartIfChanged = false;
         stopIfChanged = false;
         serviceConfig = {
-          # Factory OLED gamma curves are now cached by stage2-init and applied in-kernel inside
-          # dwo_240x536_prepare() before DSI video mode (~15ms), avoiding magic.py's 2.9s stall.
-          OpenFile = "";
+          # magic writes the factory OLED gamma curves to the panel driver, and the driver applies them in
+          # dwo_240x536_prepare() before DSI video mode (~15ms). The original magic.py stalls for 2.9s here.
+          OpenFile = [
+            ""
+            "/persist/comma/dwo_gamma_curves:gamma_curves:read-only,graceful"
+            "/sys/class/backlight/panel0-backlight/gamma_curves:panel_gamma_curves:graceful"
+          ];
           Type = "notify";
           WatchdogSec = "30s";
         }
@@ -994,7 +962,6 @@ in
         description = "SDM845 mainline ADSP/CDSP remoteproc and Venus video codec wake";
         after = [
           "local-fs.target"
-          "nixpilot-slot-mounts.service"
           "firmware.mount"
           "systemd-modules-load.service"
         ];
@@ -1018,10 +985,9 @@ in
       nixpilot-rmtfs-stage = {
         description = "Stage compact 2 MiB EFS copies in /run/rmtfs for Qualcomm rmtfs";
         after = [
-          "nixpilot-slot-mounts.service"
           "firmware.mount"
+          "systemd-tmpfiles-setup-dev-early.service"
         ];
-        wants = [ "nixpilot-slot-mounts.service" ];
         before = [ "shutdown.target" ];
         conflicts = [ "shutdown.target" ];
         restartIfChanged = false;

@@ -179,7 +179,6 @@ in
           bindsTo = [ "dev-fastrpc\\x2dcdsp.device" ];
           after = [
             "dev-fastrpc\\x2dcdsp.device"
-            "nixpilot-slot-mounts.service"
             "dsp.mount"
           ];
           wantedBy = [ "dev-fastrpc\\x2dcdsp.device" ];

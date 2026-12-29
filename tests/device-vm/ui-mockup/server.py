@@ -54,7 +54,7 @@ def create_userdata_gpt_image(
     version: str = "1.0.1",
 ) -> Path:
     """Create a 64 MiB GPT disk with userdata, persist, modem_a, and dsp_a partitions so
-    stage2-init.c mounts all four before systemd starts (zero 90s mount timeouts)."""
+    nixos-init mounts all four before systemd starts (zero 90s mount timeouts)."""
     seed = work_dir / "userdata-seed"
     params_d = seed / "params" / "d"
     params_d.mkdir(parents=True, exist_ok=True)

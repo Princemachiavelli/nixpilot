@@ -58,7 +58,7 @@ in
     slotSuffix = lib.mkOption {
       type = lib.types.str;
       default = "_a";
-      description = "Slot of the root file system, and of /firmware (modem_<slot>) and /dsp (dsp_<slot>) in stage2-init.";
+      description = "Slot of the root file system, and of /firmware (modem_<slot>) and /dsp (dsp_<slot>). PID 1 prefers androidboot.slot_suffix= of the kernel command line.";
     };
 
     firmware = lib.mkOption {

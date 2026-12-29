@@ -74,6 +74,7 @@ stdenv.mkDerivation {
           # Apply mainline upstream patches before path substitutions so patches match pristine upstream context.
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/magic-slot-label.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/magic-sd-notify.patch}
+          patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/magic-gamma-curves.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/modem-ecm-watchdog-nitz.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/modem-low-cpu.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/modem-ecm-healthcheck.patch}

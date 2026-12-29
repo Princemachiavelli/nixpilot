@@ -224,6 +224,7 @@ in
             "nofail"
             "x-systemd.requires-mounts-for=/data"
           ];
+          neededForBoot = true;
         };
 
         services.tribuchet-worker = {

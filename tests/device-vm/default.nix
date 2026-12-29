@@ -22,10 +22,12 @@ let
     kernelType = system.config.nixpilot.kernel;
     systemdVersion = system.config.systemd.package.version;
     mainline = system.config.nixpilot.cgroupCpus;
-    nixosInit = (system.config.nixpilot.init or "c") == "nixos-init";
+    nixosInit = system.config.nixpilot.kernel == "agnos-mainline";
   };
 
-  bootTcg = system: pkgs.callPackage ./boot.nix ({ inherit tfa; } // vmTestArgs system);
+  bootTcgWith =
+    args: system: pkgs.callPackage ./boot.nix ({ inherit tfa; } // vmTestArgs system // args);
+  bootTcg = bootTcgWith { };
 
   # closureInfo and mkBinaryCache from the x86_64 set: they only read store paths (the remote arm64
   # builder does not take the aarch64 ones, they prefer a local build)
@@ -73,6 +75,8 @@ in
 
   tcg = {
     boot = bootTcg;
+    # with androidboot.slot_suffix=_b, as ABL adds it for the other slot
+    boot-slot-b = bootTcgWith { slot = "_b"; };
     uefi-boot =
       system:
       pkgs.callPackage ./uefi-boot.nix {

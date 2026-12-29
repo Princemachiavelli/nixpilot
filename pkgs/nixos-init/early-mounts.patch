@@ -1,0 +1,347 @@
+Subject: nixos-init: mount the file systems with neededForBoot in PID 1
+
+With an initrd, these file systems are mounted before systemd starts. Do the same without one, with
+system calls, while the main thread sets up /etc. udev does not run yet, so the partitions come from
+sysfs. systemd finds the mounts in /proc/self/mountinfo. If one is missing, it uses fstab.
+
+diff --git a/src/config.rs b/src/config.rs
+index dfe334c..b5a8687 100644
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
+ use anyhow::{Context, Result};
+ use bootspec::BootJson;
+ 
++use crate::early_mounts::EarlyMount;
++
+ #[derive(Deserialize)]
+ pub struct Config {
+     pub firmware: String,
+@@ -16,6 +18,9 @@ pub struct Config {
+     pub etc_metadata_image: Option<String>,
+     #[serde(default)]
+     pub etc_overlay_mutable: bool,
++    /// In the order of the mounts. Only for PID 1 without an initrd.
++    #[serde(default)]
++    pub early_mounts: Vec<EarlyMount>,
+ }
+ 
+ impl Config {
+diff --git a/src/direct_init.rs b/src/direct_init.rs
+index fa31d62..c8ce65d 100644
+--- a/src/direct_init.rs
++++ b/src/direct_init.rs
+@@ -1,4 +1,6 @@
+-use std::{env, ffi::CStr, fs, os::unix::process::CommandExt, path::Path, process::Command};
++use std::{
++    env, ffi::CStr, fs, os::unix::process::CommandExt, path::Path, process::Command, thread,
++};
+ 
+ use anyhow::{Context, Result};
+ use rustix::{
+@@ -8,6 +10,7 @@ use rustix::{
+ 
+ use crate::{
+     config::Config,
++    early_mounts::mount_file_systems,
+     etc_overlay::{EtcLayout, RwLayout, setup_etc},
+     init, verify_init_is_nixos,
+ };
+@@ -77,6 +80,21 @@ pub fn mount_early() -> Result<()> {
+     Ok(())
+ }
+ 
++fn mount_etc(config: &Config) -> Result<()> {
++    let (Some(metadata_image), Some(basedir)) = (&config.etc_metadata_image, &config.etc_basedir)
++    else {
++        return Ok(());
++    };
++    setup_etc(&EtcLayout {
++        etc: "/etc".to_string(),
++        metadata_image: metadata_image.clone(),
++        basedir: basedir.clone(),
++        rw: config.etc_overlay_mutable.then(|| RwLayout {
++            root: Path::new("/.rw-etc").to_path_buf(),
++        }),
++    })
++}
++
+ /// Entrypoint for `init` in the toplevel: PID 1 without an initrd.
+ ///
+ /// Set up what systemd needs, and replace this process with systemd.
+@@ -91,18 +109,12 @@ pub fn direct_init() -> Result<()> {
+     log::info!("Booting {}...", toplevel.display());
+ 
+     let config = Config::from_toplevel(&toplevel, "/").context("Failed to get configuration")?;
+-    init("/", &toplevel, &config)?;
+-
+-    if let (Some(metadata_image), Some(basedir)) = (config.etc_metadata_image, config.etc_basedir) {
+-        setup_etc(&EtcLayout {
+-            etc: "/etc".to_string(),
+-            metadata_image,
+-            basedir,
+-            rw: config.etc_overlay_mutable.then(|| RwLayout {
+-                root: Path::new("/.rw-etc").to_path_buf(),
+-            }),
+-        })?;
+-    }
++    thread::scope(|scope| {
++        // The disk needs most of this time, and nothing below uses these mounts.
++        scope.spawn(|| mount_file_systems(&config.early_mounts));
++        init("/", &toplevel, &config)?;
++        mount_etc(&config)
++    })?;
+ 
+     let systemd = toplevel.join("systemd/lib/systemd/systemd");
+     log::info!("Starting {}...", systemd.display());
+diff --git a/src/early_mounts.rs b/src/early_mounts.rs
+new file mode 100644
+index 0000000..d3d63eb
+--- /dev/null
++++ b/src/early_mounts.rs
+@@ -0,0 +1,233 @@
++use std::{
++    collections::HashMap,
++    ffi::CString,
++    fs,
++    path::Path,
++    thread::sleep,
++    time::{Duration, Instant},
++};
++
++use anyhow::{Context, Result};
++use rustix::mount::{MountFlags, mount, mount_bind, mount_remount};
++use serde::Deserialize;
++
++use crate::fs::bind_mount_flags;
++
++const PARTLABEL_DIR: &str = "/dev/disk/by-partlabel/";
++const SYS_BLOCK: &str = "/sys/class/block";
++
++/// The kernel can still scan a disk when PID 1 starts.
++const PARTITION_TIMEOUT: Duration = Duration::from_millis(500);
++
++/// Options for `mount(8)` and systemd. The kernel does not know them.
++const USER_SPACE_OPTIONS: [&str; 9] = [
++    "auto", "bind", "defaults", "group", "noauto", "nofail", "nouser", "owner", "user",
++];
++
++/// A file system with `neededForBoot`.
++#[derive(Deserialize)]
++pub struct EarlyMount {
++    pub device: String,
++    pub target: String,
++    pub fstype: String,
++    pub options: Vec<String>,
++    pub device_suffix: Option<DeviceSuffix>,
++}
++
++/// The last part of the device, e.g. the slot of an A/B system.
++#[derive(Deserialize)]
++pub struct DeviceSuffix {
++    /// The kernel parameter with the value.
++    pub param: String,
++    pub default: String,
++}
++
++/// Mount the file systems with `neededForBoot`, as the initrd does.
++///
++/// An error does not stop the boot: systemd tries the entry in fstab again, and `nofail` decides.
++pub fn mount_file_systems(mounts: &[EarlyMount]) {
++    if mounts.is_empty() {
++        return;
++    }
++    log::info!("Mounting {} file systems...", mounts.len());
++
++    let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
++    let devices: Vec<String> = mounts.iter().map(|m| m.device(&cmdline)).collect();
++    let labels: Vec<&str> = devices
++        .iter()
++        .filter_map(|device| device.strip_prefix(PARTLABEL_DIR))
++        .collect();
++    let partitions = wait_for_partitions(&labels);
++
++    for (mount, device) in mounts.iter().zip(&devices) {
++        let source = match device.strip_prefix(PARTLABEL_DIR) {
++            None => device,
++            Some(label) => {
++                if let Some(node) = partitions.get(label) {
++                    node
++                } else {
++                    log::warn!("No partition {label} for {}.", mount.target);
++                    continue;
++                }
++            }
++        };
++        if let Err(err) = mount.mount(source) {
++            log::warn!("{err:#}.");
++        }
++    }
++}
++
++impl EarlyMount {
++    fn device(&self, cmdline: &str) -> String {
++        let suffix = self.device_suffix.as_ref().map_or("", |suffix| {
++            kernel_parameter(cmdline, &suffix.param).unwrap_or(&suffix.default)
++        });
++        format!("{}{suffix}", self.device)
++    }
++
++    fn mount(&self, source: &str) -> Result<()> {
++        let context = || format!("Failed to mount {source} on {}", self.target);
++        fs::create_dir_all(&self.target).with_context(context)?;
++
++        let (flags, data) = mount_options(&self.options);
++        if self.options.iter().any(|option| option == "bind") {
++            mount_bind(source, &self.target).with_context(context)?;
++            if !flags.is_empty() {
++                mount_remount(&self.target, MountFlags::BIND | flags, c"").with_context(context)?;
++            }
++            return Ok(());
++        }
++        let data = CString::new(data).with_context(context)?;
++        mount(source, &self.target, &self.fstype, flags, data.as_c_str()).with_context(context)
++    }
++}
++
++/// Split the options of fstab into mount flags and the options of the file system.
++fn mount_options(options: &[String]) -> (MountFlags, String) {
++    let (flags, mut data) = bind_mount_flags(options);
++    data.retain(|option| !USER_SPACE_OPTIONS.contains(option));
++    (flags, data.join(","))
++}
++
++fn kernel_parameter<'a>(cmdline: &'a str, name: &str) -> Option<&'a str> {
++    cmdline
++        .split_ascii_whitespace()
++        .filter_map(|word| word.split_once('='))
++        .find_map(|(key, value)| (key == name).then_some(value))
++}
++
++fn wait_for_partitions(labels: &[&str]) -> HashMap<String, String> {
++    let start = Instant::now();
++    loop {
++        let found = if labels.is_empty() {
++            HashMap::new()
++        } else {
++            partitions(Path::new(SYS_BLOCK))
++        };
++        if labels.iter().all(|label| found.contains_key(*label))
++            || start.elapsed() > PARTITION_TIMEOUT
++        {
++            return found;
++        }
++        sleep(Duration::from_millis(5));
++    }
++}
++
++/// The device nodes of the GPT partitions by label. udev does not run yet, so its links are missing.
++///
++/// USB disks are ignored: they can have the same labels as the internal disk.
++fn partitions(sys_block: &Path) -> HashMap<String, String> {
++    let mut found = HashMap::new();
++    let Ok(entries) = fs::read_dir(sys_block) else {
++        return found;
++    };
++    for entry in entries.flatten() {
++        let is_usb = fs::read_link(entry.path())
++            .is_ok_and(|device| device.to_string_lossy().contains("/usb"));
++        let Ok(uevent) = fs::read_to_string(entry.path().join("uevent")) else {
++            continue;
++        };
++        let value = |key: &str| uevent.lines().find_map(|line| line.strip_prefix(key));
++        if let (false, Some(label), Some(node)) = (is_usb, value("PARTNAME="), value("DEVNAME=")) {
++            found.insert(label.to_owned(), format!("/dev/{node}"));
++        }
++    }
++    found
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    use std::os::unix::fs::symlink;
++
++    use tempfile::tempdir;
++
++    fn options(options: &[&str]) -> Vec<String> {
++        options.iter().map(ToString::to_string).collect()
++    }
++
++    #[test]
++    fn splits_mount_options() {
++        let (flags, data) = mount_options(&options(&[
++            "x-initrd.mount",
++            "discard",
++            "noatime",
++            "nosuid",
++            "nofail",
++            "x-systemd.device-timeout=5s",
++            "size=50%",
++        ]));
++        assert_eq!(flags, MountFlags::NOATIME | MountFlags::NOSUID);
++        assert_eq!(data, "discard,size=50%");
++
++        let (flags, data) = mount_options(&options(&["bind", "ro", "nofail"]));
++        assert_eq!(flags, MountFlags::RDONLY);
++        assert_eq!(data, "");
++    }
++
++    #[test]
++    fn adds_the_slot_to_the_device() {
++        let mut mount = EarlyMount {
++            device: "/dev/disk/by-partlabel/modem".to_string(),
++            target: "/firmware".to_string(),
++            fstype: "vfat".to_string(),
++            options: vec![],
++            device_suffix: Some(DeviceSuffix {
++                param: "androidboot.slot_suffix".to_string(),
++                default: "_a".to_string(),
++            }),
++        };
++        let cmdline = "quiet xandroidboot.slot_suffix=_a androidboot.slot_suffix=_b ro\n";
++        assert_eq!(mount.device(cmdline), "/dev/disk/by-partlabel/modem_b");
++        assert_eq!(mount.device("quiet"), "/dev/disk/by-partlabel/modem_a");
++        mount.device_suffix = None;
++        assert_eq!(mount.device(cmdline), "/dev/disk/by-partlabel/modem");
++    }
++
++    #[test]
++    fn finds_partitions_of_internal_disks() -> Result<()> {
++        let dir = tempdir()?;
++        let block = dir.path().join("class");
++        fs::create_dir(&block)?;
++        for (path, node, label) in [
++            ("ufs/sda", "sda", None),
++            ("ufs/sda1", "sda1", Some("persist")),
++            ("ufs/sda12", "sda12", Some("userdata")),
++            ("usb1/sdg1", "sdg1", Some("userdata")),
++            ("usb1/sdg2", "sdg2", Some("only-on-usb")),
++        ] {
++            let device = dir.path().join("devices").join(path);
++            fs::create_dir_all(&device)?;
++            let label = label.map_or(String::new(), |label| format!("PARTNAME={label}\n"));
++            fs::write(device.join("uevent"), format!("DEVNAME={node}\n{label}"))?;
++            symlink(&device, block.join(node))?;
++        }
++
++        let found = partitions(&block);
++        assert_eq!(found.len(), 2);
++        assert_eq!(found["persist"], "/dev/sda1");
++        assert_eq!(found["userdata"], "/dev/sda12");
++        Ok(())
++    }
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 9a8b916..42807c3 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,6 +1,7 @@
+ mod activate;
+ mod config;
+ mod direct_init;
++mod early_mounts;
+ mod env_generator;
+ mod etc_overlay;
+ mod fs;

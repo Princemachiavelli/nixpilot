@@ -483,7 +483,7 @@
 
     if (line.includes('NOTICE:  BL') || line.includes('BL31:')) setStage('tfa');
     else if (line.includes('Booting Linux on physical CPU') || line.includes('Linux version ')) setStage('kernel');
-    else if (line.includes('Run /sbin/init') || line.includes('stage2-init')) setStage('stage2');
+    else if (line.includes('Run /sbin/init') || line.includes('nixos-init')) setStage('stage2');
     else if (line.includes('systemd[1]: systemd ')) setStage('systemd');
     else if (line.includes('magic.service') || line.includes('Starting Magic')) setStage('magic');
     else if (line.includes('nixpilot-ui:') || line.includes('DRM handoff to client') || line.includes('Started Native Rust openpilot mici UI')) setStage('ui');

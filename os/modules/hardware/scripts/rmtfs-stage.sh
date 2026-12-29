@@ -26,7 +26,6 @@ stage_efs() {
   local src="${part_dev[$1]:-/dev/disk/by-partlabel/$1}" dst="/run/rmtfs/$2" tmp="/run/rmtfs/.$2.tmp.$$"
   if [ ! -f "$dst" ]; then
     if [ -e "$src" ]; then
-      rm -f "$tmp"
       if ! dd if="$src" of="$tmp" bs=1M count=2 status=none; then
         rm -f "$tmp"
         return 1

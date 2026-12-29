@@ -54,10 +54,9 @@ let
     "systemd-sysctl"
     "userborn"
     "nixpilot-boot-gate"
-  ]
-  ++ lib.optionals ((cfg.init or "c") == "nixos-init") [
-    "nixpilot-panel"
-    "nixpilot-root-files"
+    # local-fs.target waits for these through systemd-tmpfiles-setup-dev-early and userborn
+    "kmod-static-nodes"
+    "systemd-remount-fs"
   ];
   mkPriorityDropin =
     {
@@ -107,6 +106,8 @@ in
           appSlice = cfg.cgroupCpus;
         })
         (mkPriorityDropin { unit = "nixpilot-tetherd@"; })
+        # All early units wait for its start. It stays on the background CPUs.
+        (mkPriorityDropin { unit = "systemd-journald"; })
         (mkPriorityDropin {
           unit = "sshd@";
           appSlice = cfg.cgroupCpus;

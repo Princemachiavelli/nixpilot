@@ -165,7 +165,7 @@ Other tests of the final kernel: `device-tcg` boot VM, `uefi-boot` VM and the fu
 ## 8. Found during the search
 
 - **Interconnect node race (fixed, 18bb537):** two providers probed at the same time and both created the same node. USB, LTE and an i2c bus then never probed. No lost link in at least 55 starts with the fix.
-- **Disk names are not fixed:** the LUNs are found in parallel, and `sde` and `sdf` could change places. Two places use `/dev/sde`: `stage2-init.c` (access rights) and `os/agnos/patches/magic-slot-label.patch` (slot label). Use `/dev/disk/by-partlabel` where possible. No failure was seen.
+- **Disk names are not fixed:** the LUNs are found in parallel, and `sde` and `sdf` could change places. Two places use `/dev/sde`: `os/modules/hardware/init.nix` (access rights) and `os/agnos/patches/magic-slot-label.patch` (slot label). Use `/dev/disk/by-partlabel` where possible. No failure was seen.
 
 ## 9. A/B test: stock XBL against U-Boot
 

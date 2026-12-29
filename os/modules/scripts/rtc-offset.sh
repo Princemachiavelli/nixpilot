@@ -10,34 +10,35 @@ BOOT_TYPE_FILE="/run/nixpilot-rtc/boot-type"
 MIN_VALID=1767225600 # 2026-01-01 UTC
 
 case "${1:-}" in
+# This runs in the busiest part of the boot, so it uses bash builtins where it can.
+# RuntimeDirectory= makes /run/nixpilot-rtc.
 restore)
   [ -r "$RTC_EPOCH" ] || exit 0
-  mkdir -p "$(dirname "$RESET_FLAG")" 2>/dev/null || true
   if [ ! -r "$STATE" ]; then
-    printf 'cold-no-state\n' >"$BOOT_TYPE_FILE" 2>/dev/null || true
-    touch "$RESET_FLAG" 2>/dev/null || true
+    { printf 'cold-no-state\n' >"$BOOT_TYPE_FILE"; } 2>/dev/null || true
+    { : >"$RESET_FLAG"; } 2>/dev/null || true
     exit 0
   fi
-  rtc_now=$(cat "$RTC_EPOCH" 2>/dev/null || echo "")
+  read -r rtc_now 2>/dev/null <"$RTC_EPOCH" || exit 0
   read -r rtc_saved wall_saved <"$STATE" 2>/dev/null || exit 0
   [[ $rtc_now =~ ^[0-9]+$ && $rtc_saved =~ ^[0-9]+$ && $wall_saved =~ ^[0-9]+$ ]] || exit 0
   [ "$wall_saved" -ge "$MIN_VALID" ] || exit 0
-  now=$(date +%s)
+  now=$EPOCHSECONDS
   if [ "$rtc_now" -ge "$rtc_saved" ] && [ $((rtc_now - rtc_saved)) -lt 31536000 ]; then
     delta=$((rtc_now - rtc_saved))
     target=$((wall_saved + delta))
     printf 'warm delta=%s\n' "$delta" >"$BOOT_TYPE_FILE" 2>/dev/null || true
     if [ $((target - now)) -gt 1 ] || [ $((now - target)) -gt 1 ]; then
       date -u -s "@$target" >/dev/null
-      echo "nixpilot-rtc: restored wall clock from PM8998 rtc0 (+${delta}s since save -> $(date -u -Is))"
+      TZ=UTC printf 'nixpilot-rtc: restored wall clock from PM8998 rtc0 (+%ss since save -> %(%FT%T+00:00)T)\n' "$delta" -1
     fi
   else
     printf 'cold-rtc-reset rtc_now=%s rtc_saved=%s\n' "$rtc_now" "$rtc_saved" >"$BOOT_TYPE_FILE" 2>/dev/null || true
     if [ "$wall_saved" -gt "$now" ]; then
       date -u -s "@$wall_saved" >/dev/null
-      echo "nixpilot-rtc: rtc0 reset (power loss); advanced clock floor to $(date -u -Is)"
+      TZ=UTC printf 'nixpilot-rtc: rtc0 reset (power loss); advanced clock floor to %(%FT%T+00:00)T\n' -1
     fi
-    touch "$RESET_FLAG" 2>/dev/null || true
+    { : >"$RESET_FLAG"; } 2>/dev/null || true
   fi
   ;;
 save)
