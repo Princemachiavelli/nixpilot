@@ -406,6 +406,7 @@ in
       inherit (final.linux_7_3) version;
       # mici_defconfig.fragment sets CONFIG_LOCALVERSION="-mici"
       modDirVersion = "${final.linux_7_3.modDirVersion}-mici";
+      features.efiBootStub = true;
       inherit src;
       configfile = final.stdenv.mkDerivation {
         name = "agnos-mainline${lib.optionalString (camera != "none") "-${camera}"}-kernel-config";
@@ -539,6 +540,7 @@ in
     final.linuxManualConfig {
       inherit (final.linux_7_3) version;
       modDirVersion = "${final.linux_7_3.modDirVersion}-mici";
+      features.efiBootStub = true;
       inherit src;
       configfile = final.stdenv.mkDerivation {
         name = "agnos-mainline-vm-kernel-config";

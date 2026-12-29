@@ -1,17 +1,31 @@
-# Native UEFI / systemd-boot configuration for comma four (SDM845) when abl_a runs
-# abl-uefi-chainloader.img instead of Qualcomm's Android LinuxLoader.
+# Native UEFI boot for comma four (SDM845): U-Boot in xbl_b (pkgs/xbl-uboot) starts systemd-boot
+# from the ESP, and systemd-boot starts Linux. ABL and boot_a/b are only the fallback.
 #
-# Uses stock upstream NixOS boot.loader.systemd-boot with:
-#   - bootCounting (+3 -> +2 -> +1 automatic fallback to last blessed generation)
-#   - native devicetree loading (hardware.deviceTree.name + Linux CONFIG_EFI_STUB=y)
-#   - systemd-bless-boot.service ordered after boot.service (openpilot/hardware health gate)
+# All of it uses upstream NixOS and systemd parts, without own install scripts or services:
+#   - `boot.loader.systemd-boot` writes the boot loader, kernels, device trees and entries to the ESP
+#     at each `switch-to-configuration switch|boot`.
+#   - Boot counting: a new entry has `tries` attempts. `systemd-bless-boot` marks it good after
+#     boot.service. An entry without attempts left is skipped for the previous generation.
+#   - `hardware.deviceTree.overlays` turns on the vision DSP (CDSP).
+#   - `boot.loader.systemd-boot.extraFiles` puts the firmware on the ESP as a UEFI capsule. U-Boot
+#     installs it at the next start if xbl_b has a different image, and restores the fallback
+#     image (stock XBL) if three starts do not get to the tmpfiles rule below.
 {
   config,
   lib,
+  options,
+  pkgs,
   ...
 }:
 let
   cfg = config.nixpilot.uefiBoot;
+  espMount = config.boot.loader.efi.efiSysMountPoint;
+  emptyInitrd =
+    pkgs.buildPackages.runCommand "empty-initrd" { nativeBuildInputs = [ pkgs.buildPackages.cpio ]; }
+      ''
+        mkdir -p $out root/dev
+        (cd root && find . -print0 | sort -z | cpio --null -o -H newc -R +0:+0 --reproducible --quiet) > $out/initrd
+      '';
 in
 {
   options.nixpilot.uefiBoot = {
@@ -20,7 +34,7 @@ in
     espDevice = lib.mkOption {
       type = lib.types.str;
       default = "/dev/disk/by-partlabel/cache";
-      description = "Block device for the FAT32 EFI System Partition (/boot).";
+      description = "Block device for the FAT EFI System Partition (/boot).";
     };
 
     deviceTreeName = lib.mkOption {
@@ -37,60 +51,134 @@ in
 
     configurationLimit = lib.mkOption {
       type = lib.types.ints.positive;
-      default = 5;
-      description = "Maximum NixOS generations kept on the 128 MiB ESP.";
+      default = 2;
+      description = "NixOS generations with an entry on the ESP. scripts/deploy-device keeps the same number in the store.";
     };
 
     slotSuffix = lib.mkOption {
       type = lib.types.str;
       default = "_a";
-      description = "Slot suffix passed to stage2-init for /firmware (modem_<slot>) and /dsp (dsp_<slot>).";
+      description = "Slot of the root file system, and of /firmware (modem_<slot>) and /dsp (dsp_<slot>) in stage2-init.";
+    };
+
+    firmware = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = config.nixpilot.pkgs.xbl-uboot-image;
+      defaultText = lib.literalExpression "config.nixpilot.pkgs.xbl-uboot-image";
+      description = "Firmware that U-Boot installs to xbl_b (null: do not manage the firmware).";
     };
   };
 
   config = lib.mkIf cfg.enable {
-    fileSystems."/boot" = {
+    assertions = [
+      {
+        assertion = !config.nixpilot.patchXblSplash;
+        message = "nixpilot.patchXblSplash changes the XBL partition that has U-Boot (nixpilot.uefiBoot).";
+      }
+    ];
+
+    fileSystems.${espMount} = {
       device = cfg.espDevice;
       fsType = "vfat";
+      noCheck = true;
+      # nofail: Linux starts also without the ESP. No automount: each service with ProtectSystem=
+      # opens /boot, and would wait for a missing ESP. The tmpfiles rule below needs the mount.
       options = [
         "fmask=0077"
         "dmask=0077"
         "nofail"
+        "x-systemd.device-timeout=10s"
+        "x-systemd.before=systemd-tmpfiles-setup.service"
       ];
     };
 
     boot.loader = {
       efi.canTouchEfiVariables = false;
-      timeout = lib.mkDefault 1;
+      efi.efiSysMountPoint = "/boot";
+      timeout = lib.mkForce 0;
+      initScript.enable = lib.mkForce false;
       systemd-boot = {
         enable = true;
         editor = false;
         consoleMode = "keep";
-        configurationLimit = cfg.configurationLimit;
+        inherit (cfg) configurationLimit;
+        # The profiles of one generation have the same kernel. Sort them after the base entries, so
+        # that a bad kernel falls back to the previous generation without a try of each profile.
+        sortKey = lib.mkIf config.nixpilot.isSpecialisation "nixos-profile";
         bootCounting = {
           enable = true;
-          tries = cfg.tries;
+          inherit (cfg) tries;
+        };
+        extraFiles = lib.mkIf (cfg.firmware != null) {
+          "EFI/UpdateCapsule/xbl-uboot.cap" = "${cfg.firmware}/xbl-uboot.cap";
+          "XBLREST.IMG" = "${cfg.firmware}/XBLREST.IMG";
+          "XBLREST.CRC" = "${cfg.firmware}/XBLREST.CRC";
         };
       };
     };
 
+    # Linux started: end the firmware trial of U-Boot (ubguard).
+    systemd.tmpfiles.rules = lib.mkIf (cfg.firmware != null) [ "r ${espMount}/UBTRIAL.BIN" ];
+
+    # The fallback path (stock XBL, ABL, boot_a) starts /sbin/init: the same profile as now.
+    systemd.tmpfiles.settings.nixpilot-fallback-init."/sbin/init"."L+".argument =
+      "/nix/var/nix/profiles/system"
+      + lib.optionalString config.nixpilot.isSpecialisation "/specialisation/${config.nixpilot.profile}"
+      + "/init";
+
+    # The kernel mounts the root file system itself (boot.initrd.enable = false), but the installer of
+    # systemd-boot needs an initrd in the boot data. Give it an empty one: without /init in it, the
+    # kernel continues with root=.
+    boot.bootspec.writer = ''
+      ${options.boot.bootspec.writer.default}
+      ${pkgs.buildPackages.jq}/bin/jq --sort-keys --arg initrd ${emptyInitrd}/initrd \
+        '."org.nixos.bootspec.v1".initrd = $initrd' $out/boot.json > boot.json
+      cp boot.json $out/boot.json
+    '';
+
     hardware.deviceTree = lib.mkIf (cfg.deviceTreeName != null) {
       enable = true;
       name = cfg.deviceTreeName;
+      filter = baseNameOf cfg.deviceTreeName;
+      overlays = lib.mkIf config.nixpilot.dsp.enable [
+        {
+          name = "enable-cdsp";
+          dtsText = ''
+            /dts-v1/;
+            /plugin/;
+            / {
+              compatible = "qcom,sdm845";
+              fragment@0 {
+                target-path = "/remoteproc-cdsp";
+                __overlay__ {
+                  status = "okay";
+                  firmware-name = "cdsp.mdt";
+                };
+              };
+            };
+          '';
+        }
+      ];
     };
 
-    # Provide androidboot.slot_suffix when booting via systemd-boot instead of stock Android ABL
-    # so stage2-init mounts /firmware (modem_<slot>) and /dsp (dsp_<slot>) cleanly, and pass
-    # efi=noruntime since Qualcomm SDM845 XBL disables UEFI VariableServices (SecurityFlag=0xC4).
-    boot.kernelParams = [
-      "efi=noruntime"
-      "androidboot.slot_suffix=${cfg.slotSuffix}"
-    ];
+    # The command line of boot.img, and the parts that ABL adds.
+    boot.kernelParams = lib.mkForce (
+      lib.splitString " " config.nixpilot.bootImg.cmdline
+      ++ [
+        "root=PARTLABEL=system${cfg.slotSuffix}"
+        "rootwait"
+        "ro"
+        "androidboot.slot_suffix=${cfg.slotSuffix}"
+        "androidboot.hardware=qcom"
+      ]
+    );
 
-    # Bless the current NixOS generation only after boot.service confirms hardware/openpilot health.
-    systemd.services.systemd-bless-boot = lib.mkIf (config.systemd.services ? boot) {
-      after = [ "boot.service" ];
-      wants = [ "boot.service" ];
+    # systemd-bless-boot marks the entry good after boot-complete.target. A failed boot.service
+    # (hardware setup) stops that, and the entry loses one of its tries at each boot.
+    systemd.generators.systemd-bless-boot-generator = lib.mkForce "${config.systemd.package}/lib/systemd/system-generators/systemd-bless-boot-generator";
+    systemd.services.boot = {
+      requiredBy = [ "boot-complete.target" ];
+      before = [ "boot-complete.target" ];
     };
   };
 }

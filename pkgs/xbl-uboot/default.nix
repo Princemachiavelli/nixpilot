@@ -22,6 +22,8 @@
   enableEarlyHangTest ? false,
 }:
 let
+  # The production build updates itself from the ESP. The debug builds do not.
+  enableCapsule = !(enableDevUsb || enableDebugVideo || enableUsbConsole || enableRamdumpLog);
   miciUbootDtsi = writeText "sdm845-comma-mici-u-boot.dtsi" ''
     / {
       /* Exact comma four (mici) 4 GiB LPDDR4X range verified from stock ABL /proc/iomem
@@ -108,7 +110,7 @@ let
       else if enableRamdumpLog then
         "ubdiag; ubstamp guard; ${boardPrep}; ubstamp board; fatwrite scsi 0:b 0x80001000 /UB_QUP.LOG 0x4000; bootefi bootmgr; fatwrite scsi 0:b 0x80001000 /UBOOT_FAIL.LOG 0x4000; reset"
       else
-        "ubguard; ubstamp guard; ${boardPrep}; ubstamp board; bootefi bootmgr; reset"
+        "ubguard; ubstamp guard; ${boardPrep}; ubstamp board; ${lib.optionalString enableCapsule "ubcap; "}bootefi bootmgr; reset"
     }
     ${lib.optionalString (enableDevUsb || enableUsbConsole) ''
       fastboot=fastboot -l $fastboot_addr_r usb 0
@@ -167,10 +169,17 @@ in
     CONFIG_PANIC_HANG=y
     CONFIG_WATCHDOG_TIMEOUT_MSECS=${if enableRamdumpLog then "15000" else "30000"}
 
-    # We flash xbl_a/xbl_b directly from Linux; UEFI capsule updates are unnecessary
+    # Firmware updates: NixOS puts a capsule on the ESP, U-Boot writes it to xbl_b (image.nix).
+    # Linux cannot set OsIndications, so the file alone starts the update.
     CONFIG_EFI_RUNTIME_UPDATE_CAPSULE=n
-    CONFIG_EFI_CAPSULE_ON_DISK=n
-    CONFIG_EFI_CAPSULE_FIRMWARE_RAW=n
+    ${if enableCapsule then ''
+      CONFIG_EFI_CAPSULE_ON_DISK=y
+      CONFIG_EFI_IGNORE_OSINDICATIONS=y
+      CONFIG_EFI_CAPSULE_FIRMWARE_RAW=y
+    '' else ''
+      CONFIG_EFI_CAPSULE_ON_DISK=n
+      CONFIG_EFI_CAPSULE_FIRMWARE_RAW=n
+    ''}
 
     # Trim non-SDM845 SoC clock drivers and unused peripherals
     # Replace Qualcomm GENI UART with nulldev-serial (zero MMIO on unclocked QUPv3 when
@@ -245,9 +254,9 @@ in
       CONFIG_CMD_USB=n
       CONFIG_CMD_USB_MASS_STORAGE=n
       CONFIG_CMD_DFU=n
-      CONFIG_DFU=n
       CONFIG_DFU_MMC=n
-      CONFIG_DFU_SCSI=n
+      CONFIG_DFU=${if enableCapsule then "y" else "n"}
+      CONFIG_DFU_SCSI=${if enableCapsule then "y" else "n"}
     ''}
   '';
 
@@ -277,6 +286,7 @@ in
     ./fix-save-boot-params.patch
     ./fix-smmu-stream-mask.patch
     ./early-dcache.patch
+    ./capsule-only-when-present.patch
   ];
   postPatch = (old.postPatch or "") + ''
     cp ${agnos-builder-mainline}/kernel/dts/sdm845-comma-mici.dts dts/upstream/src/arm64/qcom/sdm845-comma-mici.dts

@@ -586,7 +586,8 @@ fi
 
 if [ "$SKIP_GC" -eq 0 ]; then
   echo "Pruning old system generations and running native nix-store --gc..."
-  "${SSH_CMD[@]}" 'sudo NIX_REMOTE=daemon nix-env -p /nix/var/nix/profiles/system --delete-generations old && sudo NIX_REMOTE=daemon nix-store --gc'
+  # systemd-boot falls back to the previous generation, so keep that one too
+  "${SSH_CMD[@]}" 'keep=old; grep -qs ^boot_loader=systemd-boot /run/current-system/nixpilot-meta && keep=+2; sudo NIX_REMOTE=daemon nix-env -p /nix/var/nix/profiles/system --delete-generations "$keep" && sudo NIX_REMOTE=daemon nix-store --gc'
 fi
 
 # Verify core openpilot + modeld/tinygrad imports, rollback watcher, and disk usage

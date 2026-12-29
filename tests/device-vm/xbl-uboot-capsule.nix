@@ -1,0 +1,171 @@
+# U-Boot firmware update test in QEMU (aarch64, UFS with 6 LUNs): the capsule path of pkgs/xbl-uboot.
+#
+# QEMU has no SDM845, so this builds the same U-Boot source for the QEMU board, with the production
+# ubdiag.c (ubguard, ubcap) and the Qualcomm capsule target search. It checks these cases:
+#   1. A capsule with a new image: U-Boot writes it to xbl_b, resets, and starts a trial. Without a
+#      confirmation from Linux, the fourth start restores the fallback image.
+#   2. A capsule with the installed image: U-Boot removes it and does not write xbl_b.
+#   3. A capsule without a good fallback image: U-Boot removes it and does not write xbl_b.
+{
+  runCommand,
+  pkgsCross,
+  qemu,
+  dosfstools,
+  mtools,
+  jq,
+  util-linux,
+  python3,
+  ubootTools,
+  dtc,
+  xbl-uboot,
+}:
+let
+  src = ../../pkgs/xbl-uboot;
+  uboot =
+    (pkgsCross.aarch64-multiplatform.buildUBoot {
+      defconfig = "qemu_arm64_defconfig";
+      extraMeta.platforms = [ "aarch64-linux" ];
+      filesToInstall = [ "u-boot.bin" ];
+      extraConfig = ''
+        CONFIG_UFS=y
+        CONFIG_UFS_PCI=y
+        CONFIG_CMD_UFS=y
+        CONFIG_CMD_SCSI=y
+        CONFIG_CMD_FAT=y
+        CONFIG_FAT_WRITE=y
+        CONFIG_BOOTDELAY=-2
+        CONFIG_EFI_CAPSULE_ON_DISK=y
+        CONFIG_EFI_CAPSULE_ON_DISK_EARLY=n
+        CONFIG_EFI_IGNORE_OSINDICATIONS=y
+        CONFIG_EFI_CAPSULE_FIRMWARE_RAW=y
+        CONFIG_EFI_CAPSULE_FIRMWARE_FIT=n
+        CONFIG_DFU=y
+        CONFIG_DFU_SCSI=y
+        # The QEMU board would replace the target with its NOR flash
+        CONFIG_SET_DFU_ALT_INFO=n
+        # As on Snapdragon boards
+        CONFIG_SYS_DFU_DATA_BUF_SIZE=0x200000
+        CONFIG_SYS_MALLOC_LEN=0x10000000
+        CONFIG_USE_BOOTCOMMAND=y
+        CONFIG_USE_PREBOOT=n
+        CONFIG_BOOTCOMMAND="setenv loadaddr 0xa0000000; ufs init; scsi scan; ubguard; ubcap; bootefi bootmgr; echo NO-LINUX; sleep 6; reset"
+      '';
+    }).overrideAttrs
+      (old: {
+        inherit (xbl-uboot) src;
+        postPatch = (old.postPatch or "") + ''
+          sed -e 's/0x17980000UL/0x7f001000UL/' -e '/^EVENT_SPY_SIMPLE/d' ${src}/ubdiag.c > cmd/ubdiag.c
+          echo 'static int guard_early(void) __attribute__((unused)); void ubcache_enable(void) {}' >> cmd/ubdiag.c
+          sed -e 's/#include "qcom-priv.h"/enum { QCOM_BOOT_SOURCE_ANDROID = 1, QCOM_BOOT_SOURCE_XBL }; static int qcom_boot_source = QCOM_BOOT_SOURCE_XBL;/' \
+            arch/arm/mach-snapdragon/capsule_update.c > cmd/capsule_update.c
+          echo 'obj-y += ubdiag.o capsule_update.o' >> cmd/Makefile
+          sed -i '/^#ifdef CONFIG_ARM64$/,/^#endif .* EFI_HAVE_CAPSULE_SUPPORT/s/#if IS_ENABLED(CONFIG_EFI_HAVE_CAPSULE_SUPPORT)/#if 0/' \
+            board/emulation/qemu-arm/qemu-arm.c
+        '';
+      });
+in
+runCommand "xbl-uboot-capsule-test"
+  {
+    nativeBuildInputs = [
+      qemu
+      dosfstools
+      mtools
+      jq
+      util-linux
+      python3
+      ubootTools
+      dtc
+    ];
+    passthru = { inherit uboot; };
+  }
+  ''
+    # EL2: ubguard uses SMC calls
+    machine=(-M virt,virtualization=on -cpu cortex-a72 -m 3G)
+    qemu-system-aarch64 "''${machine[@]}" -machine dumpdtb=virt.dtb 2>/dev/null
+    guid=$(mkeficapsule guidgen virt.dtb UBOOT_XBL_PARTITION | grep -oiE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' | tail -n 1)
+    python3 - <<'E'
+    import random, struct, zlib
+    img = lambda seed: b"\x7fELF" + random.Random(seed).randbytes(3670016 - 4)
+    old, new, good = (img(seed) for seed in (1, 2, 3))
+    open("old", "wb").write(old); open("new", "wb").write(new); open("good", "wb").write(good)
+    open("crc", "wb").write(struct.pack("<I", zlib.crc32(good))); open("badcrc", "wb").write(b"\1\2\3\4")
+    E
+    mkeficapsule --index 1 --guid "$guid" new new.cap
+
+    # setup <installed image> <crc file>
+    setup() {
+      rm -f lun*.img
+      truncate -s 160M lun0.img
+      { echo 'label: gpt'; for i in 1 2 3 4 5 6 7 8 9 10; do echo 'size=1M'; done; echo 'size=128M, name=cache, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B'; } \
+        | sfdisk -q --sector-size 4096 lun0.img
+      esp=$(sfdisk --sector-size 4096 -J lun0.img | jq '.partitiontable.partitions[10].start')
+      rm -f esp.img; truncate -s 128M esp.img; mkfs.vfat -F 16 -S 4096 -s 1 -n ESP esp.img >/dev/null
+      mmd -i esp.img ::/EFI ::/EFI/UpdateCapsule
+      mcopy -i esp.img good ::/XBLREST.IMG; mcopy -i esp.img $2 ::/XBLREST.CRC
+      mcopy -i esp.img new.cap ::/EFI/UpdateCapsule/xbl-uboot.cap
+      dd if=esp.img of=lun0.img bs=4096 seek=$esp conv=notrunc status=none
+      for l in 3 4 5; do truncate -s 4M lun$l.img; done
+      # As on the device: both slots, only xbl_b has the "active" flag (GPT attribute 50)
+      for l in 1:xbl_a: 2:xbl_b:,attrs=GUID:50; do
+        IFS=: read -r n name attrs <<<"$l"
+        truncate -s 4M lun$n.img
+        printf 'label: gpt\nfirst-lba: 6\nstart=6, size=896, name=%s%s\n' "$name" "$attrs" | sfdisk -q --sector-size 4096 lun$n.img
+        dd if=$1 of=lun$n.img bs=4096 seek=6 conv=notrunc status=none
+      done
+    }
+    # boot <log> <pattern> <count>: run until the pattern is in the log <count> times
+    boot() {
+      local a=() l q
+      for l in 0 1 2 3 4 5; do a+=(-drive if=none,id=d$l,format=raw,file=lun$l.img -device ufs-lu,drive=d$l,bus=ufs0,lun=$l); done
+      qemu-system-aarch64 "''${machine[@]}" -nographic -bios ${uboot}/u-boot.bin -device ufs,id=ufs0 "''${a[@]}" -serial file:$1 -monitor none >/dev/null 2>&1 &
+      q=$!
+      for _ in $(seq 240); do [ -e $1 ] && [ "$(grep -ca "$2" $1)" -ge $3 ] && break; sleep 0.5; done
+      sleep 1; kill $q; wait $q 2>/dev/null || true
+      log=$1; echo "== $1"; grep -aE 'ubguard|ubcap|apsule|Reboot|NO-LINUX' $1 || true
+      [ "$(grep -ca "$2" $1)" -ge $3 ] || { tail -c 3000 $1; echo "FAIL: '$2' not $3 times in $1"; exit 1; }
+      dd if=lun0.img of=esp.img bs=4096 skip=$esp count=32768 status=none
+      dd if=lun1.img of=slot_a bs=4096 skip=6 count=896 status=none
+      dd if=lun2.img of=slot_b bs=4096 skip=6 count=896 status=none
+    }
+    same() {
+      cmp "$1" "$2" && return
+      # Name the known image (or capsule) that each 4096-byte block comes from
+      python3 - "$1" <<'E'
+    import itertools, sys
+    known = {k: open(k, "rb").read() for k in ("old", "new", "good", "new.cap")}
+    got = open(sys.argv[1], "rb").read()
+    def source(i):
+        b = got[i : i + 4096]
+        return next((f"{k} at {p - i:+}" for k, d in known.items() if (p := d.find(b)) >= 0), "unknown " + b[:8].hex())
+    for k, g in itertools.groupby(range(0, len(got), 4096), source):
+        g = list(g); print(f"blocks {g[0] // 4096}-{g[-1] // 4096}: {k}")
+    E
+      sed -n '/ubcap: install/,/Reboot after/p' "$log"
+      echo "FAIL: $3"; exit 1
+    }
+    absent() { ! mdir -b -i esp.img "::$1" >/dev/null 2>&1 || { echo "FAIL: $1 is still on the ESP"; exit 1; }; }
+
+    setup old crc
+    boot install.log NO-LINUX 1
+    same slot_b new "the capsule was not written to xbl_b"
+    same slot_a old "xbl_a changed"
+    absent /EFI/UpdateCapsule/xbl-uboot.cap
+    mdir -b -i esp.img ::/UBTRIAL.BIN
+    boot unconfirmed.log 'restore result 0x600d' 1
+    same slot_b good "the fallback was not restored"
+
+    setup new crc
+    boot same.log NO-LINUX 1
+    grep -aq 'ubcap: capsule removed: already installed' same.log
+    same slot_b new "xbl_b changed"
+    absent /EFI/UpdateCapsule/xbl-uboot.cap
+    absent /UBTRIAL.BIN
+
+    setup old badcrc
+    boot nofallback.log NO-LINUX 1
+    grep -aq 'ubcap: capsule removed: no good fallback image' nofallback.log
+    same slot_b old "xbl_b changed without a fallback"
+    absent /EFI/UpdateCapsule/xbl-uboot.cap
+
+    mkdir $out; cp *.log $out/
+  ''

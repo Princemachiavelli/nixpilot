@@ -27,6 +27,11 @@ Generic nixpilot build, deployment, OS, and fork items. Vehicle-specific checkli
 - [ ] **Remove `sudo` privilege escalation from services and scripts.** Audit and eliminate `sudo` calls inside systemd services and helper scripts (e.g., `/usr/comma/modem.py` running `sudo pppd`/`ip`/`resolvectl`/`systemctl`, `nixpilot-boot-watchdog`, `comma-system.nix` hooks, UI profile switcher) in favor of proper systemd service privileges, capabilities (`CAP_NET_ADMIN`), polkit/D-Bus policies, or dedicated privileged helper units.
 - [ ] **Separate SSH admin user from `comma` service user.** Currently both SSH login sessions and `comma.service` run as UID 1000 (`comma`), sharing IPC namespace / `/dev/shm/msgq_*` (mitigated for now via `RemoveIPC = false`). Consider running openpilot under a dedicated system user (`DynamicUser` or system UID < 1000) isolated from interactive SSH sessions.
 
+## Performance
+
+- [ ] **Measure `mapsd` with ignition on.** It used 98-100% of one core (comma4, parked, 2026-12-28), because it rendered the map (about 40 ms) at 20 Hz, also without movement. `features/early-e2e/openpilot/0006-mapsd-render-only-on-movement.patch` renders only after 1 m of movement and at most 5 times per second. The unit test passes. The CPU use on the comma4 is not measured yet.
+- [ ] **`ascent-route-replay-test` fails** (also at 246dc50): at 17 mph with the right blinker, `DesireHelper` gives `turnRight` and the test expects `none`. The blinker timing changed in `early-e2e/0005`. Find out which one is correct.
+
 ## Pre-Linux Boot & Bootloader
 
 - [x] **Port Qualcomm `boot_stats` driver (no `/dev/mem`).** Implemented `pkgs/kernels/patches/qcom-sdm845-boot-stats.patch` (`CONFIG_QCOM_BOOT_STATS`, DT node `boot-stats@3f6b0` under `sram@14680000`) exposing PBL/XBL/ABL 32.768 kHz IMEM timestamps at `/sys/kernel/qcom_boot_stats` without `CONFIG_DEVMEM`, collected automatically into journald and `/data/nixpilot/boot-metrics.jsonl` by `nixpilot-boot-confirm.service`.

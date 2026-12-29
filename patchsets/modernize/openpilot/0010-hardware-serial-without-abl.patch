@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Mon, 28 Dec 2026 16:45:00 -0800
+Subject: [PATCH] hardware: get the serial number without ABL
+
+ABL adds androidboot.serialno to the kernel command line. With U-Boot and systemd-boot there is no
+ABL, so make the same number from the UFS serial number.
+---
+diff --git a/openpilot/common/hardware/comma/hardware.py b/openpilot/common/hardware/comma/hardware.py
+--- a/openpilot/common/hardware/comma/hardware.py
++++ b/openpilot/common/hardware/comma/hardware.py
+@@ -4,6 +4,7 @@
+ import socket
+ import subprocess
+ import time
++import zlib
+ from functools import cached_property, lru_cache
+ from pathlib import Path
+ 
+@@ -114,7 +115,12 @@
+     self.reboot()
+ 
+   def get_serial(self):
+-    return self.get_cmdline()['androidboot.serialno']
++    serial = self.get_cmdline().get('androidboot.serialno')
++    if serial is None:
++      # Without ABL (UEFI boot), make the same number as ABL: the CRC-32 of the UFS serial number in UTF-16BE
++      descriptor = Path('/sys/bus/platform/devices/1d84000.ufshc/string_descriptors/serial_number')
++      serial = f'{zlib.crc32(descriptor.read_text().strip().encode("utf-16-be")):x}'
++    return serial
+ 
+   def get_voltage(self):
+     with open(f"{hwmon('ina231')}/in1_input") as f:

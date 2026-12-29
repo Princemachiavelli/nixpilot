@@ -966,6 +966,10 @@ in
               "$host/openpilot/selfdrive/controls/tests/test_leads.py" \
               "$host/openpilot/selfdrive/car/tests/test_cruise_speed.py" \
               "$host/openpilot/selfdrive/navigation/tests/test_navigation.py" 2>&1 | tee $out
+            # with the vehicle patches (features/early-e2e: mapsd)
+            host="${stacks.example-ascent-2023.openpilot-host { }}"
+            PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo" pytest -v -o cache_dir=/tmp/pytest-cache-ascent \
+              "$host/openpilot/selfdrive/navigation/tests/test_navigation.py" 2>&1 | tee -a $out
           '';
 
       # Verify content-addressed panda-fw determinism:
@@ -1408,6 +1412,9 @@ in
         // {
           gpu-isp-math-test-mainline-pix = gpuIspMathTest;
           boot-rollback-test = bootRollbackTest;
+          xbl-uboot-capsule-test = pkgs.callPackage ../tests/device-vm/xbl-uboot-capsule.nix {
+            inherit (npPkgsDevice) xbl-uboot;
+          };
           nav-bridge-test = navBridgeTest;
           dashcam-viewer-test = dashcamViewerTest;
           panda-enum-control-test = pandaEnumControlTest;

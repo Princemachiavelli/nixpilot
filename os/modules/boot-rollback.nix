@@ -290,7 +290,8 @@ in
       device=${cfg.device}
       profile=${cfg.profile}
       rev=${cfg.nixpilotRev}
-      boot_img=${cfg.firmwarePkgs.bootImg}
+      boot_img=${lib.optionalString (!cfg.uefiBoot.enable) "${cfg.firmwarePkgs.bootImg}"}
+      boot_loader=${if cfg.uefiBoot.enable then "systemd-boot" else "abl"}
       EOF
     '';
 

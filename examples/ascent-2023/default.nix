@@ -13,6 +13,7 @@ let
         splashImage = ./duckpilot-splash.png;
         tailscale.enable = true;
         driverCameraIrMaxPercent = 15;
+        uefiBoot.enable = true;
 
         mapd = {
           enable = true;

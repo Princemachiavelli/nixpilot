@@ -30,6 +30,7 @@
 #include <command.h>
 #include <cpu_func.h>
 #include <bootstage.h>
+#include <efi_loader.h>
 #include <env.h>
 #include <event.h>
 #include <fs.h>
@@ -52,6 +53,7 @@
 #define CRC_FILE	"/XBLREST.CRC"
 #define REC_MAGIC	0x54534255U	/* "UBST" */
 #define TRIAL_FILE	"/UBTRIAL.BIN"
+#define CAP_FILE	"/EFI/UpdateCapsule/xbl-uboot.cap"
 #define TRIAL_MAGIC	0x52544255U	/* "UBTR" */
 #define MAX_TRIES	3
 
@@ -193,13 +195,11 @@ static int save_rec(void *tmp)
 	return memcmp(tmp, rec, sizeof(rec)) ? -3 : 0;
 }
 
-static u32 restore_xbl(u8 *buf)
+/* Read the fallback image and check it. Returns 0 when it is good. */
+static u32 load_fallback(u8 *buf)
 {
-	u8 *back = buf + 2 * XBL_SIZE;
-	struct disk_partition part;
-	struct blk_desc *desc;
 	loff_t len;
-	u32 want, i;
+	u32 want;
 
 	if (esp_read(CRC_FILE, buf, 4, &len) || len != 4)
 		return 1;
@@ -208,12 +208,35 @@ static u32 restore_xbl(u8 *buf)
 		return 2;
 	if (memcmp(buf, "\177ELF", 4) || crc32(0, buf, XBL_SIZE) != want)
 		return 3;
+	return 0;
+}
 
-	desc = blk_get_dev("scsi", XBL_DEV);
+static struct blk_desc *find_xbl(struct disk_partition *part, u32 *err)
+{
+	struct blk_desc *desc = blk_get_dev("scsi", XBL_DEV);
+
+	*err = 4;
 	if (!desc || desc->lun != XBL_DEV || desc->blksz != 4096)
-		return 4;
-	if (part_get_info_by_name(desc, "xbl_b", &part) < 0 || part.size != XBL_BLKS)
-		return 5;
+		return NULL;
+	*err = 5;
+	if (part_get_info_by_name(desc, "xbl_b", part) < 0 || part->size != XBL_BLKS)
+		return NULL;
+	return desc;
+}
+
+static u32 restore_xbl(u8 *buf)
+{
+	u8 *back = buf + 2 * XBL_SIZE;
+	struct disk_partition part;
+	struct blk_desc *desc;
+	u32 rc, i;
+
+	rc = load_fallback(buf);
+	if (rc)
+		return rc;
+	desc = find_xbl(&part, &rc);
+	if (!desc)
+		return rc;
 
 	/* 64 KiB writes: the size already proven on this UFS path. FUA is always set. */
 	for (i = 0; i < XBL_BLKS; i += 16) {
@@ -493,6 +516,70 @@ static int do_ubguard(struct cmd_tbl *cmdtp, int flag, int argc, char *const arg
 		to_edl("cannot restore xbl_b");
 	return CMD_RET_FAILURE;
 }
+
+#if IS_ENABLED(CONFIG_EFI_CAPSULE_ON_DISK)
+extern struct efi_fw_image fw_images[];
+void qcom_configure_capsule_updates(void);
+
+static void drop_capsule(const char *why)
+{
+	printf("ubcap: capsule removed: %s\n", why);
+	if (fs_set_blk_dev("scsi", ESP_DEV, FS_TYPE_FAT) || fs_unlink(CAP_FILE))
+		printf("ubcap: cannot remove the capsule\n");
+}
+
+/*
+ * NixOS writes a capsule with the complete xbl_b image to the ESP at each switch. bootefi
+ * installs it (the EFI capsule-on-disk code of U-Boot), then resets. Decide here if it must:
+ * remove it when xbl_b already has this image, or when the fallback is not usable.
+ * Before an update, start a trial, so that ubguard can restore the fallback.
+ */
+static int do_ubcap(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
+{
+	u8 *buf = (u8 *)env_get_hex("loadaddr", 0);
+	u8 *back = buf + 2 * XBL_SIZE;
+	struct disk_partition part;
+	struct blk_desc *desc;
+	loff_t len;
+	u32 rc;
+
+	/* Without a capsule, the slow partition search of the capsule code is not necessary. */
+	fw_images[0].fw_name = u"UBOOT_XBL_PARTITION";
+	if (!buf || esp_read(CAP_FILE, buf, 2 * XBL_SIZE, &len))
+		return CMD_RET_SUCCESS;
+
+	/* The image is the last part of the capsule. */
+	if (len <= XBL_SIZE || len > XBL_SIZE + 4096 ||
+	    memcmp(buf + len - XBL_SIZE, "\177ELF", 4)) {
+		drop_capsule("not a complete xbl_b image");
+		return CMD_RET_SUCCESS;
+	}
+	desc = find_xbl(&part, &rc);
+	if (!desc || blk_dread(desc, part.start, XBL_BLKS, back) != XBL_BLKS) {
+		drop_capsule("cannot read xbl_b");
+		return CMD_RET_SUCCESS;
+	}
+	if (!memcmp(buf + len - XBL_SIZE, back, XBL_SIZE)) {
+		drop_capsule("already installed");
+		return CMD_RET_SUCCESS;
+	}
+	if (load_fallback(buf)) {
+		drop_capsule("no good fallback image");
+		return CMD_RET_SUCCESS;
+	}
+	memset(rec, 0, 64);
+	rec[0] = TRIAL_MAGIC;
+	if (esp_write(TRIAL_FILE, (ulong)rec, 64)) {
+		drop_capsule("cannot start a trial");
+		return CMD_RET_SUCCESS;
+	}
+	printf("ubcap: install the capsule\n");
+	qcom_configure_capsule_updates();
+	return CMD_RET_SUCCESS;
+}
+
+U_BOOT_CMD(ubcap, 1, 0, do_ubcap, "check the xbl_b update capsule on the ESP", "");
+#endif
 
 U_BOOT_CMD(ubdiag, 1, 0, do_ubdiag, "staged headless boot diagnostic", "");
 U_BOOT_CMD(ubguard, 1, 0, do_ubguard, "restore xbl_b after repeated failed boots", "");

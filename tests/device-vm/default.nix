@@ -72,6 +72,13 @@ in
 
   tcg = {
     boot = bootTcg;
+    uefi-boot =
+      system:
+      pkgs.callPackage ./uefi-boot.nix {
+        inherit system;
+        systemImgFor = os.system-img;
+        uboot = pkgs.pkgsCross.aarch64-multiplatform.ubootQemuAarch64;
+      };
     ui-mockup =
       system:
       pkgs.callPackage ./ui-mockup (

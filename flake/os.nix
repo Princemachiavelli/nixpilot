@@ -101,7 +101,12 @@ in
           };
 
           # Standalone Hexagon v65 CDSP runtime & vision models (V-ASM + Speed/STOP signs)
-          inherit (npPkgsDevice) qcom-fastrpc abl-uefi-chainloader xbl-uboot;
+          inherit (npPkgsDevice)
+            qcom-fastrpc
+            abl-uefi-chainloader
+            xbl-uboot
+            xbl-uboot-image
+            ;
           dsp-vision-agnos = npPkgsDevice.nixpilot-dsp-vision-agnos;
           dsp-vision-mainline = npPkgsDevice.nixpilot-dsp-vision-mainline;
 
