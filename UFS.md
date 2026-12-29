@@ -6,9 +6,9 @@ This file has all that is known about the hang: symptoms, data, theories, fixes,
 
 - **Symptom:** in about 1 of 20 to 60 starts, the UFS controller stops answering 0.35 s to 0.5 s after the kernel start. Linux then has no root file system.
 - **Where:** usually at the first query after the third well-known LUN (read unit descriptor of LUN 0). One time (`ab-v5-8`) at a normal SCSI command before it (INQUIRY to LUN 49456). Thus it is not one bad command.
-- **Cause:** not known.
+- **Cause:** not proven. In all 6 hangs of the A/B test, the display/GPU driver or the CPU0 frequency driver started during the LUN scan. This overlap was in only 29 of 155 good starts. Without it: 0 hangs in 126 starts (Section 9).
 - **Before the fix:** the kernel waited without end, and the hardware watchdog reset the board. The restart took about 65 s with `watchdog.open_timeout=25` (about 96 s with the default of 60 s).
-- **Now:** the kernel resets the UFS controller and continues. **5 of 5 real hangs recovered** (2026-12-29, 95 starts, 0 failed units). The delay is about 7.5 s, or 22.6 s if a normal SCSI command stops.
+- **Now:** the kernel resets the UFS controller and continues. **11 of 11 real hangs recovered** (2026-12-29, 256 starts). The delay is about 7.5 s, or 22.6 s if a normal SCSI command stops.
 - **Open question:** does the hang also occur with the stock XBL? There is no data. All boots in the journal used U-Boot.
 
 | Item | Value |
@@ -186,6 +186,37 @@ Other tests of the final kernel: `device-tcg` boot VM, `uefi-boot` VM and the fu
 
 ### Results
 U-Boot side: started 2026-12-29, 02:20, with U-Boot `6cde0064…` and system `lng38rni…` (e2e-rt, generation 140), not with the versions in the table above. The stock XBL side is not started.
+
+**U-Boot, block 1 (02:20 to 03:47):** 161 starts (with 1 trial start), 6 hangs (1 in 27), all recovered, 0 watchdog resets. Time from the restart command to SSH: median 31 s, maximum 52 s (the INQUIRY hang).
+
+| Log | Stopped command | Clock clean-up | DSI probe | GPU supplies | CPU0 frequency | Kernel phase |
+|---|---|---|---|---|---|---|
+| 1229-030402 | INQUIRY to 49456 | -0.4 | 1.0 | 3.4 | -129 | about 23.5 s |
+| 1229-031327 | query | -0.1 | 1.1 | 2.8 | -73 | 8.35 s |
+| 1229-032104 | query | -0.7 | -0.3 | 1.6 | -89 | 8.32 s |
+| 1229-033020 | query | -1.0 | about 12 (after the stop) | 15.8 | **0.7** | 8.35 s |
+| 1229-033756 | query | -1.3 | -1.6 | 0.6 | -95 | 8.35 s |
+| 1229-034124 | query | -2.2 | -1.7 | -0.1 | -140 | 8.41 s |
+
+Times are in ms, relative to the second well-known LUN (49476).
+
+Messages in the window from 2.5 ms before the second well-known LUN to 2 ms after the third one:
+
+| Event in the window | Hangs | Good starts | p (Fisher, one-sided) |
+|---|---|---|---|
+| DSI probe | 5 of 6 | 25 of 155 | 9e-4 |
+| GPU supplies | 4 of 6 | 14 of 155 | 1.5e-3 |
+| Clock clean-up | 6 of 6 | 50 of 155 | 1.5e-3 |
+| Charger Type-C role | 6 of 6 | 41 of 155 | 5e-4 |
+| CPU0 frequency | 1 of 6 | 4 of 155 | 0.17 |
+| **Display/GPU or CPU0 frequency** | **6 of 6** | **29 of 155** | |
+
+- With this overlap, 6 of 35 starts hung (17 %). Without it, 0 of 126.
+- The 4 hangs of 2026-12-28 also fit: 3 with the display and GPU, 1 (`run-fix2-58`) with the CPU0 frequency 0.4 ms before the third well-known LUN. In that kernel, the display, the GPU and the clean-up started after the scan. This explains why that change alone did not prevent the hang.
+- The clean-up and the charger message are often at the same time, but the clean-up came after the stop in 2 older hangs. Thus it is not necessary.
+- **Working theory:** display, GPU and CPU frequency all change bus and memory bandwidth votes (interconnect, RPMh). A change at the moment of a UFS access could stop the memory access of the controller. Not proven.
+
+Scripts: `~/ufs-ab/tools/ana.py`, `ana2.py`. Logs: `~/ufs-ab/logs-uboot/`.
 
 ## 10. How to see it
 
