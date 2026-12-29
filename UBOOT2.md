@@ -190,7 +190,7 @@ Causes of the failures before it worked:
 3. **`S2CR` type BYPASS becomes FAULT** (read back: `0x20000`), so the display needs a context bank with its translation off.
 
 Open:
-- Slow memory in one start with the splash: `UFS.md`, section 9.2, and `DISPLAY.md`. It did not come back in 80 starts with `sdm845-keep-boot-display-clocks.patch`, but the cause is not proven. The splash is off by default.
+- Slow memory in one start with the splash: `UFS.md`, section 9.2, and `DISPLAY.md`. It did not come back in 80 starts with `sdm845-keep-boot-display-clocks.patch`, but the cause is not proven. The splash is off by default, and on in `examples/ascent-2023`.
 - A very short blip on the U-Boot splash, before `magic` shows its picture. The cause is not known. Accepted for now.
 - A deploy installs the U-Boot of the system. A system without `nixpilot.uefiBoot.splash` removes the splash at the next reboot.
 

@@ -1,6 +1,6 @@
 # Display: splash from U-Boot to the main screen
 
-With `nixpilot.uefiBoot.splash = true`, U-Boot shows the splash and it stays on the screen until the main screen comes on. The option is off by default. Details of the U-Boot part: `UBOOT2.md`, item 10 and "Splash test".
+With `nixpilot.uefiBoot.splash = true`, U-Boot shows the splash and it stays on the screen until the main screen comes on. The option is off by default, and on in `examples/ascent-2023`. Details of the U-Boot part: `UBOOT2.md`, item 10 and "Splash test".
 
 ## Solved (2026-12-29, seen by a person on comma4)
 
@@ -26,7 +26,7 @@ Generation 144: these patches with `nixpilot.uefiBoot.splash = true` (`xbl_b` = 
 
 ## Plan
 
-1. Decide if `nixpilot.uefiBoot.splash` is on by default.
+1. Use the splash for some days with `examples/ascent-2023`. Then decide if `nixpilot.uefiBoot.splash` is on by default.
 2. If a start is slow again (black screen, all is very slow): **do not restart.** Save the full `dmesg`. Then do one step at a time and measure the memory speed after each: lower `scaling_max_freq` of policy0, set CPU4 online, blank the display. The step that repairs the speed shows the cause.
 3. If it comes back: test a kernel that starts the CPU frequency driver and the display driver one after the other.
 

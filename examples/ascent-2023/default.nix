@@ -14,6 +14,8 @@ let
         tailscale.enable = true;
         driverCameraIrMaxPercent = 15;
         uefiBoot.enable = true;
+        # U-Boot shows the splash until magic starts (DISPLAY.md)
+        uefiBoot.splash = true;
 
         mapd = {
           enable = true;
