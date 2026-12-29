@@ -414,7 +414,7 @@ def test_fix3_cam_can_pll_ab_phase_wait_day_and_night():
       )
       assert 2312 <= 2360 + delta <= 2408
       assert 2360 + delta >= 300 + 8
-      eof_day += int(round((2360 + delta) * line_ns)) + 2_000  # +40 ppm drift
+      eof_day += round((2360 + delta) * line_ns) + 2_000  # +40 ppm drift
       arrival = (eof_day + model_lat_ns) % period_ns
       wait_ms = ((period_ns - arrival) % period_ns) / 1e6
       if f >= 40:
@@ -430,7 +430,7 @@ def test_fix3_cam_can_pll_ab_phase_wait_day_and_night():
       )
       assert delta >= 0, "must NEVER shorten VTS at max night exposure"
       assert 2360 + delta >= 2352 + 8
-      eof_night += int(round((2360 + delta) * line_ns)) + 2_000
+      eof_night += round((2360 + delta) * line_ns) + 2_000
       arrival = (eof_night + model_lat_ns) % period_ns
       wait_ms = ((period_ns - arrival) % period_ns) / 1e6
       if f >= 40:
@@ -463,49 +463,49 @@ def test_fix4_native_rust_controls_parity_and_ab_benchmark():
   scenarios: list[dict] = []
   # 0..150: highway cruise + sinusoidal curve + roll + speed ramp
   for i in range(150):
-    scenarios.append(dict(
-      v_ego=12.0 + 0.12 * i,
-      steer_deg=5.0 * math.sin(i * 0.05),
-      desired_curv=0.003 * math.sin(i * 0.04),
-      roll=0.02 * math.cos(i * 0.03),
-      co_angle=5.0 * math.sin(i * 0.05),
-    ))
+    scenarios.append({
+      "v_ego": 12.0 + 0.12 * i,
+      "steer_deg": 5.0 * math.sin(i * 0.05),
+      "desired_curv": 0.003 * math.sin(i * 0.04),
+      "roll": 0.02 * math.cos(i * 0.03),
+      "co_angle": 5.0 * math.sin(i * 0.05),
+    })
   # 150..210: sharp E2E turn (high turn_prob, 200 deg steer angle - must NOT trip 180 deg MADS pause)
   for i in range(60):
     ang = 120.0 + 1.5 * i
-    scenarios.append(dict(
-      v_ego=7.0,
-      steer_deg=ang,
-      desired_curv=0.04,
-      turn_prob=0.85,
-      co_angle=ang + 28.0,  # large angle err immune to EPS stall during E2E turn
-    ))
+    scenarios.append({
+      "v_ego": 7.0,
+      "steer_deg": ang,
+      "desired_curv": 0.04,
+      "turn_prob": 0.85,
+      "co_angle": ang + 28.0,  # large angle err immune to EPS stall during E2E turn
+    })
   # 210..235: opposing driver torque override -> triggers MADS pause & latch at frame 15
   for i in range(25):
-    scenarios.append(dict(
-      v_ego=18.0,
-      steer_deg=2.0,
-      steer_torque=-210.0,
-      steering_pressed=True,
-      co_angle=20.0,
-      desired_curv=0.002,
-    ))
+    scenarios.append({
+      "v_ego": 18.0,
+      "steer_deg": 2.0,
+      "steer_torque": -210.0,
+      "steering_pressed": True,
+      "co_angle": 20.0,
+      "desired_curv": 0.002,
+    })
   # 235..305: driver releases wheel -> latched MADS holds 50 frames then cleanly resumes
   for i in range(70):
-    scenarios.append(dict(
-      v_ego=18.0,
-      steer_deg=3.0,
-      steer_rate=2.0,
-      steer_torque=0.0,
-      steering_pressed=False,
-      co_angle=3.0,
-      desired_curv=0.001,
-    ))
+    scenarios.append({
+      "v_ego": 18.0,
+      "steer_deg": 3.0,
+      "steer_rate": 2.0,
+      "steer_torque": 0.0,
+      "steering_pressed": False,
+      "co_angle": 3.0,
+      "desired_curv": 0.001,
+    })
   # 305..335: standstill stop + fast 10-frame E2E resume (non-latched)
   for i in range(15):
-    scenarios.append(dict(v_ego=0.1, standstill=True, cruise_enabled=False, steer_deg=0.0, desired_curv=0.0))
+    scenarios.append({"v_ego": 0.1, "standstill": True, "cruise_enabled": False, "steer_deg": 0.0, "desired_curv": 0.0})
   for i in range(15):
-    scenarios.append(dict(v_ego=2.5, standstill=False, cruise_enabled=False, steer_deg=0.0, desired_curv=0.001))
+    scenarios.append({"v_ego": 2.5, "standstill": False, "cruise_enabled": False, "steer_deg": 0.0, "desired_curv": 0.001})
 
   max_angle_err = 0.0
   max_curv_err = 0.0
@@ -958,7 +958,7 @@ def test_fix3b_panda_fsync_pll_convergence_and_safety_bounds():
       late_deadband_s = 0.0025
       if delay_s <= early_deadband_s or delay_s >= (period_s - late_deadband_s):
         return 500
-      extra = max(1, min(4, int(math.floor((delay_s * 1000.0) * 0.8 + 0.5))))
+      extra = max(1, min(4, math.floor((delay_s * 1000.0) * 0.8 + 0.5)))
       return 500 + extra
 
   # Verify all 10 initial phases across [0, 10 ms) converge cleanly with 2-frame pipeline delay,

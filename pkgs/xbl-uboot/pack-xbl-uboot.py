@@ -51,7 +51,7 @@ def main() -> None:
     # Verify stock XBL hashes before touching anything
     verify_all_hashes(bytes(xbl))
 
-    _, _, p_off, _, p_paddr, p_filesz, p_memsz, _ = struct.unpack_from(
+    _, _, p_off, _, p_paddr, p_filesz, _, _ = struct.unpack_from(
         "<IIQQQQQQ", xbl, 0x40 + XBL_CORE_PHDR_IDX * 56
     )
     if p_paddr != XBL_CORE_PADDR or p_filesz != XBL_CORE_SIZE:

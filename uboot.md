@@ -68,7 +68,7 @@ Upstream U-Boot supports SDM845 (`qcom_defconfig`), but its documentation covers
 | PM8998 GPIO10 and GPIO13 drive strength | 3.3 V enable pins are not driven | `pmic write 0xc945 1`, `pmic write 0xcc45 1`. |
 | PM8998 LDO28 (3.3 V) | `edt_ft5x06 5-0038: touchscreen probe failed` | `rpmhvote ldoa28 3300`. The Linux device tree does not describe this rail. |
 
-**Warnings**
+### Warnings
 - Do not read or write `SE + 0x2000` (`SE_GENI_CLK_CTRL`) of a serial engine, from U-Boot or from Linux `/dev/mem`. TrustZone blocks that page and the SoC resets or hangs.
 - Send RPMh commands one at a time. `rpmh_rsc_send_data()` waits only for the first command of a request. A longer request leaves a stale interrupt, and Linux prints a WARNING in `tcs_tx_done()`.
 

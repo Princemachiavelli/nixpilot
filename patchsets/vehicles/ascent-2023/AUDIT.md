@@ -6,7 +6,7 @@ This audit compares the two Subaru Gen2 Angle-LKAS implementations in this repo 
 
 ## 1. Empirical Vehicle Facts (2023 Subaru Ascent — OBD-II Verified)
 
-Measured via [`examples/ascent-2023/scripts/probe-subaru-obd`](../../../examples/ascent-2023/scripts/probe-subaru-obd) (logs stored locally outside git):
+Measured via `probe-subaru-obd` (not in this repository; logs stored locally outside git):
 
 | Item | Verified Value | Implication |
 |---|---|---|

@@ -1133,7 +1133,7 @@ class ParamStore:
         if self._params is not None:
             try:
                 return self._params.get(key)
-            except Exception:
+            except Exception:  # noqa: BLE001 - an unknown or bad param must not stop the bridge
                 return None
         assert self._params_dir is not None
         p = self._params_dir / key
@@ -1149,7 +1149,7 @@ class ParamStore:
         if self._params is not None:
             try:
                 return bool(self._params.get_bool(key))
-            except Exception:
+            except Exception:  # noqa: BLE001 - an unknown or bad param must not stop the bridge
                 return False
         assert self._params_dir is not None
         p = self._params_dir / key
@@ -3422,9 +3422,8 @@ class BleGattServer:
                 if not is_err:
                     self._app_registered = True
                     self._send_register_adv(conn)
-            elif tag == "reg_adv":
-                if not is_err:
-                    self._adv_registered = True
+            elif tag == "reg_adv" and not is_err:
+                self._adv_registered = True
             return
 
         if mtype == MessageType.signal:
@@ -3657,7 +3656,7 @@ class BleGattServer:
                 ):
                     try:
                         self.push_telemetry(conn)
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001 - keep the BLE loop alive
                         print(f"[nav-bridge-ble] telemetry push error: {exc}", flush=True)
                         self._last_notify = now
                         self._force_push = False

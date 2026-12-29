@@ -242,12 +242,8 @@ class VisionSignsService:
     def _stop_sign_blocked(self) -> bool:
         if self.config.block_stop_on_motorway and self._is_motorway():
             return True
-        if (
-            self.config.max_stop_speed_mph > 0.0
-            and self._ego_speed_mph() > self.config.max_stop_speed_mph
-        ):
-            return True
-        return False
+        limit = self.config.max_stop_speed_mph
+        return limit > 0.0 and self._ego_speed_mph() > limit
 
     def _authority_ready(self) -> tuple[bool, str]:
         if self._sm is None:

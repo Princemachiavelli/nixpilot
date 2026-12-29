@@ -27,13 +27,17 @@ let
       ABL = "ABL"; # Qualcomm Android Boot Loader
       Inforce = "Inforce"; # Inforce 6701 SDM845 board vendor
       NED = "NED"; # North-East-Down navigation frame (orientationNED)
+      Reserv = "Reserv"; # EFI memory map output (XBL.md)
       UDID = "UDID"; # Apple iOS Simulator / device identifier
       abl = "abl"; # Qualcomm abl partition / binary
+      constan = "constan"; # constan.md
       controllen = "controllen"; # POSIX struct msghdr::msg_controllen
       hda = "hda"; # Intel HD Audio kernel module (snd_hda_intel)
+      hsa = "hsa"; # tinygrad AMD HSA runtime (hsa.py)
       importd = "importd"; # systemd-importd service name
       persisten = "persisten"; # upstream vamOS 0016 patch filename truncation
       som = "som"; # Jetson System-on-Module (hardware.nvidia-jetpack.som)
+      thr = "thr"; # throttle CAN packet (cbmc_subaru_safety.c)
       tio = "tio"; # serial terminal CLI
       udid = "udid"; # Apple simctl JSON device identifier field
       # keep-sorted end

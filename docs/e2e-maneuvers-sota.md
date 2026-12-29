@@ -43,7 +43,7 @@ flowchart LR
 
 - **`desire_pulse` (8-class vector):** `none`, `turnLeft`, `turnRight`, `laneChangeLeft`, `laneChangeRight`, `keepLeft`, `keepRight`, `split`. It acts as a **rising-edge / sustained prompt** to bias the recurrent/temporal driving policy.
 - **`action` head vs. `plan` head:** Starting in 0.9.6, comma bypassed classical MPC (`lateral_planner`) so the policy predicts `desiredCurvature` directly (`action[0,0] / max(2.5, v_ego)^2`) at lookahead `lat_action_t = lateralDelay + LAT_SMOOTH_SECONDS + 1.5 * DT_MDL`.
-  - **Known failure mode (90° turns):** On low-speed 90° turns (`< 25 mph`), `Springbok`'s direct `action` head severely under-steers (`3×–25×` weaker curvature than its own `plan` trajectory head). Upstream has not yet solved this in `modeld.py`; our [`0002-Early-E2E-modeld-turn-plan-curvature-blending-and-wi.patch`](../patchsets/features/early-e2e/openpilot/0002-Early-E2E-modeld-turn-plan-curvature-blending-and-wi.patch) blends `action` → `get_curvature_from_plan()` as `turn_prob` ramps across `0.15..0.50`.
+  - **Known failure mode (90° turns):** On low-speed 90° turns (`< 25 mph`), `Springbok`'s direct `action` head severely under-steers (`3×–25×` weaker curvature than its own `plan` trajectory head). Upstream has not yet solved this in `modeld.py`; our openpilot fork blends `action` → `get_curvature_from_plan()` as `turn_prob` ramps across `0.15..0.50`.
 - **Feedback loop stability:** Feeding previous predicted curvature back into the model + `smooth_value(..., LAT_SMOOTH_SECONDS)` eliminates high-speed jitter, but adds phase lag at low-speed corner entry if compounded with a slow `CarController` `angle_filter`.
 
 ### 2.2 Ecosystem Feature Comparison Matrix
