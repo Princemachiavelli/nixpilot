@@ -153,9 +153,11 @@ This replaces the `qcom_boot_stats` kernel driver, which read IMEM values that o
 
 **Wi-Fi missing after a boot (fixed 2026-12-28, kernel):** on about one third of the boots, the modem DSP crashed about 40 s after its start, one or more times, and `wlan0` came late. The cause is in Linux, not in U-Boot: `qcom_smd_qrtr` can drop the first message (HELLO) of the DSP while the driver starts. Linux then never announced `rmtfs`, `tqftpserv` and `pd-mapper` to the DSP. Fix: `pkgs/kernels/patches/qrtr-lost-hello.patch`. With the fix, Wi-Fi started in 14 of 14 boots. The same crash also occurred with stock `XBL_Core`.
 
-**Shutdown hang (open):** in 1 of about 30 reboots, Linux hung at the end of its shutdown. The hardware watchdog reset the board after 30 s, and the next boot was good.
+**UFS hang at the Linux start (cause not known, recovery fixed 2026-12-28):** in 1 of about 20 to 60 starts, the UFS controller stops at the first query after the third well-known LUN (0.35 s to 0.45 s after the kernel start). Before this was found, it looked like a shutdown hang. The order of the clock clean-up, the display and the GPU is not the cause: the hang also occurred when they started after the disk scan. Without a fix, the hardware watchdog resets the board (`watchdog.open_timeout=25`, about 65 s in total). Fix: `pkgs/kernels/patches/ufs-reset-after-query-timeout.patch` resets the controller after a query timeout. Test on `comma4` with a simulated controller stop at the same query: Linux started after 7 s and 10 s more, without a reset. A real hang with this fix was not seen yet (15 of 15 restarts had no hang). To see one, look for `ufshcd_err_handler` in the kernel log.
 
-**Charger ADC errors (open):** `qcom-spmi-rradc` reports `Error reading in continuous mode:-110` and the boot is about 1 s slower. It started when all ADC channels were read by hand (`/sys/bus/iio/devices/iio:device1/in_*_raw`), and it stays after a warm reboot. A power cycle probably clears it (not tested yet). Do not read these files by hand.
+**LTE and USB missing after a boot (fixed 2026-12-28, kernel):** two interconnect providers probed at the same time and both created the same node. The path of USB, LTE and the i2c bus then had no link, and these devices never probed. Fix: `pkgs/kernels/patches/interconnect-rpmh-node-race.patch`. No lost link in at least 55 starts with the fix.
+
+**Charger ADC errors (fixed by a power cycle):** `qcom-spmi-rradc` reported `Error reading in continuous mode:-110` and the boot was about 1 s slower. It started when all ADC channels were read by hand (`/sys/bus/iio/devices/iio:device1/in_*_raw`), and it stayed after a warm reboot. Power removal cleared it. Do not read these files by hand.
 
 ---
 
@@ -277,8 +279,7 @@ ssh -i /run/secrets/ssh/personal 192.168.4.21 '
 ## 5. Planned Next Steps
 
 1. Test a drive. Connect the harness directly: through the USB-C extender the panda reports `harness=notConnected`.
-2. Do a cold start (power removed) with the installed build, and look for the charger ADC errors.
-3. Check the total CPU load, IMU and GPS with ignition on.
-4. Restore `xbl_a` to a tested image, so that Section 4.4 is a real fallback.
-5. Find the cause of the SMMU fault (SID 0x818) at each camera start, and of the shutdown hang.
-6. Remove unused U-Boot commands and drivers.
+2. Check the GPS fix with open sky. (The cold start, CPU load, IMU, cameras and panda checks with ignition on passed.)
+3. Restore `xbl_a` to a tested image, so that Section 4.4 is a real fallback.
+4. Find the cause of the SMMU fault (SID 0x818) at each camera start, and of the UFS hang.
+5. Remove unused U-Boot commands and drivers.

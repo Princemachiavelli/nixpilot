@@ -30,7 +30,7 @@ Generic nixpilot build, deployment, OS, and fork items. Vehicle-specific checkli
 ## Performance
 
 - [x] **`mapsd` filled one CPU core.** It rendered the map (about 40 ms) at 20 Hz, also without movement. `features/early-e2e/openpilot/0006-mapsd-render-only-on-movement.patch` renders only after 1 m of movement and at most 5 times per second. Measured on the comma4 with a synthetic route and GPS (2026-12-28), before and after: parked 99% and 5%, 5 m/s 99% and 38%, 30 m/s 93% and 28% of one core.
-- [ ] **`ascent-route-replay-test` fails** (also at 246dc50): at 17 mph with the right blinker, `DesireHelper` gives `turnRight` and the test expects `none`. The blinker timing changed in `early-e2e/0005`. Find out which one is correct.
+- [x] **`ascent-route-replay-test` failed.** The code was correct: at 17 mph with the blinker on, `turnRight` is expected since `early-e2e/0005`. The test now expects it.
 
 ## Pre-Linux Boot & Bootloader
 
