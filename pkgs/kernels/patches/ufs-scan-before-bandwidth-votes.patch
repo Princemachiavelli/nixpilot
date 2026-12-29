@@ -1,0 +1,73 @@
+sdm845: finish the UFS scan before the display, the GPU and the CPU frequency driver start
+
+With driver_async_probe=*, the UFS LUN scan runs in parallel with the other drivers. In
+about 1 of 25 boots on comma4, the UFS controller stops during this scan.
+
+In all 12 hangs with a kernel log, the display, the GPU or the CPU frequency driver started
+at this moment. The same overlap was in 29 of 155 good boots, and no boot without the
+overlap had a hang. These drivers change the memory bandwidth votes. That this is the
+hardware reason is not proven.
+
+1. driver core: wait for the async probes before and after the deferred probes.
+2. drm/msm and qcom-cpufreq-hw: register the drivers in late_initcall_sync, which is
+   after 1.
+
+This adds almost no time: prepare_namespace() waits for the same probes before it mounts
+the root file system.
+
+---
+--- a/drivers/base/dd.c
++++ b/drivers/base/dd.c
+@@ -343,6 +343,12 @@
+ 	debugfs_create_file("devices_deferred", 0444, NULL, NULL,
+ 			    &deferred_devs_fops);
+ 
++	/*
++	 * With async probe, the UFS LUN scan can still run here. Do not start the GPU and display
++	 * (deferred) in parallel with it.
++	 */
++	async_synchronize_full();
++
+ 	driver_deferred_probe_enable = true;
+ 	driver_deferred_probe_trigger();
+ 	/* Sort as many dependencies as possible before exiting initcalls */
+@@ -359,6 +365,9 @@
+ 	driver_deferred_probe_trigger();
+ 	flush_work(&deferred_probe_work);
+ 
++	/* late_initcall_sync turns off the unused clocks and power domains: finish the probes first. */
++	async_synchronize_full();
++
+ 	if (driver_deferred_probe_timeout > 0) {
+ 		schedule_delayed_work(&deferred_probe_timeout_work,
+ 			driver_deferred_probe_timeout * HZ);
+--- a/drivers/gpu/drm/msm/msm_drv.c
++++ b/drivers/gpu/drm/msm/msm_drv.c
+@@ -1159,7 +1159,11 @@
+ 	msm_dpu_unregister();
+ }
+ 
+-module_init(msm_drm_register);
++/*
++ * comma4: do not start the display and GPU while the UFS LUN scan runs, because the UFS
++ * controller can then stop. deferred_probe_initcall() (late_initcall) waits for the scan.
++ */
++late_initcall_sync(msm_drm_register);
+ module_exit(msm_drm_unregister);
+ 
+ MODULE_AUTHOR("Rob Clark <robdclark@gmail.com");
+--- a/drivers/cpufreq/qcom-cpufreq-hw.c
++++ b/drivers/cpufreq/qcom-cpufreq-hw.c
+@@ -768,7 +768,11 @@
+ {
+ 	return platform_driver_register(&qcom_cpufreq_hw_driver);
+ }
+-postcore_initcall(qcom_cpufreq_hw_init);
++/*
++ * comma4: a CPU frequency change also changes the DDR vote. Do not start this while the UFS LUN scan
++ * runs. deferred_probe_initcall() (late_initcall) waits for the scan.
++ */
++late_initcall_sync(qcom_cpufreq_hw_init);
+ 
+ static void __exit qcom_cpufreq_hw_exit(void)
+ {
