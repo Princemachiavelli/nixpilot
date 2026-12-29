@@ -260,8 +260,13 @@ let
       "rmtfs"
       "wpa_supplicant-wlan0"
     ]
-    # with /data, the build worker starts: it has no keys here, and restarts for ever
-    ++ lib.optional nixosInit "systemd.mask=tribuchet-worker.service"
+    # with /data, these start: without keys or a display they restart for ever, and a start job is always running
+    ++ lib.optionals nixosInit (
+      map (unit: "systemd.mask=${unit}.service") [
+        "nixpilot-ui"
+        "tribuchet-worker"
+      ]
+    )
   );
 in
 runCommand
