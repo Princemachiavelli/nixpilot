@@ -6,7 +6,7 @@ This file has all that is known about the hang: symptoms, data, theories, fixes,
 
 - **Symptom:** in about 1 of 20 to 60 starts, the UFS controller stops answering 0.35 s to 0.5 s after the kernel start. Linux then has no root file system.
 - **Where:** usually at the first query after the third well-known LUN (read unit descriptor of LUN 0). One time (`ab-v5-8`) at a normal SCSI command before it (INQUIRY to LUN 49456). Thus it is not one bad command.
-- **Trigger:** a second driver starts during the LUN scan. In all 12 hangs with a kernel log, this was the display/GPU driver or the CPU0 frequency driver. A kernel that starts these drivers after the scan had **0 hangs in 202 starts** (before: 11 in 288). The hardware reason is not proven. All these drivers change bus and memory bandwidth votes (Section 9).
+- **Trigger:** a second driver starts during the LUN scan. In all 12 hangs with a kernel log, this was the display/GPU driver or the CPU0 frequency driver. A kernel that starts these drivers after the scan had **0 hangs in 202 starts** (before: 11 in 288). The hardware reason is not known. The first explanation (a change of the memory bandwidth votes) is probably wrong (Section 9.1).
 - **Before the fix:** the kernel waited without end, and the hardware watchdog reset the board. The restart took about 65 s with `watchdog.open_timeout=25` (about 96 s with the default of 60 s).
 - **Prevention (2026-12-29):** `ufs-scan-before-bandwidth-votes.patch`. It adds no measurable time to the start.
 - **Recovery, if it still occurs:** the kernel resets the UFS controller and continues. **11 of 11 real hangs recovered** (2026-12-29, 256 starts). The delay is about 7.5 s, or 22.6 s if a normal SCSI command stops.
@@ -118,7 +118,8 @@ The UFSHCI registers at the first abort are the same in all 4 logs, except `0x64
 | Display or GPU start is necessary for the hang | **Wrong** | `run-fix2-58` hung before they started. |
 | Display or GPU start during the scan can cause the hang | **Confirmed by test** | Near the stop in 10 of the 12 hangs with a kernel log. With these drivers and the CPU frequency driver after the scan: 0 hangs in 202 starts. |
 | One bad command or a step of the UFS driver (`devfreq`, first query) | **Wrong** | `ab-v5-8` stopped at a normal INQUIRY before these steps. |
-| A bus or voltage vote of another driver at this moment | **Probable** | It connects the display/GPU start (10 hangs) and the CPU0 frequency change (2 hangs: `run-fix2-58`, `1229-033020`). Which vote it is, is not known. |
+| A clock, voltage or power change by another driver at this moment | **Probable** | It connects the display/GPU start (10 hangs) and the CPU0 frequency change (2 hangs: `run-fix2-58`, `1229-033020`). Which change it is, is not known. |
+| A change of the memory bandwidth votes (interconnect) | **Probably wrong** | The kernel holds all votes at the maximum at this time (Section 9.1). |
 | Clock scaling (`devfreq`) changes the clock | Not probable | The first change is possible only 60 ms later. The start of `devfreq` is still one of the few steps between the last good and the first bad command. |
 | U-Boot leaves UFS, clocks, SMMU or power in a state that XBL does not | Open | A/B test, Section 9. Against it: Linux resets the controller and the device, and about 50 commands work before the stop. |
 | SMMU or bus access of the controller stops | Open | Fits the doorbell that does not clear. No SMMU fault was logged. |
@@ -216,7 +217,7 @@ Messages in the window from 2.5 ms before the second well-known LUN to 2 ms afte
 - With this overlap, 6 of 35 starts hung (17 %). Without it, 0 of 126.
 - The 4 hangs of 2026-12-28 also fit: 3 with the display and GPU, 1 (`run-fix2-58`) with the CPU0 frequency 0.4 ms before the third well-known LUN. In that kernel, the display, the GPU and the clean-up started after the scan. This explains why that change alone did not prevent the hang.
 - The clean-up and the charger message are often at the same time, but the clean-up came after the stop in 2 older hangs. Thus it is not necessary.
-- **Working theory (tested below):** display, GPU and CPU frequency all change bus and memory bandwidth votes (interconnect, RPMh). A change at the moment of a UFS access could stop the memory access of the controller. Not proven.
+- **First working theory (probably wrong, Section 9.1):** display, GPU and CPU frequency all change bus and memory bandwidth votes (interconnect, RPMh). The start order from this theory is still correct, and it is tested below.
 
 **U-Boot, block 2 (03:48 to 04:05):** 32 starts, 0 hangs. Stopped early on purpose to test the new kernel. Total for this kernel: 193 starts, 6 hangs, all recovered.
 
@@ -241,9 +242,28 @@ Messages in the window from 2.5 ms before the second well-known LUN to 2 ms afte
 **Total for the new kernel: 202 starts, 0 hangs.**
 - At the old rate (6 in 193), 202 starts without a hang occur by chance in about 0.2 % of the cases. A direct comparison (Fisher, one-sided) gives p = 0.013 for this series, and p = 0.0027 with the 95 starts of the `nixos-init` test (11 hangs in 288 starts).
 - Limit of this test: with 0 in 202, the real rate can still be up to about 1 in 67 (95 % limit). The two kernels ran one after the other, not in turns. Thus the recovery fix stays in the kernel.
-- The test does not show which of the drivers or which vote is the reason.
+- The test does not show which of the drivers or which change is the reason.
 
 Scripts: `~/ufs-ab/tools/ana.py`, `ana2.py`, `ana3.py`. Logs: `~/ufs-ab/logs-uboot/`, `~/ufs-ab/logs-scanfix/`, `~/ufs-ab/logs-final/`.
+
+### 9.1 Correction: the bandwidth votes do not change at this time
+
+Found on 2026-12-29 in the kernel source, after the test:
+- Until all users of the interconnect have started, the kernel holds each bandwidth vote at the maximum (`INT_MAX`). See `icc_node_add()` and `icc_sync_state()` in `drivers/interconnect/core.c`, and `qcom_icc_aggregate()` in `icc-rpmh.c`.
+- Two of the users, `qcom-camss` and `icc-bwmon`, are modules. They load after PID 1 starts, thus later than 0.7 s.
+- Thus the display, the GPU and the CPU frequency driver cannot change the memory bandwidth level during the LUN scan. They can still send RPMh messages with the same level.
+- Still possible: the change of the CPU and L3 clock and voltage, the display and GPU clocks and power domains, or the RPMh messages.
+- The fix and its results do not depend on this explanation. The name of the patch and the comments in it still have the first explanation. They are not changed, so that the kernel stays the same as the tested one.
+
+### 9.2 Slow memory in one start with the splash U-Boot (open)
+
+Found by the `nixos-init` session on 2026-12-29, with the splash U-Boot `078eaeea…` and this kernel (`bpv5gzv5…`): in 1 of 9 starts, memory copies had about 20 MB/s instead of 2000 MB/s until the next restart. The display had vblank timeouts, and services failed. There was no UFS error. Logs: `~/nixpilot-boot-logs/2026-12-29-wake-pulse/` (with network names: do not publish).
+
+- The last step with normal speed is at 0.637 s (display panel probe). The first slow steps are at 0.638 s to 0.641 s. In this time, CPU4 to CPU7 get their first frequency change. In the bad start, the next step (`cpu4: EM: created`) came 2.7 ms later. In the 4 good starts it came 0.4 ms later.
+- With this kernel, the frequency change of CPU4 comes within 2 ms of the display probe in all 5 starts with the splash and a complete log. With the old start order, it was 1 ms to 67 ms before it (12 starts with the splash, none with slow memory).
+- Thus the new start order can make this problem more frequent, but the numbers are too small to prove it (1 of 9 against 0 of 12).
+- Without the splash, no log shows it (more than 500 starts, 202 of them with this kernel).
+- Next test, if the splash is used: start the CPU frequency driver and the display driver one after the other, not in parallel.
 
 ## 10. How to see it
 
