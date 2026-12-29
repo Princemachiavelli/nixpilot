@@ -6,10 +6,11 @@ This file has all that is known about the hang: symptoms, data, theories, fixes,
 
 - **Symptom:** in about 1 of 20 to 60 starts, the UFS controller stops answering 0.35 s to 0.5 s after the kernel start. Linux then has no root file system.
 - **Where:** usually at the first query after the third well-known LUN (read unit descriptor of LUN 0). One time (`ab-v5-8`) at a normal SCSI command before it (INQUIRY to LUN 49456). Thus it is not one bad command.
-- **Cause:** not proven. In all 6 hangs of the A/B test, the display/GPU driver or the CPU0 frequency driver started during the LUN scan. This overlap was in only 29 of 155 good starts. Without it: 0 hangs in 126 starts (Section 9).
+- **Trigger:** a second driver starts during the LUN scan. In all 12 hangs with a kernel log, this was the display/GPU driver or the CPU0 frequency driver. A kernel that starts these drivers after the scan had **0 hangs in 202 starts** (before: 11 in 288). The hardware reason is not proven. All these drivers change bus and memory bandwidth votes (Section 9).
 - **Before the fix:** the kernel waited without end, and the hardware watchdog reset the board. The restart took about 65 s with `watchdog.open_timeout=25` (about 96 s with the default of 60 s).
-- **Now:** the kernel resets the UFS controller and continues. **11 of 11 real hangs recovered** (2026-12-29, 256 starts). The delay is about 7.5 s, or 22.6 s if a normal SCSI command stops.
-- **Open question:** does the hang also occur with the stock XBL? There is no data. All boots in the journal used U-Boot.
+- **Prevention (2026-12-29):** `ufs-scan-before-bandwidth-votes.patch`. It adds no measurable time to the start.
+- **Recovery, if it still occurs:** the kernel resets the UFS controller and continues. **11 of 11 real hangs recovered** (2026-12-29, 256 starts). The delay is about 7.5 s, or 22.6 s if a normal SCSI command stops.
+- **Open question:** does the hang also occur with the stock XBL? There is no data. The answer is now less important, because the start order in Linux prevents the hang with U-Boot. All boots in the journal used U-Boot.
 
 | Item | Value |
 |---|---|
@@ -115,9 +116,9 @@ The UFSHCI registers at the first abort are the same in all 4 logs, except `0x64
 | Interconnect node race | **Different bug, fixed** | It caused the missing USB and LTE (Section 8). |
 | Clean-up of unused clocks and power domains | **Not the cause** | `run-fix-30` and `run-fix2-58` hung before the clean-up. |
 | Display or GPU start is necessary for the hang | **Wrong** | `run-fix2-58` hung before they started. |
-| Display or GPU start makes the hang more frequent | **Probable** | It was near the stop in 5 of the 6 hangs with a kernel log, but (-3 to +4 ms) only in 14 of 101 good starts. |
+| Display or GPU start during the scan can cause the hang | **Confirmed by test** | Near the stop in 10 of the 12 hangs with a kernel log. With these drivers and the CPU frequency driver after the scan: 0 hangs in 202 starts. |
 | One bad command or a step of the UFS driver (`devfreq`, first query) | **Wrong** | `ab-v5-8` stopped at a normal INQUIRY before these steps. |
-| A bus or voltage vote of another driver at this moment | Possible | It would connect the GPU start (3 hangs) and the CPU frequency change (0.4 ms before, `run-fix2-58`). |
+| A bus or voltage vote of another driver at this moment | **Probable** | It connects the display/GPU start (10 hangs) and the CPU0 frequency change (2 hangs: `run-fix2-58`, `1229-033020`). Which vote it is, is not known. |
 | Clock scaling (`devfreq`) changes the clock | Not probable | The first change is possible only 60 ms later. The start of `devfreq` is still one of the few steps between the last good and the first bad command. |
 | U-Boot leaves UFS, clocks, SMMU or power in a state that XBL does not | Open | A/B test, Section 9. Against it: Linux resets the controller and the device, and about 50 commands work before the stop. |
 | SMMU or bus access of the controller stops | Open | Fits the doorbell that does not clear. No SMMU fault was logged. |
@@ -139,13 +140,14 @@ Two errors in the kernel. Both are independent of the cause.
 | Change | File | Commit |
 |---|---|---|
 | Reset the controller after a query timeout. Do not scale the clocks during a scan. | `pkgs/kernels/patches/ufs-reset-after-query-timeout.patch` | 18bb537 |
+| Finish the LUN scan before the display, the GPU, the CPU frequency driver and the clock clean-up start | `pkgs/kernels/patches/ufs-scan-before-bandwidth-votes.patch` | 6b7ece3 |
 | Reset the board sooner if `systemd` does not start | `os/modules/uefi-boot.nix` (`watchdog.open_timeout=25`) | 18bb537 |
 
-Tried and removed: wait for all asynchronous probes before the late init steps, and start the display and GPU after the scan. The hang occurred with both.
+Tried on 2026-12-28 and removed: wait for all asynchronous probes before the late init steps, and start the display and GPU after the scan. The hang occurred with both, because the CPU frequency driver still started during the scan. The new patch also moves this driver.
 
-**No cost in a normal start.** The 1.5 s is the timeout that the driver already had. It is only used when the disk does not answer. The recovery needs 7 s to 10 s, because the driver tries the query 3 times first. A possible improvement is to stop the tries after the first timeout (about 2 s).
+**No cost of the recovery fix in a normal start.** The 1.5 s is the timeout that the driver already had. It is only used when the disk does not answer. The recovery needs 7 s to 10 s, because the driver tries the query 3 times first. A possible improvement is to stop the tries after the first timeout (about 2 s).
 
-**Small margin:** if an INQUIRY stops, the kernel waits 20 s for it (`scsi_mod.inq_timeout`). `ab-v5-8` needed 23.5 s, and the watchdog resets the board at about 25 s (`watchdog.open_timeout=25`). A reset also recovers, but it needs a second start. Proposal: `scsi_mod.inq_timeout=5`. Not done: the kernel must not change during the A/B test.
+**Small margin:** if an INQUIRY stops, the kernel waits 20 s for it (`scsi_mod.inq_timeout`). `ab-v5-8` needed 23.5 s, and the watchdog resets the board at about 25 s (`watchdog.open_timeout=25`). A reset also recovers, but it needs a second start. Proposal: `scsi_mod.inq_timeout=5`. Not done. It is less important with the new patch.
 
 ### Test with a simulated stop
 A test kernel does not send the query of LUN 0 and all commands after it, until the controller is reset (`ufshcd_core.test_stuck_arm`: 1 = the doorbell does not clear, 2 = it clears). The boot entry had one try (`+1.conf`), so that `systemd-boot` starts the previous version if the test fails.
@@ -158,7 +160,7 @@ A test kernel does not send the query of LUN 0 and all commands after it, until 
 
 One new message is normal in this case: `devfreq 1d84000.ufshc: dvfs failed with (-16) error` (scaling was skipped during the scan).
 
-Other tests of the final kernel: `device-tcg` boot VM, `uefi-boot` VM and the full `sim` VM passed.
+Other tests of the final kernel: `device-tcg` boot VM, `uefi-boot` VM and the full `sim` VM passed. The same three tests and the full OS build also passed with the scan-order patch (2026-12-29).
 
 ## 8. Found during the search
 
@@ -214,9 +216,34 @@ Messages in the window from 2.5 ms before the second well-known LUN to 2 ms afte
 - With this overlap, 6 of 35 starts hung (17 %). Without it, 0 of 126.
 - The 4 hangs of 2026-12-28 also fit: 3 with the display and GPU, 1 (`run-fix2-58`) with the CPU0 frequency 0.4 ms before the third well-known LUN. In that kernel, the display, the GPU and the clean-up started after the scan. This explains why that change alone did not prevent the hang.
 - The clean-up and the charger message are often at the same time, but the clean-up came after the stop in 2 older hangs. Thus it is not necessary.
-- **Working theory:** display, GPU and CPU frequency all change bus and memory bandwidth votes (interconnect, RPMh). A change at the moment of a UFS access could stop the memory access of the controller. Not proven.
+- **Working theory (tested below):** display, GPU and CPU frequency all change bus and memory bandwidth votes (interconnect, RPMh). A change at the moment of a UFS access could stop the memory access of the controller. Not proven.
 
-Scripts: `~/ufs-ab/tools/ana.py`, `ana2.py`. Logs: `~/ufs-ab/logs-uboot/`.
+**U-Boot, block 2 (03:48 to 04:05):** 32 starts, 0 hangs. Stopped early on purpose to test the new kernel. Total for this kernel: 193 starts, 6 hangs, all recovered.
+
+**U-Boot, new kernel with `ufs-scan-before-bandwidth-votes.patch` (arm `scanfix`, 04:07 to 05:33):** 161 starts (with 1 trial start), **0 hangs**, 0 watchdog resets. Same U-Boot, same system, same command line. Only the kernel is different.
+
+| | Old kernel (193 starts) | New kernel (161 starts) |
+|---|---|---|
+| Hangs | 6 | **0** |
+| Last disk found (median, maximum) | 452 ms, 544 ms | 399 ms, 528 ms |
+| Clock clean-up (median) | 297 ms | 622 ms |
+| CPU0 frequency (median) | 286 ms | 628 ms |
+| Display (median) | 314 ms | 636 ms |
+| GPU (median) | 315 ms | 638 ms |
+| Smallest time from the last disk to one of these four | all start before the last disk | **94 ms after it** |
+| Kernel gives control to the first process (median) | 842 ms | 838 ms |
+| Restart command to SSH (median, maximum) | 31 s, 52 s | 28 s, 37 s |
+
+- The order was correct in all 161 logs.
+
+**Installed version (arm `final`, 05:41 to 06:03):** system `q1ss50bg…` (generation 141, e2e-rt `k9svbgq1…`) with the same kernel (`bpv5gzv5…`). 41 starts, **0 hangs**, 0 watchdog resets, maximum 35 s to SSH. In one start the scan was slow (last disk at 619 ms). The other drivers waited and started 1.6 ms or more after it. This shows that the wait works, and that the order is not only a result of the later start time.
+
+**Total for the new kernel: 202 starts, 0 hangs.**
+- At the old rate (6 in 193), 202 starts without a hang occur by chance in about 0.2 % of the cases. A direct comparison (Fisher, one-sided) gives p = 0.013 for this series, and p = 0.0027 with the 95 starts of the `nixos-init` test (11 hangs in 288 starts).
+- Limit of this test: with 0 in 202, the real rate can still be up to about 1 in 67 (95 % limit). The two kernels ran one after the other, not in turns. Thus the recovery fix stays in the kernel.
+- The test does not show which of the drivers or which vote is the reason.
+
+Scripts: `~/ufs-ab/tools/ana.py`, `ana2.py`, `ana3.py`. Logs: `~/ufs-ab/logs-uboot/`, `~/ufs-ab/logs-scanfix/`, `~/ufs-ab/logs-final/`.
 
 ## 10. How to see it
 
