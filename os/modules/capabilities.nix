@@ -20,6 +20,7 @@ in
     type = lib.types.nullOr (
       lib.types.listOf (
         lib.types.enum [
+          "agnos-mainline"
           "blendful"
           "driver-ir-cap"
           "early-e2e"
@@ -27,6 +28,7 @@ in
           "jetlink"
           "low-latency-controls"
           "sd-notify"
+          "vamos"
         ]
       )
     );
@@ -34,7 +36,18 @@ in
     description = "Features of the openpilot source that OS modules need (null: not known, no checks).";
   };
 
+  options.nixpilot.allowUnsupportedKernel = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = "Permit a mainline kernel that the openpilot source does not support. Only for tests of the OS: openpilot has no camera and cannot drive.";
+  };
+
   config.assertions = [
+    # The camera, encoder, GPU and hardware code of openpilot is different for each mainline kernel. Without this
+    # check, a source for AGNOS 4.9 evaluates on `agnos-mainline` with camera "none".
+    (requires cfg.kernel "nixpilot.kernel = \"${cfg.kernel}\"" (
+      cfg.kernel != "agnos" && !cfg.allowUnsupportedKernel
+    ))
     (requires "external-ui" "nixpilot.rustUi.enable" cfg.rustUi.enable)
     (requires "sd-notify" "nixpilot.commaNotify" cfg.commaNotify)
     (requires "blendful" "nixpilot.blendful" (cfg.blendful.enable || cfg.blendful.cameraOffset != 0.0))

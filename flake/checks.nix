@@ -93,6 +93,12 @@ in
               lib.filter (a: !a.assertion) (upstreamOs.nixosWith upstreamDev [ module ]).config.assertions
             );
           cases = {
+            agnos-mainline = {
+              nixpilot.kernel = "agnos-mainline";
+            };
+            vamos = {
+              nixpilot.kernel = "vamos";
+            };
             external-ui = {
               nixpilot.rustUi.enable = true;
             };
@@ -105,6 +111,11 @@ in
           };
         in
         assert failedFor { } == [ ];
+        assert
+          failedFor {
+            nixpilot.kernel = "agnos-mainline";
+            nixpilot.allowUnsupportedKernel = true;
+          } == [ ];
         assert lib.all (c: lib.any (lib.hasInfix "\"${c}\"") (failedFor cases.${c})) (lib.attrNames cases);
         pkgs.runCommand "openpilot-capability-check" { } "touch $out";
 

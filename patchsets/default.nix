@@ -214,8 +214,9 @@ let
     };
   };
 
-  # What `modernizeOpenpilot` gives to the OS modules (os/modules/capabilities.nix)
+  # What `mainlinePixOpenpilot` and `modernizeOpenpilot` give to the OS modules (os/modules/capabilities.nix)
   mainlinePixProvides = [
+    "agnos-mainline"
     "external-ui"
     "sd-notify"
   ];
@@ -298,6 +299,7 @@ in
     kind = "platform";
     deviceKernel = "vamos";
     osCamera = "spectra";
+    provides = [ "vamos" ];
     openpilot.patches = patchesIn ./mainline/openpilot;
     msgq.patches = patchesIn ./mainline/msgq;
   };
@@ -308,6 +310,7 @@ in
     kind = "platform";
     deviceKernel = "vamos";
     osCamera = "camss";
+    provides = [ "vamos" ];
     openpilot.patches = patchesIn ./mainline/openpilot ++ patchesIn ./mainline-camss/openpilot;
     msgq.patches = patchesIn ./mainline/msgq;
   };

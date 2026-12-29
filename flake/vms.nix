@@ -106,6 +106,8 @@ let
                   {
                     nixpilot.kernel = kernel;
                     nixpilot.camera = camera;
+                    # upstream openpilot has no mainline support: this test is only for the OS
+                    nixpilot.allowUnsupportedKernel = true;
                   }
                 ];
             vmRunner = runnerFor (if psName != null then psName else "upstream");
