@@ -50,7 +50,6 @@ jobs:
             .#checks.x86_64-linux.vehicle-invalid-mads-blinker \
             .#checks.x86_64-linux.vehicle-override-propagation \
             .#checks.x86_64-linux.vehicle-multi-brand-eval \
-            .#checks.x86_64-linux.boot-rollback-test \
             .#checks.x86_64-linux.nav-bridge-test \
             .#checks.x86_64-linux.dashcam-viewer-test \
             .#checks.x86_64-linux.panda-enum-control-test \

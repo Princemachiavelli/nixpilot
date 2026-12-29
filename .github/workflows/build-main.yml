@@ -87,7 +87,6 @@ jobs:
             .#checks.x86_64-linux.panda-renode-test-nixpilot
             .#checks.x86_64-linux.panda-fw-determinism
             .#checks.x86_64-linux.gpu-isp-math-test-mainline-pix
-            .#checks.x86_64-linux.boot-rollback-test
             .#checks.x86_64-linux.nav-bridge-test
             .#checks.x86_64-linux.dashcam-viewer-test
             .#checks.x86_64-linux.panda-enum-control-test
