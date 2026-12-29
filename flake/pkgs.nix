@@ -16,6 +16,7 @@
     let
       scopeInputs = {
         inherit (inputs)
+          advisory-db
           agnos-kernel
           agnos-builder-mainline
           crane

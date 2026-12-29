@@ -78,6 +78,12 @@
     };
     # sync-pins: end
 
+    # The RustSec advisory database for cargo-deny (pkgs/rust-deny.nix).
+    advisory-db = {
+      url = "github:rustsec/advisory-db";
+      flake = false;
+    };
+
     # The nixpilot openpilot fork and its forked submodules. Update them with scripts/sync-fork-pins.
     nixpilot-openpilot = {
       url = "git+https://github.com/Princemachiavelli/openpilot?ref=nixpilot-main&rev=8cdc13367de74347a34f5e0a7e1fad7389e468dc&shallow=1";

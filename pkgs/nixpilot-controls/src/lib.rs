@@ -618,26 +618,39 @@ impl ControlsEngine {
   }
 }
 
+/// Make a control engine. Free it with `nixpilot_controls_free`. NULL if `cfg` is NULL.
+///
+/// # Safety
+/// `cfg` is NULL or points to a valid `ControlsConfig`.
 #[no_mangle]
-pub extern "C" fn nixpilot_controls_new(cfg: *const ControlsConfig) -> *mut ControlsEngine {
+pub unsafe extern "C" fn nixpilot_controls_new(cfg: *const ControlsConfig) -> *mut ControlsEngine {
   if cfg.is_null() {
     return std::ptr::null_mut();
   }
+  // SAFETY: not NULL, and valid as the caller promises.
   let c = unsafe { *cfg };
   Box::into_raw(Box::new(ControlsEngine::new(c)))
 }
 
+/// Free a control engine. NULL is ignored.
+///
+/// # Safety
+/// `ptr` is NULL or comes from `nixpilot_controls_new`, and is not used after this call.
 #[no_mangle]
-pub extern "C" fn nixpilot_controls_free(ptr: *mut ControlsEngine) {
+pub unsafe extern "C" fn nixpilot_controls_free(ptr: *mut ControlsEngine) {
   if !ptr.is_null() {
-    unsafe {
-      drop(Box::from_raw(ptr));
-    }
+    // SAFETY: `_new` made it with `Box::into_raw`, and the caller does not use it again.
+    unsafe { drop(Box::from_raw(ptr)) };
   }
 }
 
+/// Run one 100 Hz step. 0 is success, -1 is a NULL argument.
+///
+/// # Safety
+/// Each pointer is NULL or valid: `ptr` from `nixpilot_controls_new`, `inp` for reads, `out` for writes.
+/// No other thread uses `ptr` during the call.
 #[no_mangle]
-pub extern "C" fn nixpilot_controls_step(
+pub unsafe extern "C" fn nixpilot_controls_step(
   ptr: *mut ControlsEngine,
   inp: *const ControlsInput,
   out: *mut ControlsOutput,
@@ -645,11 +658,12 @@ pub extern "C" fn nixpilot_controls_step(
   if ptr.is_null() || inp.is_null() || out.is_null() {
     return -1;
   }
+  // SAFETY: not NULL, and valid and not shared as the caller promises.
   let eng = unsafe { &mut *ptr };
+  // SAFETY: not NULL, and valid as the caller promises.
   let res = eng.step(unsafe { &*inp });
-  unsafe {
-    *out = res;
-  }
+  // SAFETY: not NULL, and valid as the caller promises.
+  unsafe { *out = res };
   0
 }
 
@@ -670,8 +684,12 @@ impl Default for CamCanPllState {
   }
 }
 
+/// One step of the camera-to-CAN phase lock. Returns the change of the VTS, in lines.
+///
+/// # Safety
+/// `st` is NULL or points to a valid `CamCanPllState` that no other thread uses during the call.
 #[no_mangle]
-pub extern "C" fn nixpilot_cam_pll_step(
+pub unsafe extern "C" fn nixpilot_cam_pll_step(
   st: *mut CamCanPllState,
   eof_ns: i64,
   can_tick_ns: i64,
@@ -688,6 +706,7 @@ pub extern "C" fn nixpilot_cam_pll_step(
   if st.is_null() || can_period_ns <= 0 || line_ns <= 0.0 {
     return 0;
   }
+  // SAFETY: not NULL, and valid and not shared as the caller promises.
   let s = unsafe { &mut *st };
   // Predicted modelV2 arrival time relative to the nearest CAN grid tick.
   // Desired: pred_model_ns == can_grid - target_lead_ns -> delta = (pred_model_ns + target_lead_ns - can_tick_ns) mod P
@@ -766,20 +785,30 @@ pub fn subaru_checksum_bytes(addr: u32, data: &[u8]) -> u8 {
   (s & 0xFF) as u8
 }
 
+/// Checksum of a Subaru CAN message. 0 if `data` is NULL or empty.
+///
+/// # Safety
+/// `data` is NULL or valid for reads of `len` bytes.
 #[no_mangle]
-pub extern "C" fn nixpilot_subaru_checksum(addr: u32, data: *const u8, len: usize) -> u8 {
+pub unsafe extern "C" fn nixpilot_subaru_checksum(addr: u32, data: *const u8, len: usize) -> u8 {
   if data.is_null() || len == 0 {
     return 0;
   }
+  // SAFETY: not NULL, and valid for `len` bytes as the caller promises.
   let slice = unsafe { std::slice::from_raw_parts(data, len) };
   subaru_checksum_bytes(addr, slice)
 }
 
+/// 1 if the first byte is the correct checksum, else 0.
+///
+/// # Safety
+/// `data` is NULL or valid for reads of `len` bytes.
 #[no_mangle]
-pub extern "C" fn nixpilot_subaru_checksum_ok(addr: u32, data: *const u8, len: usize) -> u8 {
+pub unsafe extern "C" fn nixpilot_subaru_checksum_ok(addr: u32, data: *const u8, len: usize) -> u8 {
   if data.is_null() || len < 2 {
     return 0;
   }
+  // SAFETY: not NULL, and valid for `len` bytes as the caller promises.
   let slice = unsafe { std::slice::from_raw_parts(data, len) };
   (slice[0] == subaru_checksum_bytes(addr, slice)) as u8
 }
@@ -937,7 +966,7 @@ impl SubaruAngleController {
 
     // 1. 50 Hz ES_LKAS_ANGLE (0x124) emission (matches upstream #3947/#3948/#3949 + Ascent adaptive RC)
     let steer_step = self.cfg.steer_step.max(1) as u64;
-    if (self.frame % steer_step) == 0 {
+    if self.frame.is_multiple_of(steer_step) {
       // Release if driver turns past STEER_ANGLE_MAX + 5 deg margin
       let lat_active =
         (inp.lat_active != 0) && inputs_finite && self.lat_ready && (steer_deg.abs() < self.cfg.steer_angle_max + 5.0);
@@ -1040,26 +1069,39 @@ impl SubaruAngleController {
   }
 }
 
+/// Make a Subaru angle controller. Free it with `nixpilot_subaru_angle_free`. NULL if `cfg` is NULL.
+///
+/// # Safety
+/// `cfg` is NULL or points to a valid `SubaruAngleConfig`.
 #[no_mangle]
-pub extern "C" fn nixpilot_subaru_angle_new(cfg: *const SubaruAngleConfig) -> *mut SubaruAngleController {
+pub unsafe extern "C" fn nixpilot_subaru_angle_new(cfg: *const SubaruAngleConfig) -> *mut SubaruAngleController {
   if cfg.is_null() {
     return std::ptr::null_mut();
   }
+  // SAFETY: not NULL, and valid as the caller promises.
   let c = unsafe { *cfg };
   Box::into_raw(Box::new(SubaruAngleController::new(c)))
 }
 
+/// Free a Subaru angle controller. NULL is ignored.
+///
+/// # Safety
+/// `ptr` is NULL or comes from `nixpilot_subaru_angle_new`, and is not used after this call.
 #[no_mangle]
-pub extern "C" fn nixpilot_subaru_angle_free(ptr: *mut SubaruAngleController) {
+pub unsafe extern "C" fn nixpilot_subaru_angle_free(ptr: *mut SubaruAngleController) {
   if !ptr.is_null() {
-    unsafe {
-      drop(Box::from_raw(ptr));
-    }
+    // SAFETY: `_new` made it with `Box::into_raw`, and the caller does not use it again.
+    unsafe { drop(Box::from_raw(ptr)) };
   }
 }
 
+/// Run one 100 Hz step. 0 is success, -1 is a NULL argument.
+///
+/// # Safety
+/// Each pointer is NULL or valid: `ptr` from `nixpilot_subaru_angle_new`, `inp` for reads, `out` for writes.
+/// No other thread uses `ptr` during the call.
 #[no_mangle]
-pub extern "C" fn nixpilot_subaru_angle_step(
+pub unsafe extern "C" fn nixpilot_subaru_angle_step(
   ptr: *mut SubaruAngleController,
   inp: *const SubaruAngleInput,
   out: *mut SubaruAngleOutput,
@@ -1067,11 +1109,12 @@ pub extern "C" fn nixpilot_subaru_angle_step(
   if ptr.is_null() || inp.is_null() || out.is_null() {
     return -1;
   }
+  // SAFETY: not NULL, and valid and not shared as the caller promises.
   let ctrl = unsafe { &mut *ptr };
+  // SAFETY: not NULL, and valid as the caller promises.
   let res = ctrl.step(unsafe { &*inp });
-  unsafe {
-    *out = res;
-  }
+  // SAFETY: not NULL, and valid as the caller promises.
+  unsafe { *out = res };
   0
 }
 
@@ -1159,20 +1202,23 @@ mod tests {
       let mut eof_ns = init_offset_ns;
       let mut final_wait_ms = 0.0;
       for _ in 0..40 {
-        let delta_lines = nixpilot_cam_pll_step(
-          &mut st,
-          eof_ns,
-          0,
-          model_lat,
-          period_ns,
-          target_lead,
-          line_ns,
-          exp_lines,
-          2360,
-          2312,
-          2408,
-          8,
-        );
+        // SAFETY: `st` is a local variable.
+        let delta_lines = unsafe {
+          nixpilot_cam_pll_step(
+            &mut st,
+            eof_ns,
+            0,
+            model_lat,
+            period_ns,
+            target_lead,
+            line_ns,
+            exp_lines,
+            2360,
+            2312,
+            2408,
+            8,
+          )
+        };
         // Never violate night exposure!
         assert!(2360 + delta_lines >= exp_lines + 8);
         let frame_ns = ((2360 + delta_lines) as f64 * line_ns).round() as i64;
@@ -1219,7 +1265,9 @@ mod tests {
     assert_eq!(out0.lkas_angle_counter_next, 1);
     assert_eq!(out0.lkas_angle_data[1], 0x00); // counter=0, LKAS_Request=0 (warmup)
     assert_eq!(out0.lkas_angle_data[7] & 0x30, 0x30); // SET_3 = 3
-    assert_eq!(nixpilot_subaru_checksum_ok(0x124, out0.lkas_angle_data.as_ptr(), 8), 1);
+
+    // SAFETY: the array has 8 bytes.
+    assert_eq!(unsafe { nixpilot_subaru_checksum_ok(0x124, out0.lkas_angle_data.as_ptr(), 8) }, 1);
 
     // 0x3C4 hands-on nag (msg=7, alert=28, hud_lights=2) must be suppressed when lat_active & !steerRequired
     assert_eq!(out0.send_lkas_alert, 1);
@@ -1228,7 +1276,9 @@ mod tests {
     assert_eq!(out0.lkas_alert_data[3], 0); // LKAS_Alert_Msg suppressed
     assert_eq!(out0.lkas_alert_data[4], 0); // LKAS_HUD_Lights suppressed
     assert_eq!(out0.lkas_alert_data[5], 1); // ACC_Lead_LED preserved
-    assert_eq!(nixpilot_subaru_checksum_ok(0x3C4, out0.lkas_alert_data.as_ptr(), 8), 1);
+
+    // SAFETY: the array has 8 bytes.
+    assert_eq!(unsafe { nixpilot_subaru_checksum_ok(0x3C4, out0.lkas_alert_data.as_ptr(), 8) }, 1);
 
     // Frame 1 (odd): no 0x124 emitted
     let out1 = ctrl.step(&inp);

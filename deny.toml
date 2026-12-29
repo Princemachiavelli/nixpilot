@@ -1,0 +1,32 @@
+# cargo-deny for the Rust packages (pkgs/rust-deny.nix). The checks run offline.
+
+[advisories]
+# The index of crates.io has this data, and the sandbox has no network.
+yanked = "allow"
+unmaintained = "all" # the default is direct dependencies only
+unused-ignored-advisory = "allow" # one file for all packages
+ignore = [
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained: fontdue needs it, and reads only our own fonts" },
+]
+
+[licenses]
+private = { ignore = true } # our crates (publish = false)
+unused-allowed-license = "allow" # one file for all packages
+allow = [
+  "Apache-2.0",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

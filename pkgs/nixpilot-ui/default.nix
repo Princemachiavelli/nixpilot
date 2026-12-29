@@ -14,6 +14,7 @@
   pkgs,
   stdenv,
   crane,
+  rust-deny,
   capnproto,
   capnpSchemas ? null,
   openpilotSrc ? null,
@@ -99,6 +100,14 @@ craneLib.buildPackage (
     '';
     passthru = {
       inherit cargoArtifacts;
+      clippy = craneLib.cargoClippy (
+        commonArgs
+        // {
+          inherit src cargoArtifacts;
+          cargoClippyExtraArgs = "--workspace --all-targets -- -D warnings";
+        }
+      );
+      deny = rust-deny craneLib (commonArgs // { inherit src; });
     };
     meta = {
       description = "Native Rust drop-in replacement for openpilot mici UI on comma four";

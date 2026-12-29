@@ -50,6 +50,11 @@ jobs:
             .#checks.x86_64-linux.vehicle-invalid-mads-blinker \
             .#checks.x86_64-linux.vehicle-override-propagation \
             .#checks.x86_64-linux.vehicle-multi-brand-eval \
+            .#checks.x86_64-linux.nixpilot-controls-clippy \
+            .#checks.x86_64-linux.nixpilot-controls-deny \
+            .#checks.x86_64-linux.nixpilot-ui-clippy \
+            .#checks.x86_64-linux.nixpilot-ui-clippy-aarch64 \
+            .#checks.x86_64-linux.nixpilot-ui-deny \
             .#checks.x86_64-linux.nav-bridge-test \
             .#checks.x86_64-linux.dashcam-viewer-test \
             .#checks.x86_64-linux.panda-enum-control-test \

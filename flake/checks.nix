@@ -846,6 +846,11 @@ in
         openpilotAssets = "${stacks.nixpilot.openpilot-src.src}/openpilot/selfdrive/assets";
       };
 
+      # The NEON code compiles only for aarch64, so clippy runs for both.
+      nixpilotUiDevice = npPkgsDevice.callPackage ../pkgs/nixpilot-ui {
+        capnpSchemas = stacks.nixpilot.capnp-schemas;
+      };
+
       nixpilotUiTest =
         pkgs.runCommand "nixpilot-ui-test"
           {
@@ -1474,6 +1479,11 @@ in
           jetlink-nixos-check = jetlinkNixosCheck;
           low-latency-controls-test = lowLatencyControlsTest;
           nixpilot-ui-test = nixpilotUiTest;
+          nixpilot-ui-clippy = nixpilotUiHost.clippy;
+          nixpilot-ui-clippy-aarch64 = nixpilotUiDevice.clippy;
+          nixpilot-ui-deny = nixpilotUiHost.deny;
+          nixpilot-controls-clippy = npPkgs.nixpilot-controls.clippy;
+          nixpilot-controls-deny = npPkgs.nixpilot-controls.deny;
           openpilot-core-tests = openpilotCoreTests;
           panda-fw-determinism = pandaFwDeterminismCheck;
           uefi-abl-boot-test = uefiAblBootTest;

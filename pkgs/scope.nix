@@ -2,6 +2,7 @@
 # nixpkgs overlays. Instantiable on both native `pkgs` and cross `pkgs.pkgsCross.aarch64-multiplatform`
 # without re-evaluating nixpkgs or mutating top-level packages; customizable via `.overrideScope`.
 {
+  advisory-db,
   agnos-kernel,
   agnos-builder-mainline,
   crane,
@@ -77,6 +78,7 @@ lib.makeScope pkgs.newScope (
     subarulink = self.callPackage ./subarulink.nix { };
     qcom-dcache-flush = self.callPackage ./qcom-dcache-flush.nix { };
     nixpilot-controls = self.callPackage ./nixpilot-controls { };
+    rust-deny = self.callPackage ./rust-deny.nix { inherit advisory-db; };
     nixpilot-powersave = self.callPackage ./nixpilot-powersave { };
     nixos-init-direct = self.callPackage ./nixos-init { };
     abl-uefi-chainloader = pkgs.buildPackages.callPackage ./abl-uefi-chainloader { };

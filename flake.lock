@@ -1,5 +1,21 @@
 {
   "nodes": {
+    "advisory-db": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798584606,
+        "narHash": "sha256-GSaqDxUpb4IJ/3ewNYDXtM1pJQwjPBG08z9moC9HJAk=",
+        "owner": "rustsec",
+        "repo": "advisory-db",
+        "rev": "55fbfd28e673c42dbf029e5ad0271f8b8c68d22f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "rustsec",
+        "repo": "advisory-db",
+        "type": "github"
+      }
+    },
     "agnos-builder": {
       "flake": false,
       "locked": {
@@ -435,6 +451,7 @@
     },
     "root": {
       "inputs": {
+        "advisory-db": "advisory-db",
         "agnos-builder": "agnos-builder",
         "agnos-builder-mainline": "agnos-builder-mainline",
         "agnos-kernel": "agnos-kernel",
