@@ -1,5 +1,5 @@
 diff --git a/drivers/gpu/drm/panel/panel-dwo-240x536.c b/drivers/gpu/drm/panel/panel-dwo-240x536.c
-index b40f012..61fb3b6 100644
+index b40f012..59bc76f 100644
 --- a/drivers/gpu/drm/panel/panel-dwo-240x536.c
 +++ b/drivers/gpu/drm/panel/panel-dwo-240x536.c
 @@ -9,6 +9,8 @@
@@ -11,7 +11,19 @@ index b40f012..61fb3b6 100644
  #include <linux/fs.h>
  #include <linux/gpio/consumer.h>
  #include <linux/mod_devicetable.h>
-@@ -43,6 +45,14 @@ struct dwo_240x536 {
+@@ -33,6 +35,11 @@
+ #define DWO_MIPI_CMD_MAX_CMD_LEN	4096
+ #define DWO_MIPI_CMD_MAX_WRITE_LEN	SZ_64K
+ 
++static int wake_pulse_ms = 50;
++module_param(wake_pulse_ms, int, 0644);
++MODULE_PARM_DESC(wake_pulse_ms,
++	"cont_splash handoff 0x28->0x29 wake delay in ms (-1=skip pulse, 0=immediate, default=50)");
++
+ struct dwo_240x536 {
+ 	struct drm_panel panel;
+ 	struct mipi_dsi_device *dsi;
+@@ -43,6 +50,14 @@ struct dwo_240x536 {
  	u8 max_brightness_percent;
  	bool prepared;
  	bool display_off;
@@ -26,7 +38,7 @@ index b40f012..61fb3b6 100644
  };
  
  static inline struct dwo_240x536 *to_dwo_240x536(struct drm_panel *panel)
-@@ -113,6 +123,77 @@ static int dwo_240x536_off(struct dwo_240x536 *ctx)
+@@ -113,6 +128,77 @@ static int dwo_240x536_off(struct dwo_240x536 *ctx)
  	return dsi_ctx.accum_err;
  }
  
@@ -104,7 +116,7 @@ index b40f012..61fb3b6 100644
  static int dwo_240x536_prepare(struct drm_panel *panel)
  {
  	struct dwo_240x536 *ctx = to_dwo_240x536(panel);
-@@ -120,6 +201,17 @@ static int dwo_240x536_prepare(struct drm_panel *panel)
+@@ -120,6 +206,17 @@ static int dwo_240x536_prepare(struct drm_panel *panel)
  
  	mutex_lock(&ctx->lock);
  
@@ -122,7 +134,7 @@ index b40f012..61fb3b6 100644
  	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
  	if (ret < 0)
  		goto out_unlock;
-@@ -139,6 +231,9 @@ static int dwo_240x536_prepare(struct drm_panel *panel)
+@@ -139,6 +236,9 @@ static int dwo_240x536_prepare(struct drm_panel *panel)
  
  	ctx->prepared = true;
  	ctx->display_off = false;
@@ -132,7 +144,7 @@ index b40f012..61fb3b6 100644
  
  out_unlock:
  	mutex_unlock(&ctx->lock);
-@@ -165,13 +260,17 @@ static int dwo_240x536_unprepare(struct drm_panel *panel)
+@@ -165,13 +265,17 @@ static int dwo_240x536_unprepare(struct drm_panel *panel)
  	struct dwo_240x536 *ctx = to_dwo_240x536(panel);
  
  	mutex_lock(&ctx->lock);
@@ -152,7 +164,7 @@ index b40f012..61fb3b6 100644
  	mutex_unlock(&ctx->lock);
  	return 0;
  }
-@@ -217,28 +316,60 @@ static int dwo_240x536_bl_update_status(struct backlight_device *bl)
+@@ -217,16 +321,52 @@ static int dwo_240x536_bl_update_status(struct backlight_device *bl)
  	if (!ctx->prepared)
  		goto out_unlock;
  
@@ -172,16 +184,25 @@ index b40f012..61fb3b6 100644
 -	if (ctx->display_off && brightness > 0) {
 +	if (ctx->boot_display_on_pending && brightness > 0) {
 +		/*
-+		 * Pulse DISPLAY_OFF (0x28) -> 50 ms -> DISPLAY_ON (0x29) once after
-+		 * cont_splash handoff: the DWO OLED panel can stay latched dark after
-+		 * silent UEFI / live-power-cycle handoff and ignores a bare 0x29 until
-+		 * it sees a 0x28 -> 0x29 transition.
++		 * Optionally pulse DISPLAY_OFF (0x28) -> delay -> DISPLAY_ON (0x29)
++		 * once after cont_splash handoff: the DWO OLED panel can stay latched
++		 * dark after silent UEFI / live-power-cycle handoff and ignores a bare
++		 * 0x29 until it sees a 0x28 -> 0x29 transition. Tunable via
++		 * panel_dwo_240x536.wake_pulse_ms (-1 skips the pulse, 0 sends
++		 * 0x28/0x29 back-to-back with no sleep, >0 sleeps N ms).
 +		 */
-+		mipi_dsi_dcs_set_display_off(ctx->dsi);
-+		msleep(50);
-+		ret = mipi_dsi_dcs_set_display_on(ctx->dsi);
-+		if (ret < 0)
-+			goto out_unlock;
++		int pulse_ms = READ_ONCE(wake_pulse_ms);
++
++		dev_info(&ctx->dsi->dev, "cont_splash handoff wake_pulse_ms=%d\n",
++			 pulse_ms);
++		if (pulse_ms >= 0) {
++			mipi_dsi_dcs_set_display_off(ctx->dsi);
++			if (pulse_ms > 0)
++				msleep(pulse_ms);
++			ret = mipi_dsi_dcs_set_display_on(ctx->dsi);
++			if (ret < 0)
++				goto out_unlock;
++		}
 +		ctx->display_off = false;
 +		ctx->boot_display_on_pending = false;
 +	} else if (ctx->display_off && brightness > 0) {
@@ -197,11 +218,7 @@ index b40f012..61fb3b6 100644
  	ret = mipi_dsi_dcs_set_display_brightness(ctx->dsi, brightness);
  	if (ret < 0)
  		goto out_unlock;
- 
- 	if (!ctx->display_off && brightness == 0) {
- 		ret = mipi_dsi_dcs_set_display_off(ctx->dsi);
- 		if (ret < 0)
- 			goto out_unlock;
+@@ -238,6 +378,11 @@ static int dwo_240x536_bl_update_status(struct backlight_device *bl)
  		ctx->display_off = true;
  	}
  
@@ -213,8 +230,7 @@ index b40f012..61fb3b6 100644
  out_unlock:
  	mutex_unlock(&ctx->lock);
  	return ret;
- }
-@@ -287,8 +399,70 @@ static ssize_t max_brightness_percent_store(struct device *dev,
+@@ -287,8 +432,70 @@ static ssize_t max_brightness_percent_store(struct device *dev,
  }
  static DEVICE_ATTR_RW(max_brightness_percent);
  
@@ -285,7 +301,7 @@ index b40f012..61fb3b6 100644
  	NULL,
  };
  
-@@ -356,7 +530,7 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
+@@ -356,7 +563,7 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
  		s32 cmd_len = (s32)get_unaligned_le32(buf + offset);
  		size_t cmd_total;
  		const u8 *cmd;
@@ -294,7 +310,7 @@ index b40f012..61fb3b6 100644
  		u16 tx_len;
  		ssize_t xfer_ret;
  
-@@ -374,6 +548,7 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
+@@ -374,6 +581,7 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
  
  		cmd = buf + offset + sizeof(u32);
  		dtype = cmd[0];
@@ -302,7 +318,7 @@ index b40f012..61fb3b6 100644
  		wait_ms = cmd[4];
  		tx_len = get_unaligned_be16(&cmd[5]);
  
-@@ -409,7 +584,8 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
+@@ -409,7 +617,8 @@ static ssize_t dwo_240x536_mipi_cmd_write(struct file *file,
  			break;
  		}
  
@@ -312,7 +328,7 @@ index b40f012..61fb3b6 100644
  			msleep(wait_ms);
  
  		offset += cmd_total;
-@@ -456,6 +632,7 @@ static int dwo_240x536_probe(struct mipi_dsi_device *dsi)
+@@ -456,6 +665,7 @@ static int dwo_240x536_probe(struct mipi_dsi_device *dsi)
  		return PTR_ERR(ctx);
  
  	mutex_init(&ctx->lock);
@@ -320,7 +336,7 @@ index b40f012..61fb3b6 100644
  	ctx->max_brightness_percent = 100;
  
  	ctx->supplies[0].supply = "vddio";
-@@ -465,11 +642,23 @@ static int dwo_240x536_probe(struct mipi_dsi_device *dsi)
+@@ -465,11 +675,23 @@ static int dwo_240x536_probe(struct mipi_dsi_device *dsi)
  	if (ret < 0)
  		return dev_err_probe(dev, ret, "Failed to get regulators\n");
  
@@ -345,7 +361,7 @@ index b40f012..61fb3b6 100644
  	ctx->dsi = dsi;
  	mipi_dsi_set_drvdata(dsi, ctx);
  
-@@ -503,6 +692,7 @@ static void dwo_240x536_remove(struct mipi_dsi_device *dsi)
+@@ -503,6 +725,7 @@ static void dwo_240x536_remove(struct mipi_dsi_device *dsi)
  	struct dwo_240x536 *ctx = mipi_dsi_get_drvdata(dsi);
  	int ret;
  
