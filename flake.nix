@@ -18,7 +18,7 @@
       flake = false;
     };
     opendbc = {
-      url = "git+https://github.com/commaai/opendbc?rev=ce427b03595e80012776e4db1b6a8ae69adcf91b&shallow=1";
+      url = "git+https://github.com/commaai/opendbc?rev=6c49ee23d85b2653538b783a544c3a2134ed19cb&shallow=1";
       flake = false;
     };
     panda = {

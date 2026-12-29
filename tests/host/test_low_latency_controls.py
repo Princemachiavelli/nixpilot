@@ -842,6 +842,7 @@ def test_phase4_subaru_gen2_native_can_tx_byte_parity():
       "Distance_Swap", "Cruise_EPB", "Signal4", "Close_Distance", "Signal5",
       "Cruise_Cancel", "Cruise_Set", "Cruise_Resume", "Signal6",
     ]}
+    cs.dashlights_msgs = []
     return cs
 
   cs_py = _make_cs_holder()
@@ -876,18 +877,25 @@ def test_phase4_subaru_gen2_native_can_tx_byte_parity():
       lat_active = (i >= 10)
       pressed = (i % 73 == 0)
 
+    dashlight_base = {
+      "CHECKSUM": 0, "COUNTER": i % 16, "Signal1": 0, "UNITS": 0, "Signal2": 0,
+      "ICY_ROAD": 0, "Signal3": 0, "SEATBELT_FL": 0, "Signal4": 0,
+      "LEFT_BLINKER": 0, "RIGHT_BLINKER": 0, "Signal5": 0, "STOP_START": 0, "Signal6": 0,
+    }
     for holder in (cs_py, cs_rs):
       holder.out.vEgo = float(v_ego)
+      holder.out.vEgoRaw = float(v_ego)
       holder.out.steeringAngleDeg = float(steer_deg)
       holder.out.steeringPressed = bool(pressed)
       holder.es_lkas_alert_msg = dict(alert_cases[i % len(alert_cases)]) if (i % 2 == 0) else None
+      holder.dashlights_msgs = [dict(dashlight_base)] if (i % 5 == 0) else []
 
     CC = car.CarControl.new_message()
     CC.enabled = bool(lat_active)
     CC.latActive = bool(lat_active)
     CC.actuators.steeringAngleDeg = float(des_deg)
-    # Exercise a sustained 100-frame pcm_cancel_cmd burst (350..449) to verify both Python
-    # and Rust Subaru fastpath emit 0x221 at 20 Hz and cap at 5 frames (0.25 s)
+    # Exercise a sustained 100-frame pcm_cancel_cmd window (350..449) to verify both Python
+    # and Rust Subaru fastpath cancel cleanly via 0x390 Dashlights (SEATBELT_FL=1, zero 0x221)
     CC.cruiseControl.cancel = (350 <= i < 450)
     if i % 97 == 0:
       CC.hudControl.visualAlert = car.CarControl.HUDControl.VisualAlert.steerRequired
@@ -899,13 +907,13 @@ def test_phase4_subaru_gen2_native_can_tx_byte_parity():
     assert float(act_rs.steeringAngleDeg) == pytest.approx(float(act_py.steeringAngleDeg), abs=1e-9), f"frame {i}"
     assert sends_rs == sends_py, f"CAN TX mismatch on frame {i}:\n  rs={sends_rs}\n  py={sends_py}"
     assert cc_rs_backing.frame == cc_py.frame
+    assert cc_rs_backing.lat_ready == cc_py.lat_ready
     assert cc_rs_backing.lat_active_last == cc_py.lat_active_last
     assert cc_rs_backing.apply_angle_last == pytest.approx(cc_py.apply_angle_last, abs=1e-9)
-    if 350 <= i < 450:
-      has_221 = any(addr == 0x221 for addr, _, _ in sends_rs)
-      assert has_221 == (i in (350, 355, 360, 365, 370)), f"unexpected 0x221 TX on frame {i}"
-    elif i == 450:
-      assert cc_rs_backing.pcm_cancel_sent == 0 and cc_py.pcm_cancel_sent == 0
+    assert not any(addr == 0x221 for addr, _, _ in sends_rs), f"unexpected 0x221 TX on frame {i}"
+    if 350 <= i < 450 and (i % 5 == 0):
+      dl = [dat for addr, dat, bus in sends_rs if addr == 0x390 and bus == 2]
+      assert len(dl) == 1 and (dl[0][6] & 0x01) == 1, f"expected SEATBELT_FL=1 on 0x390 frame {i}"
 
   # Steady-state zero-fault latency benchmark on raw Rust 0x124+0x3C4 step
   for _ in range(200):

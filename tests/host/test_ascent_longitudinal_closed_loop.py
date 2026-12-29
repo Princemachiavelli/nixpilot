@@ -54,6 +54,7 @@ def _make_cs(CP, v_ego: float = 10.0) -> CarState:
     cs = CarState(CP)
     cs.out = structs.CarState.new_message(
         vEgo=v_ego,
+        vEgoRaw=v_ego,
         steeringAngleDeg=0.0,
         steeringPressed=False,
         gasPressed=False,
@@ -65,6 +66,7 @@ def _make_cs(CP, v_ego: float = 10.0) -> CarState:
     cs.es_status_msg = defaultdict(int)
     cs.es_brake_msg = defaultdict(int)
     cs.es_distance_msg = defaultdict(int)
+    cs.dashlights_msgs = []
     cs.es_lkas_alert_msg = None
     return cs
 

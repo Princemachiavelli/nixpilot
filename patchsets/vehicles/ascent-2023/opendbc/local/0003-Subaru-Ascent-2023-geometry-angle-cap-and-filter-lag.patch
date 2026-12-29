@@ -1,105 +1,134 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 66fdbdfe062c3c74104c5a9a9b76dea65aba6dad Mon Sep 17 00:00:00 2001
 From: nixpilot <nixpilot@localhost>
-Date: Wed, 23 Dec 2026 20:04:39 -0800
-Subject: [PATCH 3/4] Subaru: Ascent 2023 geometry, angle cap, and filter lag
+Date: Mon, 28 Dec 2026 18:23:47 -0800
+Subject: [PATCH] Subaru: Ascent 2023 geometry, angle cap, and filter lag
  tuning
 
-Squashed from original 0007, 0008, 0009:
-- Use empirically measured Ascent 2023 geometry in CarSpecs and angle safety
-- Cap active LKAS angle at +/-198 deg to avoid EPS tracking-error faults
-- Reduce low-speed angle_filter lag during turns without torque dumps
 ---
- opendbc/car/subaru/carcontroller.py     | 44 +++++++++++++-----
- opendbc/car/subaru/tests/test_subaru.py | 60 +++++++++++++++++++++++++
+ opendbc/car/subaru/carcontroller.py     | 77 +++++++++++++++----------
+ opendbc/car/subaru/tests/test_subaru.py | 55 ++++++++++++++++++
  opendbc/car/subaru/values.py            |  2 +-
- opendbc/safety/modes/subaru.h           |  8 ++--
- 4 files changed, 98 insertions(+), 16 deletions(-)
+ opendbc/safety/modes/subaru.h           |  9 +--
+ 4 files changed, 109 insertions(+), 34 deletions(-)
 
 diff --git a/opendbc/car/subaru/carcontroller.py b/opendbc/car/subaru/carcontroller.py
-index 95a7aee..4b464a4 100644
+index ca0415b..f9e23fc 100644
 --- a/opendbc/car/subaru/carcontroller.py
 +++ b/opendbc/car/subaru/carcontroller.py
-@@ -12,15 +12,17 @@ from opendbc.car.vehicle_model import VehicleModel
+@@ -12,14 +12,15 @@ from opendbc.car.vehicle_model import VehicleModel
  # involves the total steering angle change rather than rate, but these limits work well for now
  MAX_STEER_RATE = 25  # deg/s
  MAX_STEER_RATE_FRAMES = 7  # tx control frames needed before torque can be cut
-+# Stationary 50 Hz CAN sweep (eps_test_stationary_sweep_20261220_085354) proved the Ascent 2023
-+# EPS firmware hard-clamps LKAS steering travel at +/-200.00 deg; commanding past 200 deg yields
-+# 0 deg of extra wheel motion and trips permanent Steer_Error_1 (+ EyeSight Cruise Fault) at
-+# 223-232 deg while moving (routes 00000039 seg 41, 00000042 seg 6) or 280 deg stationary.
-+MAX_ACTIVE_ANGLE_DEG = 198.0
++# Ascent 2023 EPS hard-clamps LKAS steering travel at +/-200.00 deg; upstream ANGLE_LIMITS.STEER_ANGLE_MAX (190 deg)
++# keeps active steering strictly below the EPS clamp with a 5 deg driver-override release margin.
++MAX_ACTIVE_ANGLE_DEG = float(CarControllerParams.ANGLE_LIMITS.STEER_ANGLE_MAX)
  
  
  def get_safety_CP():
--  # match safety: Crosstrek 2024+ steer ratio (13.0), the lowest of the angle LKAS cars
--  # Forester 2022 has the same wheelbase and mass as the Crosstrek
+-  # match safety: manufacturer steer ratio of the Crosstrek 2024-25 (13.0), the lowest of the angle LKAS cars
 +  # match safety: Ascent 2023 geometry (wheelbase 2.89 m, empirical steer_ratio 16.5)
    from opendbc.car.subaru.interface import CarInterface
--  CP = CarInterface.get_non_essential_params(CAR.SUBARU_FORESTER_2022)
+-  CP = CarInterface.get_non_essential_params(CAR.SUBARU_CROSSTREK_2025)
 -  CP.steerRatio = 13.0
 -  return CP
 +  return CarInterface.get_non_essential_params(CAR.SUBARU_ASCENT_2023)
  
  
  class CarController(CarControllerBase):
-@@ -43,20 +45,40 @@ class CarController(CarControllerBase):
-   def update_angle_steering(self, CC, CS):
-     # filter at the control loop rate, including frames without a steering message
-     if CC.latActive:
--      self.angle_filter.update_alpha(float(np.interp(CS.out.vEgo, [5.0, 10.0, 20.0], [0.3, 0.1, 0.0])))
-+      # Keep moderate low-speed smoothing so crawl-speed plan noise cannot reverse 0x124
-+      # mid-turn and dump EPS torque, while cutting stock 0.30s lag ~2-3x during 90-deg turns.
+@@ -38,39 +39,57 @@ class CarController(CarControllerBase):
+     self.VM = VehicleModel(get_safety_CP())
+     self.angle_filter = FirstOrderFilter(0.0, 0.3, DT_CTRL * self.p.STEER_STEP)
+ 
+-  def update(self, CC, CS, now_nanos):
++  def update_angle_steering(self, CC, CS):
++    if (self.frame % self.p.STEER_STEP) != 0:
++      return []
++
+     actuators = CC.actuators
+-    hud_control = CC.hudControl
+-    pcm_cancel_cmd = CC.cruiseControl.cancel
++    # the EPS faults if the driver turns past the max angle while we steer, 5 deg margin to not toggle at the limit
++    lat_active = CC.latActive and self.lat_ready and abs(CS.out.steeringAngleDeg) < self.p.ANGLE_LIMITS.STEER_ANGLE_MAX + 5
++    self.lat_active_last = lat_active
++
++    # smooth the desired angle at low speed to prevent steering wheel oscillation
++    self.angle_filter.x = self.apply_angle_last
++    if self.CP.carFingerprint == CAR.SUBARU_ASCENT_2023:
++      # Keep moderate low-speed smoothing while cutting stock 0.30s lag ~2-3x during tight turns.
 +      base_rc = float(np.interp(CS.out.vEgo, [5.0, 10.0, 20.0], [0.16, 0.08, 0.0]))
 +      turn_demand = max(
-+        abs(CC.actuators.steeringAngleDeg),
-+        abs(CC.actuators.steeringAngleDeg - CS.out.steeringAngleDeg) * 2.5,
++        abs(actuators.steeringAngleDeg),
++        abs(actuators.steeringAngleDeg - CS.out.steeringAngleDeg) * 2.5,
 +      )
 +      turn_scale = float(np.interp(turn_demand, [15.0, 40.0], [1.0, 0.65]))
 +      self.angle_filter.update_alpha(base_rc * turn_scale)
-       self.angle_filter.update(CC.actuators.steeringAngleDeg)
-     else:
--      self.angle_filter.x = CC.actuators.steeringAngleDeg
-+      self.angle_filter.x = CS.out.steeringAngleDeg
- 
-     if (self.frame % self.p.STEER_STEP) != 0:
-       return []
- 
--    # engaging while the driver steers can start beyond the lateral accel limit, panda blocks those frames
--    # and the EPS faults on the missing message. wait for the driver to release the wheel
--    lat_active = CC.latActive and (self.lat_active_last or not CS.out.steeringPressed)
-+    # engaging while the driver steers or past the Ascent EPS 200 deg ceiling can start beyond
-+    # panda or EPS bounds; wait until released and both actual and last sent angle are inside +/-MAX_ACTIVE_ANGLE_DEG
-+    lat_active = CC.latActive and (
-+      self.lat_active_last or (
-+        not CS.out.steeringPressed
-+        and abs(CS.out.steeringAngleDeg) <= MAX_ACTIVE_ANGLE_DEG
-+        and abs(self.apply_angle_last) <= MAX_ACTIVE_ANGLE_DEG
-+      )
-+    )
-     self.lat_active_last = lat_active
- 
--    apply_angle = apply_steer_angle_limits_vm(self.angle_filter.x, self.apply_angle_last, CS.out.vEgo,
-+    if lat_active:
-+      angle_target = float(np.clip(self.angle_filter.x, -MAX_ACTIVE_ANGLE_DEG, MAX_ACTIVE_ANGLE_DEG))
 +    else:
-+      self.angle_filter.x = CS.out.steeringAngleDeg
-+      angle_target = CS.out.steeringAngleDeg
-+
-+    apply_angle = apply_steer_angle_limits_vm(angle_target, self.apply_angle_last, CS.out.vEgo,
-                                               CS.out.steeringAngleDeg, lat_active, self.p, self.VM)
++      self.angle_filter.update_alpha(np.interp(CS.out.vEgo, [5, 10, 20], [0.3, 0.1, 0.0]))
++    self.angle_filter.update(actuators.steeringAngleDeg)
  
-     self.apply_angle_last = apply_angle
+-    can_sends = []
++    apply_angle = apply_steer_angle_limits_vm(self.angle_filter.x, self.apply_angle_last, CS.out.vEgoRaw,
++                                              CS.out.steeringAngleDeg, lat_active, self.p, self.VM)
+ 
+-    # *** steering ***
+-    if (self.frame % self.p.STEER_STEP) == 0 and self.CP.flags & SubaruFlags.LKAS_ANGLE:
+-      # the EPS faults if the driver turns past the max angle while we steer, 5 deg margin to not toggle at the limit
+-      lat_active = CC.latActive and self.lat_ready and abs(CS.out.steeringAngleDeg) < self.p.ANGLE_LIMITS.STEER_ANGLE_MAX + 5
+-      self.lat_active_last = lat_active
++    # the max angle gets smaller with speed, keep that change within the jerk limit too
++    if lat_active:
++      max_angle_delta = get_max_angle_delta_vm(max(CS.out.vEgoRaw, 1), self.VM, self.p)
++      apply_angle = rate_limit(apply_angle, self.apply_angle_last, -max_angle_delta, max_angle_delta)
+ 
+-      # smooth the desired angle at low speed to prevent steering wheel oscillation
+-      self.angle_filter.x = self.apply_angle_last
+-      self.angle_filter.update_alpha(np.interp(CS.out.vEgo, [5, 10, 20], [0.3, 0.1, 0.0]))
+-      self.angle_filter.update(actuators.steeringAngleDeg)
++    can_sends = [subarucan.create_steering_control_angle(self.packer, apply_angle, lat_active)]
++    self.apply_angle_last = apply_angle
+ 
+-      apply_angle = apply_steer_angle_limits_vm(self.angle_filter.x, self.apply_angle_last, CS.out.vEgoRaw,
+-                                                CS.out.steeringAngleDeg, lat_active, self.p, self.VM)
++    # only start steering when the wheel is within the limits
++    max_angle = get_max_angle_vm(max(CS.out.vEgoRaw - 1, 1), self.VM, self.p)  # same speed tolerance as panda
++    within_max = lat_active or abs(CS.out.steeringAngleDeg) < self.p.ANGLE_LIMITS.STEER_ANGLE_MAX
++    self.lat_ready = CC.latActive and within_max and abs(apply_angle) < max_angle
++    return can_sends
+ 
+-      # the max angle gets smaller with speed, keep that change within the jerk limit too
+-      if lat_active:
+-        max_angle_delta = get_max_angle_delta_vm(max(CS.out.vEgoRaw, 1), self.VM, self.p)
+-        apply_angle = rate_limit(apply_angle, self.apply_angle_last, -max_angle_delta, max_angle_delta)
++  def update(self, CC, CS, now_nanos):
++    actuators = CC.actuators
++    hud_control = CC.hudControl
++    pcm_cancel_cmd = CC.cruiseControl.cancel
+ 
+-      can_sends.append(subarucan.create_steering_control_angle(self.packer, apply_angle, lat_active))
+-      self.apply_angle_last = apply_angle
++    can_sends = []
+ 
+-      # only start steering when the wheel is within the limits
+-      max_angle = get_max_angle_vm(max(CS.out.vEgoRaw - 1, 1), self.VM, self.p)  # same speed tolerance as panda
+-      within_max = lat_active or abs(CS.out.steeringAngleDeg) < self.p.ANGLE_LIMITS.STEER_ANGLE_MAX
+-      self.lat_ready = CC.latActive and within_max and abs(apply_angle) < max_angle
++    # *** steering ***
++    if self.CP.flags & SubaruFlags.LKAS_ANGLE:
++      can_sends.extend(self.update_angle_steering(CC, CS))
+ 
+     elif (self.frame % self.p.STEER_STEP) == 0:
+       apply_torque = int(round(actuators.torque * self.p.STEER_MAX))
 diff --git a/opendbc/car/subaru/tests/test_subaru.py b/opendbc/car/subaru/tests/test_subaru.py
-index 81a98d1..28a166f 100644
+index 97ed7ad..554ba37 100644
 --- a/opendbc/car/subaru/tests/test_subaru.py
 +++ b/opendbc/car/subaru/tests/test_subaru.py
-@@ -112,3 +112,63 @@ class TestSubaruAscentLkasAlert(unittest.TestCase):
+@@ -195,3 +195,58 @@ class TestSubaruAscentLkasAlert(unittest.TestCase):
      real_alert = dict(base, LKAS_Alert=13, LKAS_Alert_Msg=0, LKAS_HUD_Lights=16)
      out = self._decode(create_es_lkas_alert(packer, real_alert, True, VisualAlert.none))
      assert out["LKAS_Alert"] == 13 and out["LKAS_HUD_Lights"] == 16
 +
 +
-+class TestSubaruAscentAngleCap:
++class TestSubaruAscentAngleCap(unittest.TestCase):
 +  def _make_cc(self):
 +    from opendbc.car.subaru.carcontroller import CarController
 +    from opendbc.car.subaru.carstate import CarState
@@ -107,11 +136,10 @@ index 81a98d1..28a166f 100644
 +    return CarController(DBC[CAR.SUBARU_ASCENT_2023], CP), CarState(CP)
 +
 +  def _step(self, cc, cs, lat_active, desired_deg, actual_deg, v_ego=4.0, pressed=False):
-+    from opendbc.car import structs
 +    CC = structs.CarControl.new_message(latActive=lat_active)
 +    CC.actuators.steeringAngleDeg = desired_deg
 +    cs.out = structs.CarState.new_message(
-+      vEgo=v_ego, steeringAngleDeg=actual_deg, steeringPressed=pressed,
++      vEgo=v_ego, vEgoRaw=v_ego, steeringAngleDeg=actual_deg, steeringPressed=pressed,
 +    )
 +    cc.frame = 0  # hit STEER_STEP
 +    sends = cc.update_angle_steering(CC, cs)
@@ -121,44 +149,40 @@ index 81a98d1..28a166f 100644
 +    vl = parser.vl["ES_LKAS_ANGLE"]
 +    return float(vl["LKAS_Output"]), bool(vl["LKAS_Request"])
 +
-+  def test_active_command_capped_at_198_deg_without_tracking_clamp(self):
++  def test_active_command_capped_at_190_deg_and_releases_past_195(self):
 +    cc, cs = self._make_cc()
-+    # Ramp smoothly from 0 toward -260 deg while wheel lags at 0 deg: must NOT stall at -20 deg
++    # One inactive warmup frame arms lat_ready, then ramp smoothly from 0 toward -260 deg
++    _, req0 = self._step(cc, cs, True, 0.0, 0.0, v_ego=3.0)
++    assert req0 is False
 +    last_ang = 0.0
 +    for _ in range(120):
 +      last_ang, req = self._step(cc, cs, True, -260.0, 0.0, v_ego=3.0)
 +      assert req is True
-+      assert abs(last_ang) <= 198.0 + 0.02
-+    assert last_ang <= -197.9
++      assert abs(last_ang) <= 190.0 + 0.02
++    assert last_ang <= -189.9
 +
-+    # Even if driver manually cranks wheel to -215 deg while active, active 0x124 stays <= 198 deg
++    # Driver cranking wheel past STEER_ANGLE_MAX + 5 (195 deg) releases lat_active cleanly
 +    ang, req = self._step(cc, cs, True, -240.0, -215.0, v_ego=5.0, pressed=True)
-+    assert req is True
-+    assert abs(ang) <= 198.0 + 0.02
-+
-+    # Disengaging while at -215 deg tracks actual angle with req=0 (matches panda inactive check)
-+    ang, req = self._step(cc, cs, False, 0.0, -215.0, v_ego=5.0, pressed=True)
-+    assert req is False
-+    assert abs(ang - (-215.0)) < 0.05
-+
-+  def test_refuses_new_activation_past_198_deg(self):
-+    cc, cs = self._make_cc()
-+    # Driver released wheel at -220 deg: wait until unwound inside +/-198 deg
-+    ang, req = self._step(cc, cs, True, -220.0, -220.0, v_ego=3.0, pressed=False)
-+    assert req is False
-+    assert abs(ang - (-220.0)) < 0.05
-+
-+    # First frame back inside +/-198 deg updates apply_angle_last cleanly with req=False (no >198 active frame!)
-+    ang, req = self._step(cc, cs, True, -190.0, -190.0, v_ego=3.0, pressed=False)
 +    assert req is False
 +    assert abs(ang - (-190.0)) < 0.05
 +
-+    # Next frame activates cleanly at -190 deg with zero rate jump
-+    ang, req = self._step(cc, cs, True, -190.0, -190.0, v_ego=3.0, pressed=False)
++  def test_refuses_new_activation_past_190_deg(self):
++    cc, cs = self._make_cc()
++    ang, req = self._step(cc, cs, True, -220.0, -220.0, v_ego=3.0, pressed=False)
++    assert req is False
++    assert abs(ang - (-190.0)) < 0.05
++
++    # First frame back inside +/-190 deg arms lat_ready with req=False
++    ang, req = self._step(cc, cs, True, -185.0, -185.0, v_ego=3.0, pressed=False)
++    assert req is False
++    assert abs(ang - (-185.0)) < 0.05
++
++    # Next frame activates cleanly at -185 deg
++    ang, req = self._step(cc, cs, True, -185.0, -185.0, v_ego=3.0, pressed=False)
 +    assert req is True
-+    assert abs(ang - (-190.0)) < 1.0
++    assert abs(ang - (-185.0)) < 1.0
 diff --git a/opendbc/car/subaru/values.py b/opendbc/car/subaru/values.py
-index 2a484ed..765fd36 100644
+index 7827011..6c87531 100644
 --- a/opendbc/car/subaru/values.py
 +++ b/opendbc/car/subaru/values.py
 @@ -218,7 +218,7 @@ class CAR(Platforms):
@@ -169,25 +193,28 @@ index 2a484ed..765fd36 100644
 +    CarSpecs(wheelbase=2.89, steerRatio=16.5),
      flags=SubaruFlags.LKAS_ANGLE,
    )
- 
+   SUBARU_CROSSTREK_2025 = SubaruGen2PlatformConfig(
 diff --git a/opendbc/safety/modes/subaru.h b/opendbc/safety/modes/subaru.h
-index 0fd3c9e..1ba9674 100644
+index cfd1f09..5e01156 100644
 --- a/opendbc/safety/modes/subaru.h
 +++ b/opendbc/safety/modes/subaru.h
-@@ -145,12 +145,12 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
+@@ -148,11 +148,12 @@ static bool subaru_tx_hook(const CANPacket_t *msg) {
        .frequency = 50U,
      };
  
--    // NOTE: based off the Crosstrek 2024-2026
+-    // NOTE: based off the Crosstrek 2024-25 to match openpilot
 +    // NOTE: Ascent 2023 geometry (wheelbase 2.89 m, empirical steer_ratio 16.5)
-     // referenced also at get_safety_CP() in carcontroller.py
++    // referenced also at get_safety_CP() in carcontroller.py
      const AngleSteeringParams SUBARU_STEERING_PARAMS = {
--      .slip_factor = -0.0006281955319491566,  // calc_slip_factor(VM)
--      .steer_ratio = 13.0,
--      .wheelbase = 2.67,
+-      .slip_factor = -0.0006281955319491566f,  // calc_slip_factor(VM)
+-      .steer_ratio = 13.0f,
+-      .wheelbase = 2.67f,
 +      .slip_factor = -0.0005803744645408156,  // calc_slip_factor(VM)
 +      .steer_ratio = 16.5,
 +      .wheelbase = 2.89,
      };
  
-     int desired_angle = GET_BYTES_LE(msg, 5, 3) & 0x1FFFFU;
+     int desired_angle = -1 * to_signed(GET_BYTES_LE(msg, 5, 3) & 0x1FFFFU, 17);
+-- 
+2.56.1
+

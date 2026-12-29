@@ -850,6 +850,7 @@ class AscentClosedLoopHarness:
         self.cs_obj.es_lkas_state_msg = defaultdict(int)
         self.cs_obj.es_infotainment_msg = defaultdict(int)
         self.cs_obj.es_distance_msg = defaultdict(int)
+        self.cs_obj.dashlights_msgs = []
         self.cs_obj.es_lkas_alert_msg = None
         self.lac = LatControlAngle(self.CP.as_reader(), self.CI, DT_CTRL)
         self.dh = DesireHelper(early_e2e_nav=True, confirm_nav_turns=confirm_nav_turns)
@@ -1106,6 +1107,7 @@ class AscentClosedLoopHarness:
         if frame % 5 == 0:
             cs_dh = SimpleNamespace(
                 vEgo=v_ego,
+            vEgoRaw=v_ego,
                 leftBlinker=left_blinker,
                 rightBlinker=right_blinker,
                 steeringPressed=steering_pressed,
@@ -1201,6 +1203,7 @@ class AscentClosedLoopHarness:
 
         CS = structs.CarState.new_message(
             vEgo=v_ego,
+            vEgoRaw=v_ego,
             vEgoRaw=v_ego,
             steeringAngleDeg=self.wheel_deg,
             steeringRateDeg=self.wheel_rate_deg,
@@ -1904,6 +1907,7 @@ def test_scenario_10_harbor_south_coast_wide_approach_and_early_trigger():
         # Apply real compute_right_turn_approach_curvature before turnRight engages
         cs_app = SimpleNamespace(
             vEgo=v_ms,
+            vEgoRaw=v_ms,
             rightBlinker=True,
             leftBlinker=False,
             leftBlindspot=False,

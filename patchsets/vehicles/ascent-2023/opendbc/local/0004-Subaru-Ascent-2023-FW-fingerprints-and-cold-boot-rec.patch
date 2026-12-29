@@ -1,19 +1,15 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 1403171432578d0c732bdbdbe1ac4c4b0828a2b0 Mon Sep 17 00:00:00 2001
 From: nixpilot <nixpilot@localhost>
-Date: Wed, 23 Dec 2026 20:04:39 -0800
-Subject: [PATCH 4/4] Subaru: Ascent 2023 FW fingerprints and cold-boot
- recovery
+Date: Mon, 28 Dec 2026 18:24:02 -0800
+Subject: [PATCH] Subaru: Ascent 2023 FW fingerprints and cold-boot recovery
 
-Squashed from original 0002, 0005, 0010, 0011:
-- Add Ascent 2023 community and owner ABS FW versions
-- Fix cold-boot FW fingerprinting and mark engine ECU non-essential
 ---
  opendbc/car/subaru/fingerprints.py | 12 ++++++++++++
  opendbc/car/subaru/values.py       |  9 +++++++++
  2 files changed, 21 insertions(+)
 
 diff --git a/opendbc/car/subaru/fingerprints.py b/opendbc/car/subaru/fingerprints.py
-index 00fe719..4938404 100644
+index ae78a94..1230613 100644
 --- a/opendbc/car/subaru/fingerprints.py
 +++ b/opendbc/car/subaru/fingerprints.py
 @@ -37,18 +37,30 @@ FW_VERSIONS = {
@@ -48,10 +44,10 @@ index 00fe719..4938404 100644
    },
    CAR.SUBARU_LEGACY: {
 diff --git a/opendbc/car/subaru/values.py b/opendbc/car/subaru/values.py
-index 765fd36..7bef78e 100644
+index 6c87531..58d6be5 100644
 --- a/opendbc/car/subaru/values.py
 +++ b/opendbc/car/subaru/values.py
-@@ -225,6 +225,7 @@ class CAR(Platforms):
+@@ -230,6 +230,7 @@ class CAR(Platforms):
  
  NON_ESSENTIAL_ECUS = {
    Ecu.eps: [c for c in CAR if c.config.flags & SubaruFlags.GLOBAL_GEN2],
@@ -59,7 +55,7 @@ index 765fd36..7bef78e 100644
  }
  
  
-@@ -407,6 +408,14 @@ FW_QUERY_CONFIG = FwQueryConfig(
+@@ -412,6 +413,14 @@ FW_QUERY_CONFIG = FwQueryConfig(
        bus=1,
        obd_multiplexing=False,
      ),
@@ -74,3 +70,27 @@ index 765fd36..7bef78e 100644
    ],
    # We don't get the EPS from non-OBD queries on GEN2 cars. Note that we still attempt to match when it exists
    non_essential_ecus=NON_ESSENTIAL_ECUS,
+diff --git a/opendbc/car/tests/test_fw_fingerprint.py b/opendbc/car/tests/test_fw_fingerprint.py
+--- a/opendbc/car/tests/test_fw_fingerprint.py
++++ b/opendbc/car/tests/test_fw_fingerprint.py
+@@ -271,7 +271,7 @@ class TestFwFingerprintTiming(unittest.TestCase):
+         print(f'get_vin {name} case, query time={self.total_time / self.N} seconds')
+ 
+   def test_fw_query_timing(self):
+-    total_ref_time = 8.3
++    total_ref_time = 8.4
+     brand_ref_times = {
+       'gm': 1.0,
+       'body': 0.1,
+@@ -282,7 +282,7 @@ class TestFwFingerprintTiming(unittest.TestCase):
+       'hyundai': 0.65,
+       'mazda': 0.1,
+       'nissan': 1.6,
+-      'subaru': 0.65,
++      'subaru': 0.75,
+       'tesla': 0.1,
+       'toyota': 0.7,
+       'volkswagen': 0.65,
+-- 
+2.56.1
+

@@ -4,7 +4,8 @@
  *  1. Zero signed overflow, undefined shift, or out-of-bounds memory access in
  *     subaru_rx_hook and subaru_tx_hook for all Ascent Gen2 angle + SNG messages.
  *  2. ES_LKAS_ANGLE (0x124): LKAS_Request=1 while controls_allowed=false is ALWAYS blocked.
- *  3. ES_LKAS_ANGLE (0x124): |desired_angle| > 450.00 deg with LKAS_Request=1 is ALWAYS blocked.
+ *  3. ES_LKAS_ANGLE (0x124): active single-step from 0 beyond +/-200.00 deg (Ascent EPS clamp)
+ *     and any inactive angle beyond +/-190.01 deg (STEER_ANGLE_MAX + 1 CAN unit) are ALWAYS blocked.
  *  4. ES_LKAS_Alert (0x3c4): invalid checksum is ALWAYS blocked.
  *  5. Gen2 SNG Throttle (0x40): any TX allowed by subaru_tx_hook MUST have
  *     controls_allowed && cruise_engaged_prev && !vehicle_moving && !brake_pressed &&
@@ -92,7 +93,10 @@ int main(void) {
     if (!safety.controls_allowed && lkas_request) {
       assert(!allowed);
     }
-    if (lkas_request && (desired_angle > (450 * 100) || desired_angle < -(450 * 100))) {
+    if (lkas_request && (desired_angle > (200 * 100) || desired_angle < -(200 * 100))) {
+      assert(!allowed);
+    }
+    if (!lkas_request && (desired_angle > (190 * 100 + 1) || desired_angle < -(190 * 100 + 1))) {
       assert(!allowed);
     }
   }

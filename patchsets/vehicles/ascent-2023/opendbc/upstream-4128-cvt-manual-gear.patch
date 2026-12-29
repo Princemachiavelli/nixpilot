@@ -1,0 +1,86 @@
+From b8bd6f285a263531d3f95c04e58de8903a1197e4 Mon Sep 17 00:00:00 2001
+From: nixpilot <nixpilot@localhost>
+Date: Mon, 28 Dec 2026 18:22:14 -0800
+Subject: [PATCH] Subaru: don't raise wrongGear in CVT manual mode (rebased
+ #4128)
+
+---
+ opendbc/car/subaru/tests/test_subaru.py       | 34 +++++++++++++++++--
+ .../generator/subaru/subaru_global_2017.dbc   |  3 +-
+ 2 files changed, 34 insertions(+), 3 deletions(-)
+
+diff --git a/opendbc/car/subaru/tests/test_subaru.py b/opendbc/car/subaru/tests/test_subaru.py
+index b997548..10968d9 100644
+--- a/opendbc/car/subaru/tests/test_subaru.py
++++ b/opendbc/car/subaru/tests/test_subaru.py
+@@ -1,15 +1,17 @@
+ import unittest
+ 
+-from opendbc.can import CANParser
++from opendbc.can import CANPacker, CANParser
+ from opendbc.car import Bus, structs
+ from opendbc.car.can_definitions import CanData
+ from opendbc.car.lateral import get_max_angle_delta_vm, get_max_angle_vm
+ from opendbc.car.subaru.carcontroller import get_safety_CP
+ from opendbc.car.subaru.fingerprints import FW_VERSIONS
+ from opendbc.car.subaru.interface import CarInterface
+-from opendbc.car.subaru.values import CAR, DBC, CarControllerParams, SubaruSafetyFlags
++from opendbc.car.subaru.values import CAR, DBC, CarControllerParams, SubaruFlags, SubaruSafetyFlags
+ from opendbc.car.vehicle_model import VehicleModel
+ 
++GearShifter = structs.CarState.GearShifter
++
+ 
+ class TestSubaruFingerprint(unittest.TestCase):
+   def test_fw_version_format(self):
+@@ -20,6 +22,34 @@ class TestSubaruFingerprint(unittest.TestCase):
+           assert len(fw) == fw_size, f"{platform} {ecu}: {len(fw)} {fw_size}"
+ 
+ 
++class TestSubaruGear(unittest.TestCase):
++  # raw Transmission.Gear values on platforms with the global DBC
++  PARK, REVERSE, NEUTRAL, DRIVE = 4, 3, 2, 121
++  MANUAL_STEPS = [129 + 8 * step for step in range(1, 9)]  # simulated CVT steps 1-8, reported in manual (paddle) mode
++
++  def _gear_shifter(self, platform, raw_gear):
++    CI = CarInterface(CarInterface.get_non_essential_params(platform))
++    packer = CANPacker(DBC[platform][Bus.pt])
++    CI.update([])  # register the signals before feeding CAN
++    msg = packer.make_can_msg("Transmission", 0, {"Gear": raw_gear})
++    return CI.update([(0, [msg])]).gearShifter
++
++  def test_drive_and_manual_mode_are_drive(self):
++    # openpilot raises wrongGear for anything but drive, so manual mode must not decode to something else
++    for platform in CAR:
++      if CarInterface.get_non_essential_params(platform).flags & (SubaruFlags.PREGLOBAL | SubaruFlags.HYBRID):
++        continue
++      for raw in (self.DRIVE, *self.MANUAL_STEPS):
++        with self.subTest(platform=platform, raw=raw):
++          assert self._gear_shifter(platform, raw) == GearShifter.drive
++
++  def test_other_gears_are_not_drive(self):
++    for gear, raw in ((GearShifter.park, self.PARK), (GearShifter.reverse, self.REVERSE),
++                      (GearShifter.neutral, self.NEUTRAL), (GearShifter.unknown, 0), (GearShifter.unknown, 200)):
++      with self.subTest(gear=gear, raw=raw):
++        assert self._gear_shifter(CAR.SUBARU_OUTBACK, raw) == gear
++
++
+ class TestSubaruAngleControl(unittest.TestCase):
+   def setUp(self):
+     self.CI = CarInterface(CarInterface.get_non_essential_params(CAR.SUBARU_CROSSTREK_2025))
+diff --git a/opendbc/dbc/generator/subaru/subaru_global_2017.dbc b/opendbc/dbc/generator/subaru/subaru_global_2017.dbc
+index 83a36ff..d920760 100644
+--- a/opendbc/dbc/generator/subaru/subaru_global_2017.dbc
++++ b/opendbc/dbc/generator/subaru/subaru_global_2017.dbc
+@@ -60,6 +60,7 @@ CM_ SG_ 546 Cruise_RPM "ES RPM output for ECM and TCM";
+ CM_ SG_ 546 Signal3 "0 when cruise_activated = 1";
+ CM_ SG_ 803 Signal1 "Seems to be static, set only on some cars";
+ CM_ SG_ 803 Signal2 "Seems to be static, set only on some cars";
++CM_ SG_ 72 Gear "121 = D. 137-193 are the simulated CVT steps 1-8, reported while in manual mode (e.g. after using a paddle shifter)";
+ VAL_ 803 LKAS_Blue_Lines 0 "no modifier" 2 "changes lines to blue";
+ VAL_ 803 LKAS_State_Infotainment 0 "none" 2 "Obstacle Detected" 3 "Keep Hands On Wheel" 4 "Keep Hands On Wheel Off";
+-VAL_ 72 Gear 2 "N" 3 "R" 4 "P" 121 "D" 137 "1" 145 "2" 153 "3" 161 "4" 169 "5" 177 "6";
++VAL_ 72 Gear 2 "N" 3 "R" 4 "P" 121 "D" 137 "D" 145 "D" 153 "D" 161 "D" 169 "D" 177 "D" 185 "D" 193 "D";
+-- 
+2.56.1
+

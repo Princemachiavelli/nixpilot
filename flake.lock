@@ -288,16 +288,16 @@
     "opendbc": {
       "flake": false,
       "locked": {
-        "lastModified": 1797902217,
-        "narHash": "sha256-IIs0zLl6vUu42ZtOw3M9BajTVC9aecqqf+448a/mBnQ=",
+        "lastModified": 1798504320,
+        "narHash": "sha256-FpTejSAvMn6eVA6hKkyd2ZxJblzDstdWEtX0qhGf2Mc=",
         "ref": "refs/heads/master",
-        "rev": "ce427b03595e80012776e4db1b6a8ae69adcf91b",
+        "rev": "6c49ee23d85b2653538b783a544c3a2134ed19cb",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/commaai/opendbc"
       },
       "original": {
-        "rev": "ce427b03595e80012776e4db1b6a8ae69adcf91b",
+        "rev": "6c49ee23d85b2653538b783a544c3a2134ed19cb",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/commaai/opendbc"

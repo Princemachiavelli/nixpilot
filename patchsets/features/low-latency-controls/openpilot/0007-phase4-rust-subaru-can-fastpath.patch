@@ -1,7 +1,7 @@
 diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdrive/controls/native_controls.py
 --- a/openpilot/selfdrive/controls/native_controls.py
 +++ b/openpilot/selfdrive/controls/native_controls.py
-@@ -108,6 +108,56 @@ class ControlsOutputC(ctypes.Structure):
+@@ -108,6 +108,59 @@ class ControlsOutputC(ctypes.Structure):
    ]
  
  
@@ -13,6 +13,7 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
 +    ("tire_stiffness_rear_per_mass", ctypes.c_double),
 +    ("steer_ratio", ctypes.c_double),
 +    ("steer_step", ctypes.c_uint32),
++    ("is_ascent_2023", ctypes.c_uint8),
 +    ("steer_angle_max", ctypes.c_double),
 +    ("max_angle_rate", ctypes.c_double),
 +    ("max_active_angle_deg", ctypes.c_double),
@@ -24,6 +25,7 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
 +class SubaruAngleInputC(ctypes.Structure):
 +  _fields_ = [
 +    ("v_ego", ctypes.c_double),
++    ("v_ego_raw", ctypes.c_double),
 +    ("steering_angle_deg", ctypes.c_double),
 +    ("steering_angle_des_deg", ctypes.c_double),
 +    ("steering_pressed", ctypes.c_uint8),
@@ -46,6 +48,7 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
 +    ("frame", ctypes.c_uint64),
 +    ("apply_angle_last", ctypes.c_double),
 +    ("angle_filter_x", ctypes.c_double),
++    ("lat_ready", ctypes.c_uint8),
 +    ("lat_active_last", ctypes.c_uint8),
 +    ("send_lkas_angle", ctypes.c_uint8),
 +    ("lkas_angle_counter_next", ctypes.c_uint8),
@@ -76,7 +79,7 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
        return lib
      except OSError as e:
        last_err = e
-@@ -284,3 +345,176 @@ class NativeControlsEngine:
+@@ -284,3 +348,172 @@ class NativeControlsEngine:
      angle_log.steeringAngleDeg = float(CS.steeringAngleDeg)
      angle_log.steeringAngleDesiredDeg = float(out.steering_angle_deg)
      return CC, angle_log
@@ -86,14 +89,14 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
 +  """Zero-alloc Rust fast path for Subaru Global Gen2 `LKAS_ANGLE` 100 Hz CAN TX (`0x124` + `0x3C4`).
 +
 +  Mirrors `opendbc/car/subaru/carcontroller.py` bit-for-bit on the 50/100 Hz steering & alert frames
-+  and delegates only 10 Hz dash/infotainment/cancel/SNG messages to `subarucan`.
++  and delegates 10 Hz dash/infotainment/Dashlights-cancel/SNG messages to `subarucan`.
 +  """
 +
 +  def __init__(self, CI) -> None:
 +    from opendbc.car import structs
 +    from opendbc.car.subaru import subarucan
-+    from opendbc.car.subaru.carcontroller import MAX_ACTIVE_ANGLE_DEG, MAX_PCM_CANCEL_FRAMES, PCM_CANCEL_STEP
-+    from opendbc.car.subaru.values import CanBus, SubaruFlags
++    from opendbc.car.subaru.carcontroller import MAX_ACTIVE_ANGLE_DEG
++    from opendbc.car.subaru.values import CAR, CanBus, SubaruFlags
 +
 +    self._CI = CI
 +    self._CC = CI.CC
@@ -101,8 +104,6 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
 +    self._subarucan = subarucan
 +    self._CanBus = CanBus
 +    self._SubaruFlags = SubaruFlags
-+    self._pcm_cancel_step = PCM_CANCEL_STEP
-+    self._max_pcm_cancel_frames = MAX_PCM_CANCEL_FRAMES
 +    self._gear_drive = structs.CarState.GearShifter.drive
 +    self._visual_steer_req = car.CarControl.HUDControl.VisualAlert.steerRequired
 +    self._lib = _load_library()
@@ -118,6 +119,7 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
 +    cfg.tire_stiffness_rear_per_mass = float(vm.cR_orig)
 +    cfg.steer_ratio = float(vm.sR)
 +    cfg.steer_step = int(p.STEER_STEP)
++    cfg.is_ascent_2023 = 1 if self._CP.carFingerprint == CAR.SUBARU_ASCENT_2023 else 0
 +    cfg.steer_angle_max = float(p.ANGLE_LIMITS.STEER_ANGLE_MAX)
 +    cfg.max_angle_rate = float(p.ANGLE_LIMITS.MAX_ANGLE_RATE)
 +    cfg.max_active_angle_deg = float(MAX_ACTIVE_ANGLE_DEG)
@@ -162,6 +164,7 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
 +
 +    inp = self._inp
 +    inp.v_ego = float(CS_out.vEgo)
++    inp.v_ego_raw = float(CS_out.vEgoRaw)
 +    inp.steering_angle_deg = float(CS_out.steeringAngleDeg)
 +    inp.steering_angle_des_deg = float(actuators.steeringAngleDeg)
 +    inp.steering_pressed = 1 if CS_out.steeringPressed else 0
@@ -191,6 +194,7 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
 +    # Mirror state back onto Python CarController so diagnostics & fallback remain 100% synchronized.
 +    self._CC.apply_angle_last = float(out.apply_angle_last)
 +    self._CC.angle_filter.x = float(out.angle_filter_x)
++    self._CC.lat_ready = bool(out.lat_ready)
 +    self._CC.lat_active_last = bool(out.lat_active_last)
 +    self._CC.frame = frame + 1
 +    if out.send_lkas_angle:
@@ -202,7 +206,7 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
 +    if out.send_lkas_alert:
 +      can_sends.append((0x3C4, bytes(out.lkas_alert_data), 0))
 +
-+    # Slow 10 Hz EyeSight dash/infotainment/cancel/SNG frames
++    # Slow 10 Hz EyeSight dash/infotainment/Dashlights-cancel/SNG frames
 +    if frame % 10 == 0:
 +      can_sends.append(self._subarucan.create_es_dashstatus(
 +        self._CC.packer, frame // 10, CS_obj.es_dashstatus_msg, CC.enabled,
@@ -215,15 +219,10 @@ diff --git a/openpilot/selfdrive/controls/native_controls.py b/openpilot/selfdri
 +        can_sends.append(self._subarucan.create_es_infotainment(
 +          self._CC.packer, frame // 10, CS_obj.es_infotainment_msg, hud_control.visualAlert))
 +
-+    if CC.cruiseControl.cancel:
-+      if not self._hybrid:
-+        if frame % self._pcm_cancel_step == 0 and self._CC.pcm_cancel_sent < self._max_pcm_cancel_frames:
-+          bus = self._CanBus.alt if self._gen2 else self._CanBus.main
-+          can_sends.append(self._subarucan.create_es_distance(
-+            self._CC.packer, CS_obj.es_distance_msg["COUNTER"] + 1, CS_obj.es_distance_msg, bus, True))
-+          self._CC.pcm_cancel_sent += 1
-+    else:
-+      self._CC.pcm_cancel_sent = 0
++    # Upstream #4277: relay Dashlights (0x390) to camera bus with SEATBELT_FL=1 to cancel ACC cleanly
++    for msg in getattr(CS_obj, "dashlights_msgs", ()):
++      can_sends.append(self._subarucan.create_dashlights(
++        self._CC.packer, msg, CC.cruiseControl.cancel and not (CS_out.brakePressed or CS_out.stockAeb)))
 +
 +    if self._sng:
 +      if self._CC.sng_cooldown > 0:

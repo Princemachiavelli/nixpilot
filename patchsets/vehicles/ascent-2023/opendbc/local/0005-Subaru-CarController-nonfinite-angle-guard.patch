@@ -1,16 +1,16 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From c659ce6c8929f3162c17be2ea34f11f5e4c086cc Mon Sep 17 00:00:00 2001
 From: nixpilot <nixpilot@localhost>
-Date: Fri, 25 Dec 2026 07:36:00 -0800
-Subject: [PATCH 5/5] Subaru: guard CarController angle steering and FirstOrderFilter against non-finite inputs
+Date: Mon, 28 Dec 2026 18:24:27 -0800
+Subject: [PATCH] Subaru: guard CarController angle steering and
+ FirstOrderFilter against non-finite inputs
 
-Prevents any non-finite steeringAngleDeg, vEgo, angle_filter state, or
-apply_angle_last from corrupting ES_LKAS_ANGLE (0x124) or latching angle_filter.x.
 ---
- opendbc/car/common/filter_simple.py | 12 ++++++++++--
- opendbc/car/subaru/carcontroller.py | 27 +++++++++++++++++++++------
- 2 files changed, 31 insertions(+), 8 deletions(-)
+ opendbc/car/common/filter_simple.py | 12 ++++++++--
+ opendbc/car/subaru/carcontroller.py | 37 +++++++++++++++++++----------
+ 2 files changed, 34 insertions(+), 15 deletions(-)
 
 diff --git a/opendbc/car/common/filter_simple.py b/opendbc/car/common/filter_simple.py
+index c08bde3..c6779f9 100644
 --- a/opendbc/car/common/filter_simple.py
 +++ b/opendbc/car/common/filter_simple.py
 @@ -1,3 +1,6 @@
@@ -20,7 +20,7 @@ diff --git a/opendbc/car/common/filter_simple.py b/opendbc/car/common/filter_sim
  class FirstOrderFilter:
    # first order filter
    def __init__(self, x0, rc, dt, initialized=True):
-@@ -15,9 +18,14 @@ class FirstOrderFilter:
+@@ -15,11 +18,16 @@ class FirstOrderFilter:
      self._alpha = self._dt / (self._rc + self._dt)
  
    def update(self, x):
@@ -37,69 +37,77 @@ diff --git a/opendbc/car/common/filter_simple.py b/opendbc/car/common/filter_sim
 -      self.x = x
 +      self.x = x.copy() if isinstance(x, np.ndarray) else x
      return self.x
+ 
+ 
 diff --git a/opendbc/car/subaru/carcontroller.py b/opendbc/car/subaru/carcontroller.py
+index f9e23fc..d88b095 100644
 --- a/opendbc/car/subaru/carcontroller.py
 +++ b/opendbc/car/subaru/carcontroller.py
-@@ -43,43 +43,54 @@ class CarController(CarControllerBase):
-       self.angle_filter = FirstOrderFilter(0.0, 0.3, DT_CTRL)
+@@ -44,40 +44,51 @@ class CarController(CarControllerBase):
+       return []
  
-   def update_angle_steering(self, CC, CS):
+     actuators = CC.actuators
 +    actual_deg = float(CS.out.steeringAngleDeg) if np.isfinite(CS.out.steeringAngleDeg) else 0.0
-+    cmd_deg = float(CC.actuators.steeringAngleDeg)
++    cmd_deg = float(actuators.steeringAngleDeg)
 +    inputs_finite = bool(np.isfinite(cmd_deg) and np.isfinite(CS.out.steeringAngleDeg))
-+    if not np.isfinite(self.angle_filter.x):
-+      self.angle_filter.x = actual_deg
++    v_ego = float(CS.out.vEgo) if np.isfinite(CS.out.vEgo) else 0.0
++    v_ego_raw = float(CS.out.vEgoRaw) if np.isfinite(CS.out.vEgoRaw) else 0.0
 +    if not np.isfinite(self.apply_angle_last):
 +      self.apply_angle_last = actual_deg
 +
-     # filter at the control loop rate, including frames without a steering message
--    if CC.latActive:
-+    if CC.latActive and inputs_finite:
-       # Keep moderate low-speed smoothing so crawl-speed plan noise cannot reverse 0x124
-       # mid-turn and dump EPS torque, while cutting stock 0.30s lag ~2-3x during 90-deg turns.
-       base_rc = float(np.interp(CS.out.vEgo, [5.0, 10.0, 20.0], [0.16, 0.08, 0.0]))
-       turn_demand = max(
-         abs(CC.actuators.steeringAngleDeg),
-         abs(CC.actuators.steeringAngleDeg - CS.out.steeringAngleDeg) * 2.5,
-       )
-       turn_scale = float(np.interp(turn_demand, [15.0, 40.0], [1.0, 0.65]))
-       self.angle_filter.update_alpha(base_rc * turn_scale)
-       self.angle_filter.update(CC.actuators.steeringAngleDeg)
-     else:
--      self.angle_filter.x = CS.out.steeringAngleDeg
-+      self.angle_filter.x = actual_deg
- 
-     if (self.frame % self.p.STEER_STEP) != 0:
-       return []
- 
-     # engaging while the driver steers or past the Ascent EPS 200 deg ceiling can start beyond
-     # panda or EPS bounds; wait until released and both actual and last sent angle are inside +/-MAX_ACTIVE_ANGLE_DEG
--    lat_active = CC.latActive and (
-+    lat_active = CC.latActive and inputs_finite and (
-       self.lat_active_last or (
-         not CS.out.steeringPressed
--        and abs(CS.out.steeringAngleDeg) <= MAX_ACTIVE_ANGLE_DEG
-+        and abs(actual_deg) <= MAX_ACTIVE_ANGLE_DEG
-         and abs(self.apply_angle_last) <= MAX_ACTIVE_ANGLE_DEG
-       )
-     )
+     # the EPS faults if the driver turns past the max angle while we steer, 5 deg margin to not toggle at the limit
+-    lat_active = CC.latActive and self.lat_ready and abs(CS.out.steeringAngleDeg) < self.p.ANGLE_LIMITS.STEER_ANGLE_MAX + 5
++    lat_active = CC.latActive and inputs_finite and self.lat_ready and abs(actual_deg) < self.p.ANGLE_LIMITS.STEER_ANGLE_MAX + 5
      self.lat_active_last = lat_active
  
-     if lat_active:
-       angle_target = float(np.clip(self.angle_filter.x, -MAX_ACTIVE_ANGLE_DEG, MAX_ACTIVE_ANGLE_DEG))
+     # smooth the desired angle at low speed to prevent steering wheel oscillation
+     self.angle_filter.x = self.apply_angle_last
+     if self.CP.carFingerprint == CAR.SUBARU_ASCENT_2023:
+       # Keep moderate low-speed smoothing while cutting stock 0.30s lag ~2-3x during tight turns.
+-      base_rc = float(np.interp(CS.out.vEgo, [5.0, 10.0, 20.0], [0.16, 0.08, 0.0]))
++      base_rc = float(np.interp(v_ego, [5.0, 10.0, 20.0], [0.16, 0.08, 0.0]))
+       turn_demand = max(
+-        abs(actuators.steeringAngleDeg),
+-        abs(actuators.steeringAngleDeg - CS.out.steeringAngleDeg) * 2.5,
+-      )
++        abs(cmd_deg),
++        abs(cmd_deg - actual_deg) * 2.5,
++      ) if inputs_finite else 0.0
+       turn_scale = float(np.interp(turn_demand, [15.0, 40.0], [1.0, 0.65]))
+       self.angle_filter.update_alpha(base_rc * turn_scale)
      else:
--      self.angle_filter.x = CS.out.steeringAngleDeg
--      angle_target = CS.out.steeringAngleDeg
-+      self.angle_filter.x = actual_deg
-+      angle_target = actual_deg
+-      self.angle_filter.update_alpha(np.interp(CS.out.vEgo, [5, 10, 20], [0.3, 0.1, 0.0]))
+-    self.angle_filter.update(actuators.steeringAngleDeg)
++      self.angle_filter.update_alpha(np.interp(v_ego, [5, 10, 20], [0.3, 0.1, 0.0]))
++    self.angle_filter.update(cmd_deg if inputs_finite else actual_deg)
  
--    apply_angle = apply_steer_angle_limits_vm(angle_target, self.apply_angle_last, CS.out.vEgo,
+-    apply_angle = apply_steer_angle_limits_vm(self.angle_filter.x, self.apply_angle_last, CS.out.vEgoRaw,
 -                                              CS.out.steeringAngleDeg, lat_active, self.p, self.VM)
-+    v_ego = float(CS.out.vEgo) if np.isfinite(CS.out.vEgo) else 0.0
-+    apply_angle = apply_steer_angle_limits_vm(angle_target, self.apply_angle_last, v_ego,
++    apply_angle = apply_steer_angle_limits_vm(self.angle_filter.x, self.apply_angle_last, v_ego_raw,
 +                                              actual_deg, lat_active, self.p, self.VM)
+ 
+     # the max angle gets smaller with speed, keep that change within the jerk limit too
+     if lat_active:
+-      max_angle_delta = get_max_angle_delta_vm(max(CS.out.vEgoRaw, 1), self.VM, self.p)
++      max_angle_delta = get_max_angle_delta_vm(max(v_ego_raw, 1), self.VM, self.p)
+       apply_angle = rate_limit(apply_angle, self.apply_angle_last, -max_angle_delta, max_angle_delta)
+ 
 +    if not np.isfinite(apply_angle):
 +      apply_angle = actual_deg
- 
++
+     can_sends = [subarucan.create_steering_control_angle(self.packer, apply_angle, lat_active)]
      self.apply_angle_last = apply_angle
-     return [subarucan.create_steering_control_angle(self.packer, apply_angle, lat_active)]
+ 
+     # only start steering when the wheel is within the limits
+-    max_angle = get_max_angle_vm(max(CS.out.vEgoRaw - 1, 1), self.VM, self.p)  # same speed tolerance as panda
+-    within_max = lat_active or abs(CS.out.steeringAngleDeg) < self.p.ANGLE_LIMITS.STEER_ANGLE_MAX
+-    self.lat_ready = CC.latActive and within_max and abs(apply_angle) < max_angle
++    max_angle = get_max_angle_vm(max(v_ego_raw - 1, 1), self.VM, self.p)  # same speed tolerance as panda
++    within_max = lat_active or abs(actual_deg) < self.p.ANGLE_LIMITS.STEER_ANGLE_MAX
++    self.lat_ready = CC.latActive and inputs_finite and within_max and abs(apply_angle) < max_angle
+     return can_sends
+ 
+   def update(self, CC, CS, now_nanos):
+-- 
+2.56.1
+

@@ -129,30 +129,6 @@ let
           };
     }) components;
 
-  # Angle LKAS stack, commaai/opendbc #3945-#3949 (elkoled), branches subaru-es-status ->
-  # subaru-angle-safety -> -control -> -release -> -filter, one commit each.
-  # The safety commit conflicts with the pinned opendbc, so the rebased version is vendored.
-  elkoledAngleLkas = [
-    # subaru-es-status: Subaru: use ES_Status for angle LKAS cruise state
-    (githubCommit "commaai/opendbc" "e61eb0036c96f072a7d5694b54c6a44943ff5bc7"
-      "sha256-hUDLjm3f3h+RrWkWeQljYK7cTqj+dFBm+DuVzsE0cvQ="
-    )
-    # subaru-angle-safety: Subaru: angle LKAS safety (rebased d20e588b)
-    ./vehicles/ascent-2023/opendbc/elkoled-3946-angle-LKAS-safety-rebased.patch
-    # subaru-angle-control: Subaru: angle LKAS control
-    (githubCommit "commaai/opendbc" "b6beb9f74e2a14795e1a59223bb5d425c9c7e048"
-      "sha256-cQtlK0+iabyIahX0epQU1d94w8WVXyMRSywb1iEClU4="
-    )
-    # subaru-angle-release: Subaru: wait for driver release before angle steering
-    (githubCommit "commaai/opendbc" "a23b3deb4d24565a905b0b1b762c187848d5f9e8"
-      "sha256-HhevIZs4rnEsA7bcmR8thKPtifNYltPpvF/UjHyET1Y="
-    )
-    # subaru-angle-filter: Subaru: filter angle steering at low speed
-    (githubCommit "commaai/opendbc" "68c83ccc142187cc0a211725be7317fa9a93cfa1"
-      "sha256-/kSqgYQ29kqsXv67S+MdwZF4TO0u8aXhO4nuBLzGnRg="
-    )
-  ];
-
   # Surgical upstream openpilot bugfixes & low-risk hardening PRs (all single-commit, clean apply).
   upstreamOpenpilotFixes = [
     # commaai/openpilot #39681: avoid locationdTemporaryError at startup
@@ -197,19 +173,13 @@ let
     )
   ];
 
-  # Upstream opendbc Subaru fixes applied on top of elkoled's angle-LKAS stack.
+  # Upstream opendbc Subaru fixes applied on top of opendbc master (6c49ee23 already includes
+  # the full angle-LKAS stack #3945-#3949 plus #4277 Dashlights cruise cancel and #4278).
   upstreamOpendbcSubaruFixes = [
-    # commaai/opendbc #4128: don't raise wrongGear in CVT manual (paddle-shift) mode
-    (githubCommit "commaai/opendbc" "a748b0a42c18f85b37f4664bb2328ae81c9cfb38"
-      "sha256-DIUWDGE3eHphJpM6YXOXxRLKUe/6O8uEnZZ5Og8SplU="
-    )
-    # commaai/opendbc #3957: fuzzy match incomplete EyeSight fwdCamera FW on cold startup (values.py only)
-    (pkgs.fetchpatch {
-      name = "commaai-opendbc-0fe79044.patch";
-      url = "https://github.com/commaai/opendbc/commit/0fe790443a616089c4ebe9271ee08a264c8ce916.patch";
-      includes = [ "opendbc/car/subaru/values.py" ];
-      hash = "sha256-iCNjot3kQPj60hKLiNEbTMRc1N0/9mS1mLwQAxWc9UY=";
-    })
+    # commaai/opendbc #4128: don't raise wrongGear in CVT manual (paddle-shift) mode (rebased onto #3949 test_subaru.py)
+    ./vehicles/ascent-2023/opendbc/upstream-4128-cvt-manual-gear.patch
+    # commaai/opendbc #3957: fuzzy match incomplete EyeSight fwdCamera FW on cold startup (rebased onto #3946 values.py)
+    ./vehicles/ascent-2023/opendbc/upstream-3957-eyesight-fuzzy-fw.patch
   ];
 
   # Surgical upstream panda fixes (harness orientation tie & permanent fault silent lock)
@@ -356,7 +326,7 @@ let
   # because services.py and modeld.py stack on top of dsp-vision / early-e2e / blendful / jetlink).
   visionPerfOpenpilotPatches = patchesIn ./features/vision-perf/openpilot;
 
-  ascentOpendbcBasePatches = elkoledAngleLkas ++ upstreamOpendbcSubaruFixes;
+  ascentOpendbcBasePatches = upstreamOpendbcSubaruFixes;
 in
 {
   # --- Reference ---

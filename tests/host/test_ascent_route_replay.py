@@ -243,11 +243,11 @@ class TestMultiScenarioOpenLoopReplay:
         assert log.Desire.turnLeft in desires_left
         assert log.Desire.laneChangeLeft not in desires_left
 
-        # 2. Manual non-nav blinker speed bands (<15 mph turn, 15-20 mph deadband, >=20 mph lane change)
+        # 2. Manual non-nav blinker speed bands (<20 mph turn, >=20 mph lane change)
         dh_manual = DesireHelper(early_e2e_nav=True, confirm_nav_turns=False)
         for mph, expected in [
             (12.0, log.Desire.turnRight),
-            (17.0, log.Desire.none),
+            (17.0, log.Desire.turnRight),
             (24.0, log.Desire.none),
         ]:
             dh_manual = DesireHelper(early_e2e_nav=True, confirm_nav_turns=False)
@@ -281,22 +281,27 @@ class TestMultiScenarioOpenLoopReplay:
         CI_cc.CS.es_lkas_state_msg = defaultdict(int)
         CI_cc.CS.es_infotainment_msg = defaultdict(int)
         CI_cc.CS.es_distance_msg = defaultdict(int)
+        CI_cc.CS.dashlights_msgs = []
         CI_cc.CS.es_lkas_alert_msg = None
 
         angles: list[float] = []
         cur_angle = 0.0
         for step in range(300):  # 3.0s @ 100 Hz (150 0x124 frames @ 50 Hz)
-            cs_step = structs.CarState.new_message(vEgo=6.0, steeringAngleDeg=cur_angle)
+            cs_step = structs.CarState.new_message(vEgo=6.0, vEgoRaw=6.0, steeringAngleDeg=cur_angle)
             CI_cc.CS.out = cs_step
             cc_msg = structs.CarControl.new_message(enabled=True, latActive=True)
-            cc_msg.actuators.steeringAngleDeg = 250.0  # exceeds +/-198 deg EPS cap
+            cc_msg.actuators.steeringAngleDeg = 250.0  # exceeds +/-190 deg EPS cap
             _, sends = CI_cc.CC.update(cc_msg.as_reader(), CI_cc.CS, step * 10_000_000)
             for addr, dat, _bus in sends:
                 if addr == 0x124:
                     ang, req = _extract_124_angle(dat)
-                    assert req == 1
-                    assert ang <= MAX_ACTIVE_ANGLE_DEG + 0.05
-                    angles.append(ang)
+                    # Frame 0 is the upstream #3947 1-frame inactive warmup before lat_ready arms
+                    if step == 0:
+                        assert req == 0
+                    else:
+                        assert req == 1
+                        assert ang <= MAX_ACTIVE_ANGLE_DEG + 0.05
+                        angles.append(ang)
                     cur_angle = ang
 
         assert len(angles) >= 140

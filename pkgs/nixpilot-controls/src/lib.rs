@@ -777,14 +777,14 @@ pub extern "C" fn nixpilot_cam_pll_step(
 /// CAN frame packer (`0x124` `ES_LKAS_ANGLE`, `0x3C4` `ES_LKAS_Alert`).
 ///
 /// Bit-exact parity with:
-/// - `opendbc/car/subaru/carcontroller.py` (`update_angle_steering`, `MAX_ACTIVE_ANGLE_DEG=198.0`)
-/// - `opendbc/car/lateral.py` (`apply_steer_angle_limits_vm`)
+/// - `opendbc/car/subaru/carcontroller.py` (`update_angle_steering`, `MAX_ACTIVE_ANGLE_DEG=190.0`, #3947/#3948/#3949)
+/// - `opendbc/car/lateral.py` (`apply_steer_angle_limits_vm`, `get_max_angle_vm`, `get_max_angle_delta_vm`)
 /// - `opendbc/car/subaru/subarucan.py` (`create_steering_control_angle`, `create_es_lkas_alert`, `subaru_checksum`)
 const SUBARU_AVERAGE_ROAD_ROLL: f64 = 0.06;
 const SUBARU_VM_MAX_LATERAL_ACCEL: f64 = 3.0 + ACCELERATION_DUE_TO_GRAVITY * SUBARU_AVERAGE_ROAD_ROLL;
 const SUBARU_VM_MAX_LATERAL_JERK: f64 = 3.0 + ACCELERATION_DUE_TO_GRAVITY * SUBARU_AVERAGE_ROAD_ROLL;
-const SUBARU_MAX_ACTIVE_ANGLE_DEG: f64 = 198.0;
-const SUBARU_STEER_ANGLE_MAX_DEG: f64 = 450.0;
+const SUBARU_MAX_ACTIVE_ANGLE_DEG: f64 = 190.0;
+const SUBARU_STEER_ANGLE_MAX_DEG: f64 = 190.0;
 const SUBARU_MAX_ANGLE_RATE_DEG: f64 = 5.0;
 
 #[inline]
@@ -828,6 +828,7 @@ pub struct SubaruAngleConfig {
   pub tire_stiffness_rear_per_mass: f64,
   pub steer_ratio: f64,
   pub steer_step: u32,
+  pub is_ascent_2023: u8,
   pub steer_angle_max: f64,
   pub max_angle_rate: f64,
   pub max_active_angle_deg: f64,
@@ -844,6 +845,7 @@ impl Default for SubaruAngleConfig {
       tire_stiffness_rear_per_mass: 78.0,
       steer_ratio: 16.5,
       steer_step: 2,
+      is_ascent_2023: 1,
       steer_angle_max: SUBARU_STEER_ANGLE_MAX_DEG,
       max_angle_rate: SUBARU_MAX_ANGLE_RATE_DEG,
       max_active_angle_deg: SUBARU_MAX_ACTIVE_ANGLE_DEG,
@@ -857,6 +859,7 @@ impl Default for SubaruAngleConfig {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SubaruAngleInput {
   pub v_ego: f64,
+  pub v_ego_raw: f64,
   pub steering_angle_deg: f64,
   pub steering_angle_des_deg: f64,
   pub steering_pressed: u8,
@@ -879,6 +882,7 @@ pub struct SubaruAngleOutput {
   pub frame: u64,
   pub apply_angle_last: f64,
   pub angle_filter_x: f64,
+  pub lat_ready: u8,
   pub lat_active_last: u8,
   pub send_lkas_angle: u8,
   pub lkas_angle_counter_next: u8,
@@ -893,6 +897,7 @@ pub struct SubaruAngleController {
   frame: u64,
   apply_angle_last: f64,
   angle_filter_x: f64,
+  lat_ready: bool,
   lat_active_last: bool,
   lkas_angle_counter: u8,
 }
@@ -913,25 +918,35 @@ impl SubaruAngleController {
       frame: 0,
       apply_angle_last: 0.0,
       angle_filter_x: 0.0,
+      lat_ready: false,
       lat_active_last: false,
       lkas_angle_counter: 0,
     }
   }
 
   #[inline]
+  fn get_max_angle_delta_vm(&self, v_ego_raw: f64) -> f64 {
+    let max_curv_rate = self.cfg.max_lateral_jerk / (v_ego_raw * v_ego_raw);
+    let max_angle_rate_sec = self.vm.get_steer_from_curvature(max_curv_rate, v_ego_raw, 0.0).to_degrees();
+    max_angle_rate_sec * (DT_CTRL * self.cfg.steer_step.max(1) as f64)
+  }
+
+  #[inline]
+  fn get_max_angle_vm(&self, v_ego_raw: f64) -> f64 {
+    let max_curv = self.cfg.max_lateral_accel / (v_ego_raw * v_ego_raw);
+    self.vm.get_steer_from_curvature(max_curv, v_ego_raw, 0.0).to_degrees()
+  }
+
+  #[inline]
   fn apply_steer_angle_limits_vm(&self, apply_angle: f64, v_ego_raw: f64, steering_angle: f64, lat_active: bool) -> f64 {
     let v = v_ego_raw.max(1.0);
-    let max_curv_rate = self.cfg.max_lateral_jerk / (v * v);
-    let max_angle_rate_sec = self.vm.get_steer_from_curvature(max_curv_rate, v, 0.0).to_degrees();
-    let max_angle_delta = (max_angle_rate_sec * (DT_CTRL * self.cfg.steer_step.max(1) as f64))
-      .min(self.cfg.max_angle_rate);
+    let max_angle_delta = self.get_max_angle_delta_vm(v).min(self.cfg.max_angle_rate);
     let mut new_angle = apply_angle.clamp(
       self.apply_angle_last - max_angle_delta,
       self.apply_angle_last + max_angle_delta,
     );
 
-    let max_curv = self.cfg.max_lateral_accel / (v * v);
-    let max_angle = self.vm.get_steer_from_curvature(max_curv, v, 0.0).to_degrees();
+    let max_angle = self.get_max_angle_vm(v);
     new_angle = new_angle.clamp(-max_angle, max_angle);
 
     if !lat_active {
@@ -943,6 +958,7 @@ impl SubaruAngleController {
   pub fn step(&mut self, inp: &SubaruAngleInput) -> SubaruAngleOutput {
     let mut out = SubaruAngleOutput::default();
     let v_ego = if inp.v_ego.is_finite() { inp.v_ego } else { 0.0 };
+    let v_ego_raw = if inp.v_ego_raw.is_finite() { inp.v_ego_raw } else { 0.0 };
     let inputs_finite = inp.steering_angle_deg.is_finite() && inp.steering_angle_des_deg.is_finite();
     let steer_deg = if inp.steering_angle_deg.is_finite() { inp.steering_angle_deg } else { 0.0 };
     let steer_des = if inp.steering_angle_des_deg.is_finite() {
@@ -950,49 +966,52 @@ impl SubaruAngleController {
     } else {
       steer_deg
     };
-    if !self.angle_filter_x.is_finite() {
-      self.angle_filter_x = steer_deg;
-    }
     if !self.apply_angle_last.is_finite() {
       self.apply_angle_last = steer_deg;
     }
 
-    // 1. Adaptive first-order filter at 100 Hz (including non-TX odd frames)
-    if inp.lat_active != 0 && inputs_finite {
-      let base_rc = lerp_table(v_ego, &[5.0, 10.0, 20.0], &[0.16, 0.08, 0.0]);
-      let turn_demand = steer_des.abs().max((steer_des - steer_deg).abs() * 2.5);
-      let turn_scale = lerp_table(turn_demand, &[15.0, 40.0], &[1.0, 0.65]);
-      let rc = base_rc * turn_scale;
-      let alpha = DT_CTRL / (rc + DT_CTRL);
-      self.angle_filter_x = (1.0 - alpha) * self.angle_filter_x + alpha * steer_des;
-    } else {
-      self.angle_filter_x = steer_deg;
-    }
-
-    // 2. 50 Hz ES_LKAS_ANGLE (0x124) emission
+    // 1. 50 Hz ES_LKAS_ANGLE (0x124) emission (matches upstream #3947/#3948/#3949 + Ascent adaptive RC)
     let steer_step = self.cfg.steer_step.max(1) as u64;
     if (self.frame % steer_step) == 0 {
-      let max_active = self.cfg.max_active_angle_deg;
+      // Release if driver turns past STEER_ANGLE_MAX + 5 deg margin
       let lat_active = (inp.lat_active != 0)
         && inputs_finite
-        && (self.lat_active_last
-          || (inp.steering_pressed == 0
-            && steer_deg.abs() <= max_active
-            && self.apply_angle_last.abs() <= max_active));
+        && self.lat_ready
+        && (steer_deg.abs() < self.cfg.steer_angle_max + 5.0);
       self.lat_active_last = lat_active;
 
-      let angle_target = if lat_active {
-        self.angle_filter_x.clamp(-max_active, max_active)
+      // Anchor filter to apply_angle_last (upstream #3948 anti-windup on direction reversals)
+      self.angle_filter_x = self.apply_angle_last;
+      let rc = if self.cfg.is_ascent_2023 != 0 {
+        let base_rc = lerp_table(v_ego, &[5.0, 10.0, 20.0], &[0.16, 0.08, 0.0]);
+        let turn_demand = if inputs_finite {
+          steer_des.abs().max((steer_des - steer_deg).abs() * 2.5)
+        } else {
+          0.0
+        };
+        let turn_scale = lerp_table(turn_demand, &[15.0, 40.0], &[1.0, 0.65]);
+        base_rc * turn_scale
       } else {
-        self.angle_filter_x = steer_deg;
-        steer_deg
+        lerp_table(v_ego, &[5.0, 10.0, 20.0], &[0.3, 0.1, 0.0])
       };
+      let dt_steer = DT_CTRL * steer_step as f64;
+      let alpha = dt_steer / (rc + dt_steer);
+      let filter_target = if inputs_finite { steer_des } else { steer_deg };
+      self.angle_filter_x = (1.0 - alpha) * self.angle_filter_x + alpha * filter_target;
 
-      let mut apply_angle = self.apply_steer_angle_limits_vm(angle_target, v_ego, steer_deg, lat_active);
+      let mut apply_angle = self.apply_steer_angle_limits_vm(self.angle_filter_x, v_ego_raw, steer_deg, lat_active);
+
+      // Upstream #3949: keep speed-driven max-angle shrinkage within panda's jerk limit
+      if lat_active {
+        let max_angle_delta = self.get_max_angle_delta_vm(v_ego_raw.max(1.0));
+        apply_angle = apply_angle.clamp(
+          self.apply_angle_last - max_angle_delta,
+          self.apply_angle_last + max_angle_delta,
+        );
+      }
       if !apply_angle.is_finite() {
         apply_angle = steer_deg;
       }
-      self.apply_angle_last = apply_angle;
 
       // Pack ES_LKAS_ANGLE (0x124): CHECKSUM(0|8), COUNTER(8|4), LKAS_Request(12|1), LKAS_Output(40|17@-0.01), SET_3(60|2=3)
       let ival = ((apply_angle / -0.01) + 0.5).floor() as i64;
@@ -1004,6 +1023,12 @@ impl SubaruAngleController {
       dat[7] = (((raw >> 16) & 0x01) as u8) | (3u8 << 4);
       dat[0] = subaru_checksum_bytes(0x124, &dat);
       self.lkas_angle_counter = (self.lkas_angle_counter + 1) & 0x0F;
+      self.apply_angle_last = apply_angle;
+
+      // Upstream #3947: only start steering when wheel & command are within panda's limits
+      let max_angle = self.get_max_angle_vm((v_ego_raw - 1.0).max(1.0));
+      let within_max = lat_active || (steer_deg.abs() < self.cfg.steer_angle_max);
+      self.lat_ready = (inp.lat_active != 0) && inputs_finite && within_max && (apply_angle.abs() < max_angle);
 
       out.send_lkas_angle = 1;
       out.lkas_angle_data = dat;
@@ -1050,6 +1075,7 @@ impl SubaruAngleController {
     out.frame = self.frame;
     out.apply_angle_last = self.apply_angle_last;
     out.angle_filter_x = self.angle_filter_x;
+    out.lat_ready = self.lat_ready as u8;
     out.lat_active_last = self.lat_active_last as u8;
     out.lkas_angle_counter_next = self.lkas_angle_counter;
     self.frame += 1;
@@ -1209,9 +1235,10 @@ mod tests {
     let cfg = SubaruAngleConfig::default();
     let mut ctrl = SubaruAngleController::new(cfg);
 
-    // Frame 0 (even): emits 0x124 ES_LKAS_ANGLE with counter=0, SET_3=3, valid Subaru checksum
+    // Frame 0 (even): first inactive warmup frame arms lat_ready (upstream #3947), emits 0x124 with counter=0, SET_3=3
     let inp = SubaruAngleInput {
       v_ego: 12.0,
+      v_ego_raw: 12.0,
       steering_angle_deg: 0.0,
       steering_angle_des_deg: 25.0,
       steering_pressed: 0,
@@ -1230,9 +1257,10 @@ mod tests {
     let out0 = ctrl.step(&inp);
     assert_eq!(out0.frame, 0);
     assert_eq!(out0.send_lkas_angle, 1);
-    assert_eq!(out0.lat_active_last, 1);
+    assert_eq!(out0.lat_active_last, 0);
+    assert_eq!(out0.lat_ready, 1);
     assert_eq!(out0.lkas_angle_counter_next, 1);
-    assert_eq!(out0.lkas_angle_data[1], 0x10); // counter=0, LKAS_Request=1
+    assert_eq!(out0.lkas_angle_data[1], 0x00); // counter=0, LKAS_Request=0 (warmup)
     assert_eq!(out0.lkas_angle_data[7] & 0x30, 0x30); // SET_3 = 3
     assert_eq!(nixpilot_subaru_checksum_ok(0x124, out0.lkas_angle_data.as_ptr(), 8), 1);
 
@@ -1245,19 +1273,29 @@ mod tests {
     assert_eq!(out0.lkas_alert_data[5], 1); // ACC_Lead_LED preserved
     assert_eq!(nixpilot_subaru_checksum_ok(0x3C4, out0.lkas_alert_data.as_ptr(), 8), 1);
 
-    // Frame 1 (odd): no 0x124 emitted, filter still updates
+    // Frame 1 (odd): no 0x124 emitted
     let out1 = ctrl.step(&inp);
     assert_eq!(out1.frame, 1);
     assert_eq!(out1.send_lkas_angle, 0);
-    assert!(out1.angle_filter_x > out0.angle_filter_x);
 
-    // Ceiling guard: refusing initial engagement when steering_angle_deg > 198 deg
+    // Frame 2 (even): now active with LKAS_Request=1 and counter=1
+    let out2 = ctrl.step(&inp);
+    assert_eq!(out2.frame, 2);
+    assert_eq!(out2.send_lkas_angle, 1);
+    assert_eq!(out2.lat_active_last, 1);
+    assert_eq!(out2.lkas_angle_data[1], 0x11); // counter=1, LKAS_Request=1
+    assert!(out2.apply_angle_last > 0.0);
+
+    // Ceiling guard: refusing initial engagement when steering_angle_deg >= 190 deg
     let mut ctrl2 = SubaruAngleController::new(cfg);
     let mut over = inp;
+    over.v_ego = 2.0;
+    over.v_ego_raw = 2.0;
     over.steering_angle_deg = 205.0;
     over.steering_angle_des_deg = 210.0;
     let out_over = ctrl2.step(&over);
     assert_eq!(out_over.lat_active_last, 0);
+    assert_eq!(out_over.lat_ready, 0);
     assert_eq!(out_over.lkas_angle_data[1] & 0x10, 0); // LKAS_Request=0
   }
 }
