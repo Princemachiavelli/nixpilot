@@ -91,7 +91,7 @@ let
               pkgs.gnused
             ];
             # To the kernel log: serial-getty hangs up ttyAMA0, and later writes to it do not arrive.
-            # <1>: the console log level of NixOS is 4.
+            # <1>: the console log level of NixOS is 4. A line of more than about 1000 bytes is an error there.
             script = ''
               exec > >(while IFS= read -r line; do echo "<1>uefi-vm: $line" > /dev/kmsg; done) 2>&1
               say() { echo "$*"; }
@@ -121,7 +121,7 @@ let
                 say cmdline "$(cat /proc/cmdline)"
                 say root "$(findmnt -no SOURCE,FSTYPE /)"
                 say bless "$(systemctl show -p ActiveState --value systemd-bless-boot.service)" "$(/run/current-system/systemd/lib/systemd/systemd-bless-boot status 2>&1)"
-                say comma "$(systemctl show -P ActiveState -P Result comma.service nixpilot-healthy.service boot-complete.target | tr '\n' ' ')" jobs "$(systemctl list-jobs --no-legend | tr '\n' ' ')"
+                say comma "$(systemctl show -P ActiveState -P Result comma.service nixpilot-healthy.service boot-complete.target | tr '\n' ' ')"
                 say failed "$(systemctl --failed --no-legend --plain | cut -d' ' -f1 | tr '\n' ' ')"
                 say analyze "$(systemd-analyze 2>&1 | head -n 1)"
                 if [ -e /var/uefi-vm-second ] && [ ! -e /nix/var/nix/profiles/system-2-link ]; then
