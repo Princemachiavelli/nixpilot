@@ -1,0 +1,48 @@
+firmware: qcom_scm: add "reboot edl"
+
+Write the emergency download bit of the TCSR download cookie when user space restarts with the
+command "edl". Tested on comma4 with the same code in a module: EDL after 12 s, recovery with qdl.
+
+---
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -141,6 +141,7 @@
+ #define QCOM_SMC_WAITQ_FLAG_WAKE_ONE	BIT(0)
+ 
+ #define QCOM_DLOAD_MASK		GENMASK(5, 4)
++#define QCOM_DLOAD_EDL		BIT(0)
+ #define QCOM_DLOAD_NODUMP	0
+ #define QCOM_DLOAD_FULLDUMP	1
+ #define QCOM_DLOAD_MINIDUMP	2
+@@ -2843,6 +2844,23 @@
+ module_param_cb(minidump_dest, &minidump_dest_param_ops, NULL, 0644);
+ MODULE_PARM_DESC(minidump_dest, "Minidump SRAM destination: usb (default) or storage");
+ 
++/*
++ * "reboot edl": the boot ROM starts the emergency download mode (USB 3801:9008). A restart handler
++ * is too late, because machine_restart() calls efi_reboot() first. qcom_scm_shutdown() keeps this bit.
++ */
++static int qcom_scm_reboot_notify(struct notifier_block *nb, unsigned long mode, void *cmd)
++{
++	if (mode == SYS_RESTART && cmd && !strcmp(cmd, "edl") && __scm->dload_mode_addr &&
++	    qcom_scm_io_rmw(__scm->dload_mode_addr, QCOM_DLOAD_EDL, QCOM_DLOAD_EDL))
++		dev_err(__scm->dev, "failed to select the emergency download mode\n");
++
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block qcom_scm_reboot_nb = {
++	.notifier_call = qcom_scm_reboot_notify,
++};
++
+ static int qcom_scm_probe(struct platform_device *pdev)
+ {
+ 	struct qcom_tzmem_pool_config pool_config;
+@@ -2975,6 +2993,7 @@
+ 	 * disabled below by a clean shutdown/reboot.
+ 	 */
+ 	qcom_scm_set_download_mode(scm, download_mode);
++	register_reboot_notifier(&qcom_scm_reboot_nb);
+ 
+ 	/*
+ 	 * Disable SDI if indicated by DT that it is enabled by default.

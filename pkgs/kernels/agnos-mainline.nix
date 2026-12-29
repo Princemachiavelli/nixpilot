@@ -367,6 +367,7 @@ in
         ./patches/qrtr-lost-hello.patch
         ./patches/interconnect-rpmh-node-race.patch
         ./patches/ufs-reset-after-query-timeout.patch
+        ./patches/qcom-scm-reboot-edl.patch
       ];
     # Board DTS and out-of-tree drivers from agnos-builder#779 (matches build_kernel.sh),
     # plus Nix-managed USB-C dual-role OTG DTS fragment.
