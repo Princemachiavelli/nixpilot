@@ -68,9 +68,10 @@ in
         tcpPort = 5288;
         ap = {
           enable = true;
-          # Dedicate the BrosTrend AXE5400 USB adapter (wlu*) to a single-channel 5 GHz VHT80 AP
-          # so wlP1p1s0 (M.2) stays free for station Wi-Fi / dashcam with zero MCC channel hopping.
-          baseInterface = "wlu";
+          # Dedicate the BrosTrend AXE5400 USB adapter (any USB-A port: wlu* or wlP*u*)
+          # to a single-channel 5 GHz VHT80 AP so wlP1p1s0 (M.2) stays free for station
+          # Wi-Fi / dashcam with zero MCC channel hopping.
+          baseInterface = "usb";
           dedicatedRadio = true;
           band = "5g";
           # UNII-3 ch 149 (5745 MHz, 30 dBm) stays non-overlapping with CarlinKit CarPlay (UNII-1 ch 40).

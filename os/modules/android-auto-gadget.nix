@@ -182,7 +182,8 @@ let
   phoneApStart = pkgs.writeShellScript "nixpilot-aa-phone-ap-start" ''
         set -euo pipefail
         IFACE=${lib.escapeShellArg apCfg.interface}
-        BASE=${lib.escapeShellArg apCfg.baseInterface}
+        BASE_SPEC=${lib.escapeShellArg apCfg.baseInterface}
+        BASE=""
         PSK_FILE=${lib.escapeShellArg apCfg.pskFile}
         RUN_DIR=/run/nixpilot-aa-ap
         CONF="$RUN_DIR/hostapd.conf"
@@ -195,32 +196,61 @@ let
         fi
         PSK=$(tr -d '\r\n' < "$PSK_FILE")
 
-        for _ in $(seq 1 30); do
-          if [ -d "/sys/class/net/$BASE" ]; then
-            break
+        find_matching_base() {
+          if [ "$BASE_SPEC" = "usb" ]; then
+            for cand in /sys/class/net/*/wireless; do
+              [ -d "$cand" ] || continue
+              cand_if=$(basename "$(dirname "$cand")")
+              [ "$cand_if" = "$IFACE" ] && continue
+              subsys=$(basename "$(readlink -f "/sys/class/net/$cand_if/device/subsystem" 2>/dev/null || true)")
+              if [ "$subsys" = "usb" ]; then
+                printf '%s\n' "$cand_if"
+                return 0
+              fi
+            done
+            return 1
+          fi
+          if [ -d "/sys/class/net/$BASE_SPEC/wireless" ] && [ "$BASE_SPEC" != "$IFACE" ]; then
+            printf '%s\n' "$BASE_SPEC"
+            return 0
           fi
           # Prefix match (e.g. baseInterface = "wlu" matches predictable USB Wi-Fi wlu1u4/wlu2u4)
-          for cand in /sys/class/net/"$BASE"*/wireless; do
+          for cand in /sys/class/net/"$BASE_SPEC"*/wireless; do
             [ -d "$cand" ] || continue
             cand_if=$(basename "$(dirname "$cand")")
             if [ "$cand_if" != "$IFACE" ]; then
-              BASE="$cand_if"
-              break 2
+              printf '%s\n' "$cand_if"
+              return 0
             fi
           done
-          # Fallback to first non-AP wireless interface
-          for cand in /sys/class/net/*/wireless; do
-            [ -d "$cand" ] || continue
-            cand_if=$(basename "$(dirname "$cand")")
-            if [ "$cand_if" != "$IFACE" ]; then
-              BASE="$cand_if"
-              break 2
-            fi
-          done
+          return 1
+        }
+
+        # Wait up to 15 s for the configured AP radio (e.g. Realtek USB Wi-Fi finishing usb_modeswitch)
+        # before giving up or (for shared-radio virtual VIFs only) falling back to another interface.
+        for _ in $(seq 1 30); do
+          if BASE=$(find_matching_base); then
+            break
+          fi
           sleep 0.5
         done
-        if [ ! -d "/sys/class/net/$BASE" ]; then
-          echo "base wireless interface $BASE not found" >&2
+
+        ${lib.optionalString (!apCfg.dedicatedRadio) ''
+          # Shared-radio fallback (only after waiting for the preferred baseInterface):
+          if [ -z "$BASE" ]; then
+            for cand in /sys/class/net/*/wireless; do
+              [ -d "$cand" ] || continue
+              cand_if=$(basename "$(dirname "$cand")")
+              if [ "$cand_if" != "$IFACE" ]; then
+                BASE="$cand_if"
+                break
+              fi
+            done
+          fi
+        ''}
+
+        if [ -z "$BASE" ] || [ ! -d "/sys/class/net/$BASE" ]; then
+          echo "base wireless interface matching '$BASE_SPEC' not found" >&2
           exit 1
         fi
 
@@ -391,7 +421,9 @@ let
   '';
 
   phoneApDnsmasqConf = pkgs.writeText "nixpilot-aa-phone-ap-dnsmasq.conf" ''
-    ${if apCfg.dedicatedRadio then "listen-address=${apCfg.address}" else "interface=${apCfg.interface}"}
+    ${
+      if apCfg.dedicatedRadio then "listen-address=${apCfg.address}" else "interface=${apCfg.interface}"
+    }
     bind-dynamic
     port=0
     dhcp-range=${apCfg.dhcpRangeStart},${apCfg.dhcpRangeEnd},255.255.255.0,12h
@@ -1633,7 +1665,7 @@ in
           baseInterface = lib.mkOption {
             type = lib.types.str;
             default = "wlan0";
-            description = "Underlying wireless interface (or prefix, e.g. wlu) for the Wireless AA / Jetlink AP.";
+            description = "Underlying wireless interface name, prefix (e.g. wlu), or 'usb' to match any USB Wi-Fi adapter regardless of USB controller/port (wlu* or wlP*u*).";
           };
 
           dedicatedRadio = lib.mkOption {
@@ -1912,6 +1944,7 @@ in
           description = "nixpilot Wireless Android Auto local Wi-Fi AP (hostapd on ${apCfg.interface})";
           wantedBy = [ "multi-user.target" ];
           after = [ "network.target" ];
+          unitConfig.StartLimitIntervalSec = 0;
           serviceConfig = {
             ExecStart = phoneApStart;
             ExecStopPost = phoneApStop;

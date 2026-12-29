@@ -13,6 +13,9 @@ let
   rtw89Oot = pkgs.callPackage ../../pkgs/rtw89-oot {
     kernel = config.boot.kernelPackages.kernel;
   };
+  apCfg = config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap;
+  dedicatedUsbAp = apCfg.enable && apCfg.dedicatedRadio && apCfg.baseInterface == "usb";
+  dedicatedNamedAp = apCfg.enable && apCfg.dedicatedRadio && apCfg.baseInterface != "usb";
 
   migrateNmWifiToWpa = pkgs.writeScript "nixpilot-orin-migrate-wifi" ''
     #!${pkgs.python3}/bin/python3
@@ -153,10 +156,14 @@ in
     "05-unmanaged-virtual" = {
       matchConfig.Name =
         "aa-ap* waydroid* veth* docker* podman*"
-        + lib.optionalString (
-          config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap.enable
-          && config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap.dedicatedRadio
-        ) " ${config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap.baseInterface}*";
+        + lib.optionalString dedicatedNamedAp " ${apCfg.baseInterface}*";
+      linkConfig.Unmanaged = true;
+    };
+    "05-dedicated-usb-ap-unmanaged" = lib.mkIf dedicatedUsbAp {
+      matchConfig = {
+        Type = "wlan";
+        Property = "ID_BUS=usb";
+      };
       linkConfig.Unmanaged = true;
     };
     "06-usb-gadget-unmanaged" = {
@@ -352,13 +359,17 @@ in
   ''
   + lib.optionalString (!config.networking.networkmanager.enable) (
     let
-      apCfg = config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap;
       skipDedicatedAp =
-        if apCfg.enable && apCfg.dedicatedRadio then ", KERNEL!=\"${apCfg.baseInterface}*\"" else "";
+        if dedicatedUsbAp then
+          ", ENV{ID_BUS}!=\"usb\""
+        else if dedicatedNamedAp then
+          ", KERNEL!=\"${apCfg.baseInterface}*\""
+        else
+          "";
     in
     ''
       # Event-driven wpa_supplicant for station wireless interfaces (USB Wi-Fi & onboard PCIe, excluding aa-ap* and any dedicated AP radio).
-      # Match add|move so interfaces renamed by 80-net-setup-link (e.g. wlan0 -> wlu1u4) bind under their final name.
+      # Match add|move so interfaces renamed by 80-net-setup-link (e.g. wlan0 -> wlu1u4 / wlP9p1s0u1) bind under their final name.
       SUBSYSTEM=="net", ACTION=="add|move", ENV{DEVTYPE}=="wlan", KERNEL!="aa-ap*"${skipDedicatedAp}, TAG+="systemd", ENV{SYSTEMD_WANTS}+="wpa_supplicant-wlan@$name.service"
     ''
   );
@@ -436,8 +447,13 @@ in
             [ -d "$w" ] || continue
             iface=$(basename "$(dirname "$w")")
             case "$iface" in
-              aa-ap*${lib.optionalString (config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap.enable && config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap.dedicatedRadio) "|${config.nixpilot.orinAndroidAuto.phoneBridge.wireless.ap.baseInterface}*"}) continue ;;
+              aa-ap*${lib.optionalString dedicatedNamedAp "|${apCfg.baseInterface}*"}) continue ;;
             esac
+            ${lib.optionalString dedicatedUsbAp ''
+              if [ "$(basename "$(readlink -f "/sys/class/net/$iface/device/subsystem" 2>/dev/null || true)")" = "usb" ]; then
+                continue
+              fi
+            ''}
             ${config.systemd.package}/bin/systemctl start --no-block "wpa_supplicant-wlan@$iface.service" || true
           done
         '';
