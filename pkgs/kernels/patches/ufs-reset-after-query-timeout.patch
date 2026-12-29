@@ -1,0 +1,67 @@
+scsi: ufs: reset the controller after a device management command timeout
+
+In about 1 of 20 to 50 boots on comma4, the UFS controller stops at the first query after
+the well-known LUNs. The reason is not known. The root file system never comes, and the
+board stays in this state until the hardware watchdog resets it.
+
+The driver cannot recover from this, for two reasons:
+
+1. When the controller does not clear the doorbell, ufshcd_abort() fails and the command
+   goes to the SCSI error handler. The SCSI core does not set SCMD_STATE_INFLIGHT for
+   reserved commands. Thus scsi_host_busy() is never equal to host_failed, and the handler
+   does not wake up (WARN in scsi_eh_scmd_add()). Complete the command with an error and
+   reset the controller and the device from eh_work.
+
+2. Deadlock: the LUN scan holds scan_mutex and waits for the error handler. The error
+   handler waits for the devfreq work. The devfreq work waits for scan_mutex. Do not scale
+   the clocks during a scan.
+
+---
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -1460,7 +1460,12 @@
+ 	 * make sure that there are no outstanding requests when
+ 	 * clock scaling is in progress
+ 	 */
+-	mutex_lock(&hba->host->scan_mutex);
++	/*
++	 * Do not wait for a LUN scan. ufshcd_err_handler() waits for the devfreq
++	 * work, and the scan can wait for ufshcd_err_handler().
++	 */
++	if (!mutex_trylock(&hba->host->scan_mutex))
++		return -EBUSY;
+ 	mutex_lock(&hba->wb_mutex);
+ 	down_write(&hba->clk_scaling_lock);
+ 	blk_mq_quiesce_tagset(&hba->host->tag_set);
+@@ -8185,10 +8190,29 @@
+ 		goto release;
+ 	}
+ 
+-	if (blk_mq_is_reserved_rq(rq))
++	if (blk_mq_is_reserved_rq(rq)) {
++		/*
++		 * Do not give device management commands to the SCSI error
++		 * handler. The SCSI core does not count reserved commands as in
++		 * flight, so the handler does not wake up. If it did, it would
++		 * wait for the clk_scaling_lock that the issuer of this command
++		 * holds. Complete the command and reset the controller from
++		 * eh_work, also if the controller does not clear the doorbell.
++		 */
+ 		err = ufshcd_clear_cmd(hba, tag);
+-	else
++		if (err)
++			dev_err(hba->dev, "%s: tag %d not cleared, err %d\n",
++				__func__, tag, err);
++		if (hba->ufs_device_wlun && !ufshcd_eh_in_progress(hba)) {
++			spin_lock_irqsave(host->host_lock, flags);
++			hba->force_reset = true;
++			ufshcd_schedule_eh_work(hba);
++			spin_unlock_irqrestore(host->host_lock, flags);
++		}
++		err = 0;
++	} else {
+ 		err = ufshcd_try_to_abort_task(hba, tag);
++	}
+ 	if (err) {
+ 		dev_err(hba->dev, "%s: failed with err %d\n", __func__, err);
+ 		ufshcd_set_req_abort_skip(hba, hba->outstanding_reqs);

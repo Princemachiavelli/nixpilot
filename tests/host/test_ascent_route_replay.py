@@ -12,7 +12,7 @@ Replays:
      asserts 0 safety TX violations and concrete deterministic angle command bounds.
 2. Open-loop DesireHelper + LatControlAngle + CarController unit replay:
    - Arterial left nav approach (1 Hz navd ticks), manual non-nav blinker speed bands
-     (<15 / 15-20 / >=20 mph), Subaru safety-limited `LatControlAngle` saturation,
+     (<20 mph turn, >=20 mph lane change), Subaru safety-limited `LatControlAngle` saturation,
      and `CarController` steering angle rate-limiting & +/-198 deg clamping validated
      against compiled Panda C `libsafety`.
 """

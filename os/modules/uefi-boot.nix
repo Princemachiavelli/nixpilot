@@ -166,6 +166,8 @@ in
         "root=PARTLABEL=system${cfg.slotSuffix}"
         "rootwait"
         "ro"
+        # Reset the board if systemd does not start in this time (seconds). A normal start needs 2 to 5.
+        "watchdog.open_timeout=25"
         "androidboot.slot_suffix=${cfg.slotSuffix}"
         "androidboot.hardware=qcom"
       ]

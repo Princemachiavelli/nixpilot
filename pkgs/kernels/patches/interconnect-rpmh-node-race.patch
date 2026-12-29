@@ -1,0 +1,77 @@
+interconnect: qcom: icc-rpmh: serialize the creation of shared nodes
+
+A provider makes its own nodes with "if (!qn->node) qn->node = icc_node_create_dyn()".
+icc_link_nodes() of another provider can make the same node, because links go across
+providers. The check in qcom_icc_rpmh_probe() has no lock. With async probe
+(driver_async_probe=*), two providers can both make the node. Then the link points to a
+node without a provider, and each path through it fails with -EPROBE_DEFER until the next
+boot.
+
+On comma4 the lost link was aggre2_noc -> system_noc. USB, I2C and serial then never
+probed, and the deferred probe repeated without a pause for about 20 s.
+
+---
+--- a/drivers/interconnect/qcom/icc-rpmh.c
++++ b/drivers/interconnect/qcom/icc-rpmh.c
+@@ -9,6 +9,7 @@
+ #include <linux/interconnect.h>
+ #include <linux/interconnect-provider.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+ #include <linux/slab.h>
+@@ -17,6 +18,9 @@
+ #include "icc-common.h"
+ #include "icc-rpmh.h"
+ 
++/* The providers of one SoC share the node pointers: a link can create the node of another provider. */
++static DEFINE_MUTEX(qcom_icc_nodes_lock);
++
+ /* QNOC QoS */
+ #define QOSGEN_MAINCTL_LO(p, qp)	(0x8 + (p->port_offsets[qp]))
+ #define QOS_SLV_URG_MSG_EN_MASK		GENMASK(3, 3)
+@@ -275,6 +279,8 @@
+ 	for (i = 0; i < qp->num_bcms; i++)
+ 		qcom_icc_bcm_init(qp->bcms[i], dev);
+ 
++	mutex_lock(&qcom_icc_nodes_lock);
++
+ 	for (i = 0; i < num_nodes; i++) {
+ 		qn = qnodes[i];
+ 		if (!qn)
+@@ -286,13 +292,13 @@
+ 		node = qn->node;
+ 		if (IS_ERR(node)) {
+ 			ret = PTR_ERR(node);
+-			goto err_remove_nodes;
++			goto err_unlock_nodes;
+ 		}
+ 
+ 		ret = icc_node_set_name(node, provider, qn->name);
+ 		if (ret) {
+ 			icc_node_destroy(node->id);
+-			goto err_remove_nodes;
++			goto err_unlock_nodes;
+ 		}
+ 
+ 		node->data = qn;
+@@ -304,6 +310,8 @@
+ 		data->nodes[i] = node;
+ 	}
+ 
++	mutex_unlock(&qcom_icc_nodes_lock);
++
+ 	if (desc->config) {
+ 		struct resource *res;
+ 		void __iomem *base;
+@@ -359,6 +367,10 @@
+ 	icc_nodes_remove(provider);
+ 
+ 	return ret;
++
++err_unlock_nodes:
++	mutex_unlock(&qcom_icc_nodes_lock);
++	goto err_remove_nodes;
+ }
+ EXPORT_SYMBOL_GPL(qcom_icc_rpmh_probe);
