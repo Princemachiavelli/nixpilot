@@ -227,12 +227,13 @@ in
       path = [ config.nix.package ];
       environment.NIX_REMOTE = "daemon";
       script = ''
-        onroad() { [ "$(cat /data/params/d/IsOnroad 2>/dev/null)" = 1 ]; }
-        ! onroad || exit 0
+        # manager.py writes it. Without it, the state is not known: do nothing.
+        offroad() { [ "$(cat /data/params/d/IsOffroad 2>/dev/null)" = 1 ]; }
+        offroad || exit 0
         nix-env -p ${systemProfile} --delete-generations +${toString cfg.keepGenerations}
         nix-store --gc &
         while kill -0 $! 2>/dev/null; do
-          if onroad; then
+          if ! offroad; then
             kill $! || true
             exit 0
           fi

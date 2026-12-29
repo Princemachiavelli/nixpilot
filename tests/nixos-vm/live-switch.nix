@@ -126,7 +126,7 @@ pkgs.testers.runNixOSTest {
     comma.wait_for_unit("nixpilot-ready.target")
     base = comma.succeed("readlink -f /run/current-system").strip()
     comma.succeed(f"nix-env -p /nix/var/nix/profiles/system --set {base}")
-    comma.succeed("mkdir -p /data/params/d && echo -n 1 > /data/params/d/IsOnroad")
+    comma.succeed("mkdir -p /data/params/d && echo -n 0 > /data/params/d/IsOffroad")
     # A normal boot does not wait for the model
     assert show("nixpilot-ready.service", "ConditionResult") == "no"
 
@@ -198,7 +198,7 @@ pkgs.testers.runNixOSTest {
     with subtest("GC is only offroad"):
         comma.succeed("systemctl start nixpilot-gc.service")
         assert "deleting" not in comma.succeed("journalctl -b -u nixpilot-gc.service -o cat")
-        comma.succeed("echo -n 0 > /data/params/d/IsOnroad; systemctl start nixpilot-gc.service")
+        comma.succeed("echo -n 1 > /data/params/d/IsOffroad; systemctl start nixpilot-gc.service")
         assert "deleting" in comma.succeed("journalctl -b -u nixpilot-gc.service -o cat")
   '';
 }
