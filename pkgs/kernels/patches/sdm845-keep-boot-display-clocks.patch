@@ -1,0 +1,114 @@
+From: Nixpilot <nixpilot@local>
+Subject: [PATCH] clk: qcom: sdm845: keep the display clocks of the boot loader on
+
+When the boot loader shows a picture (continuous splash), the display clocks are on, but
+no driver owns them before the display driver starts. The clean-up of unused clocks stops
+them at about 0.62 s, 15 ms before that. The panel then has no video signal and stays dark
+until it gets a display off/on command.
+
+Skip the clean-up for the clocks of DSI0 and the MDP. Without a splash they are off, so
+nothing changes. The display driver still stops them when it does not need them.
+
+---
+diff --git a/drivers/clk/qcom/dispcc-sdm845.c b/drivers/clk/qcom/dispcc-sdm845.c
+index fa7ac46..f27ddda 100644
+--- a/drivers/clk/qcom/dispcc-sdm845.c
++++ b/drivers/clk/qcom/dispcc-sdm845.c
+@@ -344,6 +344,7 @@ static struct clk_branch disp_cc_mdss_ahb_clk = {
+ 		.enable_mask = BIT(0),
+ 		.hw.init = &(struct clk_init_data){
+ 			.name = "disp_cc_mdss_ahb_clk",
++			.flags = CLK_IGNORE_UNUSED,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},
+@@ -357,6 +358,7 @@ static struct clk_branch disp_cc_mdss_axi_clk = {
+ 		.enable_mask = BIT(0),
+ 		.hw.init = &(struct clk_init_data){
+ 			.name = "disp_cc_mdss_axi_clk",
++			.flags = CLK_IGNORE_UNUSED,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},
+@@ -375,7 +377,7 @@ static struct clk_branch disp_cc_mdss_byte0_clk = {
+ 				&disp_cc_mdss_byte0_clk_src.clkr.hw,
+ 			},
+ 			.num_parents = 1,
+-			.flags = CLK_SET_RATE_PARENT,
++			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},
+@@ -411,7 +413,7 @@ static struct clk_branch disp_cc_mdss_byte0_intf_clk = {
+ 				&disp_cc_mdss_byte0_div_clk_src.clkr.hw,
+ 			},
+ 			.num_parents = 1,
+-			.flags = CLK_SET_RATE_PARENT,
++			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},
+@@ -592,7 +594,7 @@ static struct clk_branch disp_cc_mdss_esc0_clk = {
+ 				&disp_cc_mdss_esc0_clk_src.clkr.hw,
+ 			},
+ 			.num_parents = 1,
+-			.flags = CLK_SET_RATE_PARENT,
++			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},
+@@ -628,7 +630,7 @@ static struct clk_branch disp_cc_mdss_mdp_clk = {
+ 				&disp_cc_mdss_mdp_clk_src.clkr.hw,
+ 			},
+ 			.num_parents = 1,
+-			.flags = CLK_SET_RATE_PARENT,
++			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},
+@@ -664,7 +666,7 @@ static struct clk_branch disp_cc_mdss_pclk0_clk = {
+ 				&disp_cc_mdss_pclk0_clk_src.clkr.hw,
+ 			},
+ 			.num_parents = 1,
+-			.flags = CLK_SET_RATE_PARENT,
++			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},
+@@ -750,7 +752,7 @@ static struct clk_branch disp_cc_mdss_vsync_clk = {
+ 				&disp_cc_mdss_vsync_clk_src.clkr.hw,
+ 			},
+ 			.num_parents = 1,
+-			.flags = CLK_SET_RATE_PARENT,
++			.flags = CLK_SET_RATE_PARENT | CLK_IGNORE_UNUSED,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},
+diff --git a/drivers/clk/qcom/gcc-sdm845.c b/drivers/clk/qcom/gcc-sdm845.c
+index 6d0f9ce..72aeae8 100644
+--- a/drivers/clk/qcom/gcc-sdm845.c
++++ b/drivers/clk/qcom/gcc-sdm845.c
+@@ -1460,6 +1460,7 @@ static struct clk_branch gcc_disp_axi_clk = {
+ 		.enable_mask = BIT(0),
+ 		.hw.init = &(struct clk_init_data){
+ 			.name = "gcc_disp_axi_clk",
++			.flags = CLK_IGNORE_UNUSED,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},
+@@ -1476,6 +1477,7 @@ static struct clk_branch gcc_disp_gpll0_clk_src = {
+ 				&gpll0.clkr.hw,
+ 			},
+ 			.num_parents = 1,
++			.flags = CLK_IGNORE_UNUSED,
+ 			.ops = &clk_branch2_aon_ops,
+ 		},
+ 	},
+@@ -1492,6 +1494,7 @@ static struct clk_branch gcc_disp_gpll0_div_clk_src = {
+ 				&gpll0_out_even.clkr.hw,
+ 			},
+ 			.num_parents = 1,
++			.flags = CLK_IGNORE_UNUSED,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},

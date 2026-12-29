@@ -1,0 +1,67 @@
+From: Nixpilot <nixpilot@local>
+Subject: [PATCH] drm/panel: dwo-240x536: load the gamma curves without a blue flash
+
+With a live splash the driver loads the gamma curves while the panel shows a picture. This took
+2.8 s, one register for each video frame. A value has two registers, so the panel showed a
+wrong value for one frame when the high byte changed: the picture flashed blue.
+
+Send all values of one color in one transfer between two frames. Needs MIPI_DSI_MSG_BATCH in
+the msm DSI host.
+
+---
+diff --git a/drivers/gpu/drm/panel/panel-dwo-240x536.c b/drivers/gpu/drm/panel/panel-dwo-240x536.c
+index 59bc76f..db7746b 100644
+--- a/drivers/gpu/drm/panel/panel-dwo-240x536.c
++++ b/drivers/gpu/drm/panel/panel-dwo-240x536.c
+@@ -153,6 +153,35 @@ static const u8 dwo_gamma_addr[3][25][2] = {
+ 	},
+ };
+ 
++static void dwo_240x536_gamma_write(struct mipi_dsi_multi_context *dsi_ctx,
++				    u8 reg, u8 val, bool last)
++{
++	const struct mipi_dsi_host_ops *ops = dsi_ctx->dsi->host->ops;
++	const u8 data[2] = { reg, val };
++	struct mipi_dsi_msg msg = {
++		.channel = dsi_ctx->dsi->channel,
++		.type = MIPI_DSI_DCS_SHORT_WRITE_PARAM,
++		.flags = MIPI_DSI_MSG_USE_LPM | (last ? 0 : MIPI_DSI_MSG_BATCH),
++		.tx_buf = data,
++		.tx_len = sizeof(data),
++	};
++	ssize_t ret;
++
++	if (dsi_ctx->accum_err)
++		return;
++
++	ret = ops->transfer(dsi_ctx->dsi->host, &msg);
++	if (ret < 0)
++		dsi_ctx->accum_err = ret;
++}
++
++/*
++ * While the panel shows a picture, the host sends one transfer for each video
++ * frame. A value has two registers, so with one write for each transfer the
++ * panel shows a wrong value for one frame when the high byte changes, and the
++ * picture flashes blue. Thus send all values of one color in one transfer
++ * between two frames.
++ */
+ static void dwo_240x536_apply_gamma_locked(struct dwo_240x536 *ctx)
+ {
+ 	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+@@ -167,11 +196,11 @@ static void dwo_240x536_apply_gamma_locked(struct dwo_240x536 *ctx)
+ 	for (c = 0; c < 3; c++) {
+ 		for (i = 24; i >= 0; i--) {
+ 			u16 val = ctx->gamma_curves[c][i];
+-			u8 msb[2] = { dwo_gamma_addr[c][i][0], (val >> 8) & 0xff };
+-			u8 lsb[2] = { dwo_gamma_addr[c][i][1], val & 0xff };
+ 
+-			mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, msb, sizeof(msb));
+-			mipi_dsi_dcs_write_buffer_multi(&dsi_ctx, lsb, sizeof(lsb));
++			dwo_240x536_gamma_write(&dsi_ctx, dwo_gamma_addr[c][i][0],
++						val >> 8, false);
++			dwo_240x536_gamma_write(&dsi_ctx, dwo_gamma_addr[c][i][1],
++						val & 0xff, i == 0);
+ 		}
+ 	}
+ 	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfe, 0xa0);

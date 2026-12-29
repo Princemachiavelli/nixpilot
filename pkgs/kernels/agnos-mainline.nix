@@ -370,6 +370,8 @@ in
         ./patches/ufs-scan-before-bandwidth-votes.patch
         ./patches/qcom-scm-reboot-edl.patch
         ./patches/rradc-not-ready-no-data.patch
+        ./patches/sdm845-keep-boot-display-clocks.patch
+        ./patches/drm-msm-dsi-batch-commands.patch
       ];
     # Board DTS and out-of-tree drivers from agnos-builder#779 (matches build_kernel.sh),
     # plus Nix-managed USB-C dual-role OTG DTS fragment.
@@ -383,6 +385,7 @@ in
       # Use `git apply` (strict hunk-count & zero-fuzz validation) so malformed patches always fail hard.
       ${final.buildPackages.git}/bin/git apply ${./patches/panel-dwo-max-brightness-percent.patch}
       ${final.buildPackages.git}/bin/git apply ${./patches/panel-dwo-cont-splash.patch}
+      ${final.buildPackages.git}/bin/git apply ${./patches/panel-dwo-gamma-batch.patch}
       ${final.buildPackages.git}/bin/git apply ${./patches/qcom-smbx-system-dfl-wq.patch}
       cp ${agnos-builder-mainline}/kernel/drivers/cam-*.c ${agnos-builder-mainline}/kernel/drivers/cam-*.h drivers/media/i2c/
       chmod u+w drivers/media/i2c/cam-comma-sensor.c
