@@ -4,11 +4,11 @@ This file has all that is known about the hang: symptoms, data, theories, fixes,
 
 ## 1. Summary
 
-- **Symptom:** in about 1 of 20 to 60 starts, the UFS controller stops answering 0.35 s to 0.45 s after the kernel start. Linux then has no root file system.
-- **Where:** always at the same command: the first query after the third well-known LUN (read unit descriptor of LUN 0).
+- **Symptom:** in about 1 of 20 to 60 starts, the UFS controller stops answering 0.35 s to 0.5 s after the kernel start. Linux then has no root file system.
+- **Where:** usually at the first query after the third well-known LUN (read unit descriptor of LUN 0). One time (`ab-v5-8`) at a normal SCSI command before it (INQUIRY to LUN 49456). Thus it is not one bad command.
 - **Cause:** not known.
 - **Before the fix:** the kernel waited without end, and the hardware watchdog reset the board. The restart took about 65 s with `watchdog.open_timeout=25` (about 96 s with the default of 60 s).
-- **Now:** the kernel resets the UFS controller and continues. Proven with a simulated stop only (7 s and 10 s delay). No real hang was seen since the fix.
+- **Now:** the kernel resets the UFS controller and continues. **5 of 5 real hangs recovered** (2026-12-29, 95 starts, 0 failed units). The delay is about 7.5 s, or 22.6 s if a normal SCSI command stops.
 - **Open question:** does the hang also occur with the stock XBL? There is no data. All boots in the journal used U-Boot.
 
 | Item | Value |
@@ -59,8 +59,30 @@ Times of the other drivers are in ms, relative to the third well-known LUN. "-" 
 | Clock clean-up after the scan | 33 | 1 |
 | Clock clean-up, display and GPU after the scan | 61 | 1 |
 | Final kernel (recovery fix, original start order) | 29 | 0 |
+| Final kernel, starts of the `nixos-init` test (2026-12-29, Section 3.1) | 95 | 5, all recovered |
 
 The numbers are too small to compare the versions. At a rate of 1 in 40, 29 starts without a hang occur by chance in about half of the cases.
+
+### 3.1 Real hangs with the recovery fix (2026-12-29)
+
+Found in the start series of the `nixos-init` test (`~/nixpilot-boot-logs/2026-12-29-nixos-init-ab`). They occurred with both init versions. The hang is before PID 1, thus the init has no effect on it.
+
+| Log | Kernel phase | Whole start | Stopped command | Failed units |
+|---|---|---|---|---|
+| ab-v2-10 | 8.47 s | 19.6 s | not saved | 0 |
+| ab-v3-1 | 8.49 s | 19.9 s | not saved | 0 |
+| ab-v4-6 | 8.44 s | 19.7 s | not saved | 0 |
+| ab-v5-6 | about 8.5 s | about 20 s | query, tag 0 | 0 |
+| ab-v5-8 | 23.53 s | 34.4 s | **INQUIRY to LUN 49456, tag 10** | 0 |
+
+A normal kernel phase is 0.9 s. The kernel logs of the last two are in `~/ufs-ab/logs-2026-12-29-init/`. The journal of the first three was not available.
+
+New facts from `ab-v5-8`:
+- The stop came **before** the third well-known LUN was found and before `devfreq` started. Neither of them is necessary.
+- The log order is: second well-known LUN, DSI, clean-up of unused clocks and power domains, GPU, stop.
+- The controller also did not process the task management commands (abort `0x01`, LUN reset `0x08`), and their doorbells did not clear. The registers are the same as in all other hangs (IS 0, HCS 0x10f, no link error), but UTRLDBR is 0x400 (slot 10).
+- Only the reset of the controller helped.
+- In `ab-v5-6`, DSI and GPU also started at the time of the stop.
 
 ## 4. Register data
 
@@ -93,14 +115,17 @@ The UFSHCI registers at the first abort are the same in all 4 logs, except `0x64
 | Interconnect node race | **Different bug, fixed** | It caused the missing USB and LTE (Section 8). |
 | Clean-up of unused clocks and power domains | **Not the cause** | `run-fix-30` and `run-fix2-58` hung before the clean-up. |
 | Display or GPU start is necessary for the hang | **Wrong** | `run-fix2-58` hung before they started. |
-| Display or GPU start makes the hang more frequent | Possible | It was at the same time (-3 to +4 ms) in 3 of 4 hangs, but only in 14 of 101 good starts. |
+| Display or GPU start makes the hang more frequent | **Probable** | It was near the stop in 5 of the 6 hangs with a kernel log, but (-3 to +4 ms) only in 14 of 101 good starts. |
+| One bad command or a step of the UFS driver (`devfreq`, first query) | **Wrong** | `ab-v5-8` stopped at a normal INQUIRY before these steps. |
 | A bus or voltage vote of another driver at this moment | Possible | It would connect the GPU start (3 hangs) and the CPU frequency change (0.4 ms before, `run-fix2-58`). |
 | Clock scaling (`devfreq`) changes the clock | Not probable | The first change is possible only 60 ms later. The start of `devfreq` is still one of the few steps between the last good and the first bad command. |
 | U-Boot leaves UFS, clocks, SMMU or power in a state that XBL does not | Open | A/B test, Section 9. Against it: Linux resets the controller and the device, and about 50 commands work before the stop. |
 | SMMU or bus access of the controller stops | Open | Fits the doorbell that does not clear. No SMMU fault was logged. |
 | Defect or firmware error of the UFS device | Open | Only one `comma4` was tested. |
 
-Because the stop is always at the same command, a random disturbance alone is not a good explanation. A combination (a step in the UFS driver plus a second driver at the same time) fits the data best.
+Until 2026-12-28 all stops were at the same query, and a step in the UFS driver looked necessary. `ab-v5-8` refutes this. What fits the data best now is a disturbance from outside the UFS driver (clock, bus vote, power or SMMU change of a second driver) that hits the command that is open at this moment. This is not proven.
+
+One candidate to test: the display, the GPU and UFS use the SMMU, and SDM845 firmware has a "wait for safe" logic between the display and the SMMU that is known to slow down UFS and USB. Linux switches it off (`qcom_sdm845_smmu500_reset()`). The logs do not have the error "Failed to turn off SAFE logic", thus this probably works, and the candidate is weak.
 
 ## 6. Why Linux did not recover
 
@@ -119,6 +144,8 @@ Two errors in the kernel. Both are independent of the cause.
 Tried and removed: wait for all asynchronous probes before the late init steps, and start the display and GPU after the scan. The hang occurred with both.
 
 **No cost in a normal start.** The 1.5 s is the timeout that the driver already had. It is only used when the disk does not answer. The recovery needs 7 s to 10 s, because the driver tries the query 3 times first. A possible improvement is to stop the tries after the first timeout (about 2 s).
+
+**Small margin:** if an INQUIRY stops, the kernel waits 20 s for it (`scsi_mod.inq_timeout`). `ab-v5-8` needed 23.5 s, and the watchdog resets the board at about 25 s (`watchdog.open_timeout=25`). A reset also recovers, but it needs a second start. Proposal: `scsi_mod.inq_timeout=5`. Not done: the kernel must not change during the A/B test.
 
 ### Test with a simulated stop
 A test kernel does not send the query of LUN 0 and all commands after it, until the controller is reset (`ufshcd_core.test_stuck_arm`: 1 = the doorbell does not clear, 2 = it clears). The boot entry had one try (`+1.conf`), so that `systemd-boot` starts the previous version if the test fails.
@@ -158,7 +185,7 @@ Other tests of the final kernel: `device-tcg` boot VM, `uefi-boot` VM and the fu
 **If only A hangs:** compare the UFS, clock, SMMU and interconnect state at the Linux start. **If both hang:** the cause is in Linux or in the device. Then change one kernel setting at a time: `driver_async_probe`, `cpufreq.off=1`, no UFS clock scaling, no auto-hibernate.
 
 ### Results
-Not started. The device is in use for other tests (2026-12-28, 22:50).
+U-Boot side: started 2026-12-29, 02:20, with U-Boot `6cde0064…` and system `lng38rni…` (e2e-rt, generation 140), not with the versions in the table above. The stock XBL side is not started.
 
 ## 10. How to see it
 
