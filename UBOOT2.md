@@ -109,7 +109,7 @@ Because U-Boot starts at its fixed load address (`0x9FC00000` in `xbl_b` `PHDR[1
 ### D. Hardware UX, Multi-Board Portability & Security
 
 10. **Minimal early OLED sign-of-life & original splash image (DSI + DPU in U-Boot): works, off by default**
-    - `pkgs/xbl-uboot/dwosplash.c`, with `enableSplash = true` in `pkgs/xbl-uboot/default.nix`. Tested on `comma4` on 2026-12-29, see "Splash test" below. The text below is the plan from before the test.
+    - `pkgs/xbl-uboot/dwosplash.c`. Set `nixpilot.uefiBoot.splash = true` to use it. Tested on `comma4` on 2026-12-29, see "Splash test" below. The text below is the plan from before the test.
     - In headless mode (`CONFIG_VIDEO=n`), the screen stays dark for ~10+ s until Linux brings up `panel-dwo-240x536` — making cold-start delays look dead.
     - **Showing the original splash image is feasible and reuses existing plumbing:**
       - **Splash data (trivial):** `/dev/disk/by-partlabel/splash` (built by `scripts/make-splash-img.py`) is a 16 KiB `DDPH\x01` header + uncompressed 24-bit Windows BMP at `0x4000` (slot A) / `0x84000` (slot B). U-Boot can read it from UFS and blit it into the 240×536 XRGB8888 framebuffer at `0x9D400000` (~514 KiB) in <5 ms.
@@ -190,10 +190,14 @@ Causes of the failures before it worked:
 3. **`S2CR` type BYPASS becomes FAULT** (read back: `0x20000`), so the display needs a context bank with its translation off.
 
 Open:
-- A flash at the handoff: the 50 ms wake pulse in `panel-dwo-cont-splash.patch`. Next test: `wake_pulse_ms=-1`.
-- About 1 s between the U-Boot splash and the `magic` splash (seen by a person). The cause is not known.
-- With a live splash, the gamma curves take 2.85 s, not 6 ms: each panel command waits for a video frame.
-- A deploy installs the U-Boot of the system. A system without `enableSplash` removes the splash at the next reboot.
+- Slow memory in one start with the splash: `UFS.md`, section 9.2, and `DISPLAY.md`. It did not come back in 80 starts with `sdm845-keep-boot-display-clocks.patch`, but the cause is not proven. The splash is off by default.
+- A very short blip on the U-Boot splash, before `magic` shows its picture. The cause is not known. Accepted for now.
+- A deploy installs the U-Boot of the system. A system without `nixpilot.uefiBoot.splash` removes the splash at the next reboot.
+
+Solved (2026-12-29, seen by a person on `comma4`):
+- **Black gap of about 1 s before the `magic` splash:** Linux stopped the display clocks as unused at 0.62 s, 15 ms before the display driver took them. The panel then stayed dark until a display off/on pulse. `sdm845-keep-boot-display-clocks.patch` keeps the clocks on.
+- **Flash at the handoff:** this was the off/on pulse. With the clocks on, the panel does not need it: `wake_pulse_ms=-1`, which `nixpilot.uefiBoot.splash` sets.
+- **Blue flash after the `magic` splash:** the gamma curves went to the panel one register for each video frame (2.8 s), so the panel showed half-written values. `drm-msm-dsi-batch-commands.patch` and `panel-dwo-gamma-batch.patch` send all values of one color together: 83 ms.
 
 **Open:** a kernel panic (`panic=5`) is a hard reset, so `ramoops` lost its log in the test. A warm reset would keep it.
 

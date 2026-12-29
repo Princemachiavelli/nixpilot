@@ -61,10 +61,23 @@ in
       description = "Slot of the root file system, and of /firmware (modem_<slot>) and /dsp (dsp_<slot>). PID 1 prefers androidboot.slot_suffix= of the kernel command line.";
     };
 
+    splash = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Show the image of the splash partition from U-Boot until magic starts. Off by default because of the slow memory problem (UFS.md, section 9.2).";
+    };
+
     firmware = lib.mkOption {
       type = lib.types.nullOr lib.types.package;
-      default = config.nixpilot.pkgs.xbl-uboot-image;
-      defaultText = lib.literalExpression "config.nixpilot.pkgs.xbl-uboot-image";
+      default =
+        let
+          p = config.nixpilot.pkgs;
+        in
+        if cfg.splash then
+          p.xbl-uboot-image.override { xbl-uboot = p.xbl-uboot.override { enableSplash = true; }; }
+        else
+          p.xbl-uboot-image;
+      defaultText = lib.literalExpression "config.nixpilot.pkgs.xbl-uboot-image, with enableSplash if splash is true";
       description = "Firmware that U-Boot installs to xbl_b (null: do not manage the firmware).";
     };
   };
@@ -171,6 +184,8 @@ in
         "androidboot.slot_suffix=${cfg.slotSuffix}"
         "androidboot.hardware=qcom"
       ]
+      # The kernel keeps the picture of U-Boot on, so the panel needs no display off/on pulse.
+      ++ lib.optional cfg.splash "panel_dwo_240x536.wake_pulse_ms=-1"
     );
 
     # systemd-bless-boot marks the entry good after boot-complete.target. A failed boot.service

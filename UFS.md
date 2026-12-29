@@ -255,7 +255,7 @@ Found on 2026-12-29 in the kernel source, after the test:
 - Still possible: the change of the CPU and L3 clock and voltage, the display and GPU clocks and power domains, or the RPMh messages.
 - The fix and its results do not depend on this explanation. The name of the patch and the comments in it still have the first explanation. They are not changed, so that the kernel stays the same as the tested one.
 
-### 9.2 Slow memory in one start with the splash U-Boot (open)
+### 9.2 Slow memory in one start with the splash U-Boot (probably solved)
 
 Found by the `nixos-init` session on 2026-12-29, with the splash U-Boot `078eaeea…` and this kernel (`bpv5gzv5…`): in 1 of 9 starts, memory copies had about 20 MB/s instead of 2000 MB/s until the next restart. The display had vblank timeouts, and services failed. There was no UFS error. Logs: `~/nixpilot-boot-logs/2026-12-29-wake-pulse/` (with network names: do not publish).
 
@@ -263,7 +263,8 @@ Found by the `nixos-init` session on 2026-12-29, with the splash U-Boot `078eaee
 - With this kernel, the frequency change of CPU4 comes within 2 ms of the display probe in all 5 starts with the splash and a complete log. With the old start order, it was 1 ms to 67 ms before it (12 starts with the splash, none with slow memory).
 - Thus the new start order can make this problem more frequent, but the numbers are too small to prove it (1 of 9 against 0 of 12).
 - Without the splash, no log shows it (more than 500 starts, 202 of them with this kernel).
-- Next test, if the splash is used: start the CPU frequency driver and the display driver one after the other, not in parallel.
+- **With `sdm845-keep-boot-display-clocks.patch`, 80 of 80 measured starts with the splash were normal** (2026-12-29, 60 of them in one series). In all 60, the frequency change of CPU4 came less than 1 ms from the display probe. Without this patch, Linux stopped the display clocks 15 ms before the display probe, while the display still read the picture from memory. Probably this was the cause, but there is no proof.
+- If it comes back: see the plan in `DISPLAY.md`. Do not restart before the measurements.
 
 ## 10. How to see it
 
