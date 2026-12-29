@@ -1,7 +1,7 @@
 Do not search for the capsule target on each start.
 
 find_target_partition() reads the partition table again for each partition of each UFS LUN.
-ubcap (ubdiag.c) calls qcom_configure_capsule_updates() when there is a capsule to install.
+ubcap (ubdiag.c) sets the target when there is a capsule to install.
 
 --- a/arch/arm/mach-snapdragon/board.c
 +++ b/arch/arm/mach-snapdragon/board.c

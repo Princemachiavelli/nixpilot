@@ -31,12 +31,15 @@
 #include <cpu_func.h>
 #include <bootstage.h>
 #include <efi_loader.h>
+#include <dm.h>
+#include <elf.h>
 #include <env.h>
 #include <event.h>
 #include <fs.h>
 #include <irq_func.h>
 #include <time.h>
 #include <part.h>
+#include <power/pmic.h>
 #include <vsprintf.h>
 #include <watchdog.h>
 #include <asm/cache.h>
@@ -46,6 +49,8 @@
 #include <linux/delay.h>
 #include <linux/string.h>
 #include <u-boot/crc.h>
+#include <u-boot/sha256.h>
+#include "../drivers/ufs/ufs.h"
 
 #define ESP_DEV		"0:b"
 #define STAGE_FILE	"/UBSTAGE.BIN"
@@ -72,15 +77,17 @@
 
 #define APPS_SMMU	0x15000000UL
 
-#define XBL_DEV		2		/* UFS LUN 2 = xbl_b */
 #define XBL_BLKS	896
 #define XBL_SIZE	(XBL_BLKS * 4096)
+#define XBL_PHDRS	16
+#define XBL_HASHES	0x1028		/* after the 40-byte header of the hash segment, PHDR[1] */
 
 #define TCSR_DLOAD	0x01fd3000UL
 
 #define APSS_WDT	0x17980000UL
 #define WDT_RST		0x04
 #define WDT_EN		0x08
+#define WDT_STS		0x0c
 #define WDT_BARK	0x10
 #define WDT_BITE	0x14
 #define WDT_HZ		32764
@@ -89,14 +96,18 @@
 /*
  * Start history in DDR: 16 records of 8 words, kept across a watchdog bite. ubguard writes it to
  * /UBGUARD.LOG before a restore. Words of a record: early start count, time of the early
- * start (us), hang count, trial count, progress, time of the last progress (us), 0, 0.
+ * start (us), hang count, trial count, progress, time of the last progress (us), watchdog status
+ * before U-Boot armed it, 0.
  */
 #define DDR_HIST	(DDR_STATE + 0x300)
 #define HIST_MAGIC	0x54534948U
 #define HIST_NUM	16
 #define HIST_SIZE	(0x20 + HIST_NUM * 0x20)
 #define LOG_FILE	"/UBGUARD.LOG"
-enum { H_EARLY, H_START_US, H_HANGS, H_TRIES, H_PROGRESS, H_LAST_US };
+#define CONSOLE_FILE	"/RAMOOPS.LOG"
+#define CONSOLE_SIZE	0x40000
+#define CONSOLE_MAGIC	0x43474244U	/* "DBGC", then two words: start and size of the ring buffer */
+enum { H_EARLY, H_START_US, H_HANGS, H_TRIES, H_PROGRESS, H_LAST_US, H_WDT_STS };
 #define DLOAD_EDL	0x01
 
 /* Words of /UBSTAGE.BIN */
@@ -211,17 +222,70 @@ static u32 load_fallback(u8 *buf)
 	return 0;
 }
 
-static struct blk_desc *find_xbl(struct disk_partition *part, u32 *err)
+/* Not in a header of U-Boot */
+int ufshcd_query_attr_retry(struct ufs_hba *hba, enum query_opcode opcode, enum attr_idn idn,
+			    u8 index, u8 selector, u32 *attr_val);
+
+/*
+ * The boot LUN that the UFS device gives to the boot ROM: 1 = xbl_a (LUN 1), 2 = xbl_b (LUN 2).
+ * This U-Boot came from it. The "active" flag in the partition table can be different.
+ * Returns 0 when it is not known.
+ */
+static int boot_lun(void)
 {
-	struct blk_desc *desc = blk_get_dev("scsi", XBL_DEV);
+	struct udevice *dev;
+	u32 lun = 0;
+
+	if (uclass_first_device_err(UCLASS_UFS, &dev) ||
+	    ufshcd_query_attr_retry(dev_get_uclass_priv(dev), UPIU_QUERY_OPCODE_READ_ATTR,
+				    QUERY_ATTR_IDN_BOOT_LU_EN, 0, 0, &lun))
+		return 0;
+	return lun == 1 || lun == 2 ? lun : 0;
+}
+
+/* The partition that this U-Boot came from. @partnum can be NULL. */
+static struct blk_desc *find_xbl(struct disk_partition *part, int *partnum, u32 *err)
+{
+	int lun = boot_lun(), n;
+	struct blk_desc *desc = lun ? blk_get_dev("scsi", lun) : NULL;
 
 	*err = 4;
-	if (!desc || desc->lun != XBL_DEV || desc->blksz != 4096)
+	if (!desc || desc->lun != lun || desc->blksz != 4096)
 		return NULL;
 	*err = 5;
-	if (part_get_info_by_name(desc, "xbl_b", part) < 0 || part->size != XBL_BLKS)
+	n = part_get_info_by_name(desc, lun == 1 ? "xbl_a" : "xbl_b", part);
+	if (n < 0 || part->size != XBL_BLKS)
 		return NULL;
+	if (partnum)
+		*partnum = n;
 	return desc;
+}
+
+/*
+ * Check each segment of an XBL image against the SHA-256 table in the image, as XBL_SC and
+ * pack-xbl-uboot.py do. The boot ROM does not start a damaged image, and only EDL helps then.
+ */
+static int xbl_is_intact(const u8 *img)
+{
+	const Elf64_Ehdr *eh = (const void *)img;
+	const Elf64_Phdr *ph = (const void *)(img + sizeof(*eh));
+	u8 sum[SHA256_SUM_LEN];
+	int i;
+
+	if (memcmp(img, "\177ELF", 4) || eh->e_ident[EI_CLASS] != ELFCLASS64 ||
+	    eh->e_phoff != sizeof(*eh) || eh->e_phnum != XBL_PHDRS)
+		return 0;
+	for (i = 0; i < XBL_PHDRS; i++) {
+		if (ph[i].p_offset > XBL_SIZE || ph[i].p_filesz > XBL_SIZE - ph[i].p_offset)
+			return 0;
+		/* The table has zeros for itself (PHDR[1]) and for empty segments. */
+		memset(sum, 0, sizeof(sum));
+		if (i != 1 && ph[i].p_filesz)
+			sha256_csum_wd(img + ph[i].p_offset, ph[i].p_filesz, sum, CHUNKSZ_SHA256);
+		if (memcmp(sum, img + XBL_HASHES + i * SHA256_SUM_LEN, SHA256_SUM_LEN))
+			return 0;
+	}
+	return 1;
 }
 
 static u32 restore_xbl(u8 *buf)
@@ -234,7 +298,7 @@ static u32 restore_xbl(u8 *buf)
 	rc = load_fallback(buf);
 	if (rc)
 		return rc;
-	desc = find_xbl(&part, &rc);
+	desc = find_xbl(&part, NULL, &rc);
 	if (!desc)
 		return rc;
 
@@ -255,7 +319,7 @@ static void esp_remove(const char *name)
 		printf("ubguard: cannot remove %s\n", name);
 }
 
-/* 1: xbl_b already has the fallback image, so a restore cannot help. */
+/* 1: the XBL partition already has the fallback image, so a restore cannot help. */
 static int fallback_is_installed(u8 *buf)
 {
 	u8 *back = buf + 2 * XBL_SIZE;
@@ -265,7 +329,7 @@ static int fallback_is_installed(u8 *buf)
 
 	if (load_fallback(buf))
 		return 0;
-	desc = find_xbl(&part, &rc);
+	desc = find_xbl(&part, NULL, &rc);
 	return desc && blk_dread(desc, part.start, XBL_BLKS, back) == XBL_BLKS &&
 	       !memcmp(buf, back, XBL_SIZE);
 }
@@ -398,6 +462,53 @@ static volatile u32 *hist_rec(void)
 	return h + 8 + 8 * ((h[1] - 1) % HIST_NUM);
 }
 
+/*
+ * Reset reason, raw. In the device tree for Linux.
+ * Watchdog status before U-Boot armed the watchdog, and PM8998 PON registers 0x8c0 to 0x8cf.
+ */
+u32 ubguard_wdt_sts;
+u8 ubguard_pon[16];
+
+static void read_reset_reason(void)
+{
+	struct udevice *pmic;
+	int i, v;
+
+	ubguard_wdt_sts = hist_rec()[H_WDT_STS];
+	if (!IS_ENABLED(CONFIG_DM_PMIC) || pmic_get("pmic@0", &pmic))
+		return;
+	for (i = 0; i < sizeof(ubguard_pon); i++) {
+		v = pmic_reg_read(pmic, 0x8c0 + i);
+		ubguard_pon[i] = v < 0 ? 0 : v;
+	}
+}
+
+/*
+ * 1: the last start ended in a warm reset (watchdog bite), so DDR kept its data. A normal reboot
+ * is a hard reset: 0x8c2 = 00 and 0x8c4 = 80. Measured on comma4, see UBOOT2.md.
+ */
+static int was_warm_reset(void)
+{
+	return (ubguard_pon[2] & 0x02) && (ubguard_pon[4] & 0x40);
+}
+
+/*
+ * Save the kernel console of the start that hung. Linux also does this (systemd-pstore), but only
+ * when the next start gets to the root file system.
+ */
+static void save_console(u8 *buf)
+{
+	const u32 *head = (const u32 *)buf;
+
+	if (!was_warm_reset())
+		return;
+	memcpy(buf, (void *)CONSOLE_ZONE, CONSOLE_SIZE);
+	if (head[0] != CONSOLE_MAGIC || !head[2] || head[2] > CONSOLE_SIZE - 12 || head[1] > head[2])
+		return;
+	printf("ubguard: save the kernel console after a watchdog bite: %s\n",
+	       esp_write(CONSOLE_FILE, (ulong)buf, CONSOLE_SIZE) ? "failed" : "ok");
+}
+
 /* Progress bits: 1 ubguard, 2 trial file read, 4 trial file written, 8 board, 16 dtb */
 void ubguard_progress(u32 bit)
 {
@@ -426,10 +537,11 @@ static int guard_early(void)
 	volatile u32 *e = (volatile u32 *)DDR_EARLY;
 	volatile u32 *h = (volatile u32 *)DDR_HIST;
 	volatile u32 *r;
-	u32 n = 1;
+	u32 n = 1, sts;
 	int i;
 
 	disable_sdi();
+	sts = readl(APSS_WDT + WDT_STS);
 	writel(0, APSS_WDT + WDT_EN);
 	writel(1, APSS_WDT + WDT_RST);
 	writel((EARLY_WDT_S - 1) * WDT_HZ, APSS_WDT + WDT_BARK);
@@ -451,6 +563,7 @@ static int guard_early(void)
 		r[i] = 0;
 	r[H_EARLY] = n;
 	r[H_START_US] = timer_get_boot_us();
+	r[H_WDT_STS] = sts;
 	if (n > MAX_EARLY) {
 		set_early(e, 0);
 		set_cookie(DLOAD_EDL);
@@ -502,6 +615,7 @@ static int do_ubguard(struct cmd_tbl *cmdtp, int flag, int argc, char *const arg
 	ubguard_hangs = hangs;
 	hist_rec()[H_HANGS] = hangs;
 	ubguard_progress(1);
+	read_reset_reason();
 
 	if (!buf)
 		return CMD_RET_FAILURE;
@@ -518,6 +632,7 @@ static int do_ubguard(struct cmd_tbl *cmdtp, int flag, int argc, char *const arg
 			ubguard_progress(0);
 		}
 	}
+	save_console(buf);
 	printf("ubguard: start %u, trial boot %u\n", hangs, tries);
 	if (hangs <= MAX_TRIES && tries <= MAX_TRIES)
 		return CMD_RET_SUCCESS;
@@ -542,15 +657,14 @@ static int do_ubguard(struct cmd_tbl *cmdtp, int flag, int argc, char *const arg
 		set_hangs(0);
 		psci_reset();
 	}
-	/* Errors 1 to 5 come before the first write, so xbl_b is still this U-Boot. */
+	/* Errors 1 to 5 come before the first write, so the partition still has this U-Boot. */
 	if (rc >= 6 || hangs > 2 * MAX_TRIES || tries > 2 * MAX_TRIES)
-		to_edl("cannot restore xbl_b");
+		to_edl("cannot restore the fallback");
 	return CMD_RET_FAILURE;
 }
 
 #if IS_ENABLED(CONFIG_EFI_CAPSULE_ON_DISK)
 extern struct efi_fw_image fw_images[];
-void qcom_configure_capsule_updates(void);
 
 static void drop_capsule(const char *why)
 {
@@ -559,8 +673,8 @@ static void drop_capsule(const char *why)
 }
 
 /*
- * Make @cur (the image in xbl_b now) the fallback. It runs, and no trial is open, so it works.
- * After a power cut in the middle, the CRC is wrong and xbl_b still has this image.
+ * Make @cur (the image in the boot LUN now) the fallback. It runs, and no trial is open, so it works.
+ * After a power cut in the middle, the CRC is wrong and the boot LUN still has this image.
  */
 static int save_fallback(u8 *buf, u8 *cur)
 {
@@ -576,23 +690,25 @@ static int save_fallback(u8 *buf, u8 *cur)
 }
 
 /*
- * NixOS writes a capsule with the complete xbl_b image to the ESP at each switch. bootefi
- * installs it (the EFI capsule-on-disk code of U-Boot), then resets. Decide here if it must:
- * remove it when xbl_b already has this image, or when there is no usable fallback.
- * Before an update, save the image in xbl_b as the fallback (the last working U-Boot) and start a
- * trial, so that ubguard can restore it. While a trial is open, the image in xbl_b is not proven:
+ * NixOS writes a capsule with the complete XBL image to the ESP at each switch. bootefi installs it
+ * (the EFI capsule-on-disk code of U-Boot) in the active boot LUN, then resets. Decide here if it
+ * must: remove it when the LUN already has this image, when it is damaged (the EFI code does not
+ * check that), or when there is no usable fallback.
+ * Before an update, save the installed image as the fallback (the last working U-Boot) and start a
+ * trial, so that ubguard can restore it. While a trial is open, the installed image is not proven:
  * keep the older fallback.
  */
 static int do_ubcap(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 {
 	u8 *buf = (u8 *)env_get_hex("loadaddr", 0);
 	u8 *back = buf + 2 * XBL_SIZE;
+	static char target[32];
 	struct disk_partition part;
 	struct blk_desc *desc;
+	int partnum;
 	loff_t len;
 	u32 rc;
 
-	/* Without a capsule, the slow partition search of the capsule code is not necessary. */
 	fw_images[0].fw_name = u"UBOOT_XBL_PARTITION";
 	if (!buf || esp_read(CAP_FILE, buf, 2 * XBL_SIZE, &len))
 		return CMD_RET_SUCCESS;
@@ -603,13 +719,17 @@ static int do_ubcap(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[
 		drop_capsule("not a complete xbl_b image");
 		return CMD_RET_SUCCESS;
 	}
-	desc = find_xbl(&part, &rc);
+	desc = find_xbl(&part, &partnum, &rc);
 	if (!desc || blk_dread(desc, part.start, XBL_BLKS, back) != XBL_BLKS) {
-		drop_capsule("cannot read xbl_b");
+		drop_capsule("cannot read the installed image");
 		return CMD_RET_SUCCESS;
 	}
 	if (!memcmp(buf + len - XBL_SIZE, back, XBL_SIZE)) {
 		drop_capsule("already installed");
+		return CMD_RET_SUCCESS;
+	}
+	if (!xbl_is_intact(buf + len - XBL_SIZE)) {
+		drop_capsule("damaged image");
 		return CMD_RET_SUCCESS;
 	}
 	if (!esp_read(TRIAL_FILE, rec, 64, &len) && len == 64 && rec[0] == TRIAL_MAGIC)
@@ -626,13 +746,32 @@ static int do_ubcap(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[
 		drop_capsule("cannot start a trial");
 		return CMD_RET_SUCCESS;
 	}
-	printf("ubcap: install the capsule\n");
-	qcom_configure_capsule_updates();
+	/* qcom_configure_capsule_updates() uses the "active" flag, which can be the other slot. */
+	snprintf(target, sizeof(target), "scsi %d=u-boot.bin part %d", desc->devnum, partnum);
+	update_info.dfu_string = target;
+	printf("ubcap: install the capsule in %s\n", part.name);
 	return CMD_RET_SUCCESS;
 }
 
-U_BOOT_CMD(ubcap, 1, 0, do_ubcap, "check the xbl_b update capsule on the ESP", "");
+U_BOOT_CMD(ubcap, 1, 0, do_ubcap, "check the U-Boot update capsule on the ESP", "");
+#endif
+
+#if IS_ENABLED(CONFIG_CMD_USB_MASS_STORAGE)
+#define UMS_LIMIT_MS	(5 * 60 * 1000)
+
+/*
+ * `ums` asks this while it waits for the host. It has no time limit of its own and it feeds the
+ * watchdog, so without a host only a power cut would end it. 0 ends `ums`, then bootcmd resets.
+ */
+int g_dnl_board_usb_cable_connected(void)
+{
+	static ulong start;
+
+	if (!start)
+		start = get_timer(0);
+	return get_timer(start) < UMS_LIMIT_MS;
+}
 #endif
 
 U_BOOT_CMD(ubdiag, 1, 0, do_ubdiag, "staged headless boot diagnostic", "");
-U_BOOT_CMD(ubguard, 1, 0, do_ubguard, "restore xbl_b after repeated failed boots", "");
+U_BOOT_CMD(ubguard, 1, 0, do_ubguard, "restore the last working U-Boot after repeated failed boots", "");

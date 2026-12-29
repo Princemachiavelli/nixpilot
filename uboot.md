@@ -53,7 +53,7 @@ journalctl _TRANSPORT=kernel --grep 'efi: EFI v'         # earlier boots
 - `/XBLREST.IMG` + `/XBLREST.CRC` on the ESP (`/dev/sda11`) are the last working U-Boot. U-Boot writes them itself. **Do not delete them. `ubguard` needs them.**
 - The trim XBL (SHA-256 `554246d6a973cf0c822fe89c621927ae8a0bb4f9cb11853f9d303be400bdda93`) is only on `air1`, as `~/qdl-recovery/xbl_b_trim.img`.
 - `boot_a` is not updated any more. After a recovery to the stock or trim XBL, its old kernel can miss the modules of the installed system.
-- **`xbl_a` (`/dev/sdb1`) is NOT stock.** SHA-256 is `b2567240…`, stock is `d4c95e35…`. No boot test of this image is recorded. Do not count on Section 4.4 (`set_lun1.xml`) before you restore and test it.
+- **`xbl_a` (`/dev/sdb1`) is NOT stock.** It has a tested U-Boot, `657289f2…` (2026-12-28, started from it one time). A deploy updates only the active boot LUN. Stock is `d4c95e35…` (`xbl_a.img` in `~/qdl-recovery`).
 
 ---
 
@@ -73,7 +73,7 @@ Upstream U-Boot supports SDM845 (`qcom_defconfig`), but its documentation covers
 - Send RPMh commands one at a time. `rpmh_rsc_send_data()` waits only for the first command of a request. A longer request leaves a stale interrupt, and Linux prints a WARNING in `tcs_tx_done()`.
 
 ### Automatic fallback (`ubguard`)
-`ubguard` is the first command in the production `bootcmd`. It restores `/XBLREST.IMG` to `xbl_b` in two cases:
+`ubguard` is the first command in the production `bootcmd`. It restores `/XBLREST.IMG` to the active boot LUN (`bBootLunEn` of the UFS device: 1 = `xbl_a`, 2 = `xbl_b`) in two cases:
 - **Trial:** while `/UBTRIAL.BIN` is on the ESP, each boot adds one to it. The fourth boot restores and ends the trial. This also finds a Linux panic loop.
 - **Hang:** a count in DDR survives a watchdog bite. The fourth start in a row that does not get to the Linux start restores. DDR sometimes also survives a normal reboot, so the Linux start clears the count. (Before `dcache1`, normal reboots could add up to a false restore.)
 
@@ -95,16 +95,16 @@ Limits:
 ### Install a new U-Boot build
 `NIXPILOT_SSH_KEY=<key> scripts/deploy-device --host <host> <toplevel> e2e-rt`, then reboot. The steps are automatic:
 1. NixOS writes `/EFI/UpdateCapsule/xbl-uboot.cap` (the complete `xbl_b` image) to the ESP at each switch.
-2. `ubcap` runs before `bootefi`. If `xbl_b` already has this image, it removes the capsule. If not, it saves `xbl_b` as the fallback, compares the copy, and starts a trial. Without a good copy there is no update.
-3. The capsule code of U-Boot writes `xbl_b` and resets.
+2. `ubcap` runs before `bootefi` and uses the active boot LUN. If it already has this image, `ubcap` removes the capsule. It also removes a damaged capsule (SHA-256 table in the XBL image). If not, it saves the installed image as the fallback, compares the copy, and starts a trial. Without a good copy there is no update.
+3. The capsule code of U-Boot writes the active boot LUN and resets.
 4. When Linux starts, a `systemd-tmpfiles` rule deletes `/UBTRIAL.BIN`. `systemd-bless-boot` marks the boot entry as good.
 
 First installation on a device with `boot_a`: mount the ESP at `/boot`, delete the old system generations (their boot data has no initrd), and run `NIXOS_INSTALL_BOOTLOADER=1 <toplevel>/specialisation/e2e-rt/bin/switch-to-configuration boot`.
 
-Tests: `checks.xbl-uboot-capsule-test` (update, restore, open trial, full ESP) and `vms.os-matrix.uefi-boot` (NixOS installer, U-Boot, `systemd-boot`, Linux). On `comma4`: a marked test build was installed, then a trial count of 3 was written by hand. The next boot restored the previous U-Boot, and the boot after that did not restore again.
+Tests: `checks.xbl-uboot-capsule-test` (update, restore, open trial, full ESP, damaged capsule, active `xbl_a`, saved kernel console) and `vms.os-matrix.uefi-boot` (NixOS installer, U-Boot, `systemd-boot`, Linux). On `comma4`: a marked test build was installed, then a trial count of 3 was written by hand. The next boot restored the previous U-Boot, and the boot after that did not restore again.
 
 ### Boot timestamps (`ubstamp`)
-U-Boot adds its stage times to `/chosen` of the Linux device tree. `nixpilot-boot-confirm` reports them as `U-Boot: ...` and as `uboot_stamps_ms` in `boot-metrics.jsonl`. The fallback XBL does not write them.
+U-Boot adds its stage times to `/chosen` of the Linux device tree. `nixpilot-boot-confirm` reports them as `U-Boot: ...` and as `uboot_stamps_ms` in `boot-metrics.jsonl`. The fallback XBL does not write them. `boot-metrics.jsonl` also has the failure counts and the raw reset reason registers (`uboot_health`), and the start history after a restore (`ubguard_log`). After a watchdog bite, `ubguard` saves the kernel console, and the service moves it to `/data/nixpilot/hang-console-<boot_id>.log` (`hang_console`).
 ```bash
 for s in start dm-f dm-r init ufs guard board dtb; do echo "$s $((16#$(od -An -tx1 /proc/device-tree/chosen/u-boot,stamp-$s-us | tr -d ' \n'))) us"; done
 ```
@@ -154,7 +154,6 @@ This replaces the `qcom_boot_stats` kernel driver, which read IMEM values that o
 **Wi-Fi missing after a boot (fixed 2026-12-28, kernel):** on about one third of the boots, the modem DSP crashed about 40 s after its start, one or more times, and `wlan0` came late. The cause is in Linux, not in U-Boot: `qcom_smd_qrtr` can drop the first message (HELLO) of the DSP while the driver starts. Linux then never announced `rmtfs`, `tqftpserv` and `pd-mapper` to the DSP. Fix: `pkgs/kernels/patches/qrtr-lost-hello.patch`. With the fix, Wi-Fi started in 14 of 14 boots. The same crash also occurred with stock `XBL_Core`.
 
 **UFS hang at the Linux start (cause not known, recovery fixed 2026-12-28):** in 1 of about 20 to 60 starts, the UFS controller stops at the first query after the third well-known LUN (0.35 s to 0.45 s after the kernel start). Before this was found, it looked like a shutdown hang. The order of the clock clean-up, the display and the GPU is not the cause: the hang also occurred when they started after the disk scan. Without a fix, the hardware watchdog resets the board (`watchdog.open_timeout=25`, about 65 s in total). Fix: `pkgs/kernels/patches/ufs-reset-after-query-timeout.patch` resets the controller after a query timeout. Test on `comma4` with a simulated controller stop at the same query: Linux started after 7 s and 10 s more, without a reset. A real hang with this fix was not seen yet (15 of 15 restarts had no hang). To see one, look for `ufshcd_err_handler` in the kernel log.
-
 **LTE and USB missing after a boot (fixed 2026-12-28, kernel):** two interconnect providers probed at the same time and both created the same node. The path of USB, LTE and the i2c bus then had no link, and these devices never probed. Fix: `pkgs/kernels/patches/interconnect-rpmh-node-race.patch`. No lost link in at least 55 starts with the fix.
 
 **Charger ADC errors (fixed by a power cycle):** `qcom-spmi-rradc` reported `Error reading in continuous mode:-110` and the boot was about 1 s slower. It started when all ADC channels were read by hand (`/sys/bus/iio/devices/iio:device1/in_*_raw`), and it stayed after a warm reboot. Power removal cleared it. Do not read these files by hand.
@@ -181,6 +180,7 @@ This replaces the `qcom_boot_stats` kernel driver, which read IMEM values that o
 - **No external UART headers, no JTAG, no hardware buttons** for fastboot/menu navigation.
 - In headless `XBL_Core` mode (`CONFIG_VIDEO=n`, no `DisplayDxe`), the OLED panel is completely off until Linux `panel-dwo-240x536` initializes DSI.
 - When `xbl_b` fails to boot Linux, recovery requires **EDL (`9008`)** via USB-C attached to `air1` (`192.168.4.21`, macOS ARM64).
+- `sudo reboot edl` goes to EDL from Linux (`qcom-scm-reboot-edl.patch`). `orin-nx-aa` also has the recovery files: `~/qdl-recovery/recover-xbl_b [image]`. For the ESP as a USB disk, see `/UBUMS` in [UBOOT2.md](UBOOT2.md).
 
 ### Proven Technique 1 — Persistent FAT16 Console Capture (`CONFIG_FAT_WRITE=y`)
 Capture full U-Boot + EFI serial output with **zero UART hardware** and survive cold resets & `qdl`:
@@ -254,7 +254,7 @@ ssh -i /run/secrets/ssh/personal 192.168.4.21 '
 '
 ```
 
-#### 4. Emergency fallback to untouched stock `xbl_a` (Boot LUN 1)
+#### 4. Emergency fallback to `xbl_a` (Boot LUN 1)
 Without rewriting any partition, just switch the active UFS boot LUN back to `1` (`xbl_a`):
 ```bash
 ssh -i /run/secrets/ssh/personal 192.168.4.21 '
@@ -280,6 +280,5 @@ ssh -i /run/secrets/ssh/personal 192.168.4.21 '
 
 1. Test a drive. Connect the harness directly: through the USB-C extender the panda reports `harness=notConnected`.
 2. Check the GPS fix with open sky. (The cold start, CPU load, IMU, cameras and panda checks with ignition on passed.)
-3. Restore `xbl_a` to a tested image, so that Section 4.4 is a real fallback.
-4. Find the cause of the SMMU fault (SID 0x818) at each camera start, and of the UFS hang.
-5. Remove unused U-Boot commands and drivers.
+3. Find the cause of the SMMU fault (SID 0x818) at each camera start, and of the UFS hang.
+4. Keep the log of a kernel panic: see "Open" in [UBOOT2.md](UBOOT2.md).

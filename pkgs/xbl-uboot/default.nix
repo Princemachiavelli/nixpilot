@@ -18,6 +18,8 @@
   enableDebugVideo ? false,
   enableUsbConsole ? false,
   enableRamdumpLog ? false,
+  # USB mass storage of the ESP on request: create /UBUMS on the ESP and reset
+  enableUsbRecovery ? true,
   # Test only: hang once in the early start, to prove that the watchdog recovers it
   enableEarlyHangTest ? false,
 }:
@@ -80,6 +82,19 @@ let
     &slpi_pas {
       /delete-property/ memory-region;
     };
+    ${lib.optionalString enableUsbRecovery ''
+
+    /* USB 2 only: this U-Boot has no driver for the USB 3 PHY, and without it the controller does
+     * not start. Linux has its own device tree. */
+    &usb_1 {
+      qcom,select-utmi-as-pipe-clk;
+    };
+    &usb_1_dwc3 {
+      maximum-speed = "high-speed";
+      phys = <&usb_1_hsphy>;
+      phy-names = "usb2-phy";
+    };
+    ''}
     ${lib.optionalString (!enableDebugVideo) ''
 
     &mdss {
@@ -96,6 +111,10 @@ let
   # - QUPv3 serial engine firmware.
   boardPrep = "pmic dev pmic@0 && pmic write 0xc945 1 && pmic write 0xcc45 1; rpmhvote ldoa28 3300; qupfw";
 
+  # Remove the flag first: a power cycle always goes back to a normal boot. An eject on the host ends
+  # `ums`. The three rails supply the USB 2 PHY. Stock XBL_Core turns them on.
+  usbRecovery = "if test -e scsi 0:b /UBUMS && fatrm scsi 0:b /UBUMS; then rpmhvote ldoa1 880; rpmhvote ldoa12 1800; rpmhvote ldoa24 3075; ums 0 scsi 0:b; reset; fi; ";
+
   commaEnv = writeText "comma-mici.env" ''
     stdin=${if enableUsbConsole then "usbacm" else "serial"}
     stdout=${if enableUsbConsole then "serial,usbacm" else if enableDebugVideo then "serial,vidconsole" else "serial"}
@@ -110,7 +129,7 @@ let
       else if enableRamdumpLog then
         "ubdiag; ubstamp guard; ${boardPrep}; ubstamp board; fatwrite scsi 0:b 0x80001000 /UB_QUP.LOG 0x4000; bootefi bootmgr; fatwrite scsi 0:b 0x80001000 /UBOOT_FAIL.LOG 0x4000; reset"
       else
-        "ubguard; ubstamp guard; ${boardPrep}; ubstamp board; ${lib.optionalString enableCapsule "ubcap; "}bootefi bootmgr; reset"
+        "ubguard; ubstamp guard; ${lib.optionalString enableUsbRecovery usbRecovery}${boardPrep}; ubstamp board; ${lib.optionalString enableCapsule "ubcap; "}bootefi bootmgr; reset"
     }
     ${lib.optionalString (enableDevUsb || enableUsbConsole) ''
       fastboot=fastboot -l $fastboot_addr_r usb 0
@@ -248,11 +267,13 @@ in
       CONFIG_CMD_CLK=y
     ''}
     ${lib.optionalString (!enableDevUsb && !enableUsbConsole) ''
-      CONFIG_USB=n
-      CONFIG_USB_GADGET=n
+      ${lib.optionalString (!enableUsbRecovery) ''
+        CONFIG_USB=n
+        CONFIG_USB_GADGET=n
+        CONFIG_CMD_USB_MASS_STORAGE=n
+      ''}
       CONFIG_USB_FUNCTION_FASTBOOT=n
       CONFIG_CMD_USB=n
-      CONFIG_CMD_USB_MASS_STORAGE=n
       CONFIG_CMD_DFU=n
       CONFIG_DFU_MMC=n
       CONFIG_DFU=${if enableCapsule then "y" else "n"}

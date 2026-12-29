@@ -15,10 +15,12 @@ import json
 import os
 import pathlib
 import re
+import struct
 import subprocess
 from typing import Any
 
 METRICS_JSONL = pathlib.Path("/data/nixpilot/boot-metrics.jsonl")
+ESP = pathlib.Path("/boot")
 MAX_HISTORY = 200
 
 
@@ -154,6 +156,59 @@ def _read_uboot_stamps() -> dict[str, float]:
     return out
 
 
+def _read_uboot_health() -> dict[str, Any]:
+    """Failure counts and raw reset reason registers from U-Boot (pkgs/xbl-uboot/ubdiag.c)."""
+    out: dict[str, Any] = {}
+    for key in ("early-failures", "hang-count", "wdt-status", "pon-regs"):
+        try:
+            raw = pathlib.Path(f"/proc/device-tree/chosen/u-boot,{key}").read_bytes()
+        except OSError:
+            continue
+        name = key.replace("-", "_")
+        out[name] = raw.hex() if key == "pon-regs" else int.from_bytes(raw, "big")
+    return out
+
+
+def _decode_ubguard_log(raw: bytes) -> list[dict[str, int]]:
+    """Start history of U-Boot, oldest start first (format: DDR_HIST in ubdiag.c)."""
+    names = ("early", "start_us", "hangs", "tries", "progress", "last_us", "wdt_status")
+    if len(raw) < 0x220 or raw[:4] != b"HIST":
+        return []
+    count = struct.unpack_from("<I", raw, 4)[0]
+    return [
+        dict(zip(names, struct.unpack_from("<7I", raw, 0x20 + 0x20 * (n % 16))))
+        for n in range(max(0, count - 16), count)
+    ]
+
+
+def _decode_ramoops_console(raw: bytes) -> bytes:
+    """Text of a ramoops console zone (struct persistent_ram_buffer), oldest line first."""
+    if len(raw) < 12 or raw[:4] != b"DBGC":
+        return b""
+    start, size = struct.unpack_from("<2I", raw, 4)
+    data = raw[12 : 12 + size]
+    # Until the ring buffer is full, start is equal to size
+    return data[start:] + data[:start]
+
+
+def _read_esp_log(name: str) -> bytes | None:
+    """Read a file that U-Boot wrote to the ESP. None: there is no such file."""
+    try:
+        return (ESP / name).read_bytes()
+    except OSError:
+        return None
+
+
+def _keep_esp_log(name: str, dest: str, data: bytes) -> None:
+    """Save a U-Boot log in /data, then remove it from the ESP."""
+    try:
+        METRICS_JSONL.parent.mkdir(parents=True, exist_ok=True)
+        METRICS_JSONL.with_name(dest).write_bytes(data)
+        (ESP / name).unlink()
+    except OSError as e:
+        print(f"<4>U-Boot: cannot move {name} from the ESP: {e}")
+
+
 def _read_ipv4(iface: str) -> str:
     raw = _run(["ip", "-4", "-o", "addr", "show", "dev", iface])
     m = re.search(r"\binet\s+([0-9.]+)", raw)
@@ -260,6 +315,15 @@ def main() -> None:
 
     # U-Boot stage times before Linux
     uboot = _read_uboot_stamps()
+    uboot_health = _read_uboot_health()
+    ubguard_log = None
+    if (raw := _read_esp_log("UBGUARD.LOG")) is not None:
+        ubguard_log = _decode_ubguard_log(raw)
+        _keep_esp_log("UBGUARD.LOG", f"ubguard-{boot_id}.log", raw)
+    hang_console = None
+    if (raw := _read_esp_log("RAMOOPS.LOG")) is not None:
+        hang_console = f"hang-console-{boot_id}.log"
+        _keep_esp_log("RAMOOPS.LOG", hang_console, _decode_ramoops_console(raw))
 
     # UI timings
     magic_u = _unit_timestamps("magic.service")
@@ -339,6 +403,9 @@ def main() -> None:
             "ext4_dirty_msg": ext4_dirty_msg,
         },
         "uboot_stamps_ms": uboot,
+        "uboot_health": uboot_health,
+        "ubguard_log": ubguard_log,
+        "hang_console": hang_console,
         "systemd_analyze": sa,
         "ui": {
             "magic": magic_u,
@@ -405,6 +472,15 @@ def main() -> None:
         print("U-Boot: " + " ".join(f"{k}={v:.1f}ms" for k, v in uboot.items()))
     else:
         print("U-Boot: no stamps (fallback XBL)")
+    if uboot_health:
+        print("U-Boot health: " + " ".join(f"{k}={v}" for k, v in uboot_health.items()))
+    # "<4>": journald stores the line as a warning. A hang count of 1 is a normal start.
+    if uboot_health.get("early_failures", 0) or uboot_health.get("hang_count", 1) > 1:
+        print("<4>U-Boot: one or more starts before this one did not get to Linux")
+    if hang_console:
+        print(f"<4>U-Boot: a watchdog bite ended an earlier start, kernel console: {METRICS_JSONL.with_name(hang_console)}")
+    if ubguard_log is not None:
+        print(f"<4>U-Boot: ubguard ran its recovery, last starts: {ubguard_log}")
     print(
         f"systemd-analyze: {sa.get('summary', 'n/a')} "
         f"[linux={_fmt_s(sa.get('linux_kernel_s'))} stage2={_fmt_s(sa.get('stage2_init_s'))}]"

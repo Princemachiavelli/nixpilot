@@ -16,6 +16,7 @@
  *
  * "u-boot,early-failures" is the number of starts before this one that ended in a watchdog bite
  * before ubguard, and "u-boot,hang-count" is the ubguard hang count (ubdiag.c). 1 is normal.
+ * "u-boot,wdt-status" and "u-boot,pon-regs" are the raw reset reason registers (ubdiag.c).
  *
  * The time base is the Arm system counter (CNTPCT_EL0). It runs before U-Boot starts, and
  * nothing here resets it. This code uses no memory-mapped registers: a write of the old ABL
@@ -39,7 +40,8 @@ enum { S_START, S_DM_F, S_DM_R, S_INIT, S_UFS, S_GUARD, S_BOARD, S_DTB, S_COUNT 
 
 static const char *const names[S_COUNT] = { "start", "dm-f", "dm-r", "init", "ufs", "guard", "board", "dtb" };
 
-extern u32 ubguard_early_failures, ubguard_hangs;
+extern u32 ubguard_early_failures, ubguard_hangs, ubguard_wdt_sts;
+extern u8 ubguard_pon[16];
 
 void ubguard_progress(u32 bit);
 void ubguard_linux_start(void);
@@ -94,6 +96,8 @@ int ft_system_setup(void *blob, struct bd_info *bd)
 	if (node >= 0) {
 		fdt_setprop_u32(blob, node, "u-boot,early-failures", ubguard_early_failures);
 		fdt_setprop_u32(blob, node, "u-boot,hang-count", ubguard_hangs);
+		fdt_setprop_u32(blob, node, "u-boot,wdt-status", ubguard_wdt_sts);
+		fdt_setprop(blob, node, "u-boot,pon-regs", ubguard_pon, sizeof(ubguard_pon));
 	}
 	return 0;
 }
