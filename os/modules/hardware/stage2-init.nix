@@ -1,8 +1,9 @@
 # Compiled C stage-2 init + cold-boot activation for agnos-mainline (boot.initrd.enable = false).
 # Replaces NixOS's bash stage-2-init.sh + $systemConfig/activate on cold boot (keeping the original
 # script at $out/init.sh as an automatic fallback and $out/activate for live switch-to-configuration).
-# Guarded by Nix assertions on nixpkgs stage-2-init.sh / etc.nix SHA-256 hashes and activationScripts
-# keys so any upstream or downstream change fails loudly at eval/build time.
+# Guarded by Nix assertions on nixpkgs stage-2-init.sh / etc.nix SHA-256 hashes (and on activationScripts
+# keys, init.nix) so any upstream or downstream change fails loudly at eval/build time.
+# nixpilot.init = "nixos-init" (init.nix) replaces this file with upstream parts.
 {
   config,
   lib,
@@ -13,36 +14,15 @@
 let
   cfg = config.nixpilot;
   enabled =
-    cfg.kernel == "agnos-mainline" && !config.boot.initrd.enable && config.system.etc.overlay.enable;
+    cfg.init == "c"
+    && cfg.kernel == "agnos-mainline"
+    && !config.boot.initrd.enable
+    && config.system.etc.overlay.enable;
 
   expectedStage2Hash = "47dc9b711308d834c76525c3071fdfc92543c6f5df5cff714ec63ec8921d1a65";
   expectedEtcNixHash = "b3560c10bfb37a8f1cdebd7a215a7c17f8d2eb3e38fc603cdb4f8d73f8a290af";
   actualStage2Hash = builtins.hashFile "sha256" "${modulesPath}/system/boot/stage-2-init.sh";
   actualEtcNixHash = builtins.hashFile "sha256" "${modulesPath}/system/etc/etc.nix";
-
-  handledActivationScripts = [
-    "specialfs"
-    "etc"
-    "udevd"
-    "agnosHardware"
-    "agnosHardwareMainline"
-    "nixpilotSplash" # switch-to-configuration only (skipped on cold boot by C stage2-init)
-    "binsh"
-    "modprobe"
-    "usrbinenv"
-  ];
-
-  # Collect every non-empty activation script name not already handled by C stage2-init.
-  # Check `handledActivationScripts` BEFORE reading `.text` so evaluating `config.assertions`
-  # does not eagerly force `agnosHardware.text` -> `nixpilot.version` -> `boot.kernelPackages`.
-  unhandledScripts = builtins.filter (
-    name:
-    let
-      v = config.system.activationScripts.${name};
-      txt = if builtins.isAttrs v then (v.text or "") else v;
-    in
-    name != "script" && !(lib.elem name handledActivationScripts) && txt != ""
-  ) (builtins.attrNames config.system.activationScripts);
 
   # Map VFS mount option names to Linux MS_* flags; unknown flags fail assertions.
   vfsFlagMap = {
@@ -167,14 +147,6 @@ in
           nixpkgs etc.nix changed (expected ${expectedEtcNixHash}, got ${actualEtcNixHash}).
           Review diff in ${modulesPath}/system/etc/etc.nix and update os/modules/hardware/stage2-init.nix + scripts/stage2-init.c.
         '';
-      }
-      {
-        assertion = config.boot.postBootCommands == "";
-        message = "nixpilot C stage-2 init does not execute boot.postBootCommands; handle it in stage2-init.c or clear boot.postBootCommands.";
-      }
-      {
-        assertion = unhandledScripts == [ ];
-        message = "Unhandled non-empty system.activationScripts in nixpilot C stage-2 init: ${lib.concatStringsSep ", " unhandledScripts}";
       }
       {
         assertion = nixStoreParsed.unknownBareOpts == [ ] && nixStoreParsed.dataStr == null;

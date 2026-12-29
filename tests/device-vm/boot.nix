@@ -18,6 +18,11 @@
   writeText,
   qemu,
   dtc,
+  dosfstools,
+  e2fsprogs,
+  mtools,
+  squashfsTools,
+  util-linux,
   tfa,
   kernel,
   kernelType ? "agnos",
@@ -26,6 +31,8 @@
   version,
   systemdVersion,
   mainline ? false,
+  # also attach a disk with the GPT partitions of the device, and check nixpilot.init = "nixos-init" (init.nix)
+  nixosInit ? false,
   accel ? "tcg",
 }:
 let
@@ -108,6 +115,53 @@ let
       lib.optional (camera != "none")
         "if [ -x /etc/openpilot/openpilot/system/camerad/camerad ]; then LD_LIBRARY_PATH=/run/opengl-driver/lib timeout 5 /etc/openpilot/openpilot/system/camerad/camerad >/run/camerad.log 2>&1; rc=$?; if [ \"$rc\" = \"127\" ] || [ \"$rc\" = \"139\" ] || grep -q \"error while loading shared libraries\" /run/camerad.log; then echo \"nixpilot-vm: camerad bad-exit $rc $(head -n 3 /run/camerad.log | tr '\\n' ' ')\"; else echo \"nixpilot-vm: camerad no-hw-ok rc=$rc\"; fi; fi";
 
+  # What PID 1 and the early units of init.nix must do. The unit after local-fs.target sees what magic sees.
+  initChecks = [
+    "echo nixpilot-vm: init-log $(dmesg | grep -c 'nixos-init: Starting /nix/store/') errors $(dmesg --level=err,warn | grep -c nixos-init:) end"
+    "echo nixpilot-vm: init-store $(stat -c %a:%u:%g /nix/store) $(findmnt -no OPTIONS /nix/store | cut -d, -f1) end"
+    "echo nixpilot-vm: init-etc $(findmnt -no FSTYPE /etc) $(readlink /bin) $(test -x /usr/bin/env && test -x /bin/sh && echo ok) end"
+    "for m in data firmware dsp persist; do echo nixpilot-vm: init-mount $m $(findmnt -no FSTYPE /$m) $(systemctl show -P ActiveState -P FragmentPath $m.mount | tr '\\n' ' ')end; done"
+    "echo nixpilot-vm: init-journal $(findmnt -no FSTYPE /var/log/journal) shm $(findmnt -no OPTIONS /dev/shm | grep -o nr_inodes=[0-9]*) end"
+    "echo nixpilot-vm: init-build $(grep -cx system=$(readlink -f /run/booted-system) /BUILD) base $(test $(cat /etc/nixpilot-base-system) = $(readlink -f /run/booted-system) && echo ok) firmware $(ls /lib/firmware/ | grep -c .) path $(cat /sys/module/firmware_class/parameters/path) end"
+    "echo nixpilot-vm: init-rate-limit $(grep -c MOUNT_RATE_LIMIT_BURST=1000 /etc/systemd/system.conf) end"
+    "echo nixpilot-vm: init-times $(systemctl show -P UserspaceTimestampMonotonic) $(systemctl show -P ActiveEnterTimestampMonotonic data.mount nixpilot-root-files.service local-fs.target sysinit.target | tr '\\n' ' ')"
+  ];
+
+  # The partitions of the device with their real file systems (before the root disk: the root disk must be vda)
+  partitionDisk = ''
+    mkdir -p part/data/log/journal part/persist/comma
+    echo test > part/persist/comma/test
+    mkfs.ext4 -q -d part/data data.img 64M
+    mkfs.ext4 -q dsp.img 16M
+    truncate -s 16M modem.img; mkfs.vfat modem.img > /dev/null; mmd -i modem.img ::image
+    mksquashfs part/persist persist.img -quiet -no-progress
+    truncate -s 128M parts.img
+    printf 'label: gpt\nstart=1MiB, size=64MiB, name=userdata\nsize=16MiB, name=modem_a\nsize=16MiB, name=dsp_a\nsize=16MiB, name=persist\n' | sfdisk -q parts.img
+    dd if=data.img of=parts.img bs=1M seek=1 conv=notrunc status=none
+    dd if=modem.img of=parts.img bs=1M seek=65 conv=notrunc status=none
+    dd if=dsp.img of=parts.img bs=1M seek=81 conv=notrunc status=none
+    dd if=persist.img of=parts.img bs=1M seek=97 conv=notrunc status=none
+  '';
+  partChecks =
+    let
+      mount =
+        name: type:
+        ''check "nixpilot-vm: init-mount ${name} ${type} active /run/systemd/generator.early/${name}.mount end"'';
+    in
+    lib.concatMapStrings (c: "\n    " + c) [
+      ''check "nixpilot-vm: init-log 1 errors 0 end"''
+      ''check "nixpilot-vm: init-store 1775:0:30000 ro end"''
+      ''check "nixpilot-vm: init-etc overlay usr/bin ok end"''
+      (mount "data" "ext4")
+      (mount "firmware" "vfat")
+      (mount "dsp" "ext4")
+      (mount "persist" "squashfs")
+      ''check "nixpilot-vm: init-journal ext4 shm nr_inodes=1048576 end"''
+      ''check "nixpilot-vm: init-build 1 base ok firmware [1-9][0-9]* path /firmware/image end"''
+      ''check "nixpilot-vm: init-rate-limit 1 end"''
+    ];
+  partitionDrive = lib.optionalString nixosInit " -drive file=parts.img,if=none,id=parts,format=raw,cache=unsafe -device virtio-blk-device,drive=parts";
+
   # a transient service with the drop-ins of all services; no default dependencies: the boot transaction still
   # runs (the check unit is part of it), a unit after basic.target would wait for it
   run = "systemd-run -q --wait -P -E PATH -p DefaultDependencies=no";
@@ -127,6 +181,7 @@ let
         "echo nixpilot-vm: version $(cat /VERSION)"
       ]
       ++ cameraChecks
+      ++ lib.optionals nixosInit initChecks
       ++ [
         # boot done: no running start job but this unit's own. multi-user.target (it wants this unit, systemd.wants) and
         # the units after it wait for this unit: is-system-running --wait would wait for ever. Three samples in a row
@@ -205,15 +260,27 @@ let
       "rmtfs"
       "wpa_supplicant-wlan0"
     ]
+    # with /data, the build worker starts: it has no keys here, and restarts for ever
+    ++ lib.optional nixosInit "systemd.mask=tribuchet-worker.service"
   );
 in
 runCommand
   "agnos-vm-test-${kernelType}-${camera}-systemd${lib.versions.major systemdVersion}${
-    lib.optionalString (kvm != null) "-kvm"
+    lib.optionalString nixosInit "-nixos-init" + lib.optionalString (kvm != null) "-kvm"
   }"
   (
     {
-      nativeBuildInputs = [ qemu ] ++ lib.optional (kvm != null) dtc;
+      nativeBuildInputs = [
+        qemu
+      ]
+      ++ lib.optional (kvm != null) dtc
+      ++ lib.optionals nixosInit [
+        dosfstools
+        e2fsprogs
+        mtools
+        squashfsTools
+        util-linux
+      ];
       passthru = {
         inherit
           cmdline
@@ -227,14 +294,14 @@ runCommand
     // lib.optionalAttrs (kvm != null) kvm.attrs
   )
   ''
-    ${checkDisk}
+    ${checkDisk}${lib.optionalString nixosInit partitionDisk}
     ${qemuSetup}
     # fail fast: a passing boot powers off after about 320 s (the checks wait for the boot jobs). Stop when PID 1
     # freezes or the kernel panics, or after 25 min (a hung boot, or a unit in a restart loop)
     ${vmLib.runQemuFailFast {
       qemuCmd = ''
         ${qemuMachine} -kernel ${kernel}/Image -append ${lib.escapeShellArg cmdline} \
-          ${checkDrive} \
+          ${checkDrive}${partitionDrive} \
           -drive file=${systemImg},if=none,id=root,format=raw,snapshot=on,readonly=off -device virtio-blk-device,drive=root \
           -device virtio-rng-device -serial mon:stdio
       '';
@@ -258,7 +325,7 @@ runCommand
     # failed units: only those that need the device (partitions, modem, the params of boot.service)
     unexpected=$(grep -a "nixpilot-vm-failed:" console.log | grep -avE "failed:(${lib.concatStringsSep "|" hardwareUnits})\.service " || true)
     [ -z "$unexpected" ] || { echo "unexpected failed units: $unexpected" >&2; exit 1; }
-    check "nixpilot-vm: version ${version}"
+    check "nixpilot-vm: version ${version}"${lib.optionalString nixosInit partChecks}
     ${lib.concatMapStringsSep "\n    " (m: ''check "nixpilot-vm: mod-${m} present"'') expectedMods}
     ${lib.concatMapStringsSep "\n    " (m: ''check "nixpilot-vm: mod-${m} absent"'') forbiddenMods}
     ${lib.concatMapStringsSep "\n    " (p: ''check "nixpilot-vm: udev-${p} ok"'') expectedUdevPatterns}

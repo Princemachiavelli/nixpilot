@@ -22,6 +22,7 @@ let
     kernelType = system.config.nixpilot.kernel;
     systemdVersion = system.config.systemd.package.version;
     mainline = system.config.nixpilot.cgroupCpus;
+    nixosInit = (system.config.nixpilot.init or "c") == "nixos-init";
   };
 
   bootTcg = system: pkgs.callPackage ./boot.nix ({ inherit tfa; } // vmTestArgs system);

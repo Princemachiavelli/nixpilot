@@ -236,6 +236,11 @@ let
       populateImageCommands = ''
         mkdir -p ./files/sbin
         ln -s ${system.config.system.build.toplevel}/init ./files/sbin/init
+      ''
+      # the first boot: nixpilot-root-files.service runs beside udev, which can load drivers with firmware
+      + lib.optionalString (system.config.nixpilot.init == "nixos-init") ''
+        mkdir ./files/lib
+        ln -s ${system.config.nixpilot.firmwarePkgs.mainlineFirmware}/lib/firmware ./files/lib/firmware
       '';
     };
 

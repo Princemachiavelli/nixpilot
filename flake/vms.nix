@@ -134,6 +134,9 @@ in
       upstreamOs = osFor.upstream;
       upstreamDev = stacks.upstream.openpilot-device;
       upstreamTcg = deviceVmsFor.upstream.tcg;
+      nixosInitSystem = (nixosFor stacks.example-ascent-2023).extendModules {
+        modules = [ { nixpilot.init = "nixos-init"; } ];
+      };
     in
     {
       legacyPackages.vms = {
@@ -165,6 +168,9 @@ in
           // {
             # U-Boot -> systemd-boot -> Linux, with the ESP that NixOS writes
             uefi-boot = deviceVmsFor.example-ascent-2023.tcg.uefi-boot (nixosFor stacks.example-ascent-2023);
+            # The same two boot tests with nixpilot.init = "nixos-init" (os/modules/hardware/init.nix)
+            nixos-init = deviceVmsFor.example-ascent-2023.tcg.boot nixosInitSystem;
+            uefi-boot-nixos-init = deviceVmsFor.example-ascent-2023.tcg.uefi-boot nixosInitSystem;
             systemd-257 = upstreamTcg.boot (upstreamOs.nixosWith upstreamDev [ { nixpilot.systemd = "257"; } ]);
             # Type 2: x86_64 NixOS VM on Linux 6.1 testing comma-system + systemd-legacy + isolation
             nixos-systemd-257 = import ../tests/nixos-vm/systemd-legacy.nix {

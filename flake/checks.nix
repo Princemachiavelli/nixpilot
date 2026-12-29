@@ -1412,6 +1412,13 @@ in
         // {
           gpu-isp-math-test-mainline-pix = gpuIspMathTest;
           boot-rollback-test = bootRollbackTest;
+          # The unit tests of the crate, and its patches (the device build is a cross build without tests)
+          nixos-init-direct-test = npPkgs.nixos-init-direct;
+          mount-generator-test = pkgs.runCommandCC "mount-generator-test" { } ''
+            ${pkgs.runtimeShell} ${../tests/host/test_mount_generator.sh} \
+              ${../os/modules/hardware/scripts/mount-generator.c}
+            touch $out
+          '';
           xbl-uboot-capsule-test = pkgs.callPackage ../tests/device-vm/xbl-uboot-capsule.nix {
             inherit (npPkgsDevice) xbl-uboot;
           };

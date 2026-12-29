@@ -369,7 +369,7 @@ let
   '';
 in
 {
-  imports = [ ./stage2-init.nix ];
+  imports = [ ./init.nix ];
 
   config = lib.mkIf (cfg.kernel == "agnos-mainline") {
     boot.kernelPackages = npPkgs.agnosMainlineKernelPackagesFor cfg.camera;
@@ -541,8 +541,8 @@ in
           "nr_inodes=1M"
         ];
       };
-      # /firmware (modem_<slot>) and /dsp (dsp_<slot>) are mounted slot-aware by stage2-init.c
-      # (with nixpilot-slot-mounts.service as fallback) rather than hardcoded *_a fstab entries.
+      # /firmware (modem_<slot>) and /dsp (dsp_<slot>) are mounted slot-aware by nixpilot.init (stage2-init.c
+      # with nixpilot-slot-mounts.service as fallback, or mount-generator.c) rather than hardcoded *_a fstab entries.
       "/persist" = {
         device = "/dev/disk/by-partlabel/persist";
         fsType = "squashfs";
@@ -799,7 +799,7 @@ in
 
       # Slot-aware fallback mount for /firmware (modem_<slot>) and /dsp (dsp_<slot>) when not
       # already pre-mounted by stage2-init.c (e.g. init.sh fallback on slot _a or _b).
-      nixpilot-slot-mounts = {
+      nixpilot-slot-mounts = lib.mkIf (cfg.init == "c") {
         description = "Mount active A/B slot /firmware and /dsp partitions if not pre-mounted";
         before = [
           "local-fs.target"

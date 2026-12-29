@@ -54,6 +54,10 @@ let
     "systemd-sysctl"
     "userborn"
     "nixpilot-boot-gate"
+  ]
+  ++ lib.optionals ((cfg.init or "c") == "nixos-init") [
+    "nixpilot-panel"
+    "nixpilot-root-files"
   ];
   mkPriorityDropin =
     {

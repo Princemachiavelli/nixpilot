@@ -78,6 +78,7 @@ lib.makeScope pkgs.newScope (
     qcom-dcache-flush = self.callPackage ./qcom-dcache-flush.nix { };
     nixpilot-controls = self.callPackage ./nixpilot-controls { };
     nixpilot-powersave = self.callPackage ./nixpilot-powersave { };
+    nixos-init-direct = self.callPackage ./nixos-init { };
     abl-uefi-chainloader = pkgs.buildPackages.callPackage ./abl-uefi-chainloader { };
     xbl-uboot = self.callPackage ./xbl-uboot { inherit agnos-builder-mainline; };
     xbl-uboot-image = pkgs.buildPackages.callPackage ./xbl-uboot/image.nix {
