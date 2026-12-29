@@ -124,12 +124,21 @@ in
           for o in AUTOFS_FS HW_RANDOM_VIRTIO; do
             bash scripts/config --enable $o
           done
+        ''
+        + lib.optionalString (camera == "none") ''
+          # The arm64 defconfig has CAMSS as a module
+          bash scripts/config --disable VIDEO_QCOM_CAMSS
+        ''
+        + ''
           make ARCH=arm64 olddefconfig
           for o in DRM_MSM=y DRM_PANEL_SAMSUNG_EA8074=y DRM_PANEL_DWO_DO0200FAT07=y SCSI_UFS_QCOM=y ATH10K_SNOC=y \
               EROFS_FS=y VIRTIO_MMIO=y VIRTIO_BLK=y SERIAL_AMBA_PL011_CONSOLE=y HW_RANDOM_VIRTIO=y AUTOFS_FS=y \
               DEVTMPFS=y CGROUPS=y ${lib.concatStringsSep " " cameraConfig}; do
             grep -qx "CONFIG_$o" .config || { echo "missing CONFIG_$o" >&2; exit 1; }
           done
+        ''
+        + lib.optionalString (camera == "none") ''
+          ! grep -q '^CONFIG_VIDEO_QCOM_CAMSS=' .config || { echo "CONFIG_VIDEO_QCOM_CAMSS must be off without a camera" >&2; exit 1; }
         ''
         + lib.optionalString (camera == "spectra") ''
           # Spectra arbitrates its shared camera GPIOs itself (0021, README of kernel/spectra-camera)
