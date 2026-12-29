@@ -369,6 +369,7 @@ in
         ./patches/ufs-reset-after-query-timeout.patch
         ./patches/ufs-scan-before-bandwidth-votes.patch
         ./patches/qcom-scm-reboot-edl.patch
+        ./patches/rradc-not-ready-no-data.patch
       ];
     # Board DTS and out-of-tree drivers from agnos-builder#779 (matches build_kernel.sh),
     # plus Nix-managed USB-C dual-role OTG DTS fragment.

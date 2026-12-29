@@ -1,0 +1,44 @@
+From: Nixpilot <nixpilot@local>
+Subject: [PATCH] iio: adc: qcom-spmi-rradc: return -ENODATA when a channel is not ready
+
+The channels that are read in continuous mode (USBIN_V and the die temperature)
+return -ETIMEDOUT after 250 ms without a conversion. All other channels return
+-ENODATA, which the power supply core expects for a value that is not available.
+
+With -ETIMEDOUT, power_supply_uevent() of pmi8998-charger fails, and the core
+prints "driver failed to report `voltage_now' property". systemd-journald reads
+the uevent file of the device of each kernel message, so it reads this file, waits
+250 ms, and causes the next message. The rate limit stops this loop only after
+about 4 seconds. If it starts before journald is ready, sysinit.target waits too.
+
+Return -ENODATA, and print the warning only one time.
+
+---
+--- a/drivers/iio/adc/qcom-spmi-rradc.c
++++ b/drivers/iio/adc/qcom-spmi-rradc.c
+@@ -459,9 +459,9 @@
+ 	}
+ 
+ 	if (i == 5) {
+-		dev_err(chip->dev, "Channel '%s' is not ready\n",
+-			iio_chan->extend_name);
+-		ret = -ETIMEDOUT;
++		dev_warn_once(chip->dev, "Channel 0x%02x is not ready\n",
++			      chan->status);
++		ret = -ENODATA;
+ 	}
+ 
+ 	rradc_disable_continuous_mode(chip);
+@@ -531,8 +531,10 @@
+ 	case RR_ADC_DIE_TEMP:
+ 		ret = rradc_read_status_in_cont_mode(chip, chan_address);
+ 		if (ret < 0) {
+-			dev_err(chip->dev,
+-				"Error reading in continuous mode:%d\n", ret);
++			if (ret != -ENODATA)
++				dev_err(chip->dev,
++					"Error reading in continuous mode:%d\n",
++					ret);
+ 			goto unlock_out;
+ 		}
+ 		break;
