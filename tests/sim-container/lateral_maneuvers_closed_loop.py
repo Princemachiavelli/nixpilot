@@ -13,10 +13,10 @@ Scenarios:
   1. Palomar Airport Rd left turn (seg 74): preLaneChange cleared, 90-deg turn completes, zero false saturation alert.
   2. W Wardlow Rd stop-bar left turn (seg 6): no early cut-in at 19-22 m, dead-reckoned trigger <=18 m, clean 90-deg turn.
   3. I-405 S sweeping right on-ramp (seg 6): preLaneChange cleared at 24 mph, zero laneChangeRight oscillation, ~170 deg peak.
-  4. Tight urban right turn exceeding +/-200 deg EPS cap (seg 3): 0x124 stays <=198 deg (zero EPS fault), saturation alerts
-     properly above 5 m/s, driver manual -340 deg takeover pauses MADS and re-engages only back inside +/-198 deg.
+  4. Tight urban right turn exceeding +/-200 deg EPS cap (seg 3): 0x124 stays <=190 deg (zero EPS fault), saturation alerts
+     properly above 5 m/s, driver manual -340 deg takeover pauses MADS and re-engages only back inside +/-190 deg.
   5. Brief opposing line-widening nudge (<0.25 s) preserves turn vs. sustained opposing pull (>=0.25 s) aborts cleanly.
-  6. Non-nav manual blinker symmetry (left & right) across 12 mph (turn), 18 mph (neutral deadband), and 22 mph (preLaneChange).
+  6. Non-nav manual blinker symmetry (left & right) across 12 and 18 mph (turn), and 22 mph (preLaneChange).
   7. Route 0000004c seg 1 & 77 (Richmond St + Walnut right turn): stop-bar crawl & stale recurrent turnRight suppression,
      curb-edge clearance before right turn opens, and zero post-manual-turn re-pulse on MADS resume.
   8. Route 0000004c seg 3 (CA-163 N left turn): left turn at 17.8 m / 8.4 mph triggers cleanly with full 1.0 plan weight
@@ -368,7 +368,7 @@ def render_turn_comparison_svg(
         (
             f'<text class="subtitle" x="{pad_x}" y="54">'
             "Top: Equal-aspect 2D bird's-eye car trajectory (x forward ->, y +left ^ / -right v) with desired steer angle callouts along path. "
-            "Bottom: Desired steer angle (solid) vs. actual wheel angle (dotted) &amp; +/-198 deg Ascent EPS cap.</text>"
+            "Bottom: Desired steer angle (solid) vs. actual wheel angle (dotted) &amp; +/-190 deg Ascent EPS cap.</text>"
         ),
     ]
 
@@ -641,7 +641,7 @@ def render_turn_comparison_svg(
                 f'height="{bh_p}" fill="#38bdf8" fill-opacity="0.11"/>'
             )
 
-        # Horizontal angle grid lines + 0 deg + +/-198 deg EPS limit lines
+        # Horizontal angle grid lines + 0 deg + +/-190 deg EPS limit lines
         ang_step = 60.0 if (ang_max - ang_min) > 220.0 else 50.0
         ga = math.ceil(ang_min / ang_step) * ang_step
         while ga <= ang_max:
@@ -655,7 +655,7 @@ def render_turn_comparison_svg(
             )
             ga += ang_step
 
-        for eps_lim in (-198.0, 198.0):
+        for eps_lim in (-MAX_ACTIVE_ANGLE_DEG, MAX_ACTIVE_ANGLE_DEG):
             if ang_min <= eps_lim <= ang_max:
                 _, sy_lim = _map_ta(0.0, eps_lim)
                 svg.append(
@@ -1433,7 +1433,7 @@ def test_scenario_3_i405_sweeping_right_ramp_no_oscillation():
     assert res.yaw_deg <= -70.0, f"I-405 ramp yaw={res.yaw_deg:.1f} deg"
 
 
-def test_scenario_4_tight_340deg_right_turn_caps_198_alerts_and_recovers():
+def test_scenario_4_tight_340deg_right_turn_caps_190_alerts_and_recovers():
     """Route 00000048 seg 3: tight -340 deg urban right turn exceeds +/-200 deg Ascent EPS limit."""
     h = AscentClosedLoopHarness(confirm_nav_turns=True)
     res = SimResult()
@@ -1454,11 +1454,11 @@ def test_scenario_4_tight_340deg_right_turn_caps_198_alerts_and_recovers():
         )
     assert not res.eps_fault, res.eps_fault_reason
     assert res.max_abs_lkas_active <= MAX_ACTIVE_ANGLE_DEG + 0.05
-    assert res.max_abs_lkas_active >= 195.0, (
-        f"did not reach full +/-198 deg cap ({res.max_abs_lkas_active:.1f})"
+    assert res.max_abs_lkas_active >= MAX_ACTIVE_ANGLE_DEG - 3.0, (
+        f"did not reach full +/-190 deg cap ({res.max_abs_lkas_active:.1f})"
     )
     assert res.saturated_frames > 0, (
-        "failed to alert turn-exceeds-limit when hitting +/-198 deg cap"
+        "failed to alert turn-exceeds-limit when hitting +/-190 deg cap"
     )
 
     for f in range(250, 450):
@@ -1492,7 +1492,7 @@ def test_scenario_4_tight_340deg_right_turn_caps_198_alerts_and_recovers():
         res,
         {
             "title": "Scenario 4: Tight -340 deg Urban Right Turn & EPS Cap (Seg 3)",
-            "subtitle": "0x124 capped at +/-198 deg (< +/-200 deg stop, < +/-223 deg fault), MADS pause & resume",
+            "subtitle": "0x124 capped at +/-190 deg (< +/-200 deg stop, < +/-223 deg fault), MADS pause & resume",
         },
     )
     assert not res.eps_fault, res.eps_fault_reason
@@ -1544,7 +1544,7 @@ def test_scenario_5_brief_widening_nudge_vs_sustained_abort():
 
 
 def test_scenario_6_non_nav_manual_blinker_symmetry():
-    """Non-nav left & right blinkers behave symmetrically: <15 mph turn, 15-20 mph neutral, >=20 mph preLaneChange."""
+    """Non-nav left & right blinkers behave symmetrically: <20 mph turn, >=20 mph preLaneChange."""
     for is_left in (True, False):
         h_low = AscentClosedLoopHarness()
         res_low = SimResult()
@@ -1571,7 +1571,7 @@ def test_scenario_6_non_nav_manual_blinker_symmetry():
                 right_blinker=not is_left,
                 res=res_mid,
             )
-        assert res_mid.turn_desire_frames == 0
+        assert res_mid.turn_desire_frames > 0
         assert res_mid.lc_desire_frames == 0
         assert h_mid.dh.lane_change_state == log.LaneChangeState.off
 
