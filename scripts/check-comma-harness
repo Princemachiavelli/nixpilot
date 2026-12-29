@@ -58,4 +58,18 @@ while time.monotonic() - t0 < 1.0:
     for m in sm["can"]:
       counts[m.src] += 1
 print("Live CAN frames/sec by bus (0=main, 1=alt/OBD, 2=camera):", dict(sorted(counts.items())))
+
+try:
+  from openpilot.system.hardware.harness_check import HarnessCheck
+except ModuleNotFoundError:
+  raise SystemExit(0)  # this openpilot has no harness check
+
+check = HarnessCheck()
+result = None
+t0 = time.monotonic()
+while result is None and time.monotonic() - t0 < 12.0:
+  sm.update(100)
+  if sm.updated["pandaStates"] and sm["pandaStates"]:
+    result = check.update(sm["pandaStates"][0], time.monotonic())
+print("Harness check:", result or "no result (needs the ignition on, and openpilot not started)")
 PY
