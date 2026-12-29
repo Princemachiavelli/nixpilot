@@ -86,6 +86,7 @@ pub struct BgParamsWorker {
 
 /// Drop this worker thread off Gold Core 5 `SCHED_FIFO` onto Silver CPUs 2-3 `SCHED_OTHER`.
 fn demote_to_silver_cfs() {
+  // SAFETY: plain libc calls. The pointers are to local variables, and an all-zero `cpu_set_t` is valid.
   unsafe {
     let param = libc::sched_param { sched_priority: 0 };
     let _ = libc::sched_setscheduler(0, libc::SCHED_OTHER, &param);

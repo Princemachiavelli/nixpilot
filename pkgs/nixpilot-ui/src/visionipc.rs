@@ -75,11 +75,13 @@ pub struct MappedVisionBuf {
   pub server_id: u64,
 }
 
+// SAFETY: the mapping and the descriptor belong to this value and do not depend on the thread.
 unsafe impl Send for MappedVisionBuf {}
 
 impl MappedVisionBuf {
   pub fn sync_from_device(&self) {
     let sync = DmaBufSync { flags: DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ };
+    // SAFETY: `sync` is the struct of this ioctl. An error is not a problem: the buffer can be plain shared memory.
     unsafe {
       let _ = libc::ioctl(self.fd, DMA_BUF_IOCTL_SYNC as _, &sync);
     }
@@ -87,6 +89,7 @@ impl MappedVisionBuf {
 
   pub fn sync_end_from_device(&self) {
     let sync = DmaBufSync { flags: DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ };
+    // SAFETY: `sync` is the struct of this ioctl. An error is not a problem: the buffer can be plain shared memory.
     unsafe {
       let _ = libc::ioctl(self.fd, DMA_BUF_IOCTL_SYNC as _, &sync);
     }
@@ -97,6 +100,7 @@ impl MappedVisionBuf {
     if self.addr.is_null() || self.mmap_len == 0 || self.len > self.mmap_len {
       return &[];
     }
+    // SAFETY: `addr` is a mapping of `mmap_len >= len` bytes that lives as long as `self`.
     unsafe { std::slice::from_raw_parts(self.addr, self.len) }
   }
 
@@ -105,6 +109,7 @@ impl MappedVisionBuf {
     if self.addr.is_null() || self.mmap_len == 0 || self.len > self.mmap_len || self.uv_offset >= self.len {
       return &[];
     }
+    // SAFETY: `addr` is a mapping of `mmap_len >= len > uv_offset` bytes that lives as long as `self`.
     unsafe { std::slice::from_raw_parts(self.addr.add(self.uv_offset), self.len - self.uv_offset) }
   }
 }
@@ -112,11 +117,13 @@ impl MappedVisionBuf {
 impl Drop for MappedVisionBuf {
   fn drop(&mut self) {
     if !self.addr.is_null() && self.mmap_len > 0 {
+      // SAFETY: this is the mapping from `mmap` with its length, and nothing uses it after this.
       unsafe {
         libc::munmap(self.addr as *mut libc::c_void, self.mmap_len);
       }
     }
     if self.fd >= 0 {
+      // SAFETY: this code owns the descriptor and does not use it again.
       unsafe {
         libc::close(self.fd);
       }
@@ -140,18 +147,22 @@ fn endpoint_name(name: &str, stream_type: u32) -> String {
 fn connect_seqpacket(path: &str) -> Option<RawFd> {
   let cpath = CString::new(path).ok()?;
   let bytes = cpath.as_bytes_with_nul();
+  // SAFETY: an all-zero value is valid for this C struct.
   let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
   addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
   if bytes.len() > addr.sun_path.len() {
     return None;
   }
+  // SAFETY: the path with its NUL fits in `sun_path`.
   unsafe {
     ptr::copy_nonoverlapping(bytes.as_ptr() as *const libc::c_char, addr.sun_path.as_mut_ptr(), bytes.len());
   }
+  // SAFETY: no pointers.
   let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0) };
   if fd < 0 {
     return None;
   }
+  // SAFETY: `addr` is a `sockaddr_un` with the size given.
   let rc = unsafe {
     libc::connect(
       fd,
@@ -160,6 +171,7 @@ fn connect_seqpacket(path: &str) -> Option<RawFd> {
     )
   };
   if rc != 0 {
+    // SAFETY: this code owns the descriptor and does not use it again.
     unsafe { libc::close(fd) };
     return None;
   }
@@ -230,6 +242,7 @@ impl VisionIpcClient {
       return false;
     };
     let tv = libc::timeval { tv_sec: 0, tv_usec: 100_000 };
+    // SAFETY: `tv` is a local variable with the size given.
     unsafe {
       libc::setsockopt(
         fd,
@@ -251,35 +264,45 @@ impl VisionIpcClient {
     let mut req = self.stream_type;
     let mut iov =
       libc::iovec { iov_base: (&mut req as *mut u32) as *mut libc::c_void, iov_len: std::mem::size_of::<u32>() };
+    // SAFETY: an all-zero value is valid for this C struct.
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = &mut iov;
     msg.msg_iovlen = 1;
+    // SAFETY: `msg` points to `iov`, and `iov` to `req`. They live until the call returns.
     let sent = unsafe { libc::sendmsg(fd, &msg, 0) };
     if sent != std::mem::size_of::<u32>() as isize {
+      // SAFETY: this code owns the descriptor and does not use it again.
       unsafe { libc::close(fd) };
       return false;
     }
 
     // Receive WireVisionBuf array + SCM_RIGHTS fds
+    // SAFETY: an all-zero value is valid for this C struct.
     let mut wire_bufs: Vec<WireVisionBuf> = vec![unsafe { std::mem::zeroed() }; VISIONIPC_MAX_FDS];
-    let mut cmsg_space = vec![0u8; unsafe { libc::CMSG_SPACE((VISIONIPC_MAX_FDS * 4) as u32) as usize }];
+    // SAFETY: only calculates a size.
+    let cmsg_len = unsafe { libc::CMSG_SPACE((VISIONIPC_MAX_FDS * 4) as u32) } as usize;
+    let mut cmsg_space = vec![0u64; cmsg_len.div_ceil(8)]; // u64: aligned for `cmsghdr`
     let mut riov = libc::iovec {
       iov_base: wire_bufs.as_mut_ptr() as *mut libc::c_void,
       iov_len: wire_bufs.len() * std::mem::size_of::<WireVisionBuf>(),
     };
+    // SAFETY: an all-zero value is valid for this C struct.
     let mut rmsg: libc::msghdr = unsafe { std::mem::zeroed() };
     rmsg.msg_iov = &mut riov;
     rmsg.msg_iovlen = 1;
     rmsg.msg_control = cmsg_space.as_mut_ptr() as *mut libc::c_void;
-    rmsg.msg_controllen = cmsg_space.len() as _;
+    rmsg.msg_controllen = cmsg_len as _;
 
+    // SAFETY: the message points to local buffers with the lengths given.
     let recvd = unsafe { libc::recvmsg(fd, &mut rmsg, 0) };
+    // SAFETY: this code owns the descriptor and does not use it again.
     unsafe { libc::close(fd) };
     if recvd <= 0 {
       return false;
     }
 
     let mut fds: Vec<RawFd> = Vec::new();
+    // SAFETY: `recvmsg` filled `rmsg`. The CMSG functions stay in its control buffer.
     unsafe {
       let hdr_len = libc::CMSG_LEN(0) as usize;
       let mut cmsg = libc::CMSG_FIRSTHDR(&rmsg);
@@ -302,6 +325,7 @@ impl VisionIpcClient {
     let expected = fds.len() * std::mem::size_of::<WireVisionBuf>();
     if fds.is_empty() || fds.len() > VISIONIPC_MAX_FDS || recvd as usize != expected {
       for bfd in fds {
+        // SAFETY: this code owns the descriptor and does not use it again.
         unsafe { libc::close(bfd) };
       }
       return false;
@@ -311,19 +335,24 @@ impl VisionIpcClient {
     while let Some((i, bfd)) = fd_iter.next() {
       let wb = wire_bufs[i];
       if wb.mmap_len == 0 || wb.len > wb.mmap_len {
+        // SAFETY: this code owns the descriptor and does not use it again.
         unsafe { libc::close(bfd) };
         for (_, rem_fd) in fd_iter {
+          // SAFETY: this code owns the descriptor and does not use it again.
           unsafe { libc::close(rem_fd) };
         }
         self.buffers.clear();
         return false;
       }
+      // SAFETY: a new mapping at an address that the kernel selects. The result is checked.
       let addr = unsafe {
         libc::mmap(ptr::null_mut(), wb.mmap_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, bfd, 0)
       };
       if addr == libc::MAP_FAILED {
+        // SAFETY: this code owns the descriptor and does not use it again.
         unsafe { libc::close(bfd) };
         for (_, rem_fd) in fd_iter {
+          // SAFETY: this code owns the descriptor and does not use it again.
           unsafe { libc::close(rem_fd) };
         }
         self.buffers.clear();
@@ -348,10 +377,8 @@ impl VisionIpcClient {
 
   /// Non-blocking poll for latest frame. Updates `last_idx` if a new frame arrived.
   pub fn poll(&mut self) -> bool {
-    if !self.connected {
-      if !self.try_connect() {
-        return false;
-      }
+    if !self.connected && !self.try_connect() {
+      return false;
     }
     let now = std::time::Instant::now();
     if let Some(sock) = self.sock.as_mut() {
@@ -373,6 +400,7 @@ impl VisionIpcClient {
     if self.pkt_buf.len() != std::mem::size_of::<VisionIpcPacket>() {
       return false;
     }
+    // SAFETY: the length is checked above, and `camerad` writes this struct (`valid` is a C++ `bool`).
     let pkt: VisionIpcPacket = unsafe { ptr::read_unaligned(self.pkt_buf.as_ptr() as *const VisionIpcPacket) };
     if pkt.idx >= self.buffers.len() || self.buffers[pkt.idx].server_id != pkt.server_id {
       self.connected = false;

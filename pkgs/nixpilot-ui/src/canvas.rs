@@ -105,11 +105,14 @@ struct GlyphKey {
   ch: char,
 }
 
+/// Width, height and horizontal flip of a resized icon.
+type IconSpec = (u32, u32, bool);
+
 pub struct Assets {
   assets_dir: PathBuf,
   fonts: HashMap<FontWeight, Font>,
   glyphs: HashMap<GlyphKey, CachedGlyph>,
-  icons: HashMap<String, Vec<((u32, u32, bool), Pixmap)>>,
+  icons: HashMap<String, Vec<(IconSpec, Pixmap)>>,
   qrs: HashMap<(String, u32), Pixmap>,
 }
 
@@ -238,14 +241,11 @@ impl Assets {
     let has_entry = self.icons.get(rel).map(|list| list.iter().any(|(k, _)| *k == spec)).unwrap_or(false);
     if !has_entry {
       let path = self.assets_dir.join(rel);
-      if let Some(pm) = load_png_resized(&path, w, h, flip_x) {
-        if let Some(list) = self.icons.get_mut(rel) {
-          list.push((spec, pm));
-        } else {
-          self.icons.insert(rel.to_string(), vec![(spec, pm)]);
-        }
+      let pm = load_png_resized(&path, w, h, flip_x)?;
+      if let Some(list) = self.icons.get_mut(rel) {
+        list.push((spec, pm));
       } else {
-        return None;
+        self.icons.insert(rel.to_string(), vec![(spec, pm)]);
       }
     }
     self.icons.get(rel).and_then(|list| list.iter().find(|(k, _)| *k == spec).map(|(_, pm)| pm))
@@ -346,8 +346,7 @@ fn load_png_resized(path: &Path, target_w: u32, target_h: u32, flip_x: bool) -> 
   let sy = dh as f32 / info.height as f32;
   let xform =
     if flip_x { Transform::from_scale(-sx, sy).post_translate(dw as f32, 0.0) } else { Transform::from_scale(sx, sy) };
-  let mut paint = PixmapPaint::default();
-  paint.quality = tiny_skia::FilterQuality::Bilinear;
+  let paint = PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
   dst.draw_pixmap(0, 0, src.as_ref(), &paint, xform, None);
   Some(dst)
 }
@@ -489,8 +488,7 @@ impl Canvas {
     ) else {
       return;
     };
-    let mut paint = Paint::default();
-    paint.shader = shader;
+    let paint = Paint { shader, ..Default::default() };
     let mask = self.has_clip.then_some(&self.clip_mask_buf);
     self.pixmap.fill_rect(sr, &paint, Transform::identity(), mask);
   }
@@ -503,7 +501,7 @@ impl Canvas {
     if rad < 0.5 {
       return Some(PathBuilder::from_rect(Rect::from_xywh(r.x, r.y, r.w, r.h)?));
     }
-    let k = 0.55228475 * rad;
+    let k = 0.552_284_8 * rad;
     let (x0, y0, x1, y1) = (r.x, r.y, r.x + r.w, r.y + r.h);
     let mut pb = PathBuilder::new();
     pb.move_to(x0 + rad, y0);
@@ -602,9 +600,7 @@ impl Canvas {
     ) else {
       return;
     };
-    let mut paint = Paint::default();
-    paint.shader = shader;
-    paint.anti_alias = true;
+    let paint = Paint { shader, anti_alias: true, ..Default::default() };
     self.pixmap.fill_path(
       &path,
       &paint,
@@ -662,9 +658,7 @@ impl Canvas {
     ) else {
       return;
     };
-    let mut paint = Paint::default();
-    paint.shader = shader;
-    paint.anti_alias = true;
+    let paint = Paint { shader, anti_alias: true, ..Default::default() };
     self.pixmap.fill_path(
       &path,
       &paint,
@@ -678,9 +672,11 @@ impl Canvas {
     if opacity <= 0.005 {
       return;
     }
-    let mut paint = PixmapPaint::default();
-    paint.opacity = opacity.clamp(0.0, 1.0);
-    paint.quality = tiny_skia::FilterQuality::Bilinear;
+    let paint = PixmapPaint {
+      opacity: opacity.clamp(0.0, 1.0),
+      quality: tiny_skia::FilterQuality::Bilinear,
+      ..Default::default()
+    };
     let xform = Transform::from_scale(scale, scale).post_translate(x, y);
     self.pixmap.draw_pixmap(0, 0, pm.as_ref(), &paint, xform, self.has_clip.then_some(&self.clip_mask_buf));
   }
@@ -712,9 +708,11 @@ impl Canvas {
     if self.has_clip
       && (clip.x != clip.x.trunc() || clip.y != clip.y.trunc() || clip.w != clip.w.trunc() || clip.h != clip.h.trunc())
     {
-      let mut paint = PixmapPaint::default();
-      paint.opacity = opacity.clamp(0.0, 1.0);
-      paint.quality = tiny_skia::FilterQuality::Nearest;
+      let paint = PixmapPaint {
+        opacity: opacity.clamp(0.0, 1.0),
+        quality: tiny_skia::FilterQuality::Nearest,
+        ..Default::default()
+      };
       self.pixmap.draw_pixmap(x, y, pm.as_ref(), &paint, Transform::identity(), Some(&self.clip_mask_buf));
       return;
     }
@@ -775,9 +773,7 @@ impl Canvas {
           return;
         }
       }
-      let mut paint = PixmapPaint::default();
-      paint.opacity = opacity;
-      paint.quality = tiny_skia::FilterQuality::Bilinear;
+      let paint = PixmapPaint { opacity, quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
       let xform = Transform::from_translate(-hw, -hh).post_rotate(rotation_deg).post_translate(cx, cy);
       let mask = self.has_clip.then_some(&self.clip_mask_buf);
       self.pixmap.draw_pixmap(0, 0, pm.as_ref(), &paint, xform, mask);
@@ -811,8 +807,7 @@ impl Canvas {
       dst[i] = PremultipliedColorU8::from_rgba(r.min(a) as u8, g.min(a) as u8, b.min(a) as u8, a as u8)
         .unwrap_or(PremultipliedColorU8::TRANSPARENT);
     }
-    let mut paint = PixmapPaint::default();
-    paint.quality = tiny_skia::FilterQuality::Bilinear;
+    let paint = PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
     let xform = Transform::from_translate(-hw, -hh).post_rotate(rotation_deg).post_translate(cx, cy);
     let mask = self.has_clip.then_some(&self.clip_mask_buf);
     self.pixmap.draw_pixmap(0, 0, tinted.as_ref(), &paint, xform, mask);
@@ -824,9 +819,11 @@ impl Canvas {
         self.draw_pixmap_aligned(pm, x as i32, y as i32, opacity);
         return;
       }
-      let mut paint = PixmapPaint::default();
-      paint.opacity = opacity.clamp(0.0, 1.0);
-      paint.quality = tiny_skia::FilterQuality::Bilinear;
+      let paint = PixmapPaint {
+        opacity: opacity.clamp(0.0, 1.0),
+        quality: tiny_skia::FilterQuality::Bilinear,
+        ..Default::default()
+      };
       let mask = if self.rect_inside_clip(x, y, pm.width() as f32, pm.height() as f32) {
         None
       } else {
@@ -848,9 +845,11 @@ impl Canvas {
     opacity: f32,
   ) {
     if let Some(pm) = assets.icon(rel, w, h, false) {
-      let mut paint = PixmapPaint::default();
-      paint.opacity = opacity.clamp(0.0, 1.0);
-      paint.quality = tiny_skia::FilterQuality::Bilinear;
+      let paint = PixmapPaint {
+        opacity: opacity.clamp(0.0, 1.0),
+        quality: tiny_skia::FilterQuality::Bilinear,
+        ..Default::default()
+      };
       let xform = Transform::from_scale(scale, scale).post_translate(x, y);
       self.pixmap.draw_pixmap(0, 0, pm.as_ref(), &paint, xform, self.has_clip.then_some(&self.clip_mask_buf));
     }
@@ -1091,7 +1090,7 @@ impl Canvas {
     let mut in_start = span_w;
     let mut in_end = 0usize;
     let mut max_sx = 0usize;
-    for i in 0..span_w {
+    for (i, x) in x_map.iter_mut().enumerate().take(span_w) {
       let dx = dx0 + i;
       let mut u_frac = (dx as f32 + 0.5 - dst.x) / dst.w;
       if flip_x {
@@ -1100,7 +1099,7 @@ impl Canvas {
       let sx_f = src_rect.x + u_frac * src_rect.w;
       if sx_f >= 0.0 && sx_f < src_w as f32 {
         let sx = sx_f as usize;
-        x_map[i] = sx as i32;
+        *x = sx as i32;
         if in_start == span_w {
           in_start = i;
         }
@@ -1168,6 +1167,7 @@ impl Canvas {
 
         #[cfg(target_arch = "aarch64")]
         if use_i16_tables {
+          // SAFETY: `row_in_bounds` covers each index of `x_slice`, and `dst_slice` has the same length as `x_slice`.
           unsafe {
             blit_nv12_row_neon(
               y_slice, uv_slice, x_slice, dst_slice, &r_cr_i16, &b_cb_i16, &g_cb_i16, &g_cr_i16, rgb_lut,
@@ -1228,14 +1228,14 @@ impl Canvas {
     }
     // Precompute exact 256-entry color LUT (route highlight 127..=129, else round(v * 0.45)).
     let mut lut = [PremultipliedColorU8::TRANSPARENT; 256];
-    for v in 0..256usize {
+    for (v, px) in lut.iter_mut().enumerate() {
       let (r, g, b) = if (127..=129).contains(&v) {
         (72, 235, 132)
       } else {
         let dim = ((v as f32) * 0.45).round().clamp(0.0, 255.0) as u8;
         (dim, dim, dim)
       };
-      lut[v] = PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap();
+      *px = PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap();
     }
     // 1:1 pixel crop centered on ego X (src_w/2) with bottom edge 18px below ego Y (src_h*3/4 = 192)
     let ego_x = src_w as f32 * 0.5;
@@ -1245,9 +1245,9 @@ impl Canvas {
     let span_w = dx1 - dx0;
     let mut x_map = [0usize; LOGICAL_W];
     let mut max_sx = 0usize;
-    for i in 0..span_w {
+    for (i, x) in x_map.iter_mut().enumerate().take(span_w) {
       let sx = (crop_x0 + ((dx0 + i) as f32 - dst.x)).clamp(0.0, (src_w - 1) as f32) as usize;
-      x_map[i] = sx;
+      *x = sx;
       if sx > max_sx {
         max_sx = sx;
       }
@@ -1260,6 +1260,7 @@ impl Canvas {
       if src_row + max_sx < gray.len() {
         let g_row = &gray[src_row..];
         for i in 0..span_w {
+          // SAFETY: `x_map[i] <= max_sx`, and `src_row + max_sx < gray.len()`.
           let v = unsafe { *g_row.get_unchecked(x_map[i]) } as usize;
           pixels[dst_row + i] = lut[v];
         }
@@ -1329,12 +1330,12 @@ impl Canvas {
 
 pub fn build_road_y_lut() -> [u8; 256] {
   let mut lut = [0u8; 256];
-  for i in 0..256 {
+  for (i, out) in lut.iter_mut().enumerate() {
     // Matches mici/onroad/cameraview.py: 1.2x contrast + c^(1/1.28) gamma
     let x = i as f32 / 255.0;
     let c = ((x - 0.5) * 1.2 + 0.5).clamp(0.0, 1.0);
     let y = c.powf(1.0 / 1.28).clamp(0.0, 1.0);
-    lut[i] = (y * 255.0).round() as u8;
+    *out = (y * 255.0).round() as u8;
   }
   lut
 }
@@ -1349,9 +1350,10 @@ fn div255(x: u32) -> u32 {
 /// Premultiplied SourceOver row blend (`opacity == 1.0`), skipping transparent spans and using NEON on aarch64.
 fn blend_src_over_row(src: &[PremultipliedColorU8], dst: &mut [PremultipliedColorU8]) {
   debug_assert_eq!(src.len(), dst.len());
-  let n = src.len();
+  let n = src.len().min(dst.len());
   let mut i = 0usize;
 
+  // SAFETY: each load and store is 4 pixels at `i`, and `i + 4 <= n`, which is not more than either length.
   #[cfg(target_arch = "aarch64")]
   unsafe {
     use std::arch::aarch64::*;
@@ -1443,11 +1445,11 @@ fn blend_src_over_row_opacity(src: &[PremultipliedColorU8], dst: &mut [Premultip
 
 pub fn build_cabin_lut() -> [u8; 256] {
   let mut lut = [0u8; 256];
-  for i in 0..256 {
+  for (i, out) in lut.iter_mut().enumerate() {
     // Driver camera brightening curve (lifts dark cabin shadows cleanly)
     let x = i as f32 / 255.0;
     let y = x.powf(0.65).clamp(0.0, 1.0);
-    lut[i] = (y * 255.0).round() as u8;
+    *out = (y * 255.0).round() as u8;
   }
   lut
 }
@@ -1651,9 +1653,11 @@ pub(crate) mod test_helpers {
   ) {
     let _alloc = rel.to_string();
     if let Some(pm) = assets.icon(&_alloc, w, h, false) {
-      let mut paint = PixmapPaint::default();
-      paint.opacity = opacity.clamp(0.0, 1.0);
-      paint.quality = tiny_skia::FilterQuality::Bilinear;
+      let paint = PixmapPaint {
+        opacity: opacity.clamp(0.0, 1.0),
+        quality: tiny_skia::FilterQuality::Bilinear,
+        ..Default::default()
+      };
       canvas.pixmap.draw_pixmap(
         0,
         0,
@@ -1734,8 +1738,8 @@ mod tests {
     c.push_clip(r1);
     assert_eq!(c.clip_mask_buf.data(), m_first.as_slice());
     // Spot check inside/outside clip mask
-    assert_eq!(m_first[0 * LOGICAL_W + 91], 0);
-    assert_eq!(m_first[0 * LOGICAL_W + 92], 255);
+    assert_eq!(m_first[91], 0);
+    assert_eq!(m_first[92], 255);
     assert_eq!(m_first[239 * LOGICAL_W + 535], 255);
   }
 }

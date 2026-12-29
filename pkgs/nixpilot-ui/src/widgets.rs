@@ -563,7 +563,6 @@ impl NavChrome {
 
 /// Visual rendering helpers for standard `mici` buttons (`BigButton`, `BigToggle`,
 /// `BigMultiToggle`, `GreyBigButton`, `InfoLayoutMici`, `WifiButton`, `ScanningButton`).
-#[allow(clippy::too_many_arguments)]
 pub fn draw_big_button_ex(
   canvas: &mut Canvas,
   assets: &mut Assets,
@@ -631,7 +630,7 @@ pub fn draw_big_button_ex(
     right_reserve = iw as f32 + 12.0;
   }
 
-  let title_fs = title_fs_override.unwrap_or_else(|| {
+  let title_fs = title_fs_override.unwrap_or({
     if grey_card {
       36.0
     } else if title.len() <= 18 {
@@ -786,7 +785,6 @@ pub fn wifi_forget_rect(card: RectF) -> RectF {
 /// Dedicated `WifiButton` renderer matching `mici/layouts/settings/network/wifi_ui.py`:
 /// top-left `WifiIcon` (48x36) + `new/lock.png` (21x27), scrolling title at `x+98`,
 /// `dm_check.png` when connected, and inline 84x84 trash `ForgetButton` on saved networks.
-#[allow(clippy::too_many_arguments)]
 pub fn draw_wifi_button(
   canvas: &mut Canvas,
   assets: &mut Assets,
@@ -1251,8 +1249,8 @@ impl InputDialog {
     // 4-row keyboard
     let rows = KBD_LAYERS[self.layer];
     let row_h = (LOGICAL_H as f32 - 68.0) / 4.0;
-    for r in 0..3 {
-      let keys: Vec<char> = rows[r].chars().collect();
+    for (r, row) in rows.iter().enumerate().take(3) {
+      let keys: Vec<char> = row.chars().collect();
       let kw = (LOGICAL_W as f32 - 12.0) / keys.len() as f32;
       let y = 68.0 + r as f32 * row_h + y_off;
       for (i, &ch) in keys.iter().enumerate() {

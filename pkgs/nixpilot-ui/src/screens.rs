@@ -15,7 +15,7 @@ use crate::network::{
   decode_qr_from_luma, fetch_github_ssh_keys_async, fetch_pair_qr_url_async, iface_ipv4, normalize_ssid, parse_wifi_qr,
   read_modem_snapshot, request_profile_switch, signal_updater, NetworkController, WifiQrCreds,
 };
-use crate::onroad::{OnroadRenderer, NAV_PANEL_WIDTH, SIDE_PANEL_WIDTH};
+use crate::onroad::{OnroadRenderer, NAV_PANEL_WIDTH};
 use crate::params::{
   list_nixpilot_profiles, read_last_working, read_nixpilot_build, read_profile_meta, read_uname_release,
   system_time_valid, LastWorking,
@@ -393,6 +393,9 @@ impl CarouselItem {
   }
 }
 
+/// Title, description and icon (path, width, height) of a menu item.
+type ItemInfo = (String, &'static str, Option<(&'static str, u32, u32)>);
+
 pub struct App {
   root_scroller: HScroller,
   stack: Vec<Screen>,
@@ -721,11 +724,9 @@ impl App {
             }
           }
         }
-        Screen::Input { dialog, action, .. } => {
-          if dialog.submitted {
-            pending_input = Some((action.clone(), dialog.text.clone()));
-            pop_top = true;
-          }
+        Screen::Input { dialog, action, .. } if dialog.submitted => {
+          pending_input = Some((action.clone(), dialog.text.clone()));
+          pop_top = true;
         }
         _ => {}
       }
@@ -929,11 +930,7 @@ impl App {
     self.build_items_for(top, st)
   }
 
-  fn find_item_description(
-    &self,
-    id: &str,
-    st: &UiState,
-  ) -> Option<(String, &'static str, Option<(&'static str, u32, u32)>)> {
+  fn find_item_description(&self, id: &str, st: &UiState) -> Option<ItemInfo> {
     self
       .build_top_items(st)
       .into_iter()
@@ -2879,11 +2876,11 @@ fn hit_test_carousel(items: &[CarouselItem], offset: f32, tx: f32, ty: f32) -> O
 }
 
 fn estimate_alert_card_h(title: &str, body: &str) -> f32 {
-  let title_lines = ((title.len() as f32 / 22.0).ceil() as f32).clamp(1.0, 2.0);
+  let title_lines = (title.len() as f32 / 22.0).ceil().clamp(1.0, 2.0);
   if body.is_empty() {
     (56.0 + title_lines * 34.0).max(96.0)
   } else {
-    let body_lines = ((body.len() as f32 / 34.0).ceil() as f32).clamp(1.0, 8.0);
+    let body_lines = (body.len() as f32 / 34.0).ceil().clamp(1.0, 8.0);
     (68.0 + body_lines * 30.0).max(120.0)
   }
 }

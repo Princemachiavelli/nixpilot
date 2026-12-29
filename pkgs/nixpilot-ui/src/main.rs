@@ -36,6 +36,7 @@ extern "C" fn handle_usr1(_sig: libc::c_int) {
 }
 
 fn pin_core5_rt() {
+  // SAFETY: plain libc calls with pointers to local variables. The stack writes stay in `stack_touch`.
   unsafe {
     let mut set: libc::cpu_set_t = std::mem::zeroed();
     libc::CPU_ZERO(&mut set);
@@ -81,6 +82,7 @@ fn sd_notify(msg: &str) {
     return;
   };
   if let Some(rest) = path.strip_prefix('@') {
+    // SAFETY: an all-zero value is valid for this C struct.
     let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
     let bytes = rest.as_bytes();
@@ -90,6 +92,7 @@ fn sd_notify(msg: &str) {
         addr.sun_path[i + 1] = b as libc::c_char;
       }
       let len = (std::mem::size_of::<libc::sa_family_t>() + 1 + bytes.len()) as libc::socklen_t;
+      // SAFETY: `addr` and `msg` are valid for the lengths given, and `sock` is open.
       unsafe {
         use std::os::unix::io::AsRawFd;
         libc::sendto(
@@ -154,6 +157,7 @@ fn main() {
   let t_boot = Instant::now();
   pin_core5_rt();
 
+  // SAFETY: the handlers only store to atomics, which is safe in a signal handler.
   unsafe {
     libc::signal(libc::SIGINT, handle_term as *const () as libc::sighandler_t);
     libc::signal(libc::SIGTERM, handle_term as *const () as libc::sighandler_t);
@@ -195,6 +199,7 @@ fn main() {
       sd_notify("WATCHDOG=1");
       last_wd = frame_start;
       // Re-pin Core 5 after waking from parked powersave (kernel clears affinity when CPU 5 offlines).
+      // SAFETY: no arguments.
       if st.awake && unsafe { libc::sched_getcpu() } != 5 {
         pin_core5_rt();
       }

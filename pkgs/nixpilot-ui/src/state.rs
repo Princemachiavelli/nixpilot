@@ -18,6 +18,7 @@ pub const MS_TO_MPH: f32 = 2.236_936_3;
 /// Read Linux `CLOCK_BOOTTIME` in nanoseconds (matching `messaging.new_message`).
 pub fn clock_boottime_ns() -> u64 {
   let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+  // SAFETY: `ts` is a local variable.
   unsafe {
     libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts);
   }
@@ -814,7 +815,7 @@ impl UiState {
     let max_lat = cp.get_max_lateral_accel();
     self.cp.max_lateral_accel = if max_lat > 0.1 { max_lat } else { 3.0 };
     if let Ok(scs) = cp.get_safety_configs() {
-      if scs.len() > 0 {
+      if !scs.is_empty() {
         self.cp.safety_param_0 = scs.get(0).get_safety_param() as u32;
       }
     }
@@ -1097,7 +1098,7 @@ impl UiState {
           }
         }
         if let Ok(h) = cal.get_height() {
-          if h.len() > 0 {
+          if !h.is_empty() {
             self.calib_height = h.get(0);
           }
         }
@@ -1199,8 +1200,8 @@ impl UiState {
         self.model.leads_v3.clear();
         if let Ok(leads) = m.get_leads_v3() {
           for l in leads.iter().take(2) {
-            let x = l.get_x().ok().and_then(|v| if v.len() > 0 { Some(v.get(0)) } else { None }).unwrap_or(0.0);
-            let y = l.get_y().ok().and_then(|v| if v.len() > 0 { Some(v.get(0)) } else { None }).unwrap_or(0.0);
+            let x = l.get_x().ok().and_then(|v| if !v.is_empty() { Some(v.get(0)) } else { None }).unwrap_or(0.0);
+            let y = l.get_y().ok().and_then(|v| if !v.is_empty() { Some(v.get(0)) } else { None }).unwrap_or(0.0);
             self.model.leads_v3.push((l.get_prob(), x, y));
           }
         }
@@ -1210,13 +1211,13 @@ impl UiState {
             self.model.disengage_brake_max = dp
               .get_brake_disengage_probs()
               .ok()
-              .filter(|l| l.len() > 0)
+              .filter(|l| !l.is_empty())
               .map(|l| (0..l.len()).map(|i| l.get(i)).fold(0.0f32, f32::max))
               .unwrap_or(1.0);
             self.model.disengage_steer_max = dp
               .get_steer_override_probs()
               .ok()
-              .filter(|l| l.len() > 0)
+              .filter(|l| !l.is_empty())
               .map(|l| (0..l.len()).map(|i| l.get(i)).fold(0.0f32, f32::max))
               .unwrap_or(1.0);
           }
@@ -1332,9 +1333,9 @@ impl UiState {
     let timeout = self.interactive_timeout_override.unwrap_or(if self.ignition { 5.0 } else { 30.0 });
     let timed_out = (self.now - self.last_interaction) >= timeout;
     let should_wake = self.ignition || !timed_out;
-    if timed_out && self.awake && !self.ignition {
-      self.interactive_timed_out = true;
-    } else if timed_out && self.ignition && (self.now - self.last_interaction) < timeout + dt as f64 * 2.0 {
+    let just_timed_out = (self.now - self.last_interaction) < timeout + dt as f64 * 2.0;
+    let expired = if self.ignition { just_timed_out } else { self.awake };
+    if timed_out && expired {
       self.interactive_timed_out = true;
     }
     if should_wake != self.awake {
@@ -1756,7 +1757,7 @@ mod tests {
       st.expire_topics_and_brightness(st.now, 0.5);
     }
     let dark_level = st.brightness_filtered;
-    assert!(dark_level >= 18.0 && dark_level < 25.0, "dark={}", dark_level);
+    assert!((18.0..25.0).contains(&dark_level), "dark={}", dark_level);
     assert!(st.screen_dim_alpha > 0.1, "below 30% must engage dim overlay: {}", st.screen_dim_alpha);
 
     // Ignition stays awake past 30s timeout; turning ignition off lets display sleep after 30s

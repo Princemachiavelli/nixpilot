@@ -203,9 +203,9 @@ pub(crate) struct Mat3(pub(crate) [[f32; 3]; 3]);
 impl Mat3 {
   fn mul_mat(&self, b: &Mat3) -> Mat3 {
     let mut r = [[0.0f32; 3]; 3];
-    for i in 0..3 {
-      for j in 0..3 {
-        r[i][j] = self.0[i][0] * b.0[0][j] + self.0[i][1] * b.0[1][j] + self.0[i][2] * b.0[2][j];
+    for (row, a) in r.iter_mut().zip(&self.0) {
+      for (j, out) in row.iter_mut().enumerate() {
+        *out = a[0] * b.0[0][j] + a[1] * b.0[1][j] + a[2] * b.0[2][j];
       }
     }
     Mat3(r)
@@ -1282,10 +1282,8 @@ impl OnroadRenderer {
     if st.has_longitudinal_control() {
       if st.e2e_long_source && !st.model.leads_v3.is_empty() {
         for l in &st.model.leads_v3 {
-          if l.0 > 0.5 {
-            if self.scratch_leads.iter().all(|&(d, _)| (d - l.1).abs() >= 3.0) {
-              self.scratch_leads.push((l.1, l.2));
-            }
+          if l.0 > 0.5 && self.scratch_leads.iter().all(|&(d, _)| (d - l.1).abs() >= 3.0) {
+            self.scratch_leads.push((l.1, l.2));
           }
         }
       } else if st.radar_valid {
@@ -2153,7 +2151,6 @@ impl OnroadRenderer {
     }
   }
 
-  #[allow(clippy::too_many_arguments)]
   fn render_left_panel(
     &mut self,
     canvas: &mut Canvas,
@@ -3153,11 +3150,8 @@ mod tests {
     let fh = 760usize;
     let stride = 1344usize;
     let mut raw_data = vec![0u8; stride * fh * 3 / 2];
-    for i in 0..stride * fh {
-      raw_data[i] = ((i * 17) & 0xFF) as u8;
-    }
-    for i in stride * fh..raw_data.len() {
-      raw_data[i] = ((i * 29 + 64) & 0xFF) as u8;
+    for (i, b) in raw_data.iter_mut().enumerate() {
+      *b = if i < stride * fh { ((i * 17) & 0xFF) as u8 } else { ((i * 29 + 64) & 0xFF) as u8 };
     }
     let raw = RawNv12Frame { width: fw, height: fh, stride, uv_offset: stride * fh, data: raw_data };
 
@@ -3232,6 +3226,7 @@ mod tests {
 
     let mut fb = vec![0u8; 240 * 536 * 4];
     let tr_old = bench("2a. portrait_transpose OLD (16x16 scalar)", 400, &mut || {
+      // SAFETY: the buffers have the size of the panel, and the source has the logical size.
       unsafe {
         blit_portrait_transpose_scalar(
           canvas.data().as_ptr() as *const u32,
@@ -3248,6 +3243,7 @@ mod tests {
       black_box(fb[0]);
     });
     let tr_new = bench("2b. portrait_transpose NEW (4x4 NEON)", 400, &mut || {
+      // SAFETY: the buffers have the size of the panel, and the source has the logical size.
       unsafe {
         blit_portrait_transpose(canvas.data(), fb.as_mut_ptr(), 240 * 4, 240, 536, true, false);
       }
@@ -3312,6 +3308,7 @@ mod tests {
 
     let full_miss = bench("6a. Full onroad frame NEW (20Hz cam miss)", 200, &mut || {
       renderer.render_with_nv12(&mut canvas, &mut assets, &st, full, 1.0 / 60.0, Some((&raw, false)));
+      // SAFETY: the buffers have the size of the panel, and the source has the logical size.
       unsafe {
         blit_portrait_transpose(canvas.data(), fb.as_mut_ptr(), 240 * 4, 240, 536, true, false);
       }

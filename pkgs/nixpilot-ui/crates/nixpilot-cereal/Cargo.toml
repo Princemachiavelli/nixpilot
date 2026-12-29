@@ -2,6 +2,8 @@
 name = "nixpilot-cereal"
 version = "0.1.0"
 edition = "2021"
+publish = false
+# No `[lints] workspace = true`: the dependency build (../../default.nix) removes [workspace.lints].
 
 [dependencies]
 capnp = "0.24"

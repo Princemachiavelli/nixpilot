@@ -159,8 +159,11 @@ impl Params {
 }
 
 pub fn read_uname_release() -> String {
+  // SAFETY: an all-zero value is valid for this C struct.
   let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
+  // SAFETY: `uts` is a local variable.
   if unsafe { libc::uname(&mut uts) } == 0 {
+    // SAFETY: `uname` succeeded, so `release` ends with a NUL.
     unsafe { std::ffi::CStr::from_ptr(uts.release.as_ptr()).to_string_lossy().into_owned() }
   } else {
     String::new()

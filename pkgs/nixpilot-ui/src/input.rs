@@ -88,6 +88,7 @@ impl TouchInput {
   fn try_open_touch_fd() -> (RawFd, bool, i32, i32, i32, i32) {
     // 1. Canonical comma four (`mici`) FocalTech I2C touchscreen symlink
     if let Ok(cp) = CString::new("/dev/input/by-path/platform-894000.i2c-event") {
+      // SAFETY: the path is a valid C string.
       let cand = unsafe { libc::open(cp.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) };
       if cand >= 0 {
         return (cand, false, 0, LOGICAL_H as i32 - 1, 0, LOGICAL_W as i32 - 1);
@@ -110,17 +111,20 @@ impl TouchInput {
       if is_touch || is_tablet {
         let dev = format!("/dev/input/event{}", idx);
         if let Ok(cp) = CString::new(dev) {
+          // SAFETY: the path is a valid C string.
           let cand = unsafe { libc::open(cp.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) };
           if cand >= 0 {
             let mut ax = InputAbsInfo::default();
             let mut ay = InputAbsInfo::default();
             let (min_x, max_x) =
+              // SAFETY: `InputAbsInfo` is the struct of `EVIOCGABS`.
               if unsafe { libc::ioctl(cand, eviocgabs(ABS_X) as _, &mut ax) } == 0 && ax.maximum > ax.minimum {
                 (ax.minimum, ax.maximum)
               } else {
                 (0, 32767)
               };
             let (min_y, max_y) =
+              // SAFETY: `InputAbsInfo` is the struct of `EVIOCGABS`.
               if unsafe { libc::ioctl(cand, eviocgabs(ABS_Y) as _, &mut ay) } == 0 && ay.maximum > ay.minimum {
                 (ay.minimum, ay.maximum)
               } else {
@@ -197,6 +201,7 @@ impl TouchInput {
     }
     let mut evs = [InputEvent { tv_sec: 0, tv_usec: 0, ev_type: 0, code: 0, value: 0 }; 64];
     loop {
+      // SAFETY: the buffer has the length given.
       let n = unsafe { libc::read(self.fd, evs.as_mut_ptr() as *mut libc::c_void, std::mem::size_of_val(&evs)) };
       if n <= 0 {
         break;
@@ -281,6 +286,7 @@ impl TouchInput {
 impl Drop for TouchInput {
   fn drop(&mut self) {
     if self.fd >= 0 {
+      // SAFETY: this code owns the descriptor and does not use it again.
       unsafe { libc::close(self.fd) };
     }
   }

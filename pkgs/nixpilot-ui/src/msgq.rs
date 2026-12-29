@@ -46,12 +46,14 @@ fn msgq_get_uid() -> u64 {
       rand_hi = u32::from_ne_bytes(b);
     }
   }
+  // SAFETY: no arguments.
   let tid = unsafe { libc::syscall(libc::SYS_gettid) as u32 };
   ((rand_hi as u64) << 32) | (tid as u64)
 }
 
 fn thread_signal(tid: u32) {
   if tid != 0 {
+    // SAFETY: no pointers. SIGUSR2 only wakes a reader, as in msgq.
     unsafe {
       libc::syscall(libc::SYS_tkill, tid as libc::c_int, libc::SIGUSR2);
     }
@@ -62,6 +64,7 @@ extern "C" fn sigusr2_handler(_sig: libc::c_int) {}
 
 fn install_sigusr2() {
   static ONCE: std::sync::Once = std::sync::Once::new();
+  // SAFETY: an all-zero `sigaction` is valid, and the handler does nothing.
   ONCE.call_once(|| unsafe {
     let mut sa: libc::sigaction = std::mem::zeroed();
     sa.sa_sigaction = sigusr2_handler as *const () as usize;
@@ -110,6 +113,7 @@ struct MappedQueue {
   inode: u64,
 }
 
+// SAFETY: the mapping belongs to this value and does not depend on the thread.
 unsafe impl Send for MappedQueue {}
 
 impl MappedQueue {
@@ -117,20 +121,25 @@ impl MappedQueue {
     install_sigusr2();
     let path = shm_path(endpoint);
     let cpath = CString::new(path.as_str()).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    // SAFETY: the path is a valid C string.
     let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC, 0o664) };
     if fd < 0 {
       return Err(io::Error::last_os_error());
     }
     let hdr_size = std::mem::size_of::<MsgqHeader>();
+    // SAFETY: an all-zero value is valid for this C struct.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     let (existing_len, inode) =
+      // SAFETY: `st` is a local variable, and the path or descriptor is valid.
       if unsafe { libc::fstat(fd, &mut st) } == 0 { (st.st_size as usize, st.st_ino as u64) } else { (0, 0) };
     let size = if existing_len > hdr_size {
       existing_len - hdr_size
     } else {
       let target = requested_size + hdr_size;
+      // SAFETY: no pointers.
       if unsafe { libc::ftruncate(fd, target as libc::off_t) } < 0 {
         let err = io::Error::last_os_error();
+        // SAFETY: this code owns the descriptor and does not use it again.
         unsafe { libc::close(fd) };
         return Err(err);
       }
@@ -138,12 +147,15 @@ impl MappedQueue {
     };
     let mmap_len = size + hdr_size;
     let ptr =
+      // SAFETY: a new mapping at an address that the kernel selects. The result is checked.
       unsafe { libc::mmap(ptr::null_mut(), mmap_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0) };
+    // SAFETY: this code owns the descriptor and does not use it again.
     unsafe { libc::close(fd) };
     if ptr == libc::MAP_FAILED {
       return Err(io::Error::last_os_error());
     }
     let mmap_ptr = ptr as *mut u8;
+    // SAFETY: the mapping is `size + hdr_size` bytes long.
     let data_ptr = unsafe { mmap_ptr.add(hdr_size) };
     Ok(Self { mmap_ptr, mmap_len, data_ptr, size, endpoint: endpoint.to_string(), path, inode })
   }
@@ -152,7 +164,9 @@ impl MappedQueue {
     let Ok(cpath) = CString::new(self.path.as_str()) else {
       return false;
     };
+    // SAFETY: an all-zero value is valid for this C struct.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `st` is a local variable, and the path or descriptor is valid.
     if unsafe { libc::stat(cpath.as_ptr(), &mut st) } != 0 {
       return true;
     }
@@ -161,6 +175,7 @@ impl MappedQueue {
 
   #[inline]
   fn header(&self) -> &MsgqHeader {
+    // SAFETY: the mapping starts with the header, is page-aligned, and lives as long as `self`. All fields are atomics.
     unsafe { &*(self.mmap_ptr as *const MsgqHeader) }
   }
 }
@@ -168,6 +183,7 @@ impl MappedQueue {
 impl Drop for MappedQueue {
   fn drop(&mut self) {
     if !self.mmap_ptr.is_null() {
+      // SAFETY: this is the mapping from `mmap` with its length, and nothing uses it after this.
       unsafe {
         libc::munmap(self.mmap_ptr as *mut libc::c_void, self.mmap_len);
       }
@@ -263,11 +279,13 @@ impl SubSocket {
         return false;
       }
       let rp = read_ptr as usize;
-      if rp % 8 != 0 || rp + 8 > self.q.size {
+      if !rp.is_multiple_of(8) || rp + 8 > self.q.size {
         self.reset_reader();
         continue;
       }
+      // SAFETY: `rp + 8 <= size` (checked above).
       let p = unsafe { self.q.data_ptr.add(rp) };
+      // SAFETY: `p` is in the mapping and 8-byte aligned (checked above).
       let size = unsafe { (*(p as *const AtomicI64)).load(Ordering::SeqCst) };
       if hdr.read_valids[id].load(Ordering::SeqCst) == 0 {
         self.reset_reader();
@@ -290,6 +308,7 @@ impl SubSocket {
       }
       buf.resize(sz, 0);
       fence(Ordering::SeqCst);
+      // SAFETY: `rp + 8 + sz <= size` (checked above), and `buf` has `sz` bytes. A write at the same time clears `read_valids`.
       unsafe {
         ptr::copy_nonoverlapping(p.add(8), buf.as_mut_ptr(), sz);
       }
@@ -354,15 +373,17 @@ impl PubSocket {
     }
     let num_readers = (hdr.num_readers.load(Ordering::SeqCst) as usize).min(NUM_READERS);
     let (mut write_cycles, mut write_ptr) = unpack64(hdr.write_pointer.load(Ordering::SeqCst));
-    if (write_ptr as usize) % 8 != 0 || (write_ptr as usize) + 8 > self.q.size {
+    if !(write_ptr as usize).is_multiple_of(8) || (write_ptr as usize) + 8 > self.q.size {
       write_ptr = 0;
       write_cycles = write_cycles.wrapping_add(1);
       hdr.write_pointer.store(pack64(write_cycles, write_ptr), Ordering::SeqCst);
     }
+    // SAFETY: `write_ptr + 8 <= size` (checked above).
     let mut p = unsafe { self.q.data_ptr.add(write_ptr as usize) };
 
     let remaining = self.q.size as isize - write_ptr as isize - total_msg_size as isize - 8;
     if remaining <= 0 {
+      // SAFETY: `write_ptr + 8 <= size`, and `write_ptr` is a multiple of 8 (checked above).
       unsafe {
         (*(p as *const AtomicI64)).store(-1, Ordering::SeqCst);
       }
@@ -387,6 +408,7 @@ impl PubSocket {
       }
     }
 
+    // SAFETY: the message fits after `p`: `remaining > 0`, or `p` is the start and the message is less than a third of the queue.
     unsafe {
       (*(p as *const AtomicI64)).store(data.len() as i64, Ordering::SeqCst);
       ptr::copy_nonoverlapping(data.as_ptr(), p.add(8), data.len());

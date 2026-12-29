@@ -2,10 +2,20 @@
 members = [".", "crates/nixpilot-cereal"]
 resolver = "2"
 
+[workspace.lints.clippy]
+# The drawing functions take their geometry and colors as arguments.
+too_many_arguments = "allow"
+# Each `unsafe` block says why it is correct.
+undocumented_unsafe_blocks = "warn"
+
 [package]
 name = "nixpilot-ui"
 version = "0.1.0"
 edition = "2021"
+publish = false
+
+[lints]
+workspace = true
 
 [dependencies]
 capnp = "0.24"

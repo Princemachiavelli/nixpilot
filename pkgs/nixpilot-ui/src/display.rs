@@ -186,16 +186,20 @@ struct DumbBuffer {
 }
 
 fn receive_drm_fd_from_magic() -> Option<(RawFd, RawFd)> {
+  // SAFETY: no pointers.
   let sock = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
   if sock < 0 {
     return None;
   }
+  // SAFETY: an all-zero value is valid for this C struct.
   let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
   addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
   let path = b"/tmp/drmfd.sock\0";
+  // SAFETY: the path with its NUL fits in `sun_path`.
   unsafe {
     ptr::copy_nonoverlapping(path.as_ptr() as *const libc::c_char, addr.sun_path.as_mut_ptr(), path.len());
   }
+  // SAFETY: `addr` is a `sockaddr_un` with the size given.
   let rc = unsafe {
     libc::connect(
       sock,
@@ -204,26 +208,31 @@ fn receive_drm_fd_from_magic() -> Option<(RawFd, RawFd)> {
     )
   };
   if rc != 0 {
+    // SAFETY: this code owns the descriptor and does not use it again.
     unsafe { libc::close(sock) };
     return None;
   }
 
   let mut byte = [0u8; 1];
   let mut iov = libc::iovec { iov_base: byte.as_mut_ptr() as *mut libc::c_void, iov_len: 1 };
-  let mut cmsg_buf = [0u8; 64];
+  let mut cmsg_buf = [0u64; 8]; // u64: aligned for `cmsghdr`
+                                // SAFETY: an all-zero value is valid for this C struct.
   let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
   msg.msg_iov = &mut iov;
   msg.msg_iovlen = 1;
   msg.msg_control = cmsg_buf.as_mut_ptr() as *mut libc::c_void;
-  msg.msg_controllen = cmsg_buf.len() as _;
+  msg.msg_controllen = std::mem::size_of_val(&cmsg_buf) as _;
 
+  // SAFETY: the message points to local buffers with the lengths given.
   let n = unsafe { libc::recvmsg(sock, &mut msg, 0) };
   if n <= 0 {
+    // SAFETY: this code owns the descriptor and does not use it again.
     unsafe { libc::close(sock) };
     return None;
   }
 
   let mut drm_fd: RawFd = -1;
+  // SAFETY: `recvmsg` filled `msg`. The CMSG functions stay in its control buffer.
   unsafe {
     let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
     while !cmsg.is_null() {
@@ -235,6 +244,7 @@ fn receive_drm_fd_from_magic() -> Option<(RawFd, RawFd)> {
     }
   }
   if drm_fd < 0 {
+    // SAFETY: this code owns the descriptor and does not use it again.
     unsafe { libc::close(sock) };
     return None;
   }
@@ -244,6 +254,7 @@ fn receive_drm_fd_from_magic() -> Option<(RawFd, RawFd)> {
 
 fn open_drm_direct() -> io::Result<RawFd> {
   let cpath = CString::new("/dev/dri/card0").unwrap();
+  // SAFETY: the path is a valid C string.
   let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
   if fd < 0 {
     return Err(io::Error::last_os_error());
@@ -253,6 +264,7 @@ fn open_drm_direct() -> io::Result<RawFd> {
 
 fn drm_ioctl<T>(fd: RawFd, req: libc::c_ulong, arg: &mut T) -> io::Result<()> {
   loop {
+    // SAFETY: each caller gives the struct that belongs to `req`.
     let rc = unsafe { libc::ioctl(fd, req as _, arg as *mut T) };
     if rc == 0 {
       return Ok(());
@@ -280,6 +292,7 @@ pub struct DrmDisplay {
 impl DrmDisplay {
   fn destroy_dumb(drm_fd: RawFd, b: &DumbBuffer) {
     if !b.map.is_null() {
+      // SAFETY: this is the mapping from `mmap` with its length, and nothing uses it after this.
       unsafe { libc::munmap(b.map as *mut libc::c_void, b.size as usize) };
     }
     if b.fb_id != 0 {
@@ -294,9 +307,11 @@ impl DrmDisplay {
 
   fn close_fds(drm_fd: RawFd, magic_sock: RawFd) {
     if drm_fd >= 0 {
+      // SAFETY: this code owns the descriptor and does not use it again.
       unsafe { libc::close(drm_fd) };
     }
     if magic_sock >= 0 {
+      // SAFETY: this code owns the descriptor and does not use it again.
       unsafe { libc::close(magic_sock) };
     }
   }
@@ -413,6 +428,7 @@ impl DrmDisplay {
       return Err(e);
     }
 
+    // SAFETY: a new mapping at an address that the kernel selects. The result is checked.
     let map = unsafe {
       libc::mmap(
         ptr::null_mut(),
@@ -428,6 +444,7 @@ impl DrmDisplay {
       cleanup_handle(creq.handle);
       return Err(err);
     }
+    // SAFETY: the mapping is `creq.size` bytes long.
     unsafe { ptr::write_bytes(map as *mut u8, 0, creq.size as usize) };
 
     let mut fb = DrmModeFbCmd2 {
@@ -444,6 +461,7 @@ impl DrmDisplay {
       fb.pixel_format = DRM_FORMAT_XRGB8888;
       fb.fb_id = 0;
       if let Err(e) = drm_ioctl(drm_fd, iowr(0xB8, std::mem::size_of::<DrmModeFbCmd2>()), &mut fb) {
+        // SAFETY: this is the mapping from `mmap` with its length, and nothing uses it after this.
         unsafe { libc::munmap(map, creq.size as usize) };
         cleanup_handle(creq.handle);
         return Err(e);
@@ -482,8 +500,9 @@ impl DrmDisplay {
 
   /// Blit 536x240 RGBA8888 logical buffer into either:
   /// - portrait panel (`mici` 240x536 DSI or any portrait panel, centered) via 90° transpose (NEON 4x4 on aarch64), OR
-  /// - landscape panel (e.g. QEMU `virtio-gpu` 536x240) via direct centered copy,
-  /// and page-flip.
+  /// - landscape panel (e.g. QEMU `virtio-gpu` 536x240) via direct centered copy.
+  ///
+  /// Then page-flip.
   pub fn present(&mut self, logical_rgba: &[u8]) {
     if logical_rgba.len() < LOGICAL_W * LOGICAL_H * 4 {
       return;
@@ -506,14 +525,17 @@ impl DrmDisplay {
       let ox = (mode_w - cw) / 2;
       let oy = (mode_h - ch) / 2;
       for y in 0..ch {
+        // SAFETY: `oy + y < mode_h` and `ox < mode_w`, and the buffer has `dst_pitch * mode_h` bytes (checked above).
         let drow = unsafe { dst_bytes.add((oy + y) * dst_pitch + ox * 4) };
         if !swap_rb {
           let srow = &logical_rgba[y * LOGICAL_W * 4..];
+          // SAFETY: `srow` and `drow` each have `cw * 4` bytes left in their row.
           unsafe { ptr::copy_nonoverlapping(srow.as_ptr(), drow, cw * 4) };
         } else {
           let row_base = y * LOGICAL_W;
           for x in 0..cw {
             let v = Self::maybe_swap_rb(Self::read_px(logical_rgba, row_base + x), true);
+            // SAFETY: `x < cw`, so the pixel is in the row.
             unsafe { ptr::write_unaligned(drow.add(x * 4) as *mut u32, v) };
           }
         }
@@ -546,6 +568,7 @@ impl DrmDisplay {
         if rem_ms <= 0 {
           break;
         }
+        // SAFETY: `pfd` is one local `pollfd`.
         let pr = unsafe { libc::poll(&mut pfd, 1, rem_ms) };
         if pr < 0 {
           if io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
@@ -557,6 +580,7 @@ impl DrmDisplay {
           break;
         }
         let mut ev_buf = [0u8; 256];
+        // SAFETY: the buffer has the length given.
         let n = unsafe { libc::read(self.drm_fd, ev_buf.as_mut_ptr() as *mut libc::c_void, ev_buf.len()) };
         if n <= 0 {
           break;
@@ -564,6 +588,7 @@ impl DrmDisplay {
         let mut off = 0usize;
         let mut got_flip = false;
         while off + std::mem::size_of::<DrmEventHeader>() <= n as usize {
+          // SAFETY: `off + size_of::<DrmEventHeader>() <= n` (loop condition).
           let hdr = unsafe { ptr::read_unaligned(ev_buf.as_ptr().add(off) as *const DrmEventHeader) };
           if hdr.ev_type == DRM_EVENT_FLIP_COMPLETE {
             got_flip = true;
@@ -688,10 +713,7 @@ pub(crate) unsafe fn blit_portrait_transpose(
   let src_ptr = logical_rgba.as_ptr() as *const u32;
 
   #[cfg(target_arch = "aarch64")]
-  {
-    blit_portrait_transpose_neon(src_ptr, dst_bytes, dst_pitch, ox, oy, cw, ch, canonical_zero, swap_rb);
-    return;
-  }
+  blit_portrait_transpose_neon(src_ptr, dst_bytes, dst_pitch, ox, oy, cw, ch, canonical_zero, swap_rb);
 
   #[cfg(not(target_arch = "aarch64"))]
   blit_portrait_transpose_scalar(src_ptr, dst_bytes, dst_pitch, ox, oy, cw, ch, canonical_zero, swap_rb);
@@ -819,7 +841,7 @@ unsafe fn blit_portrait_transpose_neon(
 
           let mut px0 = px_tile;
           while px0 < px_tile_end {
-            let s0 = vld1q_u32(src_ptr.add((px0 + 0) * LOGICAL_W + sx_base));
+            let s0 = vld1q_u32(src_ptr.add(px0 * LOGICAL_W + sx_base));
             let s1 = vld1q_u32(src_ptr.add((px0 + 1) * LOGICAL_W + sx_base));
             let s2 = vld1q_u32(src_ptr.add((px0 + 2) * LOGICAL_W + sx_base));
             let s3 = vld1q_u32(src_ptr.add((px0 + 3) * LOGICAL_W + sx_base));
@@ -898,7 +920,7 @@ unsafe fn blit_portrait_transpose_neon(
 
           let mut px0 = px_tile;
           while px0 < px_tile_end {
-            let s0 = vld1q_u32(src_ptr.add(((ch - 1) - (px0 + 0)) * LOGICAL_W + py0));
+            let s0 = vld1q_u32(src_ptr.add(((ch - 1) - px0) * LOGICAL_W + py0));
             let s1 = vld1q_u32(src_ptr.add(((ch - 1) - (px0 + 1)) * LOGICAL_W + py0));
             let s2 = vld1q_u32(src_ptr.add(((ch - 1) - (px0 + 2)) * LOGICAL_W + py0));
             let s3 = vld1q_u32(src_ptr.add(((ch - 1) - (px0 + 3)) * LOGICAL_W + py0));
@@ -981,6 +1003,7 @@ mod tests {
         for swap_rb in [false, true] {
           let mut actual = vec![0x55u8; pitch * mode_h];
           let mut expected = vec![0x55u8; pitch * mode_h];
+          // SAFETY: the buffers have the size of the panel, and the source has the logical size.
           unsafe {
             blit_portrait_transpose(&src, actual.as_mut_ptr(), pitch, mode_w, mode_h, canonical_zero, swap_rb);
             let cw = LOGICAL_W.min(mode_h);

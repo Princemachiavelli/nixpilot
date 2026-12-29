@@ -44,7 +44,7 @@ pub struct WifiSnapshot {
 
 /// Normalize iPhone curly apostrophes / smart quotes for display (matches `wifi_manager.py`).
 pub fn normalize_ssid(ssid: &str) -> String {
-  ssid.replace('\u{2019}', "'").replace('\u{2018}', "'")
+  ssid.replace(['\u{2019}', '\u{2018}'], "'")
 }
 
 fn decode_wpa_ssid(raw: &str) -> String {
@@ -136,6 +136,7 @@ impl WpaSocket {
     let _ = fs::remove_file(&local_path);
     let sock = UnixDatagram::bind(&local_path).ok()?;
     if let Ok(cpath) = CString::new(local_path.as_str()) {
+      // SAFETY: `cpath` is a valid C string.
       unsafe {
         libc::chmod(cpath.as_ptr(), 0o660);
       }
@@ -192,6 +193,7 @@ pub fn iface_ipv4(iface: &str) -> String {
   if bytes.is_empty() || bytes.len() >= libc::IFNAMSIZ {
     return "offline".to_string();
   }
+  // SAFETY: `ifr` is a local variable, its name keeps a final NUL (length checked above), and AF_INET sets `ifru_addr`.
   unsafe {
     let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0);
     if fd < 0 {
@@ -231,7 +233,7 @@ pub fn read_modem_snapshot() -> ModemSnapshot {
       snap.signal_dbm = v
         .get("signal_strength")
         .and_then(|x| x.as_i64())
-        .map(|csq| if csq >= 0 && csq <= 31 { -113 + csq as i32 * 2 } else { csq as i32 })
+        .map(|csq| if (0..=31).contains(&csq) { -113 + csq as i32 * 2 } else { csq as i32 })
         .unwrap_or(0);
       snap.technology = v.get("network_type").and_then(|x| x.as_str()).unwrap_or("").to_string();
       snap.imei = v.get("imei").and_then(|x| x.as_str()).unwrap_or("").to_string();
@@ -507,6 +509,7 @@ pub fn signal_updater(sig: i32) {
     if let Ok(cmd) = fs::read(ent.path().join("cmdline")) {
       let is_updater = cmd.split(|&b| b == 0).any(|arg| arg == b"openpilot.system.updated.updated");
       if is_updater {
+        // SAFETY: no pointers. `pid` is a process of the updater.
         unsafe {
           libc::kill(pid, sig);
         }
@@ -604,8 +607,7 @@ impl NetworkController {
         prior_nets.iter().filter(|(_, _, flags)| !flags.contains("[DISABLED]")).map(|(id, _, _)| *id).collect();
 
       let mut volatile_id: Option<i32> = None;
-      let id = if password.is_none() && saved_id.is_some() {
-        let existing = saved_id.unwrap();
+      let id = if let (None, Some(existing)) = (&password, saved_id) {
         if !enabled_before.contains(&existing) {
           enabled_before.push(existing);
         }
