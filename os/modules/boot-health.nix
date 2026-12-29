@@ -148,7 +148,7 @@ in
 
     # Automatically promote /run/current-system to /nix/var/nix/gcroots/nixpilot-last-working
     # after a completed drive with zero safety/car/panda/comma errors.
-    # On mainline kernels, driven purely by systemd.paths (inotify on IsOnroad — 0 B RAM & 0 wakeups parked).
+    # On mainline kernels, driven purely by systemd.paths (inotify on IsOffroad — 0 B RAM & 0 wakeups parked).
     systemd.services.nixpilot-last-working = {
       description = "NixOS last-working specialisation drive watcher";
       after = [ "boot.service" ];
@@ -187,9 +187,9 @@ in
     };
 
     systemd.paths.nixpilot-last-working = lib.mkIf cfg.isMainline {
-      description = "Watch IsOnroad for event-driven last-working drive promotion";
+      description = "Watch IsOffroad for event-driven last-working drive promotion";
       wantedBy = [ "multi-user.target" ];
-      pathConfig.PathChanged = [ "/data/params/d/IsOnroad" ];
+      pathConfig.PathChanged = [ "/data/params/d/IsOffroad" ];
     };
 
     systemd.tmpfiles.rules = [

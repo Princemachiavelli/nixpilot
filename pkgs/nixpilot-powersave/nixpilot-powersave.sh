@@ -152,7 +152,7 @@ enable | on)
     esac
   done
   rm -f "$RUN_FLAG" "$PERSIST_FLAG"
-  if [ "$force" -eq 0 ] && [ -r /data/params/d/IsOnroad ] && [ "$(cat /data/params/d/IsOnroad 2>/dev/null || true)" = "1" ]; then
+  if [ "$force" -eq 0 ] && [ "$(cat /data/params/d/IsOffroad 2>/dev/null || true)" = "0" ]; then
     echo "nixpilot-powersave: lock removed, but vehicle is onroad — not offlining CPU cores (pass --force to override)" >&2
   else
     apply_powersave
@@ -162,9 +162,9 @@ enable | on)
 auto)
   require_root "$cmd" "$@"
   rm -f "$RUN_FLAG" "$PERSIST_FLAG"
-  onroad=$(cat /data/params/d/IsOnroad 2>/dev/null || echo "0")
+  offroad=$(cat /data/params/d/IsOffroad 2>/dev/null || echo "1")
   bright=$(cat /sys/class/backlight/*/brightness 2>/dev/null | head -n 1 || echo "1")
-  if [ "$onroad" != "1" ] && [ "${bright:-1}" = "0" ]; then
+  if [ "$offroad" != "0" ] && [ "${bright:-1}" = "0" ]; then
     apply_powersave
   else
     apply_perf

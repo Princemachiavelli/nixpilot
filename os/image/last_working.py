@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Track the last known-working NixOS specialisation as a persistent Nix GC root.
 
-Monitors onroad drives (IsOnroad 1 -> 0) and promotes `/run/current-system` to:
+Monitors onroad drives (IsOffroad 0 -> 1) and promotes `/run/current-system` to:
   - GC root symlink: /nix/var/nix/gcroots/nixpilot-last-working
   - Metadata JSON:   /data/nixpilot/last-working.json
 
@@ -291,7 +291,7 @@ def cmd_restore_params(_args: argparse.Namespace) -> int:
 
 
 def watch_drive() -> None:
-    """Monitor one onroad session (IsOnroad == '1' until '0') and promote if clean."""
+    """Monitor one onroad session (IsOffroad == '0' until '1') and promote if clean."""
     # Lazy import so status/mark don't require openpilot/cereal
     from openpilot.cereal import messaging
 
@@ -312,7 +312,7 @@ def watch_drive() -> None:
     log(f"onroad session started on {spec} (comma_pid={comma_pid})")
     sm = messaging.SubMaster(["carState", "carControl", "pandaStates"])
     try:
-        while read_param("IsOnroad") == "1":
+        while read_param("IsOffroad") == "0":
             sm.update(200)
             now = time.monotonic()
 
@@ -427,7 +427,7 @@ def watch_drive() -> None:
 
 def cmd_watch_once(_args: argparse.Namespace) -> int:
     try:
-        if read_param("IsOnroad") == "1":
+        if read_param("IsOffroad") == "0":
             watch_drive()
     except Exception as e:  # noqa: BLE001
         log(f"watcher error: {e}")
@@ -441,7 +441,7 @@ def cmd_watch(_args: argparse.Namespace) -> int:
     )
     while True:
         try:
-            if read_param("IsOnroad") == "1":
+            if read_param("IsOffroad") == "0":
                 watch_drive()
         except Exception as e:  # noqa: BLE001
             log(f"watcher error: {e}")

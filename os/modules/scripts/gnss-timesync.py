@@ -66,7 +66,7 @@ def main() -> None:
     if not RESET_FLAG.exists():
         return
     try:
-        if pathlib.Path("/data/params/d/IsOnroad").read_text().strip() == "1":
+        if pathlib.Path("/data/params/d/IsOffroad").read_text().strip() == "0":
             RESET_FLAG.unlink(missing_ok=True)
             return
     except OSError:

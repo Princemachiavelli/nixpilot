@@ -3,7 +3,7 @@
 # Uses tribuchet (Mic92/tribuchet#452) with `mandatory-features = [ "qcom-gpu" ]`
 # and `extra-sandbox-paths` so a remote tribuchet hub routes ONLY Adreno GPU model
 # compilations (`openpilot-qcom-models*`) here — never general `aarch64-linux` builds —
-# and ONLY while the vehicle is parked (`IsOnroad != 1`).
+# and ONLY while the vehicle is parked (`IsOffroad = 1`).
 {
   config,
   lib,
@@ -47,10 +47,8 @@ let
 
   offroadGate = pkgs.writeShellScript "nixpilot-tribuchet-gate" ''
     set -u
-    is_onroad() {
-      [ -f /data/params/d/IsOnroad ] && [ "$(cat /data/params/d/IsOnroad 2>/dev/null || true)" = "1" ]
-    }
-    if is_onroad; then
+    # manager.py writes it. Without it, the state is not known: do not build.
+    if [ "$(cat /data/params/d/IsOffroad 2>/dev/null || true)" != 1 ]; then
       if systemctl is-active --quiet tribuchet-worker.service; then
         echo "nixpilot-tribuchet-gate: vehicle is onroad, stopping tribuchet-worker"
         systemctl stop --no-block tribuchet-worker.service || true
@@ -249,7 +247,7 @@ in
         };
 
         systemd.services = {
-          # Started/stopped dynamically by nixpilot-tribuchet-gate based on IsOnroad.
+          # Started/stopped dynamically by nixpilot-tribuchet-gate based on IsOffroad.
           tribuchet-worker = {
             wantedBy = lib.mkForce [ ];
             serviceConfig = {
@@ -301,7 +299,7 @@ in
           };
 
           nixpilot-tribuchet-gate = {
-            description = "Start tribuchet-worker only while parked (IsOnroad != 1)";
+            description = "Start tribuchet-worker only while parked (IsOffroad = 1)";
             wantedBy = [ "multi-user.target" ] ++ lib.optional (cfg.auth == "tailscale") "tailscaled.service";
             after = [ "comma.service" ] ++ lib.optional (cfg.auth == "tailscale") "tailscaled.service";
             path = [
@@ -315,7 +313,7 @@ in
           };
         };
 
-        # Event-driven watcher (replaces 5s polling loop): reacts immediately whenever IsOnroad
+        # Event-driven watcher (replaces 5s polling loop): reacts immediately whenever IsOffroad
         # flips or Tailscale recreates its socket, with zero idle wakeups while parked or driving.
         systemd.timers.nixpilot-tribuchet-io-guard = {
           description = "Periodic cgroup io.stat write cap check while tribuchet-worker is active";
@@ -331,12 +329,12 @@ in
 
         systemd.paths = {
           nixpilot-tribuchet-gate = {
-            description = "Watch IsOnroad${
+            description = "Watch IsOffroad${
               lib.optionalString (cfg.auth == "tailscale") " and tailscaled socket"
             } for offroad tribuchet-worker gating";
             wantedBy = [ "multi-user.target" ];
             pathConfig.PathChanged = [
-              "/data/params/d/IsOnroad"
+              "/data/params/d/IsOffroad"
             ]
             ++ lib.optional (cfg.auth == "tailscale") "/var/run/tailscale/tailscaled.sock";
           };
