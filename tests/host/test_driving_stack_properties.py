@@ -666,7 +666,10 @@ class TestSubaruCarControllerProperties:
         CC = structs.CarControl.new_message(latActive=lat_active)
         CC.actuators.steeringAngleDeg = cmd_deg
         cs.out = structs.CarState.new_message(
-            vEgo=v_ego, vEgoRaw=v_ego, steeringAngleDeg=actual_deg, steeringPressed=False
+            vEgo=v_ego,
+            vEgoRaw=v_ego,
+            steeringAngleDeg=actual_deg,
+            steeringPressed=False,
         )
         cc.frame = 0
         sends = cc.update_angle_steering(CC, cs)
@@ -787,7 +790,10 @@ class TestRoute0000006eFid39903Replay:
                     v_ego, desired_curv, action.desiredCurvature, 0.002
                 )
                 cs_msg = structs.CarState.new_message(
-                    vEgo=v_ego, vEgoRaw=v_ego, steeringAngleDeg=actual_deg, steeringPressed=False
+                    vEgo=v_ego,
+                    vEgoRaw=v_ego,
+                    steeringAngleDeg=actual_deg,
+                    steeringPressed=False,
                 )
                 vp = log.VehicleParameters.new_message(
                     stiffnessFactor=1.0, steerRatio=16.5, angleOffsetDeg=ao, roll=0.002

@@ -495,7 +495,7 @@ class TestCardColdBootPostWait:
 
     def test_live_switch_cache_skips_post_wait_and_allows_unknown_vin(self):
         import os
-        import time
+
         from opendbc.car import car_helpers
         from opendbc.car.subaru.interface import CarInterface
         from opendbc.car.subaru.values import CAR
@@ -521,6 +521,7 @@ class TestCardColdBootPostWait:
                 f.write(cached_cp.to_bytes())
             with open(ls_nav_path, "w", encoding="utf-8") as f:
                 import json
+
                 json.dump(saved_nav, f)
 
             fake_now = [100.0]
@@ -583,23 +584,49 @@ class TestCardColdBootPostWait:
                     "recv_one_retry",
                     return_value=SimpleNamespace(can=[object()]),
                 ),
-                mock.patch.object(card.messaging, "drain_sock_raw", side_effect=lambda _: drained.__setitem__(0, drained[0] + 1)),
-                mock.patch.object(card, "can_comm_callbacks", return_value=(None, None)),
+                mock.patch.object(
+                    card.messaging,
+                    "drain_sock_raw",
+                    side_effect=lambda _: drained.__setitem__(0, drained[0] + 1),
+                ),
+                mock.patch.object(
+                    card, "can_comm_callbacks", return_value=(None, None)
+                ),
                 mock.patch.object(card, "obd_callback", return_value=None),
                 mock.patch.object(card, "get_car", side_effect=fake_get_car),
-                mock.patch.object(card, "interfaces", {cached_cp.carFingerprint: fake_iface_cls}),
-                mock.patch.object(card.time, "monotonic", side_effect=lambda: fake_now[0]),
-                mock.patch.object(card.time, "sleep", side_effect=lambda dt: fake_now.__setitem__(0, fake_now[0] + dt)),
+                mock.patch.object(
+                    card, "interfaces", {cached_cp.carFingerprint: fake_iface_cls}
+                ),
+                mock.patch.object(
+                    card.time, "monotonic", side_effect=lambda: fake_now[0]
+                ),
+                mock.patch.object(
+                    card.time,
+                    "sleep",
+                    side_effect=lambda dt: fake_now.__setitem__(0, fake_now[0] + dt),
+                ),
             ):
                 card.Car()
 
-            assert fake_now[0] == pytest.approx(100.0), "live switch cache must skip 6.5s POST wait"
+            assert fake_now[0] == pytest.approx(100.0), (
+                "live switch cache must skip 6.5s POST wait"
+            )
             assert drained[0] == 0
-            assert seen_env == ["1"], "NIXPILOT_LIVE_SWITCH_CACHE=1 must be set during get_car()"
-            assert "NIXPILOT_LIVE_SWITCH_CACHE" not in os.environ, "env var must be cleared after get_car()"
-            assert not os.path.exists(ls_path), "live switch cache file must be unlinked after one-shot read"
-            assert not os.path.exists(ls_nav_path), "live switch nav file must be unlinked after one-shot read"
-            assert created_params[0]._store["NavDestination"] == saved_nav, "NavDestination must be restored after live switch"
+            assert seen_env == ["1"], (
+                "NIXPILOT_LIVE_SWITCH_CACHE=1 must be set during get_car()"
+            )
+            assert "NIXPILOT_LIVE_SWITCH_CACHE" not in os.environ, (
+                "env var must be cleared after get_car()"
+            )
+            assert not os.path.exists(ls_path), (
+                "live switch cache file must be unlinked after one-shot read"
+            )
+            assert not os.path.exists(ls_nav_path), (
+                "live switch nav file must be unlinked after one-shot read"
+            )
+            assert created_params[0]._store["NavDestination"] == saved_nav, (
+                "NavDestination must be restored after live switch"
+            )
         finally:
             for p in (ls_path, ls_nav_path):
                 if os.path.exists(p):
@@ -609,9 +636,19 @@ class TestCardColdBootPostWait:
         #    with VIN_UNKNOWN and NEVER calls set_obd_multiplexing().
         obd_calls = []
         with (
-            mock.patch.dict(os.environ, {"NIXPILOT_LIVE_SWITCH_CACHE": "1"}, clear=False),
-            mock.patch.object(car_helpers, "match_fw_to_car", return_value=(True, {CAR.SUBARU_ASCENT_2023})),
-            mock.patch.object(car_helpers, "can_fingerprint", return_value=(None, {0: {}, 1: {}, 2: {}})),
+            mock.patch.dict(
+                os.environ, {"NIXPILOT_LIVE_SWITCH_CACHE": "1"}, clear=False
+            ),
+            mock.patch.object(
+                car_helpers,
+                "match_fw_to_car",
+                return_value=(True, {CAR.SUBARU_ASCENT_2023}),
+            ),
+            mock.patch.object(
+                car_helpers,
+                "can_fingerprint",
+                return_value=(None, {0: {}, 1: {}, 2: {}}),
+            ),
         ):
             fp, _, vin, car_fw, _, _ = car_helpers.fingerprint(
                 lambda _wait=False: [],
@@ -622,7 +659,9 @@ class TestCardColdBootPostWait:
             assert fp == CAR.SUBARU_ASCENT_2023
             assert vin == VIN_UNKNOWN
             assert len(car_fw) == 1
-            assert True not in obd_calls, f"must never enable OBD multiplexing on live switch, got {obd_calls}"
+            assert True not in obd_calls, (
+                f"must never enable OBD multiplexing on live switch, got {obd_calls}"
+            )
 
 
 class TestDriveHelpersLatAccelTaper:

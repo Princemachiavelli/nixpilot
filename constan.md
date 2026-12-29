@@ -3,6 +3,7 @@
 ## 1. Executive Answers
 
 ### Do any more parts need a Rust rewrite, or just improved Python allocator handling?
+
 - **Mostly improved memory/allocator discipline + scheduling — NOT wholesale Rust rewrites.**
   - **`modeld` (Core 7, `FF 54`, 20 Hz)**: **No Rust rewrite needed.** ~97% of its latency (`~14–16 ms`) is static pre-compiled Adreno 630 `QCOM:IR3` compute/DMA. Python dispatch is `< 0.5 ms`. Its real tail-latency hazards are (a) **asynchronous Adreno 630 contention** with `dmonitoringmodeld`, (b) **unpinned pages (`no mlockall`)** under `loggerd` UFS writeback, and (c) **CFS `drm_sched` submission threads** on Silver cores.
   - **`plannerd` & `radard` (Core 6, `FF 51`, 20 Hz)**: **No Rust rewrite needed.** `long_mpc` / `lat_mpc` already execute compiled C (`acados` QP with bounded iterations) and sit inside a 50 ms frame budget with >25 ms of slack. `mlockall` + `mallopt` + `gc.disable()` is sufficient.
@@ -14,6 +15,7 @@
     - **Phase 2 (optional final mile, only if targeting `< 0.3 ms` p99.99 100 Hz controls)**: Port the steady-state **100 Hz `CANParser` → `CarState` → `CarController` → `CANPacker` loop** for Subaru Gen2 angle LKAS into `pkgs/nixpilot-controls` (Rust), keeping Python only for startup fingerprinting and slow off-path events. This is the **only** remaining Python component where a Rust rewrite yields meaningful hard-RT determinism.
 
 ### Is a `CONFIG_PREEMPT_RT` kernel necessary?
+
 - **No — not for our 100 Hz (`10 ms`) control / 20 Hz (`50 ms`) vision budgets.**
 - **What `CONFIG_PREEMPT_RT` actually solves**: converts kernel `spinlock_t` to priority-inheriting sleeping `rt_mutex` and threads *all* hard IRQs/softirqs, shrinking kernel worst-case preemption latency from `~0.5–2 ms` down to `< 50–100 µs`.
 - **Why it is NOT worth the risk on mainline `7.3.9-mici` (SDM845)**:
@@ -32,6 +34,7 @@
   - Only reconsider `CONFIG_PREEMPT_RT` if post-Phase-3 live histograms still show kernel spinlock stalls `> 2 ms` at p99.99.
 
 ### Should we replace the glibc allocator (`jemalloc` / `mimalloc` / `tcmalloc`)?
+
 - **No global replacement** (do NOT `LD_PRELOAD` `jemalloc`/`mimalloc`/`tcmalloc` across Python/C++ daemons).
   1. **Hot paths barely touch glibc in steady state**: `libnixpilot_controls.so` is zero-alloc on the 100 Hz tick; `msgq`/VisionIPC use pre-allocated ring/dmabuf pools; `modeld` runs a static tinygrad GPU graph; CPython's `pymalloc` handles all objects `<= 512 B` in fixed-size pools inside 256 KiB arenas. With `mallopt` (`M_TRIM_THRESHOLD=-1`, `M_MMAP_THRESHOLD=256 KiB`, `M_TOP_PAD=1 MiB`) + `mlockall`, glibc steady-state `mmap`/`munmap` + TLB shootdowns are already eliminated.
   2. **`jemalloc` / `mimalloc` can regress RT determinism under `mlockall` unless carefully tuned**: Both default to purging idle pages via `madvise(MADV_DONTNEED)` (causing fresh minor page faults when re-touched). Disabling purge (`MIMALLOC_PURGE_DELAY=-1` / `dirty_decay_ms:-1`) avoids faults, but combined with `mlockall(MCL_FUTURE)` their per-thread slab caches & segment pre-reservations inflate locked RSS on the 4 GB SDM845.
@@ -58,7 +61,7 @@ Measured directly on the live comma four before this plan:
 
 ## 3. Critical-Path Latency Budget & Determinism Classification
 
-```
+```text
 [Sensor Exposure + CAMSS PIX DMA]  ──(bounded HW ~18ms)──▶  [camerad Core 6 FF 54]
                                                                  │ VisionIPC dmabuf (O(1))
                                                                  ▼
@@ -83,6 +86,7 @@ Measured directly on the live comma four before this plan:
 ## 4. Phased Implementation Plan
 
 ### Phase 1 — Userspace Memory/Allocator Lock + GPU TDMA + `spi0`/IRQ Hierarchy (**Implemented & verified**)
+
 **Goal**: Eliminate every multi-millisecond userspace, allocator, page-fault, SPI-inversion, and GPU-collision tail hazard with zero kernel rebuild risk.
 
 1. **RT Process Memory & Allocator Hardening (`NIXPILOT_RT_MEMLOCK=1`)**:
@@ -108,6 +112,7 @@ Measured directly on the live comma four before this plan:
    - **Expected impact**: Eliminates 2–15 ms SPI transfer stalls and camera IRQ queuing behind UFS flush bursts.
 
 ### Phase 2 — Zero-Disk-I/O RT Loops (UI + `pandad` + `fused_controlsd`) (**Implemented**)
+
 1. **`nixpilot-ui` Silver-core background params thread (`pkgs/nixpilot-ui/src/bg_params.rs`)**:
    - Moves periodic `/data/params` polling and `AlphaLongitudinalEnabled` cleanup onto a `SCHED_OTHER` thread pinned to Silver CPUs 2–3; Core 5 `FF 40` render loop consumes snapshots via non-blocking `try_lock()`.
    - *Allocator/arena note*: Per-frame arena / `mimalloc` changes are intentionally deferred until live comma four benchmarks measure whether any allocator jitter remains.
@@ -116,12 +121,14 @@ Measured directly on the live comma four before this plan:
    - `card.py` & `selfdrived.py`: `demote_to_background_cores()` explicitly drops `params_thread()` off Core 4 `SCHED_FIFO` onto Silver CPUs 2–3 `SCHED_OTHER`, caches `PrimeType`, and queues `DriverTooDistracted` / `LongitudinalPersonality` writes off the 100 Hz tick.
 
 ### Phase 3 — Kernel Tickless Isolation (`NO_HZ_FULL` + `RCU_NOCB_CPU`, still `CONFIG_PREEMPT=y`) (**Implemented**)
+
 1. Enabled `CONFIG_NO_HZ_FULL=y` and `CONFIG_RCU_NOCB_CPU=y` (disabling `CONFIG_NO_HZ_IDLE`) in [agnos-mainline.nix](file:///home/jhoffer/srcs/openpilot_branches/openpilot-nix/pkgs/kernels/agnos-mainline.nix).
 2. Added `nohz_full=4-7 rcu_nocbs=4-7` to `agnos-mainline` cmdline in [os/default.nix](file:///home/jhoffer/srcs/openpilot_branches/openpilot-nix/os/default.nix).
    - Eliminates periodic scheduler timer ticks on single-task isolated Gold cores (Core 7 `modeld`, Core 5 `nixpilot-ui`) and offloads RCU callbacks off Gold cores 4–7 onto Silver cores 0–1.
 3. Verified via aarch64 boot VM (`vms.device-tcg.example-ascent-2023-mainline-pix-sng.boot`).
 
 ### Phase 4 — Zero-Alloc Rust 100 Hz Subaru Gen2 Angle Controller & CAN TX Fast Path (**Implemented**)
+
 - Implemented `SubaruAngleController` (`nixpilot_subaru_angle_new/step/free` + `nixpilot_subaru_checksum[_ok]`) in [pkgs/nixpilot-controls/src/lib.rs](file:///home/jhoffer/srcs/openpilot_branches/openpilot-nix/pkgs/nixpilot-controls/src/lib.rs) and wired into `FusedControlsDaemon` via `0007-phase4-rust-subaru-can-fastpath.patch` (`NIXPILOT_NATIVE_CONTROLS=1`).
 - Runs the 100 Hz adaptive angle filter, 198° Ascent EPS ceiling guard, VM jerk/accel rate limiter, and bit-exact `0x124` (`ES_LKAS_ANGLE`) + `0x3C4` (`ES_LKAS_Alert` hands-on nag suppression) CAN frame packing in zero-alloc Rust (`< 1 µs`), delegating only 10 Hz dash/infotainment/cancel frames to `subarucan`.
 

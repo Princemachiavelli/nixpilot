@@ -156,9 +156,11 @@ Because U-Boot starts at its fixed load address (`0x9FC00000` in `xbl_b` `PHDR[1
 | EDL from `orin-nx-aa` | - | passed: `reboot edl` (12 s), write `xbl_b` (3 s), automatic restart |
 
 **PM8998 PON registers** (`pon_regs` in `boot-metrics.jsonl`). Linux can read them too:
+
 ```bash
 sudo dd if=/sys/kernel/debug/regmap/0-00/registers bs=144 count=1 iflag=skip_bytes skip=$((0x8c0*9))
 ```
+
 | Previous boot ended with | `8c0` | `8c2` | `8c4` | `8c5` | `8c7` | others |
 |---|---|---|---|---|---|---|
 | Watchdog bite | 01, 21 | 02 | 40 | 02 | 80 | 00 |
@@ -185,16 +187,19 @@ sudo dd if=/sys/kernel/debug/regmap/0-00/registers bs=144 count=1 iflag=skip_byt
 - **Result of each start:** `/proc/device-tree/chosen/u-boot,splash`, 14 big-endian words: step (8 = last), error, `S2CR`, GDSC, `DSI_CTRL`, PLL, frame count 1 and 2, line, BMP error, time in us, DSI version, DSI error, DSI FIFO status. After a hang, word 8 of a record in `/UBGUARD.LOG` has the step (`boot-metrics.py` does not decode it yet).
 
 Causes of the failures before it worked:
+
 1. **DSI registers are 4 bytes higher than in `dsi.xml`** (`DSI_6G_REG_SHIFT` in Linux). Without this, each write went to a wrong register, and the "DMA done" check read back its own write.
 2. **The hypervisor emulates the global registers of the APPS SMMU, and cannot decode a load or store with writeback.** The compiler made `ldr w20, [x28], #-36` from a plain `readl()`: immediate reset. `CONFIG_KVM_VIRT_INS=y` prevents this in all drivers. The build without the splash does not have it, so there `qcom-hyp-smmu.c` depends on the choice of the compiler.
 3. **`S2CR` type BYPASS becomes FAULT** (read back: `0x20000`), so the display needs a context bank with its translation off.
 
 Open:
+
 - Slow memory in one start with the splash: `UFS.md`, section 9.2, and `DISPLAY.md`. It did not come back in 80 starts with `sdm845-keep-boot-display-clocks.patch`, but the cause is not proven. The splash is off by default, and on in `examples/ascent-2023`.
 - A very short blip on the U-Boot splash, before `magic` shows its picture. The cause is not known. Accepted for now.
 - A deploy installs the U-Boot of the system. A system without `nixpilot.uefiBoot.splash` removes the splash at the next reboot.
 
 Solved (2026-12-29, seen by a person on `comma4`):
+
 - **Black gap of about 1 s before the `magic` splash:** Linux stopped the display clocks as unused at 0.62 s, 15 ms before the display driver took them. The panel then stayed dark until a display off/on pulse. `sdm845-keep-boot-display-clocks.patch` keeps the clocks on.
 - **Flash at the handoff:** this was the off/on pulse. With the clocks on, the panel does not need it: `wake_pulse_ms=-1`, which `nixpilot.uefiBoot.splash` sets.
 - **Blue flash after the `magic` splash:** the gamma curves went to the panel one register for each video frame (2.8 s), so the panel showed half-written values. `drm-msm-dsi-batch-commands.patch` and `panel-dwo-gamma-batch.patch` send all values of one color together: 83 ms.

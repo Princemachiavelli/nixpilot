@@ -6,7 +6,7 @@ Reverse-engineering and live hardware bring-up notes gathered from `comma4`'s st
 
 ## 1. Boot Flow & Slot Selection
 
-```
+```text
 PBL (ROM)
  └─► UFS Boot LUN (1 = xbl_a, 2 = xbl_b)
       └─► XBL_SC (DDR init, PMIC/RPMh, loads AOP / TZ / HYP / XBL_Core)
@@ -18,6 +18,7 @@ PBL (ROM)
 ```
 
 ### Critical Slot Selection Gotcha (Partition Type GUID vs GPT Attributes)
+
 - **XBL locates `abl` strictly by 16-byte Partition Type GUID on `/dev/sde` (UFS LUN 4), NOT by GPT active attribute bits:**
   - Active `abl` Type GUID: `bd6928a1-4ce0-a038-4f3a-1495e3eddffb`
   - Inactive `abl` Type GUID: `4114b077-005d-4e12-ac8c-b493bda684fb`
@@ -45,6 +46,7 @@ PBL (ROM)
 `uefiplatLA.cfg` is stored uncompressed inside `xbl_a.img` (at offset `0xA8368`).
 
 ### Key `[ConfigParameters]`
+
 - `PlatConfigFileName = "uefiplatLA.cfg"` (`OsTypeString = "LA"`, Linux/Android target)
 - `DefaultBDSBootApp = "LinuxLoader"`
 - `DefaultChargerApp = "QcomChargerApp"`
@@ -90,6 +92,7 @@ PBL (ROM)
 ## 4. XBL Quirks Affecting Native UEFI / `systemd-boot` / Linux `CONFIG_EFI_STUB`
 
 ### 4.1 `FatDxe` Requires Spec-Compliant FAT16 on 128 MiB 4K-Sector UFS Partitions
+
 - UFS LUN 0 (`/dev/sda`) has **4096-byte logical sectors**.
 - `/dev/sda11` (`cache`, 128 MiB) has only `32,768` sectors (`< 65,525` clusters even at 1 sector/cluster).
 - Formatting with `mkfs.vfat -F 32` emits `WARNING: Number of clusters for 32 bit FAT is less then suggested minimum` and **XBL's EDK2 `FatDxe` rejects the volume as `EFI_VOLUME_CORRUPTED`**!
@@ -97,12 +100,14 @@ PBL (ROM)
 - Note: Stock AGNOS slot B automatically reformats `/dev/sda11` (`/cache`) back to ext4 if booted. `/dev/sda8` (`vm-system`, 128 MiB) is completely untouched by stock AGNOS if dual-booting stock AGNOS slot B is desired.
 
 ### 4.2 `WRITE_BACK_XN` (`PXN=1`) on `"DXE Heap"` & DDR Breaks Linux `CONFIG_EFI_STUB` Jump After `ExitBootServices()`
+
 - Every memory descriptor in XBL's memory map has `XP` (`PXN=1`) set in XBL's EL1 page tables, and 2018 SDM845 XBL does not implement `EFI_MEMORY_ATTRIBUTE_PROTOCOL`.
 - Furthermore, EDK2 `ArmPkg`'s `CpuSetMemoryAttributes(..., EFI_MEMORY_WB)` preserves existing `EFI_MEMORY_XP` bits instead of clearing them!
 - Modern ARM64 Linux (`efi_enter_kernel()`) jumps into the relocated `Image` right after `ExitBootServices()` while XBL's EL1 MMU is still enabled → **instant `PXN` instruction abort right after `EFI stub: Exiting boot services...`**.
 - **Verified Fix in ABL (`chainloader.c`):** Walk `TTBR0_EL1` directly in EL1 to clear `PXN` (bit 53), `UXN` (bit 54), and hierarchical `PXNTable`/`UXNTable` (bits 59/60) on all DDR mappings (`>= 0x80000000`), clear `SCTLR_EL1.WXN` if set, and flush with `dc cvac` + `tlbi vmalle1` — both before `systemd-boot` and via an `ExitBootServices()` wrapper (with recalculated `bs->Hdr.CRC32`) right after `ExitBootServices()` returns `EFI_SUCCESS`.
 
 ### 4.3 Live UEFI `GetMemoryMap()` Layout & Reclaiming +206 MiB (Verified on `comma4`!)
+
 - Although `uefiplatLA.cfg` only lists 87 MiB of `Conv` (`DXE Heap`), Qualcomm's `DxeCore` dynamically adds the full remaining LPDDR4X from `EFI_RAMPARTITION_PROTOCOL` into GCD as `EfiConventionalMemory` (`Type 7`)!
 - Live `GetMemoryMap()` on `comma4` reports **`3,469 MiB` (`0xD8D` MiB)** of `EfiConventionalMemory`:
   - `0x80000000 .. 0x85600000` (86 MiB): `Type 0` (Reserved — unused Android `"Kernel"` slot)
@@ -119,6 +124,7 @@ PBL (ROM)
 - **Splash screen note:** XBL initializes the DSI panel to black at `0x9D400000`; the comma splash logo is drawn by stock Android ABL (from the `splash` partition), not XBL — so our minimal `abl-uefi-chainloader` keeps the screen cleanly black until openpilot UI starts (while preserving `DPU continuous splash handoff complete` in the 2 MiB `0x9D400000..0x9D600000` window).
 
 ### 4.4 UEFI Runtime Services
+
 - `VariableServicesFlag` is `0` in `uefiplatLA.cfg`, and calling `SetVirtualAddressMap()` on Qualcomm SDM845 XBL is notoriously fragile under mainline Linux.
 - Pass `efi=noruntime` on the Linux kernel command line (keeps full EFI stub boot + EFI memory map + GOP framebuffer while skipping `SetVirtualAddressMap()`).
 
@@ -127,6 +133,7 @@ PBL (ROM)
 ## 5. Replacing XBL_Core: Exact Binary Layout & Implementation Plan
 
 ### 5.1 Audited `xbl_a.img` ELF64 Structure (3,670,016 bytes)
+
 Inspecting all 16 PHDRs of `comma4`'s `xbl_a.img` shows the exact memory & module split:
 
 - **`PHDR[0]`** (`0x0`, `960 B`): ELF64 header + 16 program headers.
@@ -140,9 +147,10 @@ Inspecting all 16 PHDRs of `comma4`'s `xbl_a.img` shows the exact memory & modul
 - **`PHDR[13..15]`** (`0x85E35000..0x85EF2804` DDR, ~580 KiB): **`XBL_RamDump`** (`XBLRamDump.c`, `05c6:900e` Sahara/SD/raw crashdump handler) + early DDI/clock/display config blobs.
 
 Inside stock **`PHDR[11]` (`XBL_Core`)**:
-  1. `0x000FE8` (`type=0x03`, `160 KiB`): Qualcomm `SEC` module
-  2. `0x029000` (`type=0x02`, `9.4 KiB`): `uefiplat.cfg` (`uefiplatLA.cfg`, uncompressed)
-  3. `0x02B4D8` (`type=0x0B`, `1.56 MiB` gzip → `5.37 MiB` uncompressed): `MainFV` containing **85 modules**:
+
+1. `0x000FE8` (`type=0x03`, `160 KiB`): Qualcomm `SEC` module
+2. `0x029000` (`type=0x02`, `9.4 KiB`): `uefiplat.cfg` (`uefiplatLA.cfg`, uncompressed)
+3. `0x02B4D8` (`type=0x0B`, `1.56 MiB` gzip → `5.37 MiB` uncompressed): `MainFV` containing **85 modules**:
      - **~25 standard upstream EDK2 modules:** `DxeCore`, `ArmCpuDxe`, `ArmGicDxe`, `ArmTimerDxe`, `RuntimeDxe`, `WatchdogTimer`, `EmuVariableRuntimeDxe`, `ResetRuntimeDxe`, `MetronomeDxe`, `DevicePathDxe`, `DiskIoDxe`, `PartitionDxe`, `Fat`, `SimpleTextInOutSerial`, `GraphicsConsoleDxe`, `ConSplitterDxe`, `HiiDatabase`, `FontDxe`, etc.
      - **~30 Qualcomm SDM845 platform/silicon DXEs:** `UFSDxe`, `DisplayDxe`, `PmicDxe`, `ClockDxe`, `SPMI`, `DALTLMM`, `GpiDxe`, `I2C`, `DALSys`, `RpmhDxe`, `CmdDbDxe`, `SmemDxe`, `NpaDxe`, `CPRDxe`, `PdcDxe`, `HALIOMMU`, `ChipInfo`, `DDRInfoDxe`, `TzDxe`, `RngDxe`, `QcomBds`, etc.
      - **~25+ dead phone/Android modules (~1.5+ MiB of boot bloat on `comma4`):**
@@ -159,6 +167,7 @@ Inside stock **`PHDR[11]` (`XBL_Core`)**:
 Keeping `xbl_a` (LUN 1) untouched as instant fallback, all work targets **`xbl_b` (LUN 2)** using `PHDR[11]` (`0x9FC00000`, 2 MiB):
 
 #### Phase 1 — `xbl_b` ELF Repack & Hash Verification Gate (**PASSED on live `comma4`!**)
+
 - **Verified fact:** `xbl_a.img` and `xbl_b.img` have **`sig_size = 0, cert_chain_size = 0`** in `PHDR[1]` (`0x1000..0x1228`) — **no RSA signature at all**, only a 16×32-byte SHA-256 segment hash table starting at `0x1028` (`PHDR[11]` hash is at `0x1188`).
 - **Live gate test PASSED:** Patched `PHDR[11]` (`uefiplat.cfg` comment `DDR` → `NIX`) on `xbl_b`, updated the 32-byte SHA-256 at `0x1188`, flashed `xbl_b` (leaving `xbl_a` untouched), and booted cleanly all the way into NixOS Linux 7.3.9 (`MemTotal = 3,738,056 KiB`, `0` failed units).
 - *(Side note: stock Qualcomm `SEC` asserts if `"DXE Heap"` is changed from `WRITE_BACK_XN` → `WRITE_BACK` in `uefiplat.cfg`, dropping to `05c6:900e` crashdump — confirming `PBL` loaded `xbl_b` and our own `PHDR[11]` won't have that assert.)*
@@ -166,6 +175,7 @@ Keeping `xbl_a` (LUN 1) untouched as instant fallback, all work targets **`xbl_b
   - **Key lesson:** `CapsuleRuntimeDxe` (`gEfiCapsuleArchProtocolGuid`) is a mandatory EDK2 Architectural Protocol required by `DxeCore` before invoking `QcomBds` (and in `HALIOMMU`/`GpiDxe` `DEPEX`) — it must always be kept when pruning `MainFV`.
 
 #### Phase 2 — From-Source Mainline EDK2 `XBL_Core` (`tianocore/edk2` + `edk2-platforms`)
+
 Replace `PHDR[11]` (`0x9FC00000`, 2 MiB) entirely with a minimal, 100%-from-source **mainline EDK2 AArch64 FD** built in Nix (`pkgs/xbl-edk2/`):
 
 1. **`SEC` + Early Entry (`0x9FC00000`):**
@@ -187,11 +197,13 @@ Replace `PHDR[11]` (`0x9FC00000`, 2 MiB) entirely with a minimal, 100%-from-sour
    - Bonus: include a built-in hardware fallback (if `systemd-boot` fails or a button/cookie triggers, write `DloadCookieAddr = 0x01FD3000 = 0x10` + PSCI warm reset straight into EDL — zero USB-C unplugs!).
 
 #### Phase 3 — Verify & Benchmark vs Stock XBL
+
 - Verify `ExitBootServices()` → Linux 7.3.9 `CONFIG_EFI_STUB=y` with `efi=noruntime`, KASLR, full `3,738+ MiB` `MemTotal`, `mpss` (LTE+GPS), `adsp`, `venus`, `camss`, `adreno`, `panel-dwo-240x536`, and `systemd-boot` boot counting.
 - **Check TZ/SCM side effects carefully:** Confirm whether dropping stock `TzDxe` / `ScmDxe` / `PmicDxe` / `ClockDxe` affects `mpss`/`adsp`/`venus` PIL loading, `qcom_scm` calls, or `panel-dwo` init in Linux (since `XBL_SC` already loads TZ/HYP/AOP and Linux `qcom_scm` + `rpmh` + `gcc` drivers re-initialize clocks/regulators themselves, most should work — any single missing init like `UFS` or `DSI` power rail can be isolated cleanly!).
 - Benchmark cold power-on → `openpilot` UI time (expected **~1.5–2.5 s faster** than stock XBL by eliminating `QcomChargerApp`, `VerifiedBoot`, `UsbConfig`, `Sdcc`, and 80+ DXE dispatches!).
 
 ### 5.3 Chosen Path for Phase 2: Mainline U-Boot (`2026.10`, `qcom_defconfig` + `CONFIG_EFI_LOADER=y`) in `PHDR[11]`
+
 - Implemented in `pkgs/xbl-uboot/` (`nix build .#packages.x86_64-linux.xbl-uboot`):
   - **Upstream U-Boot `2026.10`** already has native `QCOM_BOOT_SOURCE_XBL` (`board.c`), SDM845 `ufs-qcom` + `phy-qcom-qmp-ufs`, `clk-qcom-sdm845`, `qcom-rpmh`, `msm_geni_serial`, `rng-msm`, `carve_out_reserved_memory()` (maps all `no-map` TZ/HYP/PIL nodes as `PTE_TYPE_FAULT`), and full UEFI `EFI_LOADER` (`bootefi bootmgr`).
   - **Built & verified offline:**
@@ -205,4 +217,3 @@ Replace `PHDR[11]` (`0x9FC00000`, 2 MiB) entirely with a minimal, 100%-from-sour
   1. Flash `xbl_b_uboot.img` to `xbl_b` (keeping `xbl_a` untouched on LUN 1).
   2. Verify `XBL_SC → U-Boot @ 0x9FC00000 → scsi scan → bootefi bootmgr → \EFI\BOOT\BOOTAA64.EFI (systemd-boot) → Linux 7.3.9`.
   3. Verify cold display init (`panel-dwo-240x536` without stock `DisplayDxe`), `mpss`/`adsp`/`venus`/`camss`/`adreno`, `MemTotal`, and pre-Linux boot speed!
-

@@ -7,6 +7,7 @@ with a mainline U-Boot u-boot.bin (qcom_defconfig + CONFIG_EFI_LOADER=y) and upd
 Keeps XBL_SC (PHDR[0..10, 12..15] — LPDDR4X PHY training, PMIC/RPMh, AOP/TZ/HYP loader)
 100% intact, and verifies all 16 PHDR SHA-256 hashes before writing output.
 """
+
 import hashlib
 import struct
 import sys
@@ -21,7 +22,9 @@ HASH_TABLE_OFF = 0x1028  # PHDR[1] (0x1000) + 40-byte MBN v5 header
 
 def verify_all_hashes(buf: bytes) -> None:
     for i in range(16):
-        _, _, p_off, _, _, p_filesz, _, _ = struct.unpack_from("<IIQQQQQQ", buf, 0x40 + i * 56)
+        _, _, p_off, _, _, p_filesz, _, _ = struct.unpack_from(
+            "<IIQQQQQQ", buf, 0x40 + i * 56
+        )
         stored = buf[HASH_TABLE_OFF + i * 32 : HASH_TABLE_OFF + (i + 1) * 32]
         if i == 1 or p_filesz == 0:
             expected = b"\x00" * 32
@@ -35,7 +38,10 @@ def verify_all_hashes(buf: bytes) -> None:
 
 def main() -> None:
     if len(sys.argv) != 4:
-        print(f"usage: {sys.argv[0]} <stock-xbl.img> <u-boot.bin> <out-xbl-uboot.img>", file=sys.stderr)
+        print(
+            f"usage: {sys.argv[0]} <stock-xbl.img> <u-boot.bin> <out-xbl-uboot.img>",
+            file=sys.stderr,
+        )
         sys.exit(2)
 
     stock_path, uboot_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -68,7 +74,9 @@ def main() -> None:
 
     w0 = struct.unpack_from("<I", uboot, 0)[0]
     if (w0 >> 26) != 0x5:
-        raise SystemExit(f"ERROR: u-boot.bin word[0]=0x{w0:08x} is not an AArch64 B instruction")
+        raise SystemExit(
+            f"ERROR: u-boot.bin word[0]=0x{w0:08x} is not an AArch64 B instruction"
+        )
 
     # Build 2 MiB PHDR[11] payload padded with 0xFF
     payload = uboot + b"\xff" * (XBL_CORE_SIZE - len(uboot))
@@ -86,8 +94,8 @@ def main() -> None:
 
     print(
         f"Packed {out_path} ({len(xbl)} bytes): "
-        f"u-boot.bin={len(uboot)} bytes ({len(uboot)/1024:.1f} KiB) at 0x{XBL_CORE_PADDR:x}, "
-        f"entry B +0x{(w0 & 0x3ffffff) * 4:x}, PHDR[11] sha256={new_hash.hex()[:16]}..."
+        f"u-boot.bin={len(uboot)} bytes ({len(uboot) / 1024:.1f} KiB) at 0x{XBL_CORE_PADDR:x}, "
+        f"entry B +0x{(w0 & 0x3FFFFFF) * 4:x}, PHDR[11] sha256={new_hash.hex()[:16]}..."
     )
 
 

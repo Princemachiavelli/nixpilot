@@ -1107,7 +1107,7 @@ class AscentClosedLoopHarness:
         if frame % 5 == 0:
             cs_dh = SimpleNamespace(
                 vEgo=v_ego,
-            vEgoRaw=v_ego,
+                vEgoRaw=v_ego,
                 leftBlinker=left_blinker,
                 rightBlinker=right_blinker,
                 steeringPressed=steering_pressed,

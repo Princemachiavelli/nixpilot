@@ -356,9 +356,15 @@ class TestVisionSignsDaemon(unittest.TestCase):
     def test_truck_towing_55_mph_sign_filtered_on_65_plus_freeway(self):
         now = [200.0]
         boot_ns = [200_000_000_000]
-        cfg = SIGNS_MOD.parse_config({"speedHoldSeconds": 10.0, "intervalSeconds": 0.20})
-        det_55 = SimpleNamespace(speed_limit_mph=55, confidence=0.95, strong_consensus=True)
-        det_65 = SimpleNamespace(speed_limit_mph=65, confidence=0.94, strong_consensus=True)
+        cfg = SIGNS_MOD.parse_config(
+            {"speedHoldSeconds": 10.0, "intervalSeconds": 0.20}
+        )
+        det_55 = SimpleNamespace(
+            speed_limit_mph=55, confidence=0.95, strong_consensus=True
+        )
+        det_65 = SimpleNamespace(
+            speed_limit_mph=65, confidence=0.94, strong_consensus=True
+        )
         core = FakeSignCore(detection=det_65, stops=[], used_dsp=True)
         sm = FakeSubMaster(started=True, gear="drive")
         sm.alive["mapdOut"] = True
@@ -407,8 +413,12 @@ class TestVisionSignsDaemon(unittest.TestCase):
                 "higherSpeedWindowSeconds": 120.0,
             }
         )
-        det_55 = SimpleNamespace(speed_limit_mph=55, confidence=0.95, strong_consensus=True)
-        det_65 = SimpleNamespace(speed_limit_mph=65, confidence=0.94, strong_consensus=True)
+        det_55 = SimpleNamespace(
+            speed_limit_mph=55, confidence=0.95, strong_consensus=True
+        )
+        det_65 = SimpleNamespace(
+            speed_limit_mph=65, confidence=0.94, strong_consensus=True
+        )
         core = FakeSignCore(detection=det_65, stops=[], used_dsp=True)
         sm = FakeSubMaster(started=True, gear="drive")
         # mapd has motorway tile loaded but no OSM maxspeed tag (speedLimit == 0, like CA-14 seg 16/17)

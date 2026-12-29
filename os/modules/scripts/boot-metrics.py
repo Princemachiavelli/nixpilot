@@ -478,7 +478,9 @@ def main() -> None:
     if uboot_health.get("early_failures", 0) or uboot_health.get("hang_count", 1) > 1:
         print("<4>U-Boot: one or more starts before this one did not get to Linux")
     if hang_console:
-        print(f"<4>U-Boot: a watchdog bite ended an earlier start, kernel console: {METRICS_JSONL.with_name(hang_console)}")
+        print(
+            f"<4>U-Boot: a watchdog bite ended an earlier start, kernel console: {METRICS_JSONL.with_name(hang_console)}"
+        )
     if ubguard_log is not None:
         print(f"<4>U-Boot: ubguard ran its recovery, last starts: {ubguard_log}")
     print(

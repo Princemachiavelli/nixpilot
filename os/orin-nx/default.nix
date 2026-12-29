@@ -408,11 +408,13 @@ in
       stopIfChanged = false;
       serviceConfig = {
         ExecStart = "${pkgs.wpa_supplicant}/bin/wpa_supplicant -i %i -c /etc/wpa_supplicant/wpa_supplicant-wlan.conf -s";
-        ExecStartPost = pkgs.writeShellScript "nixpilot-orin-wifi-tune" ''
-          IFACE="$1"
-          ${pkgs.iw}/bin/iw dev "$IFACE" set power_save off 2>/dev/null || true
-          ${pkgs.iproute2}/bin/tc qdisc replace dev "$IFACE" root pfifo_fast 2>/dev/null || true
-        '' + " %i";
+        ExecStartPost =
+          pkgs.writeShellScript "nixpilot-orin-wifi-tune" ''
+            IFACE="$1"
+            ${pkgs.iw}/bin/iw dev "$IFACE" set power_save off 2>/dev/null || true
+            ${pkgs.iproute2}/bin/tc qdisc replace dev "$IFACE" root pfifo_fast 2>/dev/null || true
+          ''
+          + " %i";
         ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         RuntimeDirectory = "wpa_supplicant";
         RuntimeDirectoryMode = "0750";
@@ -515,34 +517,34 @@ in
               _kfinal: kprev: {
                 nvidia-oot-modules = kprev.nvidia-oot-modules.overrideAttrs (old: {
                   postPatch = (old.postPatch or "") + ''
-                    find . -name '*.sh' -exec chmod +x {} +
-                    if [ -f nvidia-oot/drivers/scsi/ufs/ufs-tegra-common.c ]; then
-                      ${prev.buildPackages.python3}/bin/python3 - <<'PY'
-import pathlib, re
-p = pathlib.Path("nvidia-oot/drivers/scsi/ufs/ufs-tegra-common.c")
-src = p.read_text()
-old_sig = re.compile(
-    r"#if defined\(NV_UFS_HBA_VARIANT_OPS_PWR_CHANGE_NOTIFY_HAS_CONST_ARG\).*?#endif\n\{\n",
-    re.DOTALL,
-)
-new_sig = (
-    "static int ufs_tegra_pwr_change_notify(struct ufs_hba *hba,\n"
-    "\t\tenum ufs_notify_change_status status,\n"
-    "\t\tstruct ufs_pa_layer_attr *dev_req_params)\n"
-    "{\n"
-    "\tstruct ufs_pa_layer_attr dev_max_copy;\n"
-    "\tconst struct ufs_pa_layer_attr *dev_max_params = &dev_max_copy;\n"
-)
-src2, n = old_sig.subn(new_sig, src, count=1)
-assert n == 1, "failed to patch ufs_tegra_pwr_change_notify signature"
-src2 = src2.replace(
-    "\t\tmemcpy(dev_req_params, dev_max_params,\n\t\t       sizeof(struct ufs_pa_layer_attr));",
-    "\t\tdev_max_copy = *dev_req_params;",
-    1,
-)
-p.write_text(src2)
-PY
-                    fi
+                                        find . -name '*.sh' -exec chmod +x {} +
+                                        if [ -f nvidia-oot/drivers/scsi/ufs/ufs-tegra-common.c ]; then
+                                          ${prev.buildPackages.python3}/bin/python3 - <<'PY'
+                    import pathlib, re
+                    p = pathlib.Path("nvidia-oot/drivers/scsi/ufs/ufs-tegra-common.c")
+                    src = p.read_text()
+                    old_sig = re.compile(
+                        r"#if defined\(NV_UFS_HBA_VARIANT_OPS_PWR_CHANGE_NOTIFY_HAS_CONST_ARG\).*?#endif\n\{\n",
+                        re.DOTALL,
+                    )
+                    new_sig = (
+                        "static int ufs_tegra_pwr_change_notify(struct ufs_hba *hba,\n"
+                        "\t\tenum ufs_notify_change_status status,\n"
+                        "\t\tstruct ufs_pa_layer_attr *dev_req_params)\n"
+                        "{\n"
+                        "\tstruct ufs_pa_layer_attr dev_max_copy;\n"
+                        "\tconst struct ufs_pa_layer_attr *dev_max_params = &dev_max_copy;\n"
+                    )
+                    src2, n = old_sig.subn(new_sig, src, count=1)
+                    assert n == 1, "failed to patch ufs_tegra_pwr_change_notify signature"
+                    src2 = src2.replace(
+                        "\t\tmemcpy(dev_req_params, dev_max_params,\n\t\t       sizeof(struct ufs_pa_layer_attr));",
+                        "\t\tdev_max_copy = *dev_req_params;",
+                        1,
+                    )
+                    p.write_text(src2)
+                    PY
+                                        fi
                   '';
                 });
               }

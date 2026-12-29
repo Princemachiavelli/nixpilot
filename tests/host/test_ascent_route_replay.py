@@ -287,7 +287,9 @@ class TestMultiScenarioOpenLoopReplay:
         angles: list[float] = []
         cur_angle = 0.0
         for step in range(300):  # 3.0s @ 100 Hz (150 0x124 frames @ 50 Hz)
-            cs_step = structs.CarState.new_message(vEgo=6.0, vEgoRaw=6.0, steeringAngleDeg=cur_angle)
+            cs_step = structs.CarState.new_message(
+                vEgo=6.0, vEgoRaw=6.0, steeringAngleDeg=cur_angle
+            )
             CI_cc.CS.out = cs_step
             cc_msg = structs.CarControl.new_message(enabled=True, latActive=True)
             cc_msg.actuators.steeringAngleDeg = 250.0  # exceeds +/-190 deg EPS cap

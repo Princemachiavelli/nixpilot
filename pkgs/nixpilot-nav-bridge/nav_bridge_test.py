@@ -167,11 +167,11 @@ class TestNavBridgeHttp(unittest.TestCase):
         self.assertIn(b"nixpilot E2E HUD", body)
         self.assertIn(b"EventSource('/events')", body)
         self.assertIn(b"MODEL / PLAN / E2E DEBUG", body)
-        self.assertIn(b"id=\"debugPanel\"", body)
-        self.assertIn(b"id=\"btnDebug\"", body)
-        self.assertIn(b"id=\"btnBle\"", body)
+        self.assertIn(b'id="debugPanel"', body)
+        self.assertIn(b'id="btnDebug"', body)
+        self.assertIn(b'id="btnBle"', body)
         self.assertIn(b"7a6e0001-4e69-7850-696c-6f744e617600", body)
-        self.assertIn(b"id=\"btnCopyDbg\"", body)
+        self.assertIn(b'id="btnCopyDbg"', body)
 
         code, sw_body = self._req("GET", "/sw.js")
         self.assertEqual(code, 200)
@@ -507,7 +507,13 @@ class TestNavBridgeHttp(unittest.TestCase):
 
         # MADS paused at standstill
         dbg = compute_e2e_debug(
-            {**car_ok, "lat_active": False, "v_ms": 0.0, "v_mph": 0.0, "standstill": True},
+            {
+                **car_ok,
+                "lat_active": False,
+                "v_ms": 0.0,
+                "v_mph": 0.0,
+                "standstill": True,
+            },
             nav_l_near,
             mp_pred,
             {"panda_allowed": True},
@@ -697,7 +703,9 @@ class TestNavBridgeHttp(unittest.TestCase):
         srv = BleGattServer(self.store, TelemetryReader(enabled=False), hist)
         conn = FakeConn()
 
-        def mk_call(path: str, iface: str, member: str, sig: str | None = None, body: tuple = ()):
+        def mk_call(
+            path: str, iface: str, member: str, sig: str | None = None, body: tuple = ()
+        ):
             m = new_method_call(
                 DBusAddress(path, bus_name=_mod.BLE_BUS_NAME, interface=iface),
                 member,
@@ -710,7 +718,11 @@ class TestNavBridgeHttp(unittest.TestCase):
 
         # 1. GetManagedObjects
         srv.handle_dbus_message(
-            mk_call(_mod.BLE_APP_PATH, "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"),
+            mk_call(
+                _mod.BLE_APP_PATH,
+                "org.freedesktop.DBus.ObjectManager",
+                "GetManagedObjects",
+            ),
             conn,
         )
         self.assertEqual(len(conn.sent), 1)
@@ -737,7 +749,9 @@ class TestNavBridgeHttp(unittest.TestCase):
 
         # 3. StartNotify + push_telemetry emits PropertiesChanged chunks
         srv.handle_dbus_message(
-            mk_call(_mod.BLE_TELEMETRY_PATH, "org.bluez.GattCharacteristic1", "StartNotify"),
+            mk_call(
+                _mod.BLE_TELEMETRY_PATH, "org.bluez.GattCharacteristic1", "StartNotify"
+            ),
             conn,
         )
         self.assertTrue(srv.notifying)
@@ -776,13 +790,16 @@ class TestNavBridgeHttp(unittest.TestCase):
 
         # 6. StopNotify disables notifying
         srv.handle_dbus_message(
-            mk_call(_mod.BLE_TELEMETRY_PATH, "org.bluez.GattCharacteristic1", "StopNotify"),
+            mk_call(
+                _mod.BLE_TELEMETRY_PATH, "org.bluez.GattCharacteristic1", "StopNotify"
+            ),
             conn,
         )
         self.assertFalse(srv.notifying)
 
     def test_param_store_unknown_key_does_not_crash(self):
         """Missing/removed openpilot param keys (e.g. ExperimentalMode) must return False/None, not crash BLE."""
+
         class _RaisingParams:
             def get_bool(self, key):
                 raise KeyError(f"UnknownKeyName: {key}")
@@ -795,7 +812,9 @@ class TestNavBridgeHttp(unittest.TestCase):
         store._params = _RaisingParams()
         self.assertFalse(store.get_bool("ExperimentalMode"))
         self.assertIsNone(store.get_json("NavDestination"))
-        frame = _mod.build_ble_telemetry_frame(store, _mod.TelemetryReader(enabled=False))
+        frame = _mod.build_ble_telemetry_frame(
+            store, _mod.TelemetryReader(enabled=False)
+        )
         self.assertIn("e2e_debug", frame)
         self.assertFalse(frame["e2e_debug"]["experimental_mode"])
 

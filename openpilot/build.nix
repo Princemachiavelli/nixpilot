@@ -258,7 +258,9 @@ stdenv.mkDerivation {
         python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' "$d"
       fi
     done
-    for d in ${lib.optionalString (!(device && deviceTinygrad != null)) "$out/tinygrad_repo"} $out/jetlink_repo; do
+    for d in ${
+      lib.optionalString (!(device && deviceTinygrad != null)) "$out/tinygrad_repo"
+    } $out/jetlink_repo; do
       if [ -d "$d" ]; then
         python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' "$d" || true
       fi

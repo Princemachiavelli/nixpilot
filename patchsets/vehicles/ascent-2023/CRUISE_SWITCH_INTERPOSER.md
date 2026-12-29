@@ -129,6 +129,7 @@ Complete zero-collision layout for your **Arduino Nano (ATmega328P 5 V)** with *
 ![50x70mm Perfboard Layout](cruise_switch_perfboard_50x70.svg)
 
 Roomy permanent soldered layout for the `50 × 70 mm` double-sided green perfboard + `3-pin 5.08 mm` screw terminal + `1×40` female headers (cut to two 15-pin Nano sockets):
+
 - **Arduino Nano (on 2× 15-pin female sockets):** `Col 1` (`D13..VIN`) & `Col 7` (`D12..TX1`), `Rows 2–16` (USB at top edge).
 - **6× Omron `G3VM-61A1`:** `Col 13` (Pins 1–2, **Pin 1 dot = top-left**) & `Col 16` (Pins 4–3), spaced every 3 rows (`Rows 1–2, 4–5, 7–8, 10–11, 13–14, 16–17`) with a full blank row between every chip and `Col 14–15` kept empty for galvanic isolation.
 - **Large resistor spacing:** Every resistor spans **5–7 holes (`12.7–17.8 mm`)** completely flat (fits 1/4 W, 1/2 W, or 1 W resistors with zero crowding).

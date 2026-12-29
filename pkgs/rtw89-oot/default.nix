@@ -21,16 +21,19 @@ let
   # Strip `O=...` from kernel.makeFlags so kbuild uses KDIR's build output cleanly.
   kernelMakeFlags = lib.filter (flag: !(lib.hasPrefix "O=" flag)) kernel.makeFlags;
 
-  firmware = runCommand "rtw89-oot-firmware-7.3-${shortRev}" {
-    meta = {
-      description = "Realtek RTW89 firmware bundled with morrownr/rtw89 (${shortRev})";
-      license = lib.licenses.unfreeRedistributableFirmware;
-      priority = 5;
-    };
-  } ''
-    mkdir -p $out/lib/firmware/rtw89
-    cp -a ${src}/firmware/*.bin $out/lib/firmware/rtw89/
-  '';
+  firmware =
+    runCommand "rtw89-oot-firmware-7.3-${shortRev}"
+      {
+        meta = {
+          description = "Realtek RTW89 firmware bundled with morrownr/rtw89 (${shortRev})";
+          license = lib.licenses.unfreeRedistributableFirmware;
+          priority = 5;
+        };
+      }
+      ''
+        mkdir -p $out/lib/firmware/rtw89
+        cp -a ${src}/firmware/*.bin $out/lib/firmware/rtw89/
+      '';
 in
 stdenv.mkDerivation {
   __structuredAttrs = true;

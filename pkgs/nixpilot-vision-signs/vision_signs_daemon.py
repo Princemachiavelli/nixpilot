@@ -431,8 +431,11 @@ class VisionSignsService:
                     and (t1 - self._last_higher_speed_time)
                     <= self.config.higher_speed_window_seconds
                 )
-                if self.config.filter_truck_speed_signs and is_likely_truck_towing_speed_sign(
-                    mph, mapd_mph, recent_higher_speed=recent_higher
+                if (
+                    self.config.filter_truck_speed_signs
+                    and is_likely_truck_towing_speed_sign(
+                        mph, mapd_mph, recent_higher_speed=recent_higher
+                    )
                 ):
                     LOG.debug(
                         "Filtered likely truck/towing %d mph sign (mapd=%.1f mph, recent_higher=%s)",
@@ -458,7 +461,9 @@ class VisionSignsService:
             else:
                 stops = getattr(self.core, "stop_detections", None) or ()
                 best = max(
-                    stops, key=lambda s: float(getattr(s, "confidence", 0.0)), default=None
+                    stops,
+                    key=lambda s: float(getattr(s, "confidence", 0.0)),
+                    default=None,
                 )
                 if (
                     best is not None

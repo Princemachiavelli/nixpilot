@@ -843,7 +843,9 @@ def compute_e2e_debug(
             base_gate.update(
                 {
                     "status": "APPROACH" if dist > win else "BLOCKED",
-                    "tone": "amber" if (dist <= win + 18.0 and p_prob >= 0.4) else "blue",
+                    "tone": "amber"
+                    if (dist <= win + 18.0 and p_prob >= 0.4)
+                    else "blue",
                     "blocker": "DIST_OUTSIDE_WIN",
                     "summary": f"DIST {dist:.1f}m > gate {win:.1f}m{pred_note}",
                 }
@@ -1055,9 +1057,15 @@ def _extract_model_plan(m_raw: Any, v_ms: float) -> dict[str, Any]:
                 turn_plan_w *= curb_scale
 
     dis = getattr(m_raw.meta, "disengagePredictions", None)
-    dis_gas = max((_safe_float(v) for v in getattr(dis, "gasDisengageProbs", ())), default=0.0)
-    dis_brk = max((_safe_float(v) for v in getattr(dis, "brakeDisengageProbs", ())), default=0.0)
-    dis_str = max((_safe_float(v) for v in getattr(dis, "steerOverrideProbs", ())), default=0.0)
+    dis_gas = max(
+        (_safe_float(v) for v in getattr(dis, "gasDisengageProbs", ())), default=0.0
+    )
+    dis_brk = max(
+        (_safe_float(v) for v in getattr(dis, "brakeDisengageProbs", ())), default=0.0
+    )
+    dis_str = max(
+        (_safe_float(v) for v in getattr(dis, "steerOverrideProbs", ())), default=0.0
+    )
 
     lead_info = None
     leads = getattr(m_raw, "leadsV3", ())
@@ -1086,7 +1094,9 @@ def _extract_model_plan(m_raw: Any, v_ms: float) -> dict[str, Any]:
         "turn_plan_weight": round(turn_plan_w, 2),
         "turn_speed_scale": round(speed_scale, 2),
         "turn_curb_scale": round(curb_scale, 2),
-        "exec_ms": round(_safe_float(getattr(m_raw, "modelExecutionTime", 0.0)) * 1000.0, 1),
+        "exec_ms": round(
+            _safe_float(getattr(m_raw, "modelExecutionTime", 0.0)) * 1000.0, 1
+        ),
         "frame_drop_pct": round(_safe_float(getattr(m_raw, "frameDropPerc", 0.0)), 1),
         "confidence": str(getattr(m_raw, "confidence", "")),
         "engaged_prob": round(_safe_float(getattr(m_raw.meta, "engagedProb", 0.0)), 2),
@@ -1302,7 +1312,9 @@ class TelemetryReader:
                 co = self._sm["carOutput"] if self._sm.alive["carOutput"] else None
                 act_deg = _safe_float(cs_raw.steeringAngleDeg)
                 cmd_deg = (
-                    _safe_float(cc.actuators.steeringAngleDeg) if cc is not None else 0.0
+                    _safe_float(cc.actuators.steeringAngleDeg)
+                    if cc is not None
+                    else 0.0
                 )
                 out_deg = (
                     _safe_float(co.actuatorsOutput.steeringAngleDeg)
@@ -1350,7 +1362,9 @@ class TelemetryReader:
                 model = {
                     "path": _sample_xy(m_raw.position),
                     "lane_lines": [_sample_xy(ll) for ll in m_raw.laneLines],
-                    "lane_probs": [round(_safe_float(p), 2) for p in m_raw.laneLineProbs],
+                    "lane_probs": [
+                        round(_safe_float(p), 2) for p in m_raw.laneLineProbs
+                    ],
                     "road_edges": [_sample_xy(re) for re in m_raw.roadEdges],
                 }
                 model_plan = _extract_model_plan(m_raw, v_ms)
@@ -1429,7 +1443,9 @@ class TelemetryReader:
                 pstates = list(self._sm["pandaStates"])
                 controls_plan.update(
                     {
-                        "panda_allowed": any(bool(ps.controlsAllowed) for ps in pstates),
+                        "panda_allowed": any(
+                            bool(ps.controlsAllowed) for ps in pstates
+                        ),
                         "safety_tx_blocked": sum(
                             int(getattr(ps, "safetyTxBlocked", 0)) for ps in pstates
                         ),
@@ -1473,7 +1489,7 @@ def render_manifest() -> bytes:
 
 
 def render_service_worker() -> bytes:
-    return """const CACHE = 'nixpilot-hud-v2';
+    return b"""const CACHE = 'nixpilot-hud-v2';
 const ASSETS = ['/hud', '/manifest.webmanifest'];
 self.addEventListener('install', ev => {
   ev.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
@@ -1497,7 +1513,7 @@ self.addEventListener('fetch', ev => {
     }).catch(() => caches.match(ev.request))
   );
 });
-""".encode("utf-8")
+"""
 
 
 def render_html(status: dict[str, Any]) -> bytes:
@@ -3135,7 +3151,9 @@ def ble_encode_chunks(
         return [bytes([msg_id & 0xFF, 0, 1])]
     total = (len(payload) + max_payload - 1) // max_payload
     if total > 255:
-        raise ValueError(f"BLE payload too large ({len(payload)} bytes -> {total} chunks)")
+        raise ValueError(
+            f"BLE payload too large ({len(payload)} bytes -> {total} chunks)"
+        )
     mid = msg_id & 0xFF
     return [
         bytes([mid, idx, total]) + payload[idx * max_payload : (idx + 1) * max_payload]
@@ -3454,7 +3472,12 @@ class BleGattServer:
             req_iface = msg.body[0] if msg.body else ""
             props = self._props_for(path, req_iface)
             if props is None:
-                err = new_error(msg, "org.freedesktop.DBus.Error.InvalidArgs", "s", (f"unknown {path} {req_iface}",))
+                err = new_error(
+                    msg,
+                    "org.freedesktop.DBus.Error.InvalidArgs",
+                    "s",
+                    (f"unknown {path} {req_iface}",),
+                )
                 conn.send(err, serial=self._alloc_serial())
             else:
                 rep = new_method_return(msg, "a{sv}", (props,))
@@ -3466,7 +3489,12 @@ class BleGattServer:
             prop_name = msg.body[1] if len(msg.body) > 1 else ""
             props = self._props_for(path, req_iface)
             if props is None or prop_name not in props:
-                err = new_error(msg, "org.freedesktop.DBus.Error.InvalidArgs", "s", (f"unknown {prop_name}",))
+                err = new_error(
+                    msg,
+                    "org.freedesktop.DBus.Error.InvalidArgs",
+                    "s",
+                    (f"unknown {prop_name}",),
+                )
                 conn.send(err, serial=self._alloc_serial())
             else:
                 rep = new_method_return(msg, "v", (props[prop_name],))
@@ -3491,7 +3519,9 @@ class BleGattServer:
             if member == "ReadValue":
                 offset = self._read_offset(msg.body[0] if msg.body else {})
                 data = self._last_telemetry_chunk[offset:]
-                conn.send(new_method_return(msg, "ay", (data,)), serial=self._alloc_serial())
+                conn.send(
+                    new_method_return(msg, "ay", (data,)), serial=self._alloc_serial()
+                )
                 return
 
         if path == BLE_COMMAND_PATH and member == "WriteValue":
@@ -3513,7 +3543,9 @@ class BleGattServer:
         if path == BLE_HISTORY_PATH and member == "ReadValue":
             offset = self._read_offset(msg.body[0] if msg.body else {})
             data = self._history_bytes()[offset:]
-            conn.send(new_method_return(msg, "ay", (data,)), serial=self._alloc_serial())
+            conn.send(
+                new_method_return(msg, "ay", (data,)), serial=self._alloc_serial()
+            )
             return
 
         err = new_error(
@@ -3619,7 +3651,9 @@ class BleGattServer:
                     dbus_addr,
                     "AddMatch",
                     "s",
-                    ("type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'",),
+                    (
+                        "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'",
+                    ),
                 ),
                 "match",
             )
@@ -3652,12 +3686,15 @@ class BleGattServer:
                     self.start_registration(conn)
 
                 if self.notifying and (
-                    self._force_push or (now - self._last_notify >= self._notify_interval_s)
+                    self._force_push
+                    or (now - self._last_notify >= self._notify_interval_s)
                 ):
                     try:
                         self.push_telemetry(conn)
                     except Exception as exc:  # noqa: BLE001 - keep the BLE loop alive
-                        print(f"[nav-bridge-ble] telemetry push error: {exc}", flush=True)
+                        print(
+                            f"[nav-bridge-ble] telemetry push error: {exc}", flush=True
+                        )
                         self._last_notify = now
                         self._force_push = False
         finally:

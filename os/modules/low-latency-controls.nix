@@ -85,7 +85,9 @@ in
   };
 
   config = {
-    environment.systemPackages = lib.optionals (cfg.nativeControls || cfg.nativeSubaruCan) [ npPkgs.nixpilot-controls ];
+    environment.systemPackages = lib.optionals (cfg.nativeControls || cfg.nativeSubaruCan) [
+      npPkgs.nixpilot-controls
+    ];
 
     nixpilot.extraEnv =
       lib.optionalAttrs cfg.syncCarControlTx {

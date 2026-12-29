@@ -13,6 +13,7 @@ Matches the exact SDM845 abl_a container layout observed on comma four:
               - SEC USER_INTERFACE: "LinuxLoader" (UTF-16LE)
               - SEC PE32: AArch64 PE/COFF binary
 """
+
 import hashlib
 import lzma
 import pathlib
@@ -41,7 +42,7 @@ def u8_checksum(data: bytes) -> int:
 
 
 def u16_checksum(data: bytes) -> int:
-    words = struct.unpack(f"<{len(data)//2}H", data)
+    words = struct.unpack(f"<{len(data) // 2}H", data)
     return (-sum(words)) & 0xFFFF
 
 
@@ -51,7 +52,9 @@ def make_section(sec_type: int, payload: bytes) -> bytes:
     return size.to_bytes(3, "little") + bytes([sec_type]) + payload
 
 
-def make_ffs(file_guid_le: bytes, file_type: int, body: bytes, attrs: int = 0x00) -> bytes:
+def make_ffs(
+    file_guid_le: bytes, file_type: int, body: bytes, attrs: int = 0x00
+) -> bytes:
     total_size = 24 + len(body)
     assert total_size < (1 << 24), f"FFS too large: {total_size}"
     # EFI_FFS_FILE_HEADER: 16B Name, 1B HeaderChk, 1B FileChk, 1B Type, 1B Attrs, 3B Size, 1B State
@@ -71,7 +74,9 @@ def make_ffs(file_guid_le: bytes, file_type: int, body: bytes, attrs: int = 0x00
     return bytes(hdr_no_chk) + body
 
 
-def make_fv_header(fv_len: int, ext_header_offset: int = 0, block_size: int = 0x200) -> bytes:
+def make_fv_header(
+    fv_len: int, ext_header_offset: int = 0, block_size: int = 0x200
+) -> bytes:
     # EFI_FIRMWARE_VOLUME_HEADER (56B) + 2 block map entries (16B) = 72B (0x48)
     assert fv_len % block_size == 0
     num_blocks = fv_len // block_size
@@ -84,10 +89,10 @@ def make_fv_header(fv_len: int, ext_header_offset: int = 0, block_size: int = 0x
             b"_FVH",
             FV_ATTRS,
             0x48,  # HeaderLength
-            0,     # Checksum (filled below)
+            0,  # Checksum (filled below)
             ext_header_offset,
-            0,     # Reserved
-            2,     # Revision
+            0,  # Reserved
+            2,  # Revision
         )
         + struct.pack("<IIII", num_blocks, block_size, 0, 0)
     )
@@ -108,7 +113,9 @@ def build_inner_fv(pe_bytes: bytes) -> bytes:
     ext_hdr = INNER_EXT_GUID + struct.pack("<I", 0x14)
     # Pad FFS covering bytes 0x48..0x74 (size 0x2c, 8-byte aligned to 0x78) with ExtHeader at 0x60
     pad_ffs = make_ffs(b"\xff" * 16, 0xF0, ext_hdr)
-    assert len(pad_ffs) == 0x2C  # 0x48 + 0x2c = 0x74; 4 bytes of 0xff align next FFS to 0x78
+    assert (
+        len(pad_ffs) == 0x2C
+    )  # 0x48 + 0x2c = 0x74; 4 bytes of 0xff align next FFS to 0x78
 
     fv_len = align_up(0x78 + len(app_ffs), 0x1000)
     fv_hdr = make_fv_header(fv_len, ext_header_offset=0x60)
@@ -152,25 +159,49 @@ def build_abl_elf(pe_bytes: bytes) -> bytes:
     ehdr = struct.pack(
         "<16sHHIIIIIHHHHHH",
         b"\x7fELF\x01\x01\x01" + b"\x00" * 9,
-        2,              # ET_EXEC
-        40,             # EM_ARM
-        1,              # EV_CURRENT
+        2,  # ET_EXEC
+        40,  # EM_ARM
+        1,  # EV_CURRENT
         ABL_LOAD_ADDR,  # e_entry
-        52,             # e_phoff
-        0,              # e_shoff
-        0,              # e_flags
-        52,             # e_ehsize
-        32,             # e_phentsize
-        3,              # e_phnum
-        0,              # e_shentsize
-        0,              # e_shnum
-        0,              # e_shstrndx
+        52,  # e_phoff
+        0,  # e_shoff
+        0,  # e_flags
+        52,  # e_ehsize
+        32,  # e_phentsize
+        3,  # e_phnum
+        0,  # e_shentsize
+        0,  # e_shnum
+        0,  # e_shstrndx
     )
 
-    hash_seg_size = 40 + 96  # MBN v5 header (40B) + 3 * SHA-256 hashes (96B), unsigned (sig_size=0, cert=0)
-    phdr0 = struct.pack("<IIIIIIII", 0, 0x0000, 0x00000000, 0x00000000, 0x0094, 0x00000, 0x07000000, 0)
-    phdr1 = struct.pack("<IIIIIIII", 0, 0x1000, ABL_HASH_ADDR, ABL_HASH_ADDR, hash_seg_size, 0x02000, 0x02200000, 0x1000)
-    phdr2 = struct.pack("<IIIIIIII", 1, 0x3000, ABL_LOAD_ADDR, ABL_LOAD_ADDR, OUTER_FV_SIZE, OUTER_FV_SIZE, 7, 0x1000)
+    hash_seg_size = (
+        40 + 96
+    )  # MBN v5 header (40B) + 3 * SHA-256 hashes (96B), unsigned (sig_size=0, cert=0)
+    phdr0 = struct.pack(
+        "<IIIIIIII", 0, 0x0000, 0x00000000, 0x00000000, 0x0094, 0x00000, 0x07000000, 0
+    )
+    phdr1 = struct.pack(
+        "<IIIIIIII",
+        0,
+        0x1000,
+        ABL_HASH_ADDR,
+        ABL_HASH_ADDR,
+        hash_seg_size,
+        0x02000,
+        0x02200000,
+        0x1000,
+    )
+    phdr2 = struct.pack(
+        "<IIIIIIII",
+        1,
+        0x3000,
+        ABL_LOAD_ADDR,
+        ABL_LOAD_ADDR,
+        OUTER_FV_SIZE,
+        OUTER_FV_SIZE,
+        7,
+        0x1000,
+    )
 
     elf_hdr_block = ehdr + phdr0 + phdr1 + phdr2
     assert len(elf_hdr_block) == 0x94
@@ -181,16 +212,16 @@ def build_abl_elf(pe_bytes: bytes) -> bytes:
     h2 = hashlib.sha256(outer_fv).digest()
     mbn_hdr = struct.pack(
         "<10I",
-        0,          # image_id
-        5,          # version = 5
-        0,          # qti_sig_size
-        0,          # qti_cert_chain_size
-        0x60,       # image_size (hash_table only)
-        0x60,       # code_size (3 * 32B SHA-256 hashes)
-        0xFFFFFFFF, # sig_ptr
-        0,          # sig_size
-        0xFFFFFFFF, # cert_chain_ptr
-        0,          # cert_chain_size
+        0,  # image_id
+        5,  # version = 5
+        0,  # qti_sig_size
+        0,  # qti_cert_chain_size
+        0x60,  # image_size (hash_table only)
+        0x60,  # code_size (3 * 32B SHA-256 hashes)
+        0xFFFFFFFF,  # sig_ptr
+        0,  # sig_size
+        0xFFFFFFFF,  # cert_chain_ptr
+        0,  # cert_chain_size
     )
     hash_seg = mbn_hdr + h0 + h1 + h2
     assert len(hash_seg) == hash_seg_size
@@ -217,9 +248,13 @@ def verify_abl_elf(elf_bytes: bytes, orig_pe: bytes) -> None:
     data_off = struct.unpack_from("<H", fv, 0x60 + 20)[0]
     lzma_blob = fv[0x60 + data_off : 0x60 + sec_sz]
     declared_sz = struct.unpack_from("<Q", lzma_blob, 5)[0]
-    assert declared_sz != 0xFFFFFFFFFFFFFFFF, "LZMA header has unknown size (EDK2 will reject)"
+    assert declared_sz != 0xFFFFFFFFFFFFFFFF, (
+        "LZMA header has unknown size (EDK2 will reject)"
+    )
     inner = lzma.decompress(lzma_blob)
-    assert declared_sz == len(inner), f"LZMA declared size {declared_sz} != {len(inner)}"
+    assert declared_sz == len(inner), (
+        f"LZMA declared size {declared_sz} != {len(inner)}"
+    )
     ifv = inner[8:]
     assert ifv[0x28:0x2C] == b"_FVH"
     assert u16_checksum(ifv[:0x48]) == 0, "Inner FV checksum mismatch"
@@ -229,7 +264,10 @@ def verify_abl_elf(elf_bytes: bytes, orig_pe: bytes) -> None:
 
 def main() -> None:
     if len(sys.argv) != 3:
-        print(f"usage: {sys.argv[0]} <LinuxLoader.efi> <abl-uefi-chainloader.img>", file=sys.stderr)
+        print(
+            f"usage: {sys.argv[0]} <LinuxLoader.efi> <abl-uefi-chainloader.img>",
+            file=sys.stderr,
+        )
         sys.exit(2)
     pe = pathlib.Path(sys.argv[1]).read_bytes()
     assert pe[:2] == b"MZ", "input is not a PE/COFF EFI binary"

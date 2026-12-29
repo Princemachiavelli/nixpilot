@@ -41,42 +41,41 @@ let
     exec "${cfg.package}/bin/jetlink-server" "$@"
   '';
 
-  serveArgs =
+  serveArgs = [
+    "${cfg.package}/bin/jetlink-server"
+    "serve"
+    "--backend"
+    "trt"
+    "--tensorrt-libs"
+    "${cfg.tensorrtLibs}/lib"
+    "--cache"
+    cfg.cacheDir
+    "--host"
+    cfg.host
+    "--port"
+    (toString cfg.port)
+    "--status-port"
+    (toString cfg.statusPort)
+  ]
+  ++ lib.optionals cfg.usb [ "--usb" ]
+  ++ lib.optionals cfg.listen [ "--listen" ]
+  ++ lib.optionals (cfg.dial != null) [
+    "--dial"
+    cfg.dial
+  ]
+  ++ lib.optionals (cfg.clocks != null && cfg.powerMode != null) (
     [
-      "${cfg.package}/bin/jetlink-server"
-      "serve"
-      "--backend"
-      "trt"
-      "--tensorrt-libs"
-      "${cfg.tensorrtLibs}/lib"
-      "--cache"
-      cfg.cacheDir
-      "--host"
-      cfg.host
-      "--port"
-      (toString cfg.port)
-      "--status-port"
-      (toString cfg.statusPort)
+      "--clocks"
+      cfg.clocks
+      "--power-mode"
+      cfg.powerMode
     ]
-    ++ lib.optionals cfg.usb [ "--usb" ]
-    ++ lib.optionals cfg.listen [ "--listen" ]
-    ++ lib.optionals (cfg.dial != null) [
-      "--dial"
-      cfg.dial
+    ++ lib.optionals (cfg.gpuMax != null) [
+      "--gpu-max"
+      (toString cfg.gpuMax)
     ]
-    ++ lib.optionals (cfg.clocks != null && cfg.powerMode != null) (
-      [
-        "--clocks"
-        cfg.clocks
-        "--power-mode"
-        cfg.powerMode
-      ]
-      ++ lib.optionals (cfg.gpuMax != null) [
-        "--gpu-max"
-        (toString cfg.gpuMax)
-      ]
-    )
-    ++ cfg.extraArgs;
+  )
+  ++ cfg.extraArgs;
 
   prepareScript = pkgs.writeShellScript "jetlink-server-prepare" ''
     set -euo pipefail
@@ -100,49 +99,49 @@ let
     mkdir -p "$CACHE/models" "$CACHE/engines" "$CACHE/registry"
 
     ${lib.optionalString (resolvedModel != null) ''
-      MODEL_LINK="$CACHE/models/${modelSha16}.onnx"
-      ln -sfn "${resolvedModel.onnx}" "$MODEL_LINK"
+            MODEL_LINK="$CACHE/models/${modelSha16}.onnx"
+            ln -sfn "${resolvedModel.onnx}" "$MODEL_LINK"
 
-      # Seed pick.json when absent or pointing at a different model so Jetlink
-      # advertises and preloads the declaratively configured big model.
-      ${pkgs.python3}/bin/python3 - "$CACHE/pick.json" <<'PY'
-import json, os, sys, time
-path = sys.argv[1]
-want_sha = ${builtins.toJSON resolvedModel.oid}
-cur = None
-try:
-  with open(path, "r", encoding="utf-8") as f:
-    cur = json.load(f)
-except (OSError, ValueError):
-  cur = None
+            # Seed pick.json when absent or pointing at a different model so Jetlink
+            # advertises and preloads the declaratively configured big model.
+            ${pkgs.python3}/bin/python3 - "$CACHE/pick.json" <<'PY'
+      import json, os, sys, time
+      path = sys.argv[1]
+      want_sha = ${builtins.toJSON resolvedModel.oid}
+      cur = None
+      try:
+        with open(path, "r", encoding="utf-8") as f:
+          cur = json.load(f)
+      except (OSError, ValueError):
+        cur = None
 
-if not (isinstance(cur, dict) and cur.get("sha256") == want_sha):
-  data = {
-    "at": time.time(),
-    "by": "here",
-    "name": ${builtins.toJSON resolvedModel.name},
-    "nbytes": ${toString resolvedModel.size},
-    "ref": ${builtins.toJSON resolvedModel.ref},
-    "sha256": want_sha,
-  }
-  tmp = path + ".tmp"
-  with open(tmp, "w", encoding="utf-8") as f:
-    json.dump(data, f, sort_keys=True)
-  os.replace(tmp, path)
-PY
+      if not (isinstance(cur, dict) and cur.get("sha256") == want_sha):
+        data = {
+          "at": time.time(),
+          "by": "here",
+          "name": ${builtins.toJSON resolvedModel.name},
+          "nbytes": ${toString resolvedModel.size},
+          "ref": ${builtins.toJSON resolvedModel.ref},
+          "sha256": want_sha,
+        }
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+          json.dump(data, f, sort_keys=True)
+        os.replace(tmp, path)
+      PY
 
-      ${lib.optionalString cfg.autoBuildPreloadModel ''
-        shopt -s nullglob
-        plans=("$CACHE/engines/${modelSha16}."*.plan)
-        if [ "''${#plans[@]}" -eq 0 ]; then
-          echo "jetlink-server-prepare: building TensorRT engine for ${resolvedModel.name} (${modelSha16})..."
-          "${cfg.package}/bin/jetlink-server" build \
-            --backend trt \
-            --tensorrt-libs "${cfg.tensorrtLibs}/lib" \
-            --cache "$CACHE" \
-            "$MODEL_LINK"
-        fi
-      ''}
+            ${lib.optionalString cfg.autoBuildPreloadModel ''
+              shopt -s nullglob
+              plans=("$CACHE/engines/${modelSha16}."*.plan)
+              if [ "''${#plans[@]}" -eq 0 ]; then
+                echo "jetlink-server-prepare: building TensorRT engine for ${resolvedModel.name} (${modelSha16})..."
+                "${cfg.package}/bin/jetlink-server" build \
+                  --backend trt \
+                  --tensorrt-libs "${cfg.tensorrtLibs}/lib" \
+                  --cache "$CACHE" \
+                  "$MODEL_LINK"
+              fi
+            ''}
     ''}
   '';
 in

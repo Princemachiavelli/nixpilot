@@ -49,19 +49,19 @@ let
       chosen {
         stdout-path = &nulldev_serial;
         ${lib.optionalString enableDebugVideo ''
-        #address-cells = <2>;
-        #size-cells = <2>;
-        ranges;
+          #address-cells = <2>;
+          #size-cells = <2>;
+          ranges;
 
-        framebuffer@9d400000 {
-          compatible = "simple-framebuffer";
-          reg = <0x0 0x9d400000 0x0 0x00200000>;
-          width = <240>;
-          height = <536>;
-          stride = <960>;
-          format = "a8r8g8b8";
-          rot = <3>;
-        };
+          framebuffer@9d400000 {
+            compatible = "simple-framebuffer";
+            reg = <0x0 0x9d400000 0x0 0x00200000>;
+            width = <240>;
+            height = <536>;
+            stride = <960>;
+            format = "a8r8g8b8";
+            rot = <3>;
+          };
         ''}
       };
     };
@@ -70,13 +70,18 @@ let
      * delete unused downstream camera-mem (5 MiB), disabled SLPI (20 MiB), and (in headless
      * XBL_Core mode) the full 36 MiB framebuffer (no DisplayDxe splash). */
     &{/reserved-memory} {
-      ${if enableDebugVideo || enableSplash then ''
-      framebuffer@9d400000 {
-        reg = <0x00 0x9d400000 0x00 0x00200000>;
-      };
-      '' else ''
-      /delete-node/ framebuffer@9d400000;
-      ''}
+      ${
+        if enableDebugVideo || enableSplash then
+          ''
+            framebuffer@9d400000 {
+              reg = <0x00 0x9d400000 0x00 0x00200000>;
+            };
+          ''
+        else
+          ''
+            /delete-node/ framebuffer@9d400000;
+          ''
+      }
       /delete-node/ camera-mem@8bf00000;
       /delete-node/ slpi@96700000;
     };
@@ -86,22 +91,22 @@ let
     };
     ${lib.optionalString enableUsbRecovery ''
 
-    /* USB 2 only: this U-Boot has no driver for the USB 3 PHY, and without it the controller does
-     * not start. Linux has its own device tree. */
-    &usb_1 {
-      qcom,select-utmi-as-pipe-clk;
-    };
-    &usb_1_dwc3 {
-      maximum-speed = "high-speed";
-      phys = <&usb_1_hsphy>;
-      phy-names = "usb2-phy";
-    };
+      /* USB 2 only: this U-Boot has no driver for the USB 3 PHY, and without it the controller does
+       * not start. Linux has its own device tree. */
+      &usb_1 {
+        qcom,select-utmi-as-pipe-clk;
+      };
+      &usb_1_dwc3 {
+        maximum-speed = "high-speed";
+        phys = <&usb_1_hsphy>;
+        phy-names = "usb2-phy";
+      };
     ''}
     ${lib.optionalString (!enableDebugVideo) ''
 
-    &mdss {
-      /delete-property/ memory-region;
-    };
+      &mdss {
+        /delete-property/ memory-region;
+      };
     ''}
   '';
 
@@ -119,10 +124,26 @@ let
 
   commaEnv = writeText "comma-mici.env" ''
     stdin=${if enableUsbConsole then "usbacm" else "serial"}
-    stdout=${if enableUsbConsole then "serial,usbacm" else if enableDebugVideo then "serial,vidconsole" else "serial"}
-    stderr=${if enableUsbConsole then "serial,usbacm" else if enableDebugVideo then "serial,vidconsole" else "serial"}
+    stdout=${
+      if enableUsbConsole then
+        "serial,usbacm"
+      else if enableDebugVideo then
+        "serial,vidconsole"
+      else
+        "serial"
+    }
+    stderr=${
+      if enableUsbConsole then
+        "serial,usbacm"
+      else if enableDebugVideo then
+        "serial,vidconsole"
+      else
+        "serial"
+    }
     bootmeths=efi_mgr efi
-    preboot=${if (enableDebugVideo || enableUsbConsole) then "" else "ubstamp init; scsi scan; ubstamp ufs"}
+    preboot=${
+      if (enableDebugVideo || enableUsbConsole) then "" else "ubstamp init; scsi scan; ubstamp ufs"
+    }
     bootcmd=${
       if enableUsbConsole then
         ''echo "=== U-Boot XBL USB-ACM console ready ==="; scsi scan; scsi info; ls scsi 0:b /EFI/BOOT; bootflow scan -le; echo "=== Interactive USB-ACM shell ready ==="''
@@ -193,14 +214,19 @@ in
     # Firmware updates: NixOS puts a capsule on the ESP, U-Boot writes it to xbl_b (image.nix).
     # Linux cannot set OsIndications, so the file alone starts the update.
     CONFIG_EFI_RUNTIME_UPDATE_CAPSULE=n
-    ${if enableCapsule then ''
-      CONFIG_EFI_CAPSULE_ON_DISK=y
-      CONFIG_EFI_IGNORE_OSINDICATIONS=y
-      CONFIG_EFI_CAPSULE_FIRMWARE_RAW=y
-    '' else ''
-      CONFIG_EFI_CAPSULE_ON_DISK=n
-      CONFIG_EFI_CAPSULE_FIRMWARE_RAW=n
-    ''}
+    ${
+      if enableCapsule then
+        ''
+          CONFIG_EFI_CAPSULE_ON_DISK=y
+          CONFIG_EFI_IGNORE_OSINDICATIONS=y
+          CONFIG_EFI_CAPSULE_FIRMWARE_RAW=y
+        ''
+      else
+        ''
+          CONFIG_EFI_CAPSULE_ON_DISK=n
+          CONFIG_EFI_CAPSULE_FIRMWARE_RAW=n
+        ''
+    }
 
     # Trim non-SDM845 SoC clock drivers and unused peripherals
     # Replace Qualcomm GENI UART with nulldev-serial (zero MMIO on unclocked QUPv3 when
@@ -212,20 +238,25 @@ in
     CONFIG_QCOM_GENI=n
     CONFIG_CMD_PMIC=y
     CONFIG_SYS_I2C_GENI=n
-    ${if enableDebugVideo then ''
-      CONFIG_VIDEO=y
-      CONFIG_VIDEO_SIMPLE=y
-      CONFIG_CONSOLE_ROTATION=y
-      CONFIG_VIDEO_DAMAGE=n
-      CONFIG_NO_FB_CLEAR=n
-      CONFIG_VIDEO_SYNC_MS=0
-      CONFIG_VIDEO_LOGO=n
-      CONFIG_VIDEO_FONT_16X32=n
-      CONFIG_VIDEO_FONT_8X16=y
-      CONFIG_CMD_SLEEP=y
-    '' else ''
-      CONFIG_VIDEO=n
-    ''}
+    ${
+      if enableDebugVideo then
+        ''
+          CONFIG_VIDEO=y
+          CONFIG_VIDEO_SIMPLE=y
+          CONFIG_CONSOLE_ROTATION=y
+          CONFIG_VIDEO_DAMAGE=n
+          CONFIG_NO_FB_CLEAR=n
+          CONFIG_VIDEO_SYNC_MS=0
+          CONFIG_VIDEO_LOGO=n
+          CONFIG_VIDEO_FONT_16X32=n
+          CONFIG_VIDEO_FONT_8X16=y
+          CONFIG_CMD_SLEEP=y
+        ''
+      else
+        ''
+          CONFIG_VIDEO=n
+        ''
+    }
     ${lib.optionalString enableSplash ''
       # The hypervisor emulates the global registers of the APPS SMMU. It cannot decode a load or
       # store with writeback, and the compiler can use one for a plain readl().
@@ -308,32 +339,33 @@ in
   '';
 
   extraMeta.platforms = [ "aarch64-linux" ];
-}).overrideAttrs (old: {
-  nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ buildPackages.xxd ];
-  patches = (old.patches or [ ]) ++ [
-    ./fix-save-boot-params.patch
-    ./fix-smmu-stream-mask.patch
-    ./early-dcache.patch
-    ./capsule-only-when-present.patch
-  ];
-  postPatch = (old.postPatch or "") + ''
-    cp ${agnos-builder-mainline}/kernel/dts/sdm845-comma-mici.dts dts/upstream/src/arm64/qcom/sdm845-comma-mici.dts
-    chmod u+w dts/upstream/src/arm64/qcom/sdm845-comma-mici.dts
-    cp ${miciUbootDtsi} arch/arm/dts/sdm845-comma-mici-u-boot.dtsi
-    cp ${commaEnv} board/qualcomm/comma-mici.env
-    cp ${./qupfw.c} cmd/qupfw.c
-    cp ${./rpmhvote.c} cmd/rpmhvote.c
-    cp ${./ubdiag.c} cmd/ubdiag.c
-    cp ${./ubstamp.c} cmd/ubstamp.c
-    cp ${./ubcache.c} cmd/ubcache.c
-    printf '\nobj-y += qupfw.o rpmhvote.o ubdiag.o ubstamp.o ubcache.o\n' >> cmd/Makefile
-    ${lib.optionalString enableSplash ''
-      cp ${./dwosplash.c} cmd/dwosplash.c
-      echo 'obj-y += dwosplash.o' >> cmd/Makefile
-    ''}
-    ${lib.optionalString enableEarlyHangTest "echo 'CFLAGS_ubdiag.o += -DUBGUARD_TEST_EARLY_HANG' >> cmd/Makefile"}
-    ${lib.optionalString enableRamdumpLog ''
-      ${buildPackages.python3}/bin/python3 ${./patch-diag.py}
-    ''}
-  '';
-})
+}).overrideAttrs
+  (old: {
+    nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ buildPackages.xxd ];
+    patches = (old.patches or [ ]) ++ [
+      ./fix-save-boot-params.patch
+      ./fix-smmu-stream-mask.patch
+      ./early-dcache.patch
+      ./capsule-only-when-present.patch
+    ];
+    postPatch = (old.postPatch or "") + ''
+      cp ${agnos-builder-mainline}/kernel/dts/sdm845-comma-mici.dts dts/upstream/src/arm64/qcom/sdm845-comma-mici.dts
+      chmod u+w dts/upstream/src/arm64/qcom/sdm845-comma-mici.dts
+      cp ${miciUbootDtsi} arch/arm/dts/sdm845-comma-mici-u-boot.dtsi
+      cp ${commaEnv} board/qualcomm/comma-mici.env
+      cp ${./qupfw.c} cmd/qupfw.c
+      cp ${./rpmhvote.c} cmd/rpmhvote.c
+      cp ${./ubdiag.c} cmd/ubdiag.c
+      cp ${./ubstamp.c} cmd/ubstamp.c
+      cp ${./ubcache.c} cmd/ubcache.c
+      printf '\nobj-y += qupfw.o rpmhvote.o ubdiag.o ubstamp.o ubcache.o\n' >> cmd/Makefile
+      ${lib.optionalString enableSplash ''
+        cp ${./dwosplash.c} cmd/dwosplash.c
+        echo 'obj-y += dwosplash.o' >> cmd/Makefile
+      ''}
+      ${lib.optionalString enableEarlyHangTest "echo 'CFLAGS_ubdiag.o += -DUBGUARD_TEST_EARLY_HANG' >> cmd/Makefile"}
+      ${lib.optionalString enableRamdumpLog ''
+        ${buildPackages.python3}/bin/python3 ${./patch-diag.py}
+      ''}
+    '';
+  })

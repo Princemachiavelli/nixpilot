@@ -223,52 +223,53 @@ in
               // lib.optionalAttrs (p.jetlinkMode != null) { mode = lib.mkForce p.jetlinkMode; };
           }
           // lib.optionalAttrs (p.rustUi != null) { rustUi.enable = lib.mkForce p.rustUi; }
-          // lib.optionalAttrs
-            (
-              p.lowLatency.syncCarControlTx != null
-              || p.lowLatency.fusedControls != null
-              || p.lowLatency.cameraCanPll != null
-              || p.lowLatency.pandaFsyncPll != null
-              || p.lowLatency.nativeControls != null
-              || p.lowLatency.nativeSubaruCan != null
-              || p.lowLatency.rtMemlock != null
-              || p.lowLatency.dmGpuPhaseLock != null
-              || p.lowLatency.dmGpuChunked != null
-              || p.lowLatency.goldMaxFreqKhz != null
-            )
-            {
-              lowLatency =
-                lib.optionalAttrs (p.lowLatency.syncCarControlTx != null) {
-                  syncCarControlTx = lib.mkForce p.lowLatency.syncCarControlTx;
-                }
-                // lib.optionalAttrs (p.lowLatency.fusedControls != null) {
-                  fusedControls = lib.mkForce p.lowLatency.fusedControls;
-                }
-                // lib.optionalAttrs (p.lowLatency.cameraCanPll != null) {
-                  cameraCanPll = lib.mkForce p.lowLatency.cameraCanPll;
-                }
-                // lib.optionalAttrs (p.lowLatency.pandaFsyncPll != null) {
-                  pandaFsyncPll = lib.mkForce p.lowLatency.pandaFsyncPll;
-                }
-                // lib.optionalAttrs (p.lowLatency.nativeControls != null) {
-                  nativeControls = lib.mkForce p.lowLatency.nativeControls;
-                }
-                // lib.optionalAttrs (p.lowLatency.nativeSubaruCan != null) {
-                  nativeSubaruCan = lib.mkForce p.lowLatency.nativeSubaruCan;
-                }
-                // lib.optionalAttrs (p.lowLatency.rtMemlock != null) {
-                  rtMemlock = lib.mkForce p.lowLatency.rtMemlock;
-                }
-                // lib.optionalAttrs (p.lowLatency.dmGpuPhaseLock != null) {
-                  dmGpuPhaseLock = lib.mkForce p.lowLatency.dmGpuPhaseLock;
-                }
-                // lib.optionalAttrs (p.lowLatency.dmGpuChunked != null) {
-                  dmGpuChunked = lib.mkForce p.lowLatency.dmGpuChunked;
-                }
-                // lib.optionalAttrs (p.lowLatency.goldMaxFreqKhz != null) {
-                  goldMaxFreqKhz = lib.mkForce p.lowLatency.goldMaxFreqKhz;
-                };
-            };
+          //
+            lib.optionalAttrs
+              (
+                p.lowLatency.syncCarControlTx != null
+                || p.lowLatency.fusedControls != null
+                || p.lowLatency.cameraCanPll != null
+                || p.lowLatency.pandaFsyncPll != null
+                || p.lowLatency.nativeControls != null
+                || p.lowLatency.nativeSubaruCan != null
+                || p.lowLatency.rtMemlock != null
+                || p.lowLatency.dmGpuPhaseLock != null
+                || p.lowLatency.dmGpuChunked != null
+                || p.lowLatency.goldMaxFreqKhz != null
+              )
+              {
+                lowLatency =
+                  lib.optionalAttrs (p.lowLatency.syncCarControlTx != null) {
+                    syncCarControlTx = lib.mkForce p.lowLatency.syncCarControlTx;
+                  }
+                  // lib.optionalAttrs (p.lowLatency.fusedControls != null) {
+                    fusedControls = lib.mkForce p.lowLatency.fusedControls;
+                  }
+                  // lib.optionalAttrs (p.lowLatency.cameraCanPll != null) {
+                    cameraCanPll = lib.mkForce p.lowLatency.cameraCanPll;
+                  }
+                  // lib.optionalAttrs (p.lowLatency.pandaFsyncPll != null) {
+                    pandaFsyncPll = lib.mkForce p.lowLatency.pandaFsyncPll;
+                  }
+                  // lib.optionalAttrs (p.lowLatency.nativeControls != null) {
+                    nativeControls = lib.mkForce p.lowLatency.nativeControls;
+                  }
+                  // lib.optionalAttrs (p.lowLatency.nativeSubaruCan != null) {
+                    nativeSubaruCan = lib.mkForce p.lowLatency.nativeSubaruCan;
+                  }
+                  // lib.optionalAttrs (p.lowLatency.rtMemlock != null) {
+                    rtMemlock = lib.mkForce p.lowLatency.rtMemlock;
+                  }
+                  // lib.optionalAttrs (p.lowLatency.dmGpuPhaseLock != null) {
+                    dmGpuPhaseLock = lib.mkForce p.lowLatency.dmGpuPhaseLock;
+                  }
+                  // lib.optionalAttrs (p.lowLatency.dmGpuChunked != null) {
+                    dmGpuChunked = lib.mkForce p.lowLatency.dmGpuChunked;
+                  }
+                  // lib.optionalAttrs (p.lowLatency.goldMaxFreqKhz != null) {
+                    goldMaxFreqKhz = lib.mkForce p.lowLatency.goldMaxFreqKhz;
+                  };
+              };
         }
         p.extraConfig
       ];

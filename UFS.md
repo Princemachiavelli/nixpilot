@@ -22,6 +22,7 @@ This file has all that is known about the hang: symptoms, data, theories, fixes,
 ## 2. What occurs
 
 Order in a good start (all in the asynchronous scan of the UFS driver):
+
 1. Controller and link start, device reset (at about 0.29 s).
 2. The three well-known LUNs are found: 49488 (device), 49476 (RPMB), 49456 (boot).
 3. `ufshcd_devfreq_init()` starts the clock scaling. The first check comes 60 ms later.
@@ -79,6 +80,7 @@ Found in the start series of the `nixos-init` test (`~/nixpilot-boot-logs/2026-1
 A normal kernel phase is 0.9 s. The kernel logs of the last two are in `~/ufs-ab/logs-2026-12-29-init/`. The journal of the first three was not available.
 
 New facts from `ab-v5-8`:
+
 - The stop came **before** the third well-known LUN was found and before `devfreq` started. Neither of them is necessary.
 - The log order is: second well-known LUN, DSI, clean-up of unused clocks and power domains, GPU, stop.
 - The controller also did not process the task management commands (abort `0x01`, LUN reset `0x08`), and their doorbells did not clear. The registers are the same as in all other hangs (IS 0, HCS 0x10f, no link error), but UTRLDBR is 0x400 (slot 10).
@@ -151,6 +153,7 @@ Tried on 2026-12-28 and removed: wait for all asynchronous probes before the lat
 **Small margin:** if an INQUIRY stops, the kernel waits 20 s for it (`scsi_mod.inq_timeout`). `ab-v5-8` needed 23.5 s, and the watchdog resets the board at about 25 s (`watchdog.open_timeout=25`). A reset also recovers, but it needs a second start. Proposal: `scsi_mod.inq_timeout=5`. Not done. It is less important with the new patch.
 
 ### Test with a simulated stop
+
 A test kernel does not send the query of LUN 0 and all commands after it, until the controller is reset (`ufshcd_core.test_stuck_arm`: 1 = the doorbell does not clear, 2 = it clears). The boot entry had one try (`+1.conf`), so that `systemd-boot` starts the previous version if the test fails.
 
 | Kernel | Mode | Result |
@@ -188,6 +191,7 @@ Other tests of the final kernel: `device-tcg` boot VM, `uefi-boot` VM and the fu
 **If only A hangs:** compare the UFS, clock, SMMU and interconnect state at the Linux start. **If both hang:** the cause is in Linux or in the device. Then change one kernel setting at a time: `driver_async_probe`, `cpufreq.off=1`, no UFS clock scaling, no auto-hibernate.
 
 ### Results
+
 U-Boot side: started 2026-12-29, 02:20, with U-Boot `6cde0064…` and system `lng38rni…` (e2e-rt, generation 140), not with the versions in the table above. The stock XBL side is not started.
 
 **U-Boot, block 1 (02:20 to 03:47):** 161 starts (with 1 trial start), 6 hangs (1 in 27), all recovered, 0 watchdog resets. Time from the restart command to SSH: median 31 s, maximum 52 s (the INQUIRY hang).
@@ -240,6 +244,7 @@ Messages in the window from 2.5 ms before the second well-known LUN to 2 ms afte
 **Installed version (arm `final`, 05:41 to 06:03):** system `q1ss50bg…` (generation 141, e2e-rt `k9svbgq1…`) with the same kernel (`bpv5gzv5…`). 41 starts, **0 hangs**, 0 watchdog resets, maximum 35 s to SSH. In one start the scan was slow (last disk at 619 ms). The other drivers waited and started 1.6 ms or more after it. This shows that the wait works, and that the order is not only a result of the later start time.
 
 **Total for the new kernel: 202 starts, 0 hangs.**
+
 - At the old rate (6 in 193), 202 starts without a hang occur by chance in about 0.2 % of the cases. A direct comparison (Fisher, one-sided) gives p = 0.013 for this series, and p = 0.0027 with the 95 starts of the `nixos-init` test (11 hangs in 288 starts).
 - Limit of this test: with 0 in 202, the real rate can still be up to about 1 in 67 (95 % limit). The two kernels ran one after the other, not in turns. Thus the recovery fix stays in the kernel.
 - The test does not show which of the drivers or which change is the reason.
@@ -249,6 +254,7 @@ Scripts: `~/ufs-ab/tools/ana.py`, `ana2.py`, `ana3.py`. Logs: `~/ufs-ab/logs-ubo
 ### 9.1 Correction: the bandwidth votes do not change at this time
 
 Found on 2026-12-29 in the kernel source, after the test:
+
 - Until all users of the interconnect have started, the kernel holds each bandwidth vote at the maximum (`INT_MAX`). See `icc_node_add()` and `icc_sync_state()` in `drivers/interconnect/core.c`, and `qcom_icc_aggregate()` in `icc-rpmh.c`.
 - Two of the users, `qcom-camss` and `icc-bwmon`, are modules. They load after PID 1 starts, thus later than 0.7 s.
 - Thus the display, the GPU and the CPU frequency driver cannot change the memory bandwidth level during the LUN scan. They can still send RPMh messages with the same level.
@@ -273,6 +279,7 @@ sudo dmesg | grep -E 'ufshcd_abort|ufshcd_err_handler|dvfs failed'      # recove
 sudo journalctl -k --grep 'ufshcd_err_handler'                         # earlier boots
 sudo cat /var/lib/systemd/pstore/console-ramoops-0                     # after a watchdog reset (needs loglevel=7)
 ```
+
 PM8998 reset registers (`0x8c0` and up), read at the next start: watchdog reset `c2=02 c4=40`, normal reboot `c4=80`.
 
 Raw data on the build host (not in the repository): `~/ufs-ab/logs-2026-12-28/` (more than 100 kernel logs), `~/ufs-ab/ufs-test-stuck.patch` (simulated stop).

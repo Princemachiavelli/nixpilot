@@ -279,7 +279,10 @@ def main() -> int:
                     continue
                 stride, y_height, uv_height, frame_size = get_nv12_info(cam_w, cam_h)
                 for part in (1, 2):
-                    target = models_dir / f"dm_fused_{cam_w}x{cam_h}_p{part}_tinygrad.safetensors"
+                    target = (
+                        models_dir
+                        / f"dm_fused_{cam_w}x{cam_h}_p{part}_tinygrad.safetensors"
+                    )
                     if target.exists():
                         continue
                     tmp = target.with_name(f"{target.name}.tmp")
