@@ -131,10 +131,7 @@ impl WpaSocket {
       "/tmp/{}_{}_{}",
       prefix,
       std::process::id(),
-      std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0)
+      std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
     );
     let _ = fs::remove_file(&local_path);
     let sock = UnixDatagram::bind(&local_path).ok()?;
@@ -223,12 +220,7 @@ pub fn read_modem_snapshot() -> ModemSnapshot {
   if let Ok(raw) = fs::read_to_string("/dev/shm/modem") {
     if let Ok(v) = serde_json::from_str::<Value>(&raw) {
       snap.state = v.get("state").and_then(|x| x.as_str()).unwrap_or("").to_string();
-      snap.operator = v
-        .get("operator")
-        .or_else(|| v.get("carrier"))
-        .and_then(|x| x.as_str())
-        .unwrap_or("")
-        .to_string();
+      snap.operator = v.get("operator").or_else(|| v.get("carrier")).and_then(|x| x.as_str()).unwrap_or("").to_string();
       snap.ip = v
         .get("ip_address")
         .or_else(|| v.get("public_ip"))
@@ -317,15 +309,10 @@ fn refresh_wifi_sync(shared: &Arc<Mutex<WifiSnapshot>>, trigger_scan: bool, chec
 
   let ipv4 = iface_ipv4("wlan0");
   let has_ip = ipv4 != "offline";
-  let associated = wpa_state == "COMPLETED"
-    || (has_bssid && !active_ssid.is_empty())
-    || (has_ip && !active_ssid.is_empty());
+  let associated =
+    wpa_state == "COMPLETED" || (has_bssid && !active_ssid.is_empty()) || (has_ip && !active_ssid.is_empty());
   if !associated {
-    active_ssid = if has_ip && !current_from_list.is_empty() {
-      current_from_list
-    } else {
-      String::new()
-    };
+    active_ssid = if has_ip && !current_from_list.is_empty() { current_from_list } else { String::new() };
   }
 
   let mut seen: std::collections::HashMap<String, WifiNetwork> = std::collections::HashMap::new();
@@ -347,10 +334,8 @@ fn refresh_wifi_sync(shared: &Arc<Mutex<WifiSnapshot>>, trigger_scan: bool, chec
       let strength = (((dbm.clamp(-100, -40) + 100) as f32 / 60.0) * 100.0).round() as u8;
       let flags_upper = cols[3].to_uppercase();
       let unsupported = flags_upper.contains("EAP") || flags_upper.contains("802.1X");
-      let secured = unsupported
-        || flags_upper.contains("WPA")
-        || flags_upper.contains("WEP")
-        || flags_upper.contains("SAE");
+      let secured =
+        unsupported || flags_upper.contains("WPA") || flags_upper.contains("WEP") || flags_upper.contains("SAE");
       let connected = !active_ssid.is_empty() && ssid == active_ssid;
       let net_id = saved.get(&ssid).copied();
       let entry = seen.entry(ssid.clone()).or_insert(WifiNetwork {
@@ -389,10 +374,7 @@ fn refresh_wifi_sync(shared: &Arc<Mutex<WifiSnapshot>>, trigger_scan: bool, chec
 
   let mut nets: Vec<WifiNetwork> = seen.into_values().collect();
   nets.sort_by(|a, b| {
-    b.connected
-      .cmp(&a.connected)
-      .then_with(|| b.saved.cmp(&a.saved))
-      .then_with(|| b.strength.cmp(&a.strength))
+    b.connected.cmp(&a.connected).then_with(|| b.saved.cmp(&a.saved)).then_with(|| b.strength.cmp(&a.strength))
   });
 
   // Read integer MeteredType (1=YES/"metered", 2=NO/"unmetered", 0/missing="default")
@@ -454,9 +436,8 @@ fn refresh_wifi_sync(shared: &Arc<Mutex<WifiSnapshot>>, trigger_scan: bool, chec
   }
 
   if check_tethering {
-    let tethering_active = tetherd_call(json!({"op": "status"}))
-      .and_then(|v| v.get("active").and_then(|b| b.as_bool()))
-      .unwrap_or(false);
+    let tethering_active =
+      tetherd_call(json!({"op": "status"})).and_then(|v| v.get("active").and_then(|b| b.as_bool())).unwrap_or(false);
     if let Ok(mut s) = shared.lock() {
       s.tethering_active = tethering_active;
       if tethering_active {
@@ -509,10 +490,7 @@ pub fn request_profile_switch(profile: &str) {
         return;
       }
     }
-    let _ = std::process::Command::new("sudo")
-      .arg("/run/current-system/sw/bin/nixpilot-profile")
-      .arg(&p)
-      .status();
+    let _ = std::process::Command::new("sudo").arg("/run/current-system/sw/bin/nixpilot-profile").arg(&p).status();
   });
 }
 
@@ -527,9 +505,7 @@ pub fn signal_updater(sig: i32) {
       continue;
     };
     if let Ok(cmd) = fs::read(ent.path().join("cmdline")) {
-      let is_updater = cmd
-        .split(|&b| b == 0)
-        .any(|arg| arg == b"openpilot.system.updated.updated");
+      let is_updater = cmd.split(|&b| b == 0).any(|arg| arg == b"openpilot.system.updated.updated");
       if is_updater {
         unsafe {
           libc::kill(pid, sig);
@@ -559,18 +535,13 @@ impl NetworkController {
     if init.tethering_password.is_empty() {
       init.tethering_password = "swagswagcomma".to_string();
     }
-    let dongle = crate::params::Params::new()
-      .get_str("DongleId")
-      .unwrap_or_default();
+    let dongle = crate::params::Params::new().get_str("DongleId").unwrap_or_default();
     init.tethering_ssid = if dongle.len() >= 4 && dongle != "UnregisteredDevice" {
       format!("weedle-{}", &dongle[..4])
     } else {
       "weedle".to_string()
     };
-    Self {
-      wifi: Arc::new(Mutex::new(init)),
-      connect_gen: Arc::new(AtomicU64::new(0)),
-    }
+    Self { wifi: Arc::new(Mutex::new(init)), connect_gen: Arc::new(AtomicU64::new(0)) }
   }
 
   pub fn refresh_async(&self, trigger_scan: bool) {
@@ -584,7 +555,13 @@ impl NetworkController {
     self.connect_with_options_async(ssid, password, saved_id, false);
   }
 
-  pub fn connect_with_options_async(&self, ssid: String, password: Option<String>, saved_id: Option<i32>, hidden: bool) {
+  pub fn connect_with_options_async(
+    &self,
+    ssid: String,
+    password: Option<String>,
+    saved_id: Option<i32>,
+    hidden: bool,
+  ) {
     let shared = self.wifi.clone();
     let gen_counter = self.connect_gen.clone();
     let my_gen = gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
@@ -616,20 +593,15 @@ impl NetworkController {
           }
         }
         let wait_start = Instant::now();
-        while !Path::new("/run/wpa_supplicant/wlan0").exists()
-          && wait_start.elapsed() < Duration::from_secs(6)
-        {
+        while !Path::new("/run/wpa_supplicant/wlan0").exists() && wait_start.elapsed() < Duration::from_secs(6) {
           std::thread::sleep(Duration::from_millis(200));
         }
       }
 
       // Snapshot currently-enabled networks BEFORE SELECT_NETWORK disables all others
       let prior_nets = list_wpa_networks();
-      let mut enabled_before: Vec<i32> = prior_nets
-        .iter()
-        .filter(|(_, _, flags)| !flags.contains("[DISABLED]"))
-        .map(|(id, _, _)| *id)
-        .collect();
+      let mut enabled_before: Vec<i32> =
+        prior_nets.iter().filter(|(_, _, flags)| !flags.contains("[DISABLED]")).map(|(id, _, _)| *id).collect();
 
       let mut volatile_id: Option<i32> = None;
       let id = if password.is_none() && saved_id.is_some() {
@@ -669,18 +641,14 @@ impl NetworkController {
             return;
           }
           let escaped = escape_wpa_quoted(pw);
-          let ok_psk = wpa_cmd(&format!("SET_NETWORK {} psk \"{}\"", nid, escaped))
-            .map(|r| r.trim() == "OK")
-            .unwrap_or(false);
+          let ok_psk =
+            wpa_cmd(&format!("SET_NETWORK {} psk \"{}\"", nid, escaped)).map(|r| r.trim() == "OK").unwrap_or(false);
           if !ok_psk {
             let _ = wpa_cmd(&format!("REMOVE_NETWORK {}", nid));
             set_err("invalid password");
             return;
           }
-          if wpa_cmd(&format!("SET_NETWORK {} key_mgmt WPA-PSK SAE", nid))
-            .map(|r| r.trim() == "OK")
-            .unwrap_or(false)
-          {
+          if wpa_cmd(&format!("SET_NETWORK {} key_mgmt WPA-PSK SAE", nid)).map(|r| r.trim() == "OK").unwrap_or(false) {
             let _ = wpa_cmd(&format!("SET_NETWORK {} ieee80211w 1", nid));
           }
         } else {
@@ -695,15 +663,9 @@ impl NetworkController {
 
       // Attach an event monitor BEFORE SELECT_NETWORK so we catch CONNECTED / WRONG_KEY / CONN_FAILED
       let mon = WpaSocket::connect("nixpilot_wpa_mon", Duration::from_millis(500));
-      let attached = mon
-        .as_ref()
-        .and_then(|m| m.request("ATTACH"))
-        .map(|r| r.trim() == "OK")
-        .unwrap_or(false);
+      let attached = mon.as_ref().and_then(|m| m.request("ATTACH")).map(|r| r.trim() == "OK").unwrap_or(false);
 
-      let sel_ok = wpa_cmd(&format!("SELECT_NETWORK {}", id))
-        .map(|r| r.trim() == "OK")
-        .unwrap_or(false);
+      let sel_ok = wpa_cmd(&format!("SELECT_NETWORK {}", id)).map(|r| r.trim() == "OK").unwrap_or(false);
       if !sel_ok {
         if let Some(vid) = volatile_id {
           let _ = wpa_cmd(&format!("REMOVE_NETWORK {}", vid));
@@ -850,10 +812,7 @@ impl NetworkController {
 
   pub fn set_tethering_async(&self, enable: bool, password: String, ipv4_forward: bool) {
     let shared = self.wifi.clone();
-    let t_ssid = shared
-      .lock()
-      .map(|s| s.tethering_ssid.clone())
-      .unwrap_or_else(|_| "weedle".to_string());
+    let t_ssid = shared.lock().map(|s| s.tethering_ssid.clone()).unwrap_or_else(|_| "weedle".to_string());
     std::thread::spawn(move || {
       if enable {
         let _ = tetherd_call(json!({
@@ -950,10 +909,7 @@ fn is_valid_github_username(username: &str) -> bool {
 
 /// Fetch SSH public keys from GitHub (`https://github.com/{user}.keys`) asynchronously
 /// and persist `GithubUsername` + `GithubSshKeys` on success (matches `ssh_key.py`).
-pub fn fetch_github_ssh_keys_async(
-  username: String,
-  status_out: Arc<Mutex<Option<Result<String, String>>>>,
-) {
+pub fn fetch_github_ssh_keys_async(username: String, status_out: Arc<Mutex<Option<Result<String, String>>>>) {
   std::thread::spawn(move || {
     if !is_valid_github_username(&username) {
       if let Ok(mut g) = status_out.lock() {
@@ -962,9 +918,7 @@ pub fn fetch_github_ssh_keys_async(
       return;
     }
     let url = format!("https://github.com/{}.keys", username);
-    let out = std::process::Command::new("curl")
-      .args(["-fsSL", "--max-time", "15", &url])
-      .output();
+    let out = std::process::Command::new("curl").args(["-fsSL", "--max-time", "15", &url]).output();
     let res = match out {
       Ok(o) if o.status.success() => {
         let body = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -979,11 +933,7 @@ pub fn fetch_github_ssh_keys_async(
       }
       Ok(o) => {
         let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
-        Err(if err.is_empty() {
-          format!("GitHub user '{}' not found.", username)
-        } else {
-          err
-        })
+        Err(if err.is_empty() { format!("GitHub user '{}' not found.", username) } else { err })
       }
       Err(e) => Err(format!("Failed to fetch SSH keys: {}", e)),
     };
@@ -1106,11 +1056,7 @@ pub fn parse_wifi_qr(payload: &str) -> Result<WifiQrCreds, &'static str> {
     _ => return Err("unsupported wi-fi security"),
   };
 
-  Ok(WifiQrCreds {
-    ssid,
-    password: final_pw,
-    hidden,
-  })
+  Ok(WifiQrCreds { ssid, password: final_pw, hidden })
 }
 
 /// Decode the first QR code payload from an 8-bit grayscale luma image using pure-Rust `rqrr`.
@@ -1143,27 +1089,15 @@ mod tests {
   fn parse_wifi_qr_variants_and_escapes() {
     assert_eq!(
       parse_wifi_qr("WIFI:T:WPA;S:MyHome;P:secret123;;"),
-      Ok(WifiQrCreds {
-        ssid: "MyHome".into(),
-        password: Some("secret123".into()),
-        hidden: false,
-      })
+      Ok(WifiQrCreds { ssid: "MyHome".into(), password: Some("secret123".into()), hidden: false })
     );
     assert_eq!(
       parse_wifi_qr(r#"wifi:S:Cafe\;Net\:1;T:WPA2;P:p\;a\:s\\s\"\,1;H:true;;"#),
-      Ok(WifiQrCreds {
-        ssid: "Cafe;Net:1".into(),
-        password: Some(r#"p;a:s\s",1"#.into()),
-        hidden: true,
-      })
+      Ok(WifiQrCreds { ssid: "Cafe;Net:1".into(), password: Some(r#"p;a:s\s",1"#.into()), hidden: true })
     );
     assert_eq!(
       parse_wifi_qr("WIFI:T:nopass;S:GuestWifi;;"),
-      Ok(WifiQrCreds {
-        ssid: "GuestWifi".into(),
-        password: None,
-        hidden: false,
-      })
+      Ok(WifiQrCreds { ssid: "GuestWifi".into(), password: None, hidden: false })
     );
     assert_eq!(parse_wifi_qr("https://example.com"), Err("not a wi-fi qr"));
     assert_eq!(parse_wifi_qr("WIFI:T:WEP;S:OldNet;P:12345;;"), Err("unsupported wi-fi security"));
@@ -1196,11 +1130,7 @@ mod tests {
     assert_eq!(decoded, payload);
     assert_eq!(
       parse_wifi_qr(&decoded),
-      Ok(WifiQrCreds {
-        ssid: "CommaWifi".into(),
-        password: Some("supersecret99".into()),
-        hidden: true,
-      })
+      Ok(WifiQrCreds { ssid: "CommaWifi".into(), password: Some("supersecret99".into()), hidden: true })
     );
 
     // Also verify horizontally mirrored QR decodes cleanly

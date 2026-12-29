@@ -52,6 +52,10 @@ in
     ruff-format.enable = true;
     rumdl-check.enable = true;
     rumdl-format.enable = true;
+    rustfmt = {
+      enable = true; # style: rustfmt.toml
+      edition = "2021";
+    };
     shellcheck.enable = true;
     shfmt = {
       enable = true;

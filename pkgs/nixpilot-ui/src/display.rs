@@ -12,11 +12,9 @@ pub const LOGICAL_W: usize = 536;
 pub const LOGICAL_H: usize = 240;
 
 // DRM fourcc 'AB24' = DRM_FORMAT_ABGR8888 (R,G,B,A bytes in little-endian memory — matches tiny-skia Pixmap!)
-const DRM_FORMAT_ABGR8888: u32 =
-  (b'A' as u32) | ((b'B' as u32) << 8) | ((b'2' as u32) << 16) | ((b'4' as u32) << 24);
+const DRM_FORMAT_ABGR8888: u32 = (b'A' as u32) | ((b'B' as u32) << 8) | ((b'2' as u32) << 16) | ((b'4' as u32) << 24);
 // Fallback for QEMU virtio-gpu / generic KMS planes that only accept XRGB8888 ('XR24')
-const DRM_FORMAT_XRGB8888: u32 =
-  (b'X' as u32) | ((b'R' as u32) << 8) | ((b'2' as u32) << 16) | ((b'4' as u32) << 24);
+const DRM_FORMAT_XRGB8888: u32 = (b'X' as u32) | ((b'R' as u32) << 8) | ((b'2' as u32) << 16) | ((b'4' as u32) << 24);
 
 // DRM ioctl numbers (arch-independent Linux DRM ABI)
 const DRM_IOCTL_BASE: u32 = b'd' as u32;
@@ -211,10 +209,7 @@ fn receive_drm_fd_from_magic() -> Option<(RawFd, RawFd)> {
   }
 
   let mut byte = [0u8; 1];
-  let mut iov = libc::iovec {
-    iov_base: byte.as_mut_ptr() as *mut libc::c_void,
-    iov_len: 1,
-  };
+  let mut iov = libc::iovec { iov_base: byte.as_mut_ptr() as *mut libc::c_void, iov_len: 1 };
   let mut cmsg_buf = [0u8; 64];
   let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
   msg.msg_iov = &mut iov;
@@ -314,8 +309,7 @@ impl DrmDisplay {
 
     let init_res: io::Result<Self> = (|| {
       let model = fs::read_to_string("/sys/firmware/devicetree/base/model").unwrap_or_default();
-      let canonical_zero = model.contains("mici")
-        || fs::read_to_string("/sys/class/drm/card0-DSI-1/status").is_ok();
+      let canonical_zero = model.contains("mici") || fs::read_to_string("/sys/class/drm/card0-DSI-1/status").is_ok();
 
       // Query DRM resources
       let mut res = DrmModeCardRes::default();
@@ -336,10 +330,7 @@ impl DrmDisplay {
       let mut found_mode = DrmModeInfo::default();
 
       for &cid in &conns {
-        let mut conn = DrmModeGetConnector {
-          connector_id: cid,
-          ..Default::default()
-        };
+        let mut conn = DrmModeGetConnector { connector_id: cid, ..Default::default() };
         if drm_ioctl(drm_fd, iowr(0xA7, std::mem::size_of::<DrmModeGetConnector>()), &mut conn).is_err() {
           continue;
         }
@@ -360,10 +351,7 @@ impl DrmDisplay {
         found_conn = cid;
         found_mode = modes[0];
         if conn.encoder_id != 0 {
-          let mut enc = DrmModeGetEncoder {
-            encoder_id: conn.encoder_id,
-            ..Default::default()
-          };
+          let mut enc = DrmModeGetEncoder { encoder_id: conn.encoder_id, ..Default::default() };
           if drm_ioctl(drm_fd, iowr(0xA6, std::mem::size_of::<DrmModeGetEncoder>()), &mut enc).is_ok()
             && enc.crtc_id != 0
           {
@@ -411,12 +399,7 @@ impl DrmDisplay {
   }
 
   fn alloc_dumb(drm_fd: RawFd, width: u32, height: u32) -> io::Result<DumbBuffer> {
-    let mut creq = DrmModeCreateDumb {
-      width,
-      height,
-      bpp: 32,
-      ..Default::default()
-    };
+    let mut creq = DrmModeCreateDumb { width, height, bpp: 32, ..Default::default() };
     drm_ioctl(drm_fd, iowr(0xB2, std::mem::size_of::<DrmModeCreateDumb>()), &mut creq)?;
 
     let cleanup_handle = |handle: u32| {
@@ -424,10 +407,7 @@ impl DrmDisplay {
       let _ = drm_ioctl(drm_fd, iowr(0xB4, std::mem::size_of::<DrmModeDestroyDumb>()), &mut dreq);
     };
 
-    let mut mreq = DrmModeMapDumb {
-      handle: creq.handle,
-      ..Default::default()
-    };
+    let mut mreq = DrmModeMapDumb { handle: creq.handle, ..Default::default() };
     if let Err(e) = drm_ioctl(drm_fd, iowr(0xB3, std::mem::size_of::<DrmModeMapDumb>()), &mut mreq) {
       cleanup_handle(creq.handle);
       return Err(e);
@@ -542,15 +522,7 @@ impl DrmDisplay {
       // SAFETY: caller verified `logical_rgba.len() >= LOGICAL_W * LOGICAL_H * 4`,
       // `dst_pitch >= mode_w * 4`, and `buf.size >= dst_pitch * mode_h`.
       unsafe {
-        blit_portrait_transpose(
-          logical_rgba,
-          dst_bytes,
-          dst_pitch,
-          mode_w,
-          mode_h,
-          self.canonical_zero,
-          swap_rb,
-        );
+        blit_portrait_transpose(logical_rgba, dst_bytes, dst_pitch, mode_w, mode_h, self.canonical_zero, swap_rb);
       }
     }
 
@@ -558,13 +530,8 @@ impl DrmDisplay {
     let fb_id = buf.fb_id;
     self.back ^= 1;
 
-    let mut flip = DrmModeCrtcPageFlip {
-      crtc_id: self.crtc_id,
-      fb_id,
-      flags: DRM_MODE_PAGE_FLIP_EVENT,
-      reserved: 0,
-      user_data: 0,
-    };
+    let mut flip =
+      DrmModeCrtcPageFlip { crtc_id: self.crtc_id, fb_id, flags: DRM_MODE_PAGE_FLIP_EVENT, reserved: 0, user_data: 0 };
     let flipped = if !self.needs_modeset {
       drm_ioctl(self.drm_fd, iowr(0xB0, std::mem::size_of::<DrmModeCrtcPageFlip>()), &mut flip).is_ok()
     } else {
@@ -572,16 +539,10 @@ impl DrmDisplay {
     };
 
     if flipped {
-      let mut pfd = libc::pollfd {
-        fd: self.drm_fd,
-        events: libc::POLLIN,
-        revents: 0,
-      };
+      let mut pfd = libc::pollfd { fd: self.drm_fd, events: libc::POLLIN, revents: 0 };
       let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
       loop {
-        let rem_ms = deadline
-          .saturating_duration_since(std::time::Instant::now())
-          .as_millis() as libc::c_int;
+        let rem_ms = deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as libc::c_int;
         if rem_ms <= 0 {
           break;
         }
@@ -630,12 +591,7 @@ impl DrmDisplay {
       if drm_ioctl(self.drm_fd, iowr(0xA2, std::mem::size_of::<DrmModeCrtc>()), &mut crtc).is_ok() {
         self.needs_modeset = false;
       }
-      let mut vb = DrmWaitVblank {
-        req_type: DRM_VBLANK_RELATIVE,
-        sequence: 1,
-        signal: 0,
-        _reply_pad: 0,
-      };
+      let mut vb = DrmWaitVblank { req_type: DRM_VBLANK_RELATIVE, sequence: 1, signal: 0, _reply_pad: 0 };
       let _ = drm_ioctl(self.drm_fd, iowr(0x3A, std::mem::size_of::<DrmWaitVblank>()), &mut vb);
     }
   }
@@ -675,11 +631,7 @@ impl Backlight {
       .and_then(|s| s.trim().parse::<f32>().ok())
       .map(|raw| ((raw / max_b) * 100.0).round() as i32)
       .unwrap_or(-1);
-    Self {
-      max_brightness: max_b,
-      last_pct,
-      last_power,
-    }
+    Self { max_brightness: max_b, last_pct, last_power }
   }
 
   pub fn set_power(&mut self, on: bool) {

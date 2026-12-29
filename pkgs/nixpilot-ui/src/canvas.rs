@@ -10,8 +10,8 @@ use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use tiny_skia::{
-  Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, PathBuilder,
-  Pixmap, PixmapPaint, Point, PremultipliedColorU8, Rect, SpreadMode, Stroke, Transform,
+  Color, FillRule, GradientStop, LineCap, LineJoin, LinearGradient, Mask, Paint, PathBuilder, Pixmap, PixmapPaint,
+  Point, PremultipliedColorU8, Rect, SpreadMode, Stroke, Transform,
 };
 
 pub const FONT_SCALE: f32 = 1.16;
@@ -61,10 +61,7 @@ impl Rgba {
   }
 
   pub fn with_alpha(self, alpha: f32) -> Self {
-    Self {
-      a: (self.a as f32 * alpha.clamp(0.0, 1.0)).round() as u8,
-      ..self
-    }
+    Self { a: (self.a as f32 * alpha.clamp(0.0, 1.0)).round() as u8, ..self }
   }
 
   pub fn to_skia(self) -> Color {
@@ -118,13 +115,7 @@ pub struct Assets {
 
 impl Assets {
   pub fn new(assets_dir: PathBuf) -> Self {
-    Self {
-      assets_dir,
-      fonts: HashMap::new(),
-      glyphs: HashMap::new(),
-      icons: HashMap::new(),
-      qrs: HashMap::new(),
-    }
+    Self { assets_dir, fonts: HashMap::new(), glyphs: HashMap::new(), icons: HashMap::new(), qrs: HashMap::new() }
   }
 
   pub fn resolve_assets_dir() -> PathBuf {
@@ -175,11 +166,7 @@ impl Assets {
 
   fn glyph(&mut self, weight: FontWeight, size: f32, ch: char) -> Option<&CachedGlyph> {
     let eff = (size * FONT_SCALE * 0.72).max(6.0);
-    let key = GlyphKey {
-      weight,
-      px_tenths: (eff * 10.0).round() as u32,
-      ch,
-    };
+    let key = GlyphKey { weight, px_tenths: (eff * 10.0).round() as u32, ch };
     if !self.glyphs.contains_key(&key) {
       let font = self.font(weight)?;
       let (metrics, bitmap) = font.rasterize(ch, eff);
@@ -211,7 +198,14 @@ impl Assets {
     (w.max(0.0), h)
   }
 
-  pub fn wrap_lines(&mut self, weight: FontWeight, size: f32, text: &str, max_w: f32, letter_spacing: f32) -> Vec<String> {
+  pub fn wrap_lines(
+    &mut self,
+    weight: FontWeight,
+    size: f32,
+    text: &str,
+    max_w: f32,
+    letter_spacing: f32,
+  ) -> Vec<String> {
     let mut lines = Vec::new();
     for para in text.split('\n') {
       if para.is_empty() {
@@ -220,11 +214,7 @@ impl Assets {
       }
       let mut cur = String::new();
       for word in para.split_whitespace() {
-        let cand = if cur.is_empty() {
-          word.to_string()
-        } else {
-          format!("{} {}", cur, word)
-        };
+        let cand = if cur.is_empty() { word.to_string() } else { format!("{} {}", cur, word) };
         let (cw, _) = self.measure_text(weight, size, &cand, letter_spacing);
         if cw <= max_w || cur.is_empty() {
           cur = cand;
@@ -245,11 +235,7 @@ impl Assets {
 
   pub fn icon(&mut self, rel: &str, w: u32, h: u32, flip_x: bool) -> Option<&Pixmap> {
     let spec = (w, h, flip_x);
-    let has_entry = self
-      .icons
-      .get(rel)
-      .map(|list| list.iter().any(|(k, _)| *k == spec))
-      .unwrap_or(false);
+    let has_entry = self.icons.get(rel).map(|list| list.iter().any(|(k, _)| *k == spec)).unwrap_or(false);
     if !has_entry {
       let path = self.assets_dir.join(rel);
       if let Some(pm) = load_png_resized(&path, w, h, flip_x) {
@@ -262,10 +248,7 @@ impl Assets {
         return None;
       }
     }
-    self
-      .icons
-      .get(rel)
-      .and_then(|list| list.iter().find(|(k, _)| *k == spec).map(|(_, pm)| pm))
+    self.icons.get(rel).and_then(|list| list.iter().find(|(k, _)| *k == spec).map(|(_, pm)| pm))
   }
 
   /// Render inverted QR code (white modules on transparent black OLED background, 0 quiet zone),
@@ -361,11 +344,8 @@ fn load_png_resized(path: &Path, target_w: u32, target_h: u32, flip_x: bool) -> 
   let mut dst = Pixmap::new(dw, dh)?;
   let sx = dw as f32 / info.width as f32;
   let sy = dh as f32 / info.height as f32;
-  let xform = if flip_x {
-    Transform::from_scale(-sx, sy).post_translate(dw as f32, 0.0)
-  } else {
-    Transform::from_scale(sx, sy)
-  };
+  let xform =
+    if flip_x { Transform::from_scale(-sx, sy).post_translate(dw as f32, 0.0) } else { Transform::from_scale(sx, sy) };
   let mut paint = PixmapPaint::default();
   paint.quality = tiny_skia::FilterQuality::Bilinear;
   dst.draw_pixmap(0, 0, src.as_ref(), &paint, xform, None);
@@ -421,11 +401,7 @@ impl Canvas {
   }
 
   fn active_clip(&self) -> RectF {
-    self
-      .clip_stack
-      .last()
-      .copied()
-      .unwrap_or(RectF::new(0.0, 0.0, LOGICAL_W as f32, LOGICAL_H as f32))
+    self.clip_stack.last().copied().unwrap_or(RectF::new(0.0, 0.0, LOGICAL_W as f32, LOGICAL_H as f32))
   }
 
   fn rebuild_clip_mask(&mut self) {
@@ -438,12 +414,7 @@ impl Canvas {
       self.clip_mask_rect = Some(key);
       let data = self.clip_mask_buf.data_mut();
       data.fill(0);
-      if r.w > 0.0
-        && r.h > 0.0
-        && r.x == r.x.trunc()
-        && r.y == r.y.trunc()
-        && r.w == r.w.trunc()
-        && r.h == r.h.trunc()
+      if r.w > 0.0 && r.h > 0.0 && r.x == r.x.trunc() && r.y == r.y.trunc() && r.w == r.w.trunc() && r.h == r.h.trunc()
       {
         let x0 = (r.x as i32).clamp(0, LOGICAL_W as i32) as usize;
         let y0 = (r.y as i32).clamp(0, LOGICAL_H as i32) as usize;
@@ -457,9 +428,7 @@ impl Canvas {
         }
       } else if let Some(sr) = Rect::from_xywh(r.x, r.y, r.w.max(0.001), r.h.max(0.001)) {
         let path = PathBuilder::from_rect(sr);
-        self
-          .clip_mask_buf
-          .fill_path(&path, FillRule::Winding, false, Transform::identity());
+        self.clip_mask_buf.fill_path(&path, FillRule::Winding, false, Transform::identity());
       }
     } else {
       self.has_clip = false;
@@ -514,10 +483,7 @@ impl Canvas {
     let Some(shader) = LinearGradient::new(
       Point::from_xy(r.x, r.y),
       Point::from_xy(r.x, r.y + r.h),
-      vec![
-        GradientStop::new(0.0, top.to_skia()),
-        GradientStop::new(1.0, bottom.to_skia()),
-      ],
+      vec![GradientStop::new(0.0, top.to_skia()), GradientStop::new(1.0, bottom.to_skia())],
       SpreadMode::Pad,
       Transform::identity(),
     ) else {
@@ -582,12 +548,7 @@ impl Canvas {
     let mut paint = Paint::default();
     paint.set_color(c.to_skia());
     paint.anti_alias = true;
-    let stroke = Stroke {
-      width,
-      line_cap: LineCap::Round,
-      line_join: LineJoin::Round,
-      ..Stroke::default()
-    };
+    let stroke = Stroke { width, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
     self.pixmap.stroke_path(
       &path,
       &paint,
@@ -691,10 +652,7 @@ impl Canvas {
     let Some(path) = pb.finish() else {
       return;
     };
-    let gstops: Vec<GradientStop> = stops
-      .iter()
-      .map(|&(pos, col)| GradientStop::new(pos, col.to_skia()))
-      .collect();
+    let gstops: Vec<GradientStop> = stops.iter().map(|&(pos, col)| GradientStop::new(pos, col.to_skia())).collect();
     let Some(shader) = LinearGradient::new(
       Point::from_xy(p0.0, p0.1),
       Point::from_xy(p1.0, p1.1),
@@ -724,9 +682,7 @@ impl Canvas {
     paint.opacity = opacity.clamp(0.0, 1.0);
     paint.quality = tiny_skia::FilterQuality::Bilinear;
     let xform = Transform::from_scale(scale, scale).post_translate(x, y);
-    self
-      .pixmap
-      .draw_pixmap(0, 0, pm.as_ref(), &paint, xform, self.has_clip.then_some(&self.clip_mask_buf));
+    self.pixmap.draw_pixmap(0, 0, pm.as_ref(), &paint, xform, self.has_clip.then_some(&self.clip_mask_buf));
   }
 
   #[inline]
@@ -754,17 +710,12 @@ impl Canvas {
     // Clip bounds: integer-aligned clips can be handled directly; fractional clips fall back to tiny-skia.
     let clip = self.active_clip();
     if self.has_clip
-      && (clip.x != clip.x.trunc()
-        || clip.y != clip.y.trunc()
-        || clip.w != clip.w.trunc()
-        || clip.h != clip.h.trunc())
+      && (clip.x != clip.x.trunc() || clip.y != clip.y.trunc() || clip.w != clip.w.trunc() || clip.h != clip.h.trunc())
     {
       let mut paint = PixmapPaint::default();
       paint.opacity = opacity.clamp(0.0, 1.0);
       paint.quality = tiny_skia::FilterQuality::Nearest;
-      self
-        .pixmap
-        .draw_pixmap(x, y, pm.as_ref(), &paint, Transform::identity(), Some(&self.clip_mask_buf));
+      self.pixmap.draw_pixmap(x, y, pm.as_ref(), &paint, Transform::identity(), Some(&self.clip_mask_buf));
       return;
     }
 
@@ -827,19 +778,13 @@ impl Canvas {
       let mut paint = PixmapPaint::default();
       paint.opacity = opacity;
       paint.quality = tiny_skia::FilterQuality::Bilinear;
-      let xform = Transform::from_translate(-hw, -hh)
-        .post_rotate(rotation_deg)
-        .post_translate(cx, cy);
+      let xform = Transform::from_translate(-hw, -hh).post_rotate(rotation_deg).post_translate(cx, cy);
       let mask = self.has_clip.then_some(&self.clip_mask_buf);
       self.pixmap.draw_pixmap(0, 0, pm.as_ref(), &paint, xform, mask);
       return;
     }
 
-    let needs_alloc = self
-      .tint_scratch
-      .as_ref()
-      .map(|s| s.width() != w || s.height() != h)
-      .unwrap_or(true);
+    let needs_alloc = self.tint_scratch.as_ref().map(|s| s.width() != w || s.height() != h).unwrap_or(true);
     if needs_alloc {
       let Some(scratch) = Pixmap::new(w, h) else {
         return;
@@ -868,13 +813,9 @@ impl Canvas {
     }
     let mut paint = PixmapPaint::default();
     paint.quality = tiny_skia::FilterQuality::Bilinear;
-    let xform = Transform::from_translate(-hw, -hh)
-      .post_rotate(rotation_deg)
-      .post_translate(cx, cy);
+    let xform = Transform::from_translate(-hw, -hh).post_rotate(rotation_deg).post_translate(cx, cy);
     let mask = self.has_clip.then_some(&self.clip_mask_buf);
-    self
-      .pixmap
-      .draw_pixmap(0, 0, tinted.as_ref(), &paint, xform, mask);
+    self.pixmap.draw_pixmap(0, 0, tinted.as_ref(), &paint, xform, mask);
   }
 
   pub fn draw_icon(&mut self, assets: &mut Assets, rel: &str, x: f32, y: f32, w: u32, h: u32, opacity: f32) {
@@ -891,21 +832,27 @@ impl Canvas {
       } else {
         Some(&self.clip_mask_buf)
       };
-      self
-        .pixmap
-        .draw_pixmap(0, 0, pm.as_ref(), &paint, Transform::from_translate(x, y), mask);
+      self.pixmap.draw_pixmap(0, 0, pm.as_ref(), &paint, Transform::from_translate(x, y), mask);
     }
   }
 
-  pub fn draw_icon_scaled(&mut self, assets: &mut Assets, rel: &str, x: f32, y: f32, w: u32, h: u32, scale: f32, opacity: f32) {
+  pub fn draw_icon_scaled(
+    &mut self,
+    assets: &mut Assets,
+    rel: &str,
+    x: f32,
+    y: f32,
+    w: u32,
+    h: u32,
+    scale: f32,
+    opacity: f32,
+  ) {
     if let Some(pm) = assets.icon(rel, w, h, false) {
       let mut paint = PixmapPaint::default();
       paint.opacity = opacity.clamp(0.0, 1.0);
       paint.quality = tiny_skia::FilterQuality::Bilinear;
       let xform = Transform::from_scale(scale, scale).post_translate(x, y);
-      self
-        .pixmap
-        .draw_pixmap(0, 0, pm.as_ref(), &paint, xform, self.has_clip.then_some(&self.clip_mask_buf));
+      self.pixmap.draw_pixmap(0, 0, pm.as_ref(), &paint, xform, self.has_clip.then_some(&self.clip_mask_buf));
     }
   }
 
@@ -1012,13 +959,8 @@ impl Canvas {
             let out_g = div255(cg * sa + dst.green() as u32 * inv).min(255) as u8;
             let out_b = div255(cb * sa + dst.blue() as u32 * inv).min(255) as u8;
             let out_a = div255(sa * 255 + dst.alpha() as u32 * inv).min(255) as u8;
-            pixels[idx] = PremultipliedColorU8::from_rgba(
-              out_r.min(out_a),
-              out_g.min(out_a),
-              out_b.min(out_a),
-              out_a,
-            )
-            .unwrap_or(dst);
+            pixels[idx] = PremultipliedColorU8::from_rgba(out_r.min(out_a), out_g.min(out_a), out_b.min(out_a), out_a)
+              .unwrap_or(dst);
           }
         }
       }
@@ -1085,17 +1027,7 @@ impl Canvas {
         AlignH::Center => rect.x + (rect.w - tw) * 0.5,
         AlignH::Right => rect.x + rect.w - tw,
       };
-      self.draw_text_line(
-        assets,
-        weight,
-        size,
-        x,
-        start_y + i as f32 * line_h,
-        line,
-        color,
-        letter_spacing,
-        shadow,
-      );
+      self.draw_text_line(assets, weight, size, x, start_y + i as f32 * line_h, line, color, letter_spacing, shadow);
     }
   }
 
@@ -1238,15 +1170,7 @@ impl Canvas {
         if use_i16_tables {
           unsafe {
             blit_nv12_row_neon(
-              y_slice,
-              uv_slice,
-              x_slice,
-              dst_slice,
-              &r_cr_i16,
-              &b_cb_i16,
-              &g_cb_i16,
-              &g_cr_i16,
-              rgb_lut,
+              y_slice, uv_slice, x_slice, dst_slice, &r_cr_i16, &b_cb_i16, &g_cb_i16, &g_cr_i16, rgb_lut,
             );
           }
           continue;
@@ -1360,10 +1284,7 @@ impl Canvas {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SNAP_SEQ: AtomicU64 = AtomicU64::new(0);
     let parent = path.parent().unwrap_or_else(|| Path::new("/tmp"));
-    let name = path
-      .file_name()
-      .and_then(|n| n.to_str())
-      .unwrap_or("snapshot.png");
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("snapshot.png");
     let seq = SNAP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".{}.{}.{:x}.tmp", name, std::process::id(), seq));
     let file = fs::OpenOptions::new()
@@ -1637,7 +1558,8 @@ unsafe fn blit_nv12_row_neon(
     let u = *uv_slice.get_unchecked(uv_idx) as usize;
     let v = *uv_slice.get_unchecked(uv_idx + 1) as usize;
     let r = rgb_lut[(yv + *r_cr.get_unchecked(v) as i32).clamp(0, 255) as usize];
-    let g = rgb_lut[(yv - ((*g_cb.get_unchecked(u) as i32 + *g_cr.get_unchecked(v) as i32) >> 8)).clamp(0, 255) as usize];
+    let g =
+      rgb_lut[(yv - ((*g_cb.get_unchecked(u) as i32 + *g_cr.get_unchecked(v) as i32) >> 8)).clamp(0, 255) as usize];
     let b = rgb_lut[(yv + *b_cb.get_unchecked(u) as i32).clamp(0, 255) as usize];
     *dst_slice.get_unchecked_mut(i) = PremultipliedColorU8::from_rgba(r, g, b, 255).unwrap();
     i += 1;
@@ -1712,9 +1634,7 @@ pub(crate) mod test_helpers {
     canvas.clip_mask_buf.data_mut().fill(0);
     if let Some(sr) = Rect::from_xywh(r.x, r.y, r.w.max(0.001), r.h.max(0.001)) {
       let path = PathBuilder::from_rect(sr);
-      canvas
-        .clip_mask_buf
-        .fill_path(&path, FillRule::Winding, false, Transform::identity());
+      canvas.clip_mask_buf.fill_path(&path, FillRule::Winding, false, Transform::identity());
     }
     canvas.has_clip = true;
   }
@@ -1766,8 +1686,20 @@ mod tests {
     }
     for r in 0..h / 2 {
       for c in (0..w).step_by(2) {
-        uv[r * stride + c] = if c == 0 { 0 } else if c == 2 { 255 } else { ((r * 19 + c * 5) & 0xFF) as u8 };
-        uv[r * stride + c + 1] = if c == 0 { 255 } else if c == 2 { 0 } else { ((r * 11 + c * 23) & 0xFF) as u8 };
+        uv[r * stride + c] = if c == 0 {
+          0
+        } else if c == 2 {
+          255
+        } else {
+          ((r * 19 + c * 5) & 0xFF) as u8
+        };
+        uv[r * stride + c + 1] = if c == 0 {
+          255
+        } else if c == 2 {
+          0
+        } else {
+          ((r * 11 + c * 23) & 0xFF) as u8
+        };
       }
     }
     let lut = build_road_y_lut();
@@ -1787,11 +1719,7 @@ mod tests {
       refc.push_clip(dst);
       fast.blit_nv12_src(&y, &uv, w, h, stride, src_rect, dst, flip_x, sat_256, &lut);
       blit_nv12_reference(&mut refc, &y, &uv, w, h, stride, src_rect, dst, flip_x, sat_256, &lut);
-      assert_eq!(
-        fast.data(),
-        refc.data(),
-        "blit_nv12_src mismatch for sat_256={sat_256} flip_x={flip_x}"
-      );
+      assert_eq!(fast.data(), refc.data(), "blit_nv12_src mismatch for sat_256={sat_256} flip_x={flip_x}");
     }
   }
 

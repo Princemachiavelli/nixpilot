@@ -117,7 +117,7 @@ pub struct ActiveAlert {
   pub alert_type: String,
   pub status: u16, // 0=normal, 1=userPrompt, 2=critical
   #[allow(dead_code)]
-  pub size: u16,   // 0=none, 1=small, 2=mid, 3=full
+  pub size: u16, // 0=none, 1=small, 2=mid, 3=full
   #[allow(dead_code)]
   pub hud_visual: u16, // VisualAlert enum (0=none, 1=fcw, 2=steerRequired, ...)
 }
@@ -243,7 +243,7 @@ pub struct UiState {
   pub started_time: f64,
   pub started_frame: u64,
   pub ignition: bool,
-  pub device_type: u16, // 4=tici, 7=mici (default 7)
+  pub device_type: u16,   // 4=tici, 7=mici (default 7)
   pub narrow_sensor: u16, // ImageSensor enum (0=unknown, 1=ar0231, 2=ox03c10, 3=os04c10)
   pub status: UiStatus,
   pub engaged: bool,
@@ -441,7 +441,7 @@ impl UiState {
       started_time: 0.0,
       started_frame: 0,
       ignition: false,
-      device_type: 7, // mici default
+      device_type: 7,   // mici default
       narrow_sensor: 3, // os04c10 default on mici
       status: UiStatus::Disengaged,
       engaged: false,
@@ -538,10 +538,7 @@ impl UiState {
       dm: DmSnapshot::default(),
       mapd: MapdSnapshot::default(),
       nav: NavSnapshot::default(),
-      cp: CarParamsSnap {
-        max_lateral_accel: 3.0,
-        ..Default::default()
-      },
+      cp: CarParamsSnap { max_lateral_accel: 3.0, ..Default::default() },
       vasm_left: false,
       vasm_right: false,
       cam_speed_limit_mps: 0.0,
@@ -586,19 +583,11 @@ impl UiState {
   }
 
   pub fn topic_alive(&self, topic: &str, max_age_s: f64) -> bool {
-    self
-      .last_rx
-      .get(topic)
-      .map(|&t| self.now - t <= max_age_s)
-      .unwrap_or(false)
+    self.last_rx.get(topic).map(|&t| self.now - t <= max_age_s).unwrap_or(false)
   }
 
   pub fn received_since_started(&self, topic: &str) -> bool {
-    self
-      .last_rx_frame
-      .get(topic)
-      .map(|&f| f > self.started_frame)
-      .unwrap_or(false)
+    self.last_rx_frame.get(topic).map(|&f| f > self.started_frame).unwrap_or(false)
   }
 
   pub fn topic_age(&self, topic: &str) -> Option<f64> {
@@ -704,21 +693,13 @@ impl UiState {
     // Mirrors ui_state.py:272 — only show mic icon while actually onroad
     self.recording_audio = self.record_audio_param && self.started;
     self.navigation_enabled = self.params.get_bool("NavigationEnabled");
-    self.nav_destination_set = self
-      .params
-      .get_str("NavDestination")
-      .map(|s| !s.trim().is_empty())
-      .unwrap_or(false);
+    self.nav_destination_set = self.params.get_str("NavDestination").map(|s| !s.trim().is_empty()).unwrap_or(false);
     self.show_debug_info = self.params.get_bool("ShowDebugInfo");
     self.early_e2e_nav = self.params.get_bool("EarlyE2ENavEnabled");
     self.confirm_nav_turns = self.params.get_bool("EarlyE2EConfirmTurns");
     self.chestnut_active = self.params.get_bool("ChestnutActive");
     self.chestnut_loading = self.params.get_bool("ChestnutLoading");
-    self.personality_param = self
-      .params
-      .get_int("LongitudinalPersonality")
-      .unwrap_or(1)
-      .clamp(0, 2) as usize;
+    self.personality_param = self.params.get_int("LongitudinalPersonality").unwrap_or(1).clamp(0, 2) as usize;
     self.always_on_lateral = self.params.get_bool("AlwaysOnLateral");
 
     self.update_chestnut_state();
@@ -776,11 +757,7 @@ impl UiState {
     }
 
     // Offroad settings, updater, and developer params
-    self.initial_cruise_speed_kph = self
-      .params
-      .get_int("InitialCruiseSpeedKph")
-      .unwrap_or(40)
-      .clamp(40, 145);
+    self.initial_cruise_speed_kph = self.params.get_int("InitialCruiseSpeedKph").unwrap_or(40).clamp(40, 145);
     self.always_on_dm_lock = self.params.get_bool("AlwaysOnDMLock");
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled");
     self.openpilot_enabled_toggle = self.params.get_bool("OpenpilotEnabledToggle");
@@ -789,10 +766,7 @@ impl UiState {
     self.record_front = self.params.get_bool("RecordFront");
     self.record_front_lock = self.params.get_bool("RecordFrontLock");
     self.updater_current_desc = self.params.get_str("UpdaterCurrentDescription").unwrap_or_default();
-    self.updater_state = self
-      .params
-      .get_str("UpdaterState")
-      .unwrap_or_else(|| "idle".into());
+    self.updater_state = self.params.get_str("UpdaterState").unwrap_or_else(|| "idle".into());
     self.updater_fetch_available = self.params.get_bool("UpdaterFetchAvailable");
     self.update_failed_count = self.params.get_int("UpdateFailedCount").unwrap_or(0);
     self.update_available = self.params.get_bool("UpdateAvailable");
@@ -918,11 +892,7 @@ impl UiState {
 
     // Drain every subscribed msgq topic non-blockingly
     for &topic in TOPICS {
-      let got = if let Some(sub) = self.subs.get_mut(topic) {
-        sub.recv_into(&mut self.raw_buf)
-      } else {
-        false
-      };
+      let got = if let Some(sub) = self.subs.get_mut(topic) { sub.recv_into(&mut self.raw_buf) } else { false };
       if !got {
         continue;
       }
@@ -1016,11 +986,7 @@ impl UiState {
           _ => NetType::None,
         };
         let raw_str = ds.get_network_strength().map(|s| s as u16).unwrap_or(0);
-        self.net_strength = if raw_str > 0 {
-          ((raw_str + 1) as u8).min(5)
-        } else {
-          0
-        };
+        self.net_strength = if raw_str > 0 { ((raw_str + 1) as u8).min(5) } else { 0 };
       }
       event::PandaStates(Ok(ps)) => {
         let mut ign = false;
@@ -1073,14 +1039,7 @@ impl UiState {
           let t2 = ss.get_alert_text2().ok().and_then(|t| t.to_str().ok()).unwrap_or("").to_string();
           let at = ss.get_alert_type().ok().and_then(|t| t.to_str().ok()).unwrap_or("").to_string();
           let status = ss.get_alert_status().map(|s| s as u16).unwrap_or(0);
-          self.alert = Some(ActiveAlert {
-            text1: t1,
-            text2: t2,
-            alert_type: at,
-            status,
-            size,
-            hud_visual: hud_vis,
-          });
+          self.alert = Some(ActiveAlert { text1: t1, text2: t2, alert_type: at, status, size, hud_visual: hud_vis });
         } else {
           self.alert = None;
         }
@@ -1142,11 +1101,8 @@ impl UiState {
             self.calib_height = h.get(0);
           }
         }
-        self.calibrated = valid
-          && matches!(
-            cal.get_cal_status(),
-            Ok(log_capnp::extrinsics_calibration::Status::Calibrated)
-          );
+        self.calibrated =
+          valid && matches!(cal.get_cal_status(), Ok(log_capnp::extrinsics_calibration::Status::Calibrated));
       }
       event::RadarState(Ok(rs)) => {
         self.radar_valid = valid;
@@ -1170,10 +1126,8 @@ impl UiState {
         }
       }
       event::LongitudinalPlan(Ok(lp)) => {
-        self.e2e_long_source = matches!(
-          lp.get_longitudinal_plan_source(),
-          Ok(log_capnp::longitudinal_plan::LongitudinalPlanSource::E2e)
-        );
+        self.e2e_long_source =
+          matches!(lp.get_longitudinal_plan_source(), Ok(log_capnp::longitudinal_plan::LongitudinalPlanSource::E2e));
       }
       event::ModelV2(Ok(m)) => {
         self.model.updated = true;
@@ -1273,10 +1227,8 @@ impl UiState {
       }
       event::DriverMonitoringState(Ok(dm)) => {
         self.dm.valid = valid;
-        self.dm.active_vision = matches!(
-          dm.get_active_policy(),
-          Ok(log_capnp::driver_monitoring_state::MonitoringPolicy::Vision)
-        );
+        self.dm.active_vision =
+          matches!(dm.get_active_policy(), Ok(log_capnp::driver_monitoring_state::MonitoringPolicy::Vision));
         self.dm.is_rhd = dm.get_is_r_h_d();
         self.dm.alert_level = dm.get_alert_level().map(|l| l as u16).unwrap_or(0);
         if let Ok(vp) = dm.get_vision_policy_state() {
@@ -1289,11 +1241,7 @@ impl UiState {
         }
       }
       event::DriverStateV2(Ok(ds2)) => {
-        let dd = if self.dm.is_rhd {
-          ds2.get_right_driver_data()
-        } else {
-          ds2.get_left_driver_data()
-        };
+        let dd = if self.dm.is_rhd { ds2.get_right_driver_data() } else { ds2.get_left_driver_data() };
         if let Ok(d) = dd {
           if let Ok(fp) = d.get_face_position() {
             if fp.len() >= 2 {
@@ -1326,11 +1274,13 @@ impl UiState {
         self.nav.alive = true;
         self.nav.valid = valid;
         self.nav.maneuver_type = ni.get_maneuver_type().ok().and_then(|t| t.to_str().ok()).unwrap_or("").to_string();
-        self.nav.maneuver_modifier = ni.get_maneuver_modifier().ok().and_then(|t| t.to_str().ok()).unwrap_or("").to_string();
+        self.nav.maneuver_modifier =
+          ni.get_maneuver_modifier().ok().and_then(|t| t.to_str().ok()).unwrap_or("").to_string();
         self.nav.maneuver_distance = ni.get_maneuver_distance();
         self.nav.time_remaining = ni.get_time_remaining();
         self.nav.distance_remaining = ni.get_distance_remaining();
-        self.nav.primary_text = ni.get_maneuver_primary_text().ok().and_then(|t| t.to_str().ok()).unwrap_or("").to_string();
+        self.nav.primary_text =
+          ni.get_maneuver_primary_text().ok().and_then(|t| t.to_str().ok()).unwrap_or("").to_string();
         self.nav.lanes.clear();
         if let Ok(lanes) = ni.get_lanes() {
           for lane in lanes.iter() {
@@ -1371,11 +1321,7 @@ impl UiState {
       }
       event::NixpilotVisionSigns(Ok(vs)) => {
         let act = vs.get_active();
-        self.cam_speed_limit_mps = if act && vs.get_speed_limit_valid() {
-          vs.get_speed_limit_mps()
-        } else {
-          0.0
-        };
+        self.cam_speed_limit_mps = if act && vs.get_speed_limit_valid() { vs.get_speed_limit_mps() } else { 0.0 };
         self.stop_sign_detected = act && vs.get_stop_sign_detected();
       }
       _ => {}
@@ -1383,9 +1329,7 @@ impl UiState {
   }
 
   fn update_brightness_and_wake(&mut self, dt: f32) {
-    let timeout = self
-      .interactive_timeout_override
-      .unwrap_or(if self.ignition { 5.0 } else { 30.0 });
+    let timeout = self.interactive_timeout_override.unwrap_or(if self.ignition { 5.0 } else { 30.0 });
     let timed_out = (self.now - self.last_interaction) >= timeout;
     let should_wake = self.ignition || !timed_out;
     if timed_out && self.awake && !self.ignition {
@@ -1413,11 +1357,7 @@ impl UiState {
       65.0
     } else {
       let light = (100.0 - self.wide_exposure_pct).clamp(0.0, 100.0);
-      let cie = if light <= 8.0 {
-        light / 903.3
-      } else {
-        ((light + 16.0) / 116.0).powi(3)
-      };
+      let cie = if light <= 8.0 { light / 903.3 } else { ((light + 16.0) / 116.0).powi(3) };
       (cie * 82.0 + 18.0).clamp(18.0, 100.0)
     };
     let alpha = (dt / (10.0 + dt)).clamp(0.0, 1.0);
@@ -1425,11 +1365,8 @@ impl UiState {
 
     // Clamp hardware backlight at 30% and dim screen below 30% (matches ui_state.py)
     let hw = self.brightness_filtered.max(30.0);
-    self.screen_dim_alpha = if self.brightness_filtered < 30.0 {
-      (1.0 - self.brightness_filtered / 30.0).clamp(0.0, 0.4)
-    } else {
-      0.0
-    };
+    self.screen_dim_alpha =
+      if self.brightness_filtered < 30.0 { (1.0 - self.brightness_filtered / 30.0).clamp(0.0, 0.4) } else { 0.0 };
     self.backlight.set_power(true);
     self.backlight.set_brightness_percent(hw);
   }
@@ -1540,11 +1477,7 @@ pub(crate) fn parse_live_switch_banner(raw: &str, now_unix: u64) -> Option<LiveS
   Some(LiveSwitchBanner {
     phase,
     profile: profile.to_string(),
-    detail: if detail.is_empty() {
-      default_detail.to_string()
-    } else {
-      detail.to_string()
-    },
+    detail: if detail.is_empty() { default_detail.to_string() } else { detail.to_string() },
     remaining_secs: rem,
     total_secs: total.max(rem).max(1),
     nav_saved,
@@ -1553,10 +1486,7 @@ pub(crate) fn parse_live_switch_banner(raw: &str, now_unix: u64) -> Option<LiveS
 
 fn read_live_switch_banner() -> Option<LiveSwitchBanner> {
   let raw = std::fs::read_to_string("/dev/shm/nixpilot-live-switch-armed").ok()?;
-  let now_unix = std::time::SystemTime::now()
-    .duration_since(std::time::UNIX_EPOCH)
-    .ok()?
-    .as_secs();
+  let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
   parse_live_switch_banner(&raw, now_unix)
 }
 
@@ -1720,7 +1650,7 @@ mod tests {
         let mut meta = m.init_meta();
         let mut ds = meta.reborrow().init_desire_state(7);
         ds.set(1, 0.85); // turnLeft
-        // Leave disengagePredictions lists empty to test 1.0 fallback (0% confidence)
+                         // Leave disengagePredictions lists empty to test 1.0 fallback (0% confidence)
         let _dp = meta.init_disengage_predictions();
       }
     });

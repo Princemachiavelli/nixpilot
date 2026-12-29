@@ -178,10 +178,7 @@ fn main() {
   // Render first frame immediately before notifying READY=1 so display is live on handoff!
   app.render(&mut canvas, &mut assets, &st, 1.0 / 60.0);
   display.present(canvas.data());
-  eprintln!(
-    "nixpilot-ui: first frame presented in {:.1} ms",
-    t_boot.elapsed().as_secs_f64() * 1000.0
-  );
+  eprintln!("nixpilot-ui: first frame presented in {:.1} ms", t_boot.elapsed().as_secs_f64() * 1000.0);
   sd_notify("READY=1");
 
   let mut last_frame = Instant::now();

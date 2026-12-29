@@ -272,10 +272,8 @@ impl VehicleModel {
 fn clip_curvature(v_ego_raw: f64, prev_curvature: f64, new_curvature: f64, roll: f64) -> (f64, bool) {
   let v_ego = v_ego_raw.max(MIN_SPEED);
   let max_curvature_rate = MAX_LATERAL_JERK / (v_ego * v_ego);
-  let mut curv = new_curvature.clamp(
-    prev_curvature - max_curvature_rate * DT_CTRL,
-    prev_curvature + max_curvature_rate * DT_CTRL,
-  );
+  let mut curv =
+    new_curvature.clamp(prev_curvature - max_curvature_rate * DT_CTRL, prev_curvature + max_curvature_rate * DT_CTRL);
 
   let base_lat_accel = if v_ego <= LAT_ACCEL_TAPER_V_LOW {
     MAX_LATERAL_ACCEL_LOW_SPEED
@@ -286,10 +284,10 @@ fn clip_curvature(v_ego_raw: f64, prev_curvature: f64, new_curvature: f64, roll:
     MAX_LATERAL_ACCEL_LOW_SPEED + t * (MAX_LATERAL_ACCEL_NO_ROLL - MAX_LATERAL_ACCEL_LOW_SPEED)
   };
   let roll_comp = roll * ACCELERATION_DUE_TO_GRAVITY;
-  let max_lat_accel = (MAX_LATERAL_ACCEL_NO_ROLL + roll_comp)
-    .max((base_lat_accel + roll_comp).min(MAX_LATERAL_ACCEL_PANDA_SAFE));
-  let min_lat_accel = (-MAX_LATERAL_ACCEL_NO_ROLL + roll_comp)
-    .min((-base_lat_accel + roll_comp).max(-MAX_LATERAL_ACCEL_PANDA_SAFE));
+  let max_lat_accel =
+    (MAX_LATERAL_ACCEL_NO_ROLL + roll_comp).max((base_lat_accel + roll_comp).min(MAX_LATERAL_ACCEL_PANDA_SAFE));
+  let min_lat_accel =
+    (-MAX_LATERAL_ACCEL_NO_ROLL + roll_comp).min((-base_lat_accel + roll_comp).max(-MAX_LATERAL_ACCEL_PANDA_SAFE));
 
   let inv_v2 = 1.0 / (v_ego * v_ego);
   let lo_a = min_lat_accel * inv_v2;
@@ -342,11 +340,7 @@ impl ControlsEngine {
   }
 
   fn check_saturation(&mut self, saturated: bool, v_ego: f64, steering_pressed: bool, curvature_limited: bool) -> bool {
-    let sat_check_min_speed = if self.cfg.steer_control_type == STEER_CONTROL_ANGLE {
-      5.0
-    } else {
-      10.0
-    };
+    let sat_check_min_speed = if self.cfg.steer_control_type == STEER_CONTROL_ANGLE { 5.0 } else { 10.0 };
     if (saturated || curvature_limited) && v_ego > sat_check_min_speed && !steering_pressed {
       self.sat_time += DT_CTRL;
     } else {
@@ -412,26 +406,14 @@ impl ControlsEngine {
     let mut out = ControlsOutput::default();
 
     // Update VehicleModel (guard NaN/tiny params)
-    let x = if inp.stiffness_factor.is_finite() {
-      inp.stiffness_factor.max(0.1)
-    } else {
-      1.0
-    };
-    let sr = if inp.steer_ratio.is_finite() {
-      inp.steer_ratio.max(0.1)
-    } else {
-      self.cfg.steer_ratio.max(0.1)
-    };
+    let x = if inp.stiffness_factor.is_finite() { inp.stiffness_factor.max(0.1) } else { 1.0 };
+    let sr = if inp.steer_ratio.is_finite() { inp.steer_ratio.max(0.1) } else { self.cfg.steer_ratio.max(0.1) };
     self.vm.update_params(x, sr);
 
     let angle_offset = if inp.angle_offset_deg.is_finite() { inp.angle_offset_deg } else { 0.0 };
     let roll = if inp.roll.is_finite() { inp.roll } else { 0.0 };
     let v_ego = if inp.v_ego.is_finite() { inp.v_ego } else { 0.0 };
-    let steer_deg = if inp.steering_angle_deg.is_finite() {
-      inp.steering_angle_deg
-    } else {
-      0.0
-    };
+    let steer_deg = if inp.steering_angle_deg.is_finite() { inp.steering_angle_deg } else { 0.0 };
 
     let steer_rad = (steer_deg - angle_offset).to_radians();
     let cur_curv = -self.vm.calc_curvature(steer_rad, v_ego, roll);
@@ -445,21 +427,14 @@ impl ControlsEngine {
       && (!standstill || self.cfg.steer_at_standstill != 0);
 
     // Subaru Gen2 MADS + Early E2E state machine (exact match to controlsd.py:129-218)
-    let mads_override_torque = if self.cfg.mads_override_torque > 0.0 {
-      self.cfg.mads_override_torque
-    } else {
-      DEFAULT_MADS_OVERRIDE_TORQUE
-    };
+    let mads_override_torque =
+      if self.cfg.mads_override_torque > 0.0 { self.cfg.mads_override_torque } else { DEFAULT_MADS_OVERRIDE_TORQUE };
     if (self.cfg.alternative_experience & 4) != 0 {
       let early_e2e = self.cfg.early_e2e_nav != 0;
       let blinker_on = (inp.left_blinker != 0) != (inp.right_blinker != 0);
       let low_speed_blinker = !early_e2e && blinker_on && v_ego < DEFAULT_MADS_LOW_SPEED_BLINKER_MPH * MPH_TO_MS;
       let panda_allowed = inp.panda_controls_allowed != 0;
-      let turn_prob = if inp.model_seen != 0 && inp.turn_prob.is_finite() {
-        inp.turn_prob
-      } else {
-        0.0
-      };
+      let turn_prob = if inp.model_seen != 0 && inp.turn_prob.is_finite() { inp.turn_prob } else { 0.0 };
       let e2e_turn_active = early_e2e
         && (turn_prob >= DEFAULT_MADS_E2E_STALE_TURN_PROB
           || (blinker_on && v_ego < DEFAULT_MADS_LOW_SPEED_BLINKER_MPH * MPH_TO_MS));
@@ -474,11 +449,8 @@ impl ControlsEngine {
         && inp.car_output_seen != 0
       {
         let angle_err = inp.car_output_steering_angle_deg - steer_deg;
-        let err_thresh = if blinker_on {
-          DEFAULT_MADS_OVERRIDE_BLINKER_ANGLE_DEG
-        } else {
-          DEFAULT_MADS_OVERRIDE_ANGLE_DEG
-        };
+        let err_thresh =
+          if blinker_on { DEFAULT_MADS_OVERRIDE_BLINKER_ANGLE_DEG } else { DEFAULT_MADS_OVERRIDE_ANGLE_DEG };
         if (inp.steering_torque * angle_err < 0.0)
           && inp.steering_torque.abs() > mads_override_torque
           && angle_err.abs() > err_thresh
@@ -511,11 +483,8 @@ impl ControlsEngine {
         self.mads_stall_frames = 0;
       }
 
-      let max_angle_pause = if e2e_turn_active {
-        DEFAULT_MADS_E2E_MAX_ANGLE_PAUSE_DEG
-      } else {
-        DEFAULT_MADS_MAX_ANGLE_PAUSE_DEG
-      };
+      let max_angle_pause =
+        if e2e_turn_active { DEFAULT_MADS_E2E_MAX_ANGLE_PAUSE_DEG } else { DEFAULT_MADS_MAX_ANGLE_PAUSE_DEG };
       let excess_angle = steer_deg.abs() > max_angle_pause;
       let cruise_on = inp.cruise_enabled != 0;
       let low_speed_pause = if early_e2e {
@@ -538,18 +507,18 @@ impl ControlsEngine {
       } else if self.mads_lat_paused {
         let (safe_to_resume, resume_req) = if early_e2e && !self.mads_override_latched {
           (
-            inp.steering_pressed == 0 && (cruise_on || (inp.standstill == 0 && v_ego >= DEFAULT_MADS_E2E_RESUME_SPEED_MS)),
+            inp.steering_pressed == 0
+              && (cruise_on || (inp.standstill == 0 && v_ego >= DEFAULT_MADS_E2E_RESUME_SPEED_MS)),
             DEFAULT_MADS_E2E_FAST_RESUME_FRAMES,
           )
         } else {
           let mut stale_turn_desire = false;
-          if early_e2e && self.mads_override_latched && inp.model_seen != 0 && turn_prob >= DEFAULT_MADS_E2E_STALE_TURN_PROB
+          if early_e2e
+            && self.mads_override_latched
+            && inp.model_seen != 0
+            && turn_prob >= DEFAULT_MADS_E2E_STALE_TURN_PROB
           {
-            let mc = if inp.model_desired_curvature.is_finite() {
-              inp.model_desired_curvature
-            } else {
-              0.0
-            };
+            let mc = if inp.model_desired_curvature.is_finite() { inp.model_desired_curvature } else { 0.0 };
             let model_angle = self.vm.get_steer_from_curvature(-mc, v_ego, roll).to_degrees() + angle_offset;
             stale_turn_desire = (model_angle - steer_deg).abs() > DEFAULT_MADS_E2E_RESUME_MAX_ERR_DEG;
           }
@@ -602,11 +571,7 @@ impl ControlsEngine {
       self.curvature
     };
 
-    let prev_des = if self.desired_curvature.is_finite() {
-      self.desired_curvature
-    } else {
-      self.curvature
-    };
+    let prev_des = if self.desired_curvature.is_finite() { self.desired_curvature } else { self.curvature };
     let (clipped_curv, curvature_limited) = clip_curvature(v_ego, prev_des, safe_desired, roll);
     self.desired_curvature = if clipped_curv.is_finite() { clipped_curv } else { self.curvature };
 
@@ -701,11 +666,7 @@ pub struct CamCanPllState {
 
 impl Default for CamCanPllState {
   fn default() -> Self {
-    Self {
-      integral_ns: 0.0,
-      last_phase_err_ns: 0.0,
-      locked_frames: 0,
-    }
+    Self { integral_ns: 0.0, last_phase_err_ns: 0.0, locked_frames: 0 }
   }
 }
 
@@ -736,7 +697,7 @@ pub extern "C" fn nixpilot_cam_pll_step(
   let raw = (pred_model_ns + target_lead_ns - can_tick_ns).rem_euclid(can_period_ns);
   // Signed phase error in [-P/2, +P/2): positive means we should LENGTHEN VTS (delay next frame) to align.
   let err_pos = can_period_ns - raw; // >= 0: lengthening needed to reach next slot
-  let err_neg = -raw;                // <= 0: shortening needed to reach previous slot
+  let err_neg = -raw; // <= 0: shortening needed to reach previous slot
 
   // Minimum safe VTS respects current exposure + sensor margin (never clip night exposure!)
   let safe_vts_min = vts_min.max(cur_exp_lines + exp_margin);
@@ -744,7 +705,11 @@ pub extern "C" fn nixpilot_cam_pll_step(
 
   let err_ns = if !can_shorten {
     // At max night exposure: only lengthen VTS (wraps cleanly across periodic CAN grid!)
-    if raw <= 500_000 { 0.0 } else { err_pos as f64 }
+    if raw <= 500_000 {
+      0.0
+    } else {
+      err_pos as f64
+    }
   } else if err_pos <= raw {
     err_pos as f64
   } else {
@@ -938,13 +903,17 @@ impl SubaruAngleController {
   }
 
   #[inline]
-  fn apply_steer_angle_limits_vm(&self, apply_angle: f64, v_ego_raw: f64, steering_angle: f64, lat_active: bool) -> f64 {
+  fn apply_steer_angle_limits_vm(
+    &self,
+    apply_angle: f64,
+    v_ego_raw: f64,
+    steering_angle: f64,
+    lat_active: bool,
+  ) -> f64 {
     let v = v_ego_raw.max(1.0);
     let max_angle_delta = self.get_max_angle_delta_vm(v).min(self.cfg.max_angle_rate);
-    let mut new_angle = apply_angle.clamp(
-      self.apply_angle_last - max_angle_delta,
-      self.apply_angle_last + max_angle_delta,
-    );
+    let mut new_angle =
+      apply_angle.clamp(self.apply_angle_last - max_angle_delta, self.apply_angle_last + max_angle_delta);
 
     let max_angle = self.get_max_angle_vm(v);
     new_angle = new_angle.clamp(-max_angle, max_angle);
@@ -961,11 +930,7 @@ impl SubaruAngleController {
     let v_ego_raw = if inp.v_ego_raw.is_finite() { inp.v_ego_raw } else { 0.0 };
     let inputs_finite = inp.steering_angle_deg.is_finite() && inp.steering_angle_des_deg.is_finite();
     let steer_deg = if inp.steering_angle_deg.is_finite() { inp.steering_angle_deg } else { 0.0 };
-    let steer_des = if inp.steering_angle_des_deg.is_finite() {
-      inp.steering_angle_des_deg
-    } else {
-      steer_deg
-    };
+    let steer_des = if inp.steering_angle_des_deg.is_finite() { inp.steering_angle_des_deg } else { steer_deg };
     if !self.apply_angle_last.is_finite() {
       self.apply_angle_last = steer_deg;
     }
@@ -974,21 +939,15 @@ impl SubaruAngleController {
     let steer_step = self.cfg.steer_step.max(1) as u64;
     if (self.frame % steer_step) == 0 {
       // Release if driver turns past STEER_ANGLE_MAX + 5 deg margin
-      let lat_active = (inp.lat_active != 0)
-        && inputs_finite
-        && self.lat_ready
-        && (steer_deg.abs() < self.cfg.steer_angle_max + 5.0);
+      let lat_active =
+        (inp.lat_active != 0) && inputs_finite && self.lat_ready && (steer_deg.abs() < self.cfg.steer_angle_max + 5.0);
       self.lat_active_last = lat_active;
 
       // Anchor filter to apply_angle_last (upstream #3948 anti-windup on direction reversals)
       self.angle_filter_x = self.apply_angle_last;
       let rc = if self.cfg.is_ascent_2023 != 0 {
         let base_rc = lerp_table(v_ego, &[5.0, 10.0, 20.0], &[0.16, 0.08, 0.0]);
-        let turn_demand = if inputs_finite {
-          steer_des.abs().max((steer_des - steer_deg).abs() * 2.5)
-        } else {
-          0.0
-        };
+        let turn_demand = if inputs_finite { steer_des.abs().max((steer_des - steer_deg).abs() * 2.5) } else { 0.0 };
         let turn_scale = lerp_table(turn_demand, &[15.0, 40.0], &[1.0, 0.65]);
         base_rc * turn_scale
       } else {
@@ -1004,10 +963,8 @@ impl SubaruAngleController {
       // Upstream #3949: keep speed-driven max-angle shrinkage within panda's jerk limit
       if lat_active {
         let max_angle_delta = self.get_max_angle_delta_vm(v_ego_raw.max(1.0));
-        apply_angle = apply_angle.clamp(
-          self.apply_angle_last - max_angle_delta,
-          self.apply_angle_last + max_angle_delta,
-        );
+        apply_angle =
+          apply_angle.clamp(self.apply_angle_last - max_angle_delta, self.apply_angle_last + max_angle_delta);
       }
       if !apply_angle.is_finite() {
         apply_angle = steer_deg;
@@ -1168,7 +1125,7 @@ mod tests {
 
     // Opposing override for 15 frames pauses and latches MADS
     inp.car_output_steering_angle_deg = 20.0; // angle_err = +18 deg
-    inp.steering_torque = -200.0;             // opposing torque
+    inp.steering_torque = -200.0; // opposing torque
     let mut last = out;
     for _ in 0..15 {
       last = eng.step(&inp);

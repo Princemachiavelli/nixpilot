@@ -79,18 +79,14 @@ unsafe impl Send for MappedVisionBuf {}
 
 impl MappedVisionBuf {
   pub fn sync_from_device(&self) {
-    let sync = DmaBufSync {
-      flags: DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ,
-    };
+    let sync = DmaBufSync { flags: DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ };
     unsafe {
       let _ = libc::ioctl(self.fd, DMA_BUF_IOCTL_SYNC as _, &sync);
     }
   }
 
   pub fn sync_end_from_device(&self) {
-    let sync = DmaBufSync {
-      flags: DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ,
-    };
+    let sync = DmaBufSync { flags: DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ };
     unsafe {
       let _ = libc::ioctl(self.fd, DMA_BUF_IOCTL_SYNC as _, &sync);
     }
@@ -106,16 +102,10 @@ impl MappedVisionBuf {
 
   #[inline]
   pub fn uv_plane(&self) -> &[u8] {
-    if self.addr.is_null()
-      || self.mmap_len == 0
-      || self.len > self.mmap_len
-      || self.uv_offset >= self.len
-    {
+    if self.addr.is_null() || self.mmap_len == 0 || self.len > self.mmap_len || self.uv_offset >= self.len {
       return &[];
     }
-    unsafe {
-      std::slice::from_raw_parts(self.addr.add(self.uv_offset), self.len - self.uv_offset)
-    }
+    unsafe { std::slice::from_raw_parts(self.addr.add(self.uv_offset), self.len - self.uv_offset) }
   }
 }
 
@@ -259,10 +249,8 @@ impl VisionIpcClient {
 
     // Send requested stream type
     let mut req = self.stream_type;
-    let mut iov = libc::iovec {
-      iov_base: (&mut req as *mut u32) as *mut libc::c_void,
-      iov_len: std::mem::size_of::<u32>(),
-    };
+    let mut iov =
+      libc::iovec { iov_base: (&mut req as *mut u32) as *mut libc::c_void, iov_len: std::mem::size_of::<u32>() };
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = &mut iov;
     msg.msg_iovlen = 1;
@@ -331,14 +319,7 @@ impl VisionIpcClient {
         return false;
       }
       let addr = unsafe {
-        libc::mmap(
-          ptr::null_mut(),
-          wb.mmap_len,
-          libc::PROT_READ | libc::PROT_WRITE,
-          libc::MAP_SHARED,
-          bfd,
-          0,
-        )
+        libc::mmap(ptr::null_mut(), wb.mmap_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, bfd, 0)
       };
       if addr == libc::MAP_FAILED {
         unsafe { libc::close(bfd) };
@@ -374,14 +355,10 @@ impl VisionIpcClient {
     }
     let now = std::time::Instant::now();
     if let Some(sock) = self.sock.as_mut() {
-      let stale = self
-        .last_frame_time
-        .map(|t| now.duration_since(t) > std::time::Duration::from_secs(2))
-        .unwrap_or(true);
-      let can_check = self
-        .last_reopen_check
-        .map(|t| now.duration_since(t) > std::time::Duration::from_secs(1))
-        .unwrap_or(true);
+      let stale =
+        self.last_frame_time.map(|t| now.duration_since(t) > std::time::Duration::from_secs(2)).unwrap_or(true);
+      let can_check =
+        self.last_reopen_check.map(|t| now.duration_since(t) > std::time::Duration::from_secs(1)).unwrap_or(true);
       if stale && can_check {
         self.last_reopen_check = Some(now);
         sock.check_reopen();

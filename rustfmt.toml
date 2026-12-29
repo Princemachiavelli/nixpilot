@@ -1,0 +1,5 @@
+# 2-space indentation, as in the Nix, Python and shell files. Shared by `nix fmt`, `cargo fmt` and editors.
+edition = "2021"
+tab_spaces = 2
+max_width = 120
+use_small_heuristics = "Max"

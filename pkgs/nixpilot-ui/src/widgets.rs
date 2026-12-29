@@ -113,12 +113,7 @@ impl StatusFade {
     let mix = |a: u8, b: u8, c: u8| -> u8 {
       ((a as f32 * wd + b as f32 * we + c as f32 * wo) / sum).round().clamp(0.0, 255.0) as u8
     };
-    Rgba::new(
-      mix(dis.r, eng.r, ovr.r),
-      mix(dis.g, eng.g, ovr.g),
-      mix(dis.b, eng.b, ovr.b),
-      mix(dis.a, eng.a, ovr.a),
-    )
+    Rgba::new(mix(dis.r, eng.r, ovr.r), mix(dis.g, eng.g, ovr.g), mix(dis.b, eng.b, ovr.b), mix(dis.a, eng.a, ovr.a))
   }
 }
 
@@ -244,21 +239,23 @@ impl HScroller {
       let mut high_decel = false;
       if self.dx_samples.len() > 2 {
         let half = (self.dx_samples.len() / 2).max(1);
-        let (max_idx, max_abs) = self.dx_samples[..half]
-          .iter()
-          .enumerate()
-          .fold((0usize, 0.0f32), |(bi, bv), (i, &v)| {
+        let (max_idx, max_abs) =
+          self.dx_samples[..half].iter().enumerate().fold((0usize, 0.0f32), |(bi, bv), (i, &v)| {
             let a = v.abs();
-            if a > bv { (i, a) } else { (bi, bv) }
+            if a > bv {
+              (i, a)
+            } else {
+              (bi, bv)
+            }
           });
-        let (min_idx, min_abs) = self
-          .dx_samples
-          .iter()
-          .enumerate()
-          .fold((0usize, f32::MAX), |(bi, bv), (i, &v)| {
-            let a = v.abs();
-            if a < bv { (i, a) } else { (bi, bv) }
-          });
+        let (min_idx, min_abs) = self.dx_samples.iter().enumerate().fold((0usize, f32::MAX), |(bi, bv), (i, &v)| {
+          let a = v.abs();
+          if a < bv {
+            (i, a)
+          } else {
+            (bi, bv)
+          }
+        });
         if min_abs * REJECT_DECELERATION_FACTOR < max_abs && max_idx < min_idx {
           high_decel = true;
         }
@@ -588,11 +585,7 @@ pub fn draw_big_button_ex(
 
   if grey_card {
     // Matches `GreyBigButton` (`button.py:360-398`): rgba(255,255,255,0.15), no border
-    canvas.fill_rounded_rect(
-      RectF::new(bx, by, rect.w * scale, rect.h * scale),
-      36.0,
-      Rgba::new(255, 255, 255, 38),
-    );
+    canvas.fill_rounded_rect(RectF::new(bx, by, rect.w * scale, rect.h * scale), 36.0, Rgba::new(255, 255, 255, 38));
   } else {
     let bg = if !enabled {
       "icons_mici/buttons/button_rectangle_disabled.png"
@@ -688,11 +681,8 @@ pub fn draw_big_button_ex(
       canvas.draw_icon(assets, "icons_mici/setup/driver_monitoring/dm_check.png", sub_x, sub_y + 6.0, 32, 32, 1.0);
       sub_x += 40.0;
     }
-    let sub_col = if grey_card {
-      Rgba::WHITE.with_alpha(0.9)
-    } else {
-      Rgba::GREY.with_alpha(if enabled { 1.0 } else { 0.4 })
-    };
+    let sub_col =
+      if grey_card { Rgba::WHITE.with_alpha(0.9) } else { Rgba::GREY.with_alpha(if enabled { 1.0 } else { 0.4 }) };
     canvas.draw_text_box(
       assets,
       RectF::new(sub_x, sub_y, (rect.x + rect.w - pad_x - sub_x).max(60.0), sub_h),
@@ -736,7 +726,17 @@ pub fn draw_info_panel(
   title2: &str,
   sub2: &str,
 ) {
-  canvas.draw_text_line(assets, FontWeight::Display, 44.0, rect.x + 12.0, rect.y + 4.0, title1, Rgba::WHITE, 0.0, false);
+  canvas.draw_text_line(
+    assets,
+    FontWeight::Display,
+    44.0,
+    rect.x + 12.0,
+    rect.y + 4.0,
+    title1,
+    Rgba::WHITE,
+    0.0,
+    false,
+  );
   canvas.draw_text_box(
     assets,
     RectF::new(rect.x + 12.0, rect.y + 52.0, rect.w - 20.0, 38.0),
@@ -751,7 +751,17 @@ pub fn draw_info_panel(
     0.0,
     false,
   );
-  canvas.draw_text_line(assets, FontWeight::Display, 44.0, rect.x + 12.0, rect.y + 94.0, title2, Rgba::WHITE, 0.0, false);
+  canvas.draw_text_line(
+    assets,
+    FontWeight::Display,
+    44.0,
+    rect.x + 12.0,
+    rect.y + 94.0,
+    title2,
+    Rgba::WHITE,
+    0.0,
+    false,
+  );
   canvas.draw_text_box(
     assets,
     RectF::new(rect.x + 12.0, rect.y + 142.0, rect.w - 20.0, 38.0),
@@ -813,7 +823,15 @@ pub fn draw_wifi_button(
   };
   canvas.draw_icon(assets, w_icon, rect.x + 30.0, by + 30.0, 48, 36, 0.92);
   if secured {
-    canvas.draw_icon(assets, "icons_mici/settings/network/new/lock.png", rect.x + 30.0 + 30.0, by + 30.0 + 14.0, 21, 27, 0.95);
+    canvas.draw_icon(
+      assets,
+      "icons_mici/settings/network/new/lock.png",
+      rect.x + 30.0 + 30.0,
+      by + 30.0 + 14.0,
+      21,
+      27,
+      0.95,
+    );
   }
 
   // Title at x + 98
@@ -840,11 +858,8 @@ pub fn draw_wifi_button(
     canvas.draw_icon(assets, "icons_mici/setup/driver_monitoring/dm_check.png", sx, sy + 6.0, 32, 32, 1.0);
     sx += 40.0;
   }
-  let sub_w = if show_forget {
-    (rect.x + rect.w - 104.0 - sx).max(80.0)
-  } else {
-    (rect.x + rect.w - 30.0 - sx).max(80.0)
-  };
+  let sub_w =
+    if show_forget { (rect.x + rect.w - 104.0 - sx).max(80.0) } else { (rect.x + rect.w - 30.0 - sx).max(80.0) };
   let sub_col = if enabled { Rgba::WHITE.with_alpha(0.9) } else { Rgba::WHITE.with_alpha(0.585) };
   canvas.draw_text_box(
     assets,
@@ -884,7 +899,15 @@ pub fn draw_wifi_button(
 
 /// 3-dot bouncing `ScanningButton` (`wifi_ui.py:15-33, 258-270`).
 pub fn draw_scanning_button(canvas: &mut Canvas, assets: &mut Assets, rect: RectF, label: &str, now: f64) {
-  canvas.draw_icon(assets, "icons_mici/buttons/button_rectangle_disabled.png", rect.x, rect.y, rect.w as u32, rect.h as u32, 1.0);
+  canvas.draw_icon(
+    assets,
+    "icons_mici/buttons/button_rectangle_disabled.png",
+    rect.x,
+    rect.y,
+    rect.w as u32,
+    rect.h as u32,
+    1.0,
+  );
   let cx = rect.x + rect.w * 0.5;
   let cy = rect.y + 62.0;
   for i in 0..3 {
@@ -979,11 +1002,8 @@ pub fn draw_big_circle_button(
     if enabled { 0.92 } else { 0.35 },
   );
   if let Some(checked) = toggle_state {
-    let dot = if checked {
-      "icons_mici/buttons/toggle_dot_enabled.png"
-    } else {
-      "icons_mici/buttons/toggle_dot_disabled.png"
-    };
+    let dot =
+      if checked { "icons_mici/buttons/toggle_dot_enabled.png" } else { "icons_mici/buttons/toggle_dot_disabled.png" };
     canvas.draw_icon(assets, dot, rect.x + (rect.w - 66.0) * 0.5, by + 6.0, 66, 66, 1.0);
   }
 }
@@ -1128,15 +1148,7 @@ const KBD_LAYERS: [&[&str]; 4] = [
 
 impl InputDialog {
   pub fn new(prompt: String, initial: String, min_len: usize, max_len: usize) -> Self {
-    Self {
-      prompt,
-      text: initial,
-      min_len,
-      max_len,
-      layer: 0,
-      hover_key: None,
-      submitted: false,
-    }
+    Self { prompt, text: initial, min_len, max_len, layer: 0, hover_key: None, submitted: false }
   }
 
   fn key_at(&self, x: f32, y: f32) -> Option<String> {
@@ -1261,11 +1273,7 @@ impl InputDialog {
         canvas.fill_rounded_rect(
           kr,
           8.0,
-          if active {
-            Rgba::new(110, 120, 145, 255)
-          } else {
-            Rgba::new(48, 50, 58, 255)
-          },
+          if active { Rgba::new(110, 120, 145, 255) } else { Rgba::new(48, 50, 58, 255) },
         );
         canvas.draw_text_box(
           assets,
@@ -1295,11 +1303,7 @@ impl InputDialog {
         98.0,
         "ok",
         "ENTER",
-        if self.text.len() >= self.min_len {
-          Rgba::new(25, 165, 70, 255)
-        } else {
-          Rgba::new(45, 65, 50, 255)
-        },
+        if self.text.len() >= self.min_len { Rgba::new(25, 165, 70, 255) } else { Rgba::new(45, 65, 50, 255) },
       ),
     ];
     for (x, w, lbl, id, base_col) in bottom_btns {

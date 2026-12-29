@@ -10,16 +10,8 @@ fn main() {
     .map(PathBuf::from)
     .expect("NIXPILOT_CAPNP_DIR or NIXPILOT_OPENPILOT_SRC must point to Cap'n Proto schemas");
 
-  let cereal_dir = if root.join("log.capnp").is_file() {
-    root.clone()
-  } else {
-    root.join("openpilot/cereal")
-  };
-  let car_dir = if root.join("car.capnp").is_file() {
-    root.clone()
-  } else {
-    root.join("opendbc_repo/opendbc/car")
-  };
+  let cereal_dir = if root.join("log.capnp").is_file() { root.clone() } else { root.join("openpilot/cereal") };
+  let car_dir = if root.join("car.capnp").is_file() { root.clone() } else { root.join("opendbc_repo/opendbc/car") };
 
   for f in ["log.capnp", "custom.capnp", "deprecated.capnp"] {
     println!("cargo:rerun-if-changed={}", cereal_dir.join(f).display());

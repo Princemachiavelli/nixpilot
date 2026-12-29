@@ -6,9 +6,7 @@
 
 use crate::canvas::{Assets, Canvas, RectF};
 use crate::display::{LOGICAL_H, LOGICAL_W};
-use crate::onroad::{
-  calc_camera_and_model_transform, project_pt, OnroadRenderer, RawNv12Frame, SIDE_PANEL_WIDTH,
-};
+use crate::onroad::{calc_camera_and_model_transform, project_pt, OnroadRenderer, RawNv12Frame, SIDE_PANEL_WIDTH};
 use crate::state::{ActiveAlert, LeadSnap, UiState, UiStatus};
 use serde::Deserialize;
 use std::path::Path;
@@ -224,10 +222,9 @@ impl Default for RenderFrameSpec {
 }
 
 pub fn run_render_frame(spec_path: &str, out_png: &str) -> Result<(), String> {
-  let raw_json = std::fs::read_to_string(spec_path)
-    .map_err(|e| format!("failed reading {}: {}", spec_path, e))?;
-  let spec: RenderFrameSpec = serde_json::from_str(&raw_json)
-    .map_err(|e| format!("failed parsing {}: {}", spec_path, e))?;
+  let raw_json = std::fs::read_to_string(spec_path).map_err(|e| format!("failed reading {}: {}", spec_path, e))?;
+  let spec: RenderFrameSpec =
+    serde_json::from_str(&raw_json).map_err(|e| format!("failed parsing {}: {}", spec_path, e))?;
 
   let mut st = UiState::new_headless(100.0);
   st.started = spec.started;
@@ -302,21 +299,11 @@ pub fn run_render_frame(spec_path: &str, out_png: &str) -> Result<(), String> {
   st.model.leads_v3 = spec.leads_v3.into_iter().map(|l| (l[0], l[1], l[2])).collect();
   if let Some(l1) = spec.lead_one {
     st.radar_valid = true;
-    st.lead_one = LeadSnap {
-      present: l1.present,
-      d_rel: l1.d_rel,
-      y_rel: l1.y_rel,
-      v_rel: l1.v_rel,
-    };
+    st.lead_one = LeadSnap { present: l1.present, d_rel: l1.d_rel, y_rel: l1.y_rel, v_rel: l1.v_rel };
   }
   if let Some(l2) = spec.lead_two {
     st.radar_valid = true;
-    st.lead_two = LeadSnap {
-      present: l2.present,
-      d_rel: l2.d_rel,
-      y_rel: l2.y_rel,
-      v_rel: l2.v_rel,
-    };
+    st.lead_two = LeadSnap { present: l2.present, d_rel: l2.d_rel, y_rel: l2.y_rel, v_rel: l2.v_rel };
   }
   st.model.disengage_brake_max = spec.disengage_brake_max;
   st.model.disengage_steer_max = spec.disengage_steer_max;
@@ -358,8 +345,7 @@ pub fn run_render_frame(spec_path: &str, out_png: &str) -> Result<(), String> {
   }
 
   let raw_nv12 = if let Some(ref nv12_path) = spec.nv12_path {
-    let data = std::fs::read(nv12_path)
-      .map_err(|e| format!("failed reading nv12 {}: {}", nv12_path, e))?;
+    let data = std::fs::read(nv12_path).map_err(|e| format!("failed reading nv12 {}: {}", nv12_path, e))?;
     let stride = spec.nv12_stride.unwrap_or(spec.nv12_width);
     let uv_offset = stride * spec.nv12_height;
     if data.len() < uv_offset + stride * (spec.nv12_height / 2) {
@@ -372,13 +358,7 @@ pub fn run_render_frame(spec_path: &str, out_png: &str) -> Result<(), String> {
         stride
       ));
     }
-    Some(RawNv12Frame {
-      width: spec.nv12_width,
-      height: spec.nv12_height,
-      stride,
-      uv_offset,
-      data,
-    })
+    Some(RawNv12Frame { width: spec.nv12_width, height: spec.nv12_height, stride, uv_offset, data })
   } else {
     None
   };
@@ -405,9 +385,7 @@ pub fn run_render_frame(spec_path: &str, out_png: &str) -> Result<(), String> {
       let _ = std::fs::create_dir_all(parent);
     }
   }
-  canvas
-    .save_png(out_path)
-    .map_err(|e| format!("failed saving {}: {}", out_png, e))?;
+  canvas.save_png(out_path).map_err(|e| format!("failed saving {}: {}", out_png, e))?;
   Ok(())
 }
 
@@ -443,10 +421,9 @@ impl Default for ProjectSpec {
 }
 
 pub fn run_project_json(spec_path: &str) -> Result<(), String> {
-  let raw_json = std::fs::read_to_string(spec_path)
-    .map_err(|e| format!("failed reading {}: {}", spec_path, e))?;
-  let spec: ProjectSpec = serde_json::from_str(&raw_json)
-    .map_err(|e| format!("failed parsing {}: {}", spec_path, e))?;
+  let raw_json = std::fs::read_to_string(spec_path).map_err(|e| format!("failed reading {}: {}", spec_path, e))?;
+  let spec: ProjectSpec =
+    serde_json::from_str(&raw_json).map_err(|e| format!("failed parsing {}: {}", spec_path, e))?;
 
   let mut st = UiState::new_headless(100.0);
   st.v_ego = spec.v_ego;
@@ -454,12 +431,7 @@ pub fn run_project_json(spec_path: &str) -> Result<(), String> {
   st.wide_from_device_euler = spec.wide_from_device_euler;
   st.calib_height = spec.calib_height;
 
-  let content = RectF::new(
-    SIDE_PANEL_WIDTH,
-    0.0,
-    LOGICAL_W as f32 - SIDE_PANEL_WIDTH,
-    LOGICAL_H as f32,
-  );
+  let content = RectF::new(SIDE_PANEL_WIDTH, 0.0, LOGICAL_W as f32 - SIDE_PANEL_WIDTH, LOGICAL_H as f32);
   let (src_rect, m) = calc_camera_and_model_transform(content, spec.width, spec.height, &st, spec.wide);
 
   let projected: Vec<serde_json::Value> = spec

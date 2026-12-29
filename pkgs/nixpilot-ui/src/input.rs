@@ -33,7 +33,8 @@ struct InputAbsInfo {
 }
 
 const fn eviocgabs(axis: u16) -> libc::c_ulong {
-  ((2u32 << 30) | ((std::mem::size_of::<InputAbsInfo>() as u32) << 16) | ((b'E' as u32) << 8) | (0x40 + axis as u32)) as libc::c_ulong
+  ((2u32 << 30) | ((std::mem::size_of::<InputAbsInfo>() as u32) << 16) | ((b'E' as u32) << 8) | (0x40 + axis as u32))
+    as libc::c_ulong
 }
 
 #[repr(C)]
@@ -113,20 +114,18 @@ impl TouchInput {
           if cand >= 0 {
             let mut ax = InputAbsInfo::default();
             let mut ay = InputAbsInfo::default();
-            let (min_x, max_x) = if unsafe { libc::ioctl(cand, eviocgabs(ABS_X) as _, &mut ax) } == 0
-              && ax.maximum > ax.minimum
-            {
-              (ax.minimum, ax.maximum)
-            } else {
-              (0, 32767)
-            };
-            let (min_y, max_y) = if unsafe { libc::ioctl(cand, eviocgabs(ABS_Y) as _, &mut ay) } == 0
-              && ay.maximum > ay.minimum
-            {
-              (ay.minimum, ay.maximum)
-            } else {
-              (0, 32767)
-            };
+            let (min_x, max_x) =
+              if unsafe { libc::ioctl(cand, eviocgabs(ABS_X) as _, &mut ax) } == 0 && ax.maximum > ax.minimum {
+                (ax.minimum, ax.maximum)
+              } else {
+                (0, 32767)
+              };
+            let (min_y, max_y) =
+              if unsafe { libc::ioctl(cand, eviocgabs(ABS_Y) as _, &mut ay) } == 0 && ay.maximum > ay.minimum {
+                (ay.minimum, ay.maximum)
+              } else {
+                (0, 32767)
+              };
             return (cand, is_tablet, min_x, max_x, min_y, max_y);
           }
         }
@@ -159,10 +158,8 @@ impl TouchInput {
   #[inline]
   fn transform(&self, raw_x: i32, raw_y: i32) -> (f32, f32) {
     if self.is_landscape_tablet {
-      let rx = ((raw_x - self.abs_min_x) as f32 / (self.abs_max_x - self.abs_min_x).max(1) as f32)
-        .clamp(0.0, 1.0);
-      let ry = ((raw_y - self.abs_min_y) as f32 / (self.abs_max_y - self.abs_min_y).max(1) as f32)
-        .clamp(0.0, 1.0);
+      let rx = ((raw_x - self.abs_min_x) as f32 / (self.abs_max_x - self.abs_min_x).max(1) as f32).clamp(0.0, 1.0);
+      let ry = ((raw_y - self.abs_min_y) as f32 / (self.abs_max_y - self.abs_min_y).max(1) as f32).clamp(0.0, 1.0);
       return (rx * (LOGICAL_W as f32 - 1.0), ry * (LOGICAL_H as f32 - 1.0));
     }
     if self.canonical_zero {
@@ -198,21 +195,9 @@ impl TouchInput {
         return;
       }
     }
-    let mut evs = [InputEvent {
-      tv_sec: 0,
-      tv_usec: 0,
-      ev_type: 0,
-      code: 0,
-      value: 0,
-    }; 64];
+    let mut evs = [InputEvent { tv_sec: 0, tv_usec: 0, ev_type: 0, code: 0, value: 0 }; 64];
     loop {
-      let n = unsafe {
-        libc::read(
-          self.fd,
-          evs.as_mut_ptr() as *mut libc::c_void,
-          std::mem::size_of_val(&evs),
-        )
-      };
+      let n = unsafe { libc::read(self.fd, evs.as_mut_ptr() as *mut libc::c_void, std::mem::size_of_val(&evs)) };
       if n <= 0 {
         break;
       }
@@ -263,11 +248,8 @@ impl TouchInput {
           EV_SYN if ev.code == SYN_REPORT => {
             // Use the kernel's microsecond-accurate evdev timestamp so multiple FocalTech
             // touch packets read in one frame keep true inter-sample dt for fling velocity.
-            let ev_t = if ev.tv_sec != 0 || ev.tv_usec != 0 {
-              ev.tv_sec as f64 + (ev.tv_usec as f64) * 1e-6
-            } else {
-              now
-            };
+            let ev_t =
+              if ev.tv_sec != 0 || ev.tv_usec != 0 { ev.tv_sec as f64 + (ev.tv_usec as f64) * 1e-6 } else { now };
             for slot_idx in 0..MAX_SLOTS {
               let s = &mut self.slots[slot_idx];
               if !s.dirty {
@@ -281,16 +263,7 @@ impl TouchInput {
               let (rx, ry) = (s.raw_x, s.raw_y);
               let (x, y) = self.transform(rx, ry);
               if pressed || released || down {
-                out.push(TouchEvent {
-                  x,
-                  y,
-                  slot: slot_idx,
-                  pressed,
-                  released,
-                  down,
-                  t: now,
-                  hw_t: ev_t,
-                });
+                out.push(TouchEvent { x, y, slot: slot_idx, pressed, released, down, t: now, hw_t: ev_t });
               }
             }
           }
@@ -301,12 +274,7 @@ impl TouchInput {
   }
 
   pub fn active_positions(&self) -> Vec<(f32, f32)> {
-    self
-      .slots
-      .iter()
-      .filter(|s| s.was_down)
-      .map(|s| self.transform(s.raw_x, s.raw_y))
-      .collect()
+    self.slots.iter().filter(|s| s.was_down).map(|s| self.transform(s.raw_x, s.raw_y)).collect()
   }
 }
 

@@ -108,19 +108,13 @@ fn read_onroad(params: &Params) -> OnroadParamsSnap {
     alpha_long_enabled: params.get_bool("AlphaLongitudinalEnabled"),
     record_audio_param: params.get_bool("RecordAudio"),
     navigation_enabled: params.get_bool("NavigationEnabled"),
-    nav_destination_set: params
-      .get_str("NavDestination")
-      .map(|s| !s.trim().is_empty())
-      .unwrap_or(false),
+    nav_destination_set: params.get_str("NavDestination").map(|s| !s.trim().is_empty()).unwrap_or(false),
     show_debug_info: params.get_bool("ShowDebugInfo"),
     early_e2e_nav: params.get_bool("EarlyE2ENavEnabled"),
     confirm_nav_turns: params.get_bool("EarlyE2EConfirmTurns"),
     chestnut_active: params.get_bool("ChestnutActive"),
     chestnut_loading: params.get_bool("ChestnutLoading"),
-    personality_param: params
-      .get_int("LongitudinalPersonality")
-      .unwrap_or(1)
-      .clamp(0, 2) as usize,
+    personality_param: params.get_int("LongitudinalPersonality").unwrap_or(1).clamp(0, 2) as usize,
     always_on_lateral: params.get_bool("AlwaysOnLateral"),
   }
 }
@@ -144,10 +138,7 @@ fn read_offroad(params: &Params, prev: Option<&OffroadParamsSnap>) -> OffroadPar
     git_commit: cached_or(prev.map(|p| p.git_commit.as_str()), "GitCommit"),
     dongle_id: cached_or(prev.map(|p| p.dongle_id.as_str()), "DongleId"),
     hardware_serial: cached_or(prev.map(|p| p.hardware_serial.as_str()), "HardwareSerial"),
-    initial_cruise_speed_kph: params
-      .get_int("InitialCruiseSpeedKph")
-      .unwrap_or(40)
-      .clamp(40, 145),
+    initial_cruise_speed_kph: params.get_int("InitialCruiseSpeedKph").unwrap_or(40).clamp(40, 145),
     always_on_dm_lock: params.get_bool("AlwaysOnDMLock"),
     is_ldw_enabled: params.get_bool("IsLdwEnabled"),
     openpilot_enabled_toggle: params.get_bool("OpenpilotEnabledToggle"),
@@ -156,9 +147,7 @@ fn read_offroad(params: &Params, prev: Option<&OffroadParamsSnap>) -> OffroadPar
     record_front: params.get_bool("RecordFront"),
     record_front_lock: params.get_bool("RecordFrontLock"),
     updater_current_desc: params.get_str("UpdaterCurrentDescription").unwrap_or_default(),
-    updater_state: params
-      .get_str("UpdaterState")
-      .unwrap_or_else(|| "idle".into()),
+    updater_state: params.get_str("UpdaterState").unwrap_or_else(|| "idle".into()),
     updater_fetch_available: params.get_bool("UpdaterFetchAvailable"),
     update_failed_count: params.get_int("UpdateFailedCount").unwrap_or(0),
     update_available: params.get_bool("UpdateAvailable"),
@@ -242,11 +231,7 @@ impl BgParamsWorker {
             gen_c.fetch_add(1, Ordering::Release);
           }
 
-          let wait_dur = if awake {
-            Duration::from_secs(1)
-          } else {
-            Duration::from_secs(5)
-          };
+          let wait_dur = if awake { Duration::from_secs(1) } else { Duration::from_secs(5) };
           let (lock, cvar) = &*ctrl_c;
           let g = match lock.lock() {
             Ok(g) => g,
@@ -259,13 +244,7 @@ impl BgParamsWorker {
       })
       .ok();
 
-    Self {
-      stop,
-      gen,
-      ctrl,
-      latest,
-      handle,
-    }
+    Self { stop, gen, ctrl, latest, handle }
   }
 
   /// Non-blocking mode sync from Core 5 RT render loop (`try_lock` so UI never stalls).

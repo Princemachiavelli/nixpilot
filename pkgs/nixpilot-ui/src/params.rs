@@ -53,9 +53,7 @@ pub struct Params {
 
 impl Params {
   pub fn new() -> Self {
-    let dir = std::env::var("PARAMS_ROOT")
-      .map(PathBuf::from)
-      .unwrap_or_else(|_| PathBuf::from("/data/params/d"));
+    let dir = std::env::var("PARAMS_ROOT").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/data/params/d"));
     Self { dir }
   }
 
@@ -85,9 +83,7 @@ impl Params {
   pub fn put_bytes(&self, key: &str, data: &[u8]) {
     let _ = fs::create_dir_all(&self.dir);
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = self
-      .dir
-      .join(format!(".tmp.{}.{}.{:x}", key, std::process::id(), seq));
+    let tmp = self.dir.join(format!(".tmp.{}.{}.{:x}", key, std::process::id(), seq));
     let dst = self.dir.join(key);
     let write_ok = File::create(&tmp).and_then(|mut f| {
       f.write_all(data)?;
@@ -118,9 +114,8 @@ impl Params {
   pub fn active_offroad_alerts(&self) -> Vec<OffroadAlertItem> {
     let mut out = Vec::new();
     if self.get_bool("UpdateAvailable") {
-      let desc = self
-        .get_str("UpdaterNewDescription")
-        .unwrap_or_else(|| "Update ready to install. Tap to reboot.".to_string());
+      let desc =
+        self.get_str("UpdaterNewDescription").unwrap_or_else(|| "Update ready to install. Tap to reboot.".to_string());
       let full = format!("Update available. {}", desc.trim());
       let (title, body) = split_alert_text(&full);
       out.push(OffroadAlertItem {
@@ -148,11 +143,7 @@ impl Params {
       }
       let (text, severity, icon) = if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
         let extra = v.get("extra").and_then(|x| x.as_str()).unwrap_or("");
-        let t = v
-          .get("text")
-          .and_then(|x| x.as_str())
-          .unwrap_or(trimmed)
-          .replace("%1", extra);
+        let t = v.get("text").and_then(|x| x.as_str()).unwrap_or(trimmed).replace("%1", extra);
         let sev = v.get("severity").and_then(|x| x.as_i64()).unwrap_or(0) as i32;
         let ic = v.get("icon").and_then(|x| x.as_str()).map(|s| s.to_string());
         (t, sev, ic)
@@ -160,13 +151,7 @@ impl Params {
         (trimmed.to_string(), 0, None)
       };
       let (title, body) = split_alert_text(&text);
-      out.push(OffroadAlertItem {
-        key: name,
-        title,
-        body,
-        severity,
-        icon,
-      });
+      out.push(OffroadAlertItem { key: name, title, body, severity, icon });
     }
     out.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.key.cmp(&b.key)));
     out
@@ -199,9 +184,7 @@ pub fn read_nixpilot_build() -> HashMap<String, String> {
 }
 
 pub fn base_system_dir() -> String {
-  fs::read_to_string("/etc/nixpilot-base-system")
-    .map(|s| s.trim().to_string())
-    .unwrap_or_default()
+  fs::read_to_string("/etc/nixpilot-base-system").map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
 pub fn list_nixpilot_profiles() -> Vec<String> {
@@ -210,10 +193,7 @@ pub fn list_nixpilot_profiles() -> Vec<String> {
   if !base.is_empty() {
     let spec_dir = Path::new(&base).join("specialisation");
     if let Ok(rd) = fs::read_dir(spec_dir) {
-      let mut names: Vec<String> = rd
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .collect();
+      let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
       names.sort();
       for n in names {
         if !profiles.contains(&n) {
@@ -230,11 +210,7 @@ pub fn read_profile_meta(name: &str) -> HashMap<String, String> {
   if base.is_empty() {
     return HashMap::new();
   }
-  let target = if name == "base" {
-    PathBuf::from(&base)
-  } else {
-    Path::new(&base).join("specialisation").join(name)
-  };
+  let target = if name == "base" { PathBuf::from(&base) } else { Path::new(&base).join("specialisation").join(name) };
   read_kv_file(&target.join("nixpilot-meta"))
 }
 
@@ -260,9 +236,7 @@ pub fn read_last_working() -> Option<LastWorking> {
     .and_then(|s| serde_json::from_str(&s).ok())
     .filter(|v: &Value| v.get("target").and_then(|t| t.as_str()) == Some(target_s.as_str()))
     .unwrap_or(Value::Null);
-  let cur = fs::canonicalize("/run/current-system")
-    .map(|p| p.to_string_lossy().to_string())
-    .unwrap_or_default();
+  let cur = fs::canonicalize("/run/current-system").map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
 
   Some(LastWorking {
     profile: rec
@@ -289,9 +263,6 @@ pub fn read_last_working() -> Option<LastWorking> {
 }
 
 pub fn system_time_valid() -> bool {
-  let now = std::time::SystemTime::now()
-    .duration_since(std::time::UNIX_EPOCH)
-    .map(|d| d.as_secs())
-    .unwrap_or(0);
+  let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
   now > 1_700_000_000
 }

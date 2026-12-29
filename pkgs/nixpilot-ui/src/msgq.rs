@@ -85,8 +85,14 @@ fn shm_path(endpoint: &str) -> String {
 
 pub fn queue_size_for(endpoint: &str) -> usize {
   match endpoint {
-    "can" | "logMessage" | "errorLogMessage" | "procLog" | "modelV2"
-    | "narrowRoadEncodeData" | "cabinEncodeData" | "wideRoadEncodeData"
+    "can"
+    | "logMessage"
+    | "errorLogMessage"
+    | "procLog"
+    | "modelV2"
+    | "narrowRoadEncodeData"
+    | "cabinEncodeData"
+    | "wideRoadEncodeData"
     | "qNarrowRoadEncodeData" => BIG_QUEUE_SIZE,
     "controlsState" | "sendcan" => MEDIUM_QUEUE_SIZE,
     e if e.starts_with("visionipc_") => DEFAULT_QUEUE_SIZE,
@@ -117,11 +123,8 @@ impl MappedQueue {
     }
     let hdr_size = std::mem::size_of::<MsgqHeader>();
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    let (existing_len, inode) = if unsafe { libc::fstat(fd, &mut st) } == 0 {
-      (st.st_size as usize, st.st_ino as u64)
-    } else {
-      (0, 0)
-    };
+    let (existing_len, inode) =
+      if unsafe { libc::fstat(fd, &mut st) } == 0 { (st.st_size as usize, st.st_ino as u64) } else { (0, 0) };
     let size = if existing_len > hdr_size {
       existing_len - hdr_size
     } else {
@@ -134,31 +137,15 @@ impl MappedQueue {
       requested_size
     };
     let mmap_len = size + hdr_size;
-    let ptr = unsafe {
-      libc::mmap(
-        ptr::null_mut(),
-        mmap_len,
-        libc::PROT_READ | libc::PROT_WRITE,
-        libc::MAP_SHARED,
-        fd,
-        0,
-      )
-    };
+    let ptr =
+      unsafe { libc::mmap(ptr::null_mut(), mmap_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd, 0) };
     unsafe { libc::close(fd) };
     if ptr == libc::MAP_FAILED {
       return Err(io::Error::last_os_error());
     }
     let mmap_ptr = ptr as *mut u8;
     let data_ptr = unsafe { mmap_ptr.add(hdr_size) };
-    Ok(Self {
-      mmap_ptr,
-      mmap_len,
-      data_ptr,
-      size,
-      endpoint: endpoint.to_string(),
-      path,
-      inode,
-    })
+    Ok(Self { mmap_ptr, mmap_len, data_ptr, size, endpoint: endpoint.to_string(), path, inode })
   }
 
   fn inode_changed(&self) -> bool {
@@ -198,12 +185,7 @@ pub struct SubSocket {
 impl SubSocket {
   pub fn new(endpoint: &str, conflate: bool) -> io::Result<Self> {
     let q = MappedQueue::open(endpoint, queue_size_for(endpoint))?;
-    let mut s = Self {
-      q,
-      reader_id: 0,
-      read_uid_local: 0,
-      conflate,
-    };
+    let mut s = Self { q, reader_id: 0, read_uid_local: 0, conflate };
     s.init_subscriber();
     Ok(s)
   }
@@ -244,11 +226,7 @@ impl SubSocket {
         }
         continue;
       }
-      if hdr
-        .num_readers
-        .compare_exchange(cur, next, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok()
-      {
+      if hdr.num_readers.compare_exchange(cur, next, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
         self.reader_id = cur as usize;
         self.read_uid_local = uid;
         hdr.read_valids[self.reader_id].store(0, Ordering::SeqCst);
@@ -334,10 +312,7 @@ pub struct PubSocket {
 impl PubSocket {
   pub fn new(endpoint: &str) -> io::Result<Self> {
     let q = MappedQueue::open(endpoint, queue_size_for(endpoint))?;
-    let mut p = Self {
-      q,
-      write_uid_local: 0,
-    };
+    let mut p = Self { q, write_uid_local: 0 };
     p.init_publisher();
     Ok(p)
   }

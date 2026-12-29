@@ -16,8 +16,7 @@ use crate::display::{LOGICAL_H, LOGICAL_W};
 use crate::input::TouchEvent;
 use crate::state::{ActiveAlert, AlertStatus, ChestnutState, UiState, UiStatus, MS_TO_KPH, MS_TO_MPH};
 use crate::visionipc::{
-  VisionIpcClient, VISION_STREAM_CABIN, VISION_STREAM_MAP, VISION_STREAM_NARROW_ROAD,
-  VISION_STREAM_WIDE_ROAD,
+  VisionIpcClient, VISION_STREAM_CABIN, VISION_STREAM_MAP, VISION_STREAM_NARROW_ROAD, VISION_STREAM_WIDE_ROAD,
 };
 use crate::widgets::{BounceFilter, FirstOrderFilter, StatusFade};
 use tiny_skia::{Pixmap, PremultipliedColorU8};
@@ -59,11 +58,7 @@ struct TurnSpeedIndicator {
 
 impl TurnSpeedIndicator {
   fn new() -> Self {
-    Self {
-      zone: TurnSpeedZone::Hidden,
-      display_speed_mps: 0.0,
-      green_elapsed: 0.0,
-    }
+    Self { zone: TurnSpeedZone::Hidden, display_speed_mps: 0.0, green_elapsed: 0.0 }
   }
 
   fn reset(&mut self) {
@@ -111,21 +106,13 @@ impl TurnSpeedIndicator {
     let v_ego = if st.v_ego.is_finite() { st.v_ego.max(0.0) } else { 0.0 };
     let max_curv = Self::fused_curvature(st);
     let a_pred = v_ego * v_ego * max_curv;
-    let v_turn = if max_curv > 1e-4 {
-      (TURN_TARGET_LAT_ACCEL / max_curv).sqrt()
-    } else {
-      0.0
-    };
+    let v_turn = if max_curv > 1e-4 { (TURN_TARGET_LAT_ACCEL / max_curv).sqrt() } else { 0.0 };
     let fast_enough = v_ego >= TURN_MIN_SPEED_MPS && max_curv > 1e-4;
 
     match self.zone {
       TurnSpeedZone::Hidden => {
         if fast_enough && a_pred > TURN_ORANGE_LAT_ACCEL {
-          self.zone = if a_pred > TURN_RED_LAT_ACCEL {
-            TurnSpeedZone::Red
-          } else {
-            TurnSpeedZone::Orange
-          };
+          self.zone = if a_pred > TURN_RED_LAT_ACCEL { TurnSpeedZone::Red } else { TurnSpeedZone::Orange };
           self.display_speed_mps = v_turn;
           self.green_elapsed = 0.0;
         }
@@ -150,11 +137,7 @@ impl TurnSpeedIndicator {
       }
       TurnSpeedZone::Green => {
         if fast_enough && a_pred > TURN_ORANGE_LAT_ACCEL {
-          self.zone = if a_pred > TURN_RED_LAT_ACCEL {
-            TurnSpeedZone::Red
-          } else {
-            TurnSpeedZone::Orange
-          };
+          self.zone = if a_pred > TURN_RED_LAT_ACCEL { TurnSpeedZone::Red } else { TurnSpeedZone::Orange };
           self.smooth_speed(v_turn, dt);
           self.green_elapsed = 0.0;
         } else {
@@ -252,7 +235,11 @@ fn camera_intrinsics(frame_w: usize, frame_h: usize, wide: bool) -> (f32, f32, f
   let (fw, fh) = (frame_w.max(1) as f32, frame_h.max(1) as f32);
   let f = if frame_w == 1344 && frame_h == 760 {
     // comma four (mici) os04c10
-    if wide { 425.25 } else { 1141.5 }
+    if wide {
+      425.25
+    } else {
+      1141.5
+    }
   } else {
     // ar0231 / ox03c10 (1928x1208) scaled proportionally if resized
     let base_f = if wide { 567.0 } else { 2648.0 };
@@ -316,11 +303,7 @@ pub(crate) fn calc_camera_and_model_transform(
 
   let src_rect = RectF::new(src_x0, src_y0, src_w, src_h);
   // Screen pixel = (cam_px - src_0) * scale (relative to rect.x, rect.y)
-  let video_m = Mat3([
-    [scale, 0.0, -src_x0 * scale],
-    [0.0, scale, -src_y0 * scale],
-    [0.0, 0.0, 1.0],
-  ]);
+  let video_m = Mat3([[scale, 0.0, -src_x0 * scale], [0.0, scale, -src_y0 * scale], [0.0, 0.0, 1.0]]);
   (src_rect, video_m.mul_mat(&cam_from_car))
 }
 
@@ -352,10 +335,9 @@ fn build_strip_polygon_into(
     if x < 1.5 || x > max_x {
       continue;
     }
-    if let (Some(lp), Some(rp)) = (
-      project_pt(m, x, y - half_width, z + z_off, ox, oy),
-      project_pt(m, x, y + half_width, z + z_off, ox, oy),
-    ) {
+    if let (Some(lp), Some(rp)) =
+      (project_pt(m, x, y - half_width, z + z_off, ox, oy), project_pt(m, x, y + half_width, z + z_off, ox, oy))
+    {
       let mid_y = 0.5 * (lp.1 + rp.1);
       if mid_y > min_y + 2.0 {
         continue; // Hill crest inversion guard
@@ -415,15 +397,7 @@ fn hsla_to_rgba(h_deg: f32, s: f32, l: f32, a: f32) -> Rgba {
   )
 }
 
-fn arc_bar_pts_into(
-  r_mid: f32,
-  thickness: f32,
-  a0_deg: f32,
-  a1_deg: f32,
-  cx: f32,
-  cy: f32,
-  pts: &mut Vec<(f32, f32)>,
-) {
+fn arc_bar_pts_into(r_mid: f32, thickness: f32, a0_deg: f32, a1_deg: f32, cx: f32, cy: f32, pts: &mut Vec<(f32, f32)>) {
   pts.clear();
   let (a0, a1) = if a1_deg < a0_deg { (a1_deg, a0_deg) } else { (a0_deg, a1_deg) };
   let half = thickness * 0.5;
@@ -443,10 +417,8 @@ fn arc_bar_pts_into(
   let (mx, my) = (cx + nx * r_mid, cy + ny * r_mid);
   for i in 1..cap_segs {
     let phi = std::f32::consts::FRAC_PI_2 - std::f32::consts::PI * (i as f32 / cap_segs as f32);
-    pts.push((
-      mx + phi.cos() * cap_r * tx + phi.sin() * half * nx,
-      my + phi.cos() * cap_r * ty + phi.sin() * half * ny,
-    ));
+    pts
+      .push((mx + phi.cos() * cap_r * tx + phi.sin() * half * nx, my + phi.cos() * cap_r * ty + phi.sin() * half * ny));
   }
   for i in 0..=segs {
     let a = (a1 - span * (i as f32 / segs as f32)).to_radians();
@@ -516,8 +488,7 @@ fn is_dm_warning_alert(alert: Option<&ActiveAlert>, st: &UiState) -> bool {
     return false;
   };
   let ev = a.alert_type.split('/').next().unwrap_or("");
-  matches!(ev, "driverDistracted2" | "driverDistracted3")
-    && (st.status != UiStatus::Disengaged || st.always_on_dm)
+  matches!(ev, "driverDistracted2" | "driverDistracted3") && (st.status != UiStatus::Disengaged || st.always_on_dm)
 }
 
 fn is_wheel_warning_alert(alert: Option<&ActiveAlert>, st: &UiState) -> bool {
@@ -610,11 +581,7 @@ struct StopPoint {
 
 impl StopPoint {
   fn new() -> Self {
-    Self {
-      active: false,
-      dist: 0.0,
-      alpha: FirstOrderFilter::new(0.0, 0.15, true),
-    }
+    Self { active: false, dist: 0.0, alpha: FirstOrderFilter::new(0.0, 0.15, true) }
   }
 
   fn update(&mut self, st: &UiState, lead_min_d: f32, dt: f32) {
@@ -703,12 +670,7 @@ impl ViewportCornerCache {
     tmp.clear(Rgba::new(0, 0, 0, 0));
     let r = RectF::new(x as f32, y as f32, w as f32, h as f32);
     tmp.push_clip(r);
-    tmp.stroke_rounded_rect(
-      RectF::new(r.x - 10.0, r.y - 10.0, r.w + 20.0, r.h + 20.0),
-      32.0,
-      20.0,
-      Rgba::BLACK,
-    );
+    tmp.stroke_rounded_rect(RectF::new(r.x - 10.0, r.y - 10.0, r.w + 20.0, r.h + 20.0), 32.0, 20.0, Rgba::BLACK);
     tmp.pop_clip();
 
     let extract = |sx0: usize, sy0: usize| -> Option<Pixmap> {
@@ -948,11 +910,7 @@ impl OnroadRenderer {
     } else {
       -st.actuator_torque
     };
-    let clamped_t = if raw_torque.is_finite() {
-      raw_torque.clamp(-1.0, 1.0)
-    } else {
-      0.0
-    };
+    let clamped_t = if raw_torque.is_finite() { raw_torque.clamp(-1.0, 1.0) } else { 0.0 };
     self.torque_filter.update(clamped_t, dt);
 
     // Track set-speed & personality change timers (handles fresh engage + disengage clear + no startup flash)
@@ -1023,17 +981,12 @@ impl OnroadRenderer {
     }
 
     // StopPoint update
-    let lead_min_d = if st.lead_one.present {
-      st.lead_one.d_rel + RADAR_TO_CAMERA
-    } else {
-      f32::MAX
-    };
+    let lead_min_d = if st.lead_one.present { st.lead_one.d_rel + RADAR_TO_CAMERA } else { f32::MAX };
     self.stop_point.update(st, lead_min_d, dt);
 
     // Confidence ball filter (primed at 1.0 while disengaged so engaging never flashes red/orange)
     let conf_tgt = if st.status != UiStatus::Disengaged {
-      (1.0 - st.model.disengage_brake_max).clamp(0.0, 1.0)
-        * (1.0 - st.model.disengage_steer_max).clamp(0.0, 1.0)
+      (1.0 - st.model.disengage_brake_max).clamp(0.0, 1.0) * (1.0 - st.model.disengage_steer_max).clamp(0.0, 1.0)
     } else {
       1.0
     };
@@ -1105,7 +1058,16 @@ impl OnroadRenderer {
         0.0,
         false,
       );
-      self.render_left_panel(canvas, assets, st, None, RectF::new(rect.x, rect.y, SIDE_PANEL_WIDTH, rect.h), false, false, dt);
+      self.render_left_panel(
+        canvas,
+        assets,
+        st,
+        None,
+        RectF::new(rect.x, rect.y, SIDE_PANEL_WIDTH, rect.h),
+        false,
+        false,
+        dt,
+      );
       return;
     }
 
@@ -1118,12 +1080,8 @@ impl OnroadRenderer {
       .unwrap_or(false);
     let show_nav = st.navigation_enabled && st.nav_destination_set && !has_alert;
     let side_w = if show_nav { 0.0 } else { SIDE_PANEL_WIDTH };
-    let content = RectF::new(
-      rect.x + side_w,
-      rect.y,
-      rect.w - if show_nav { NAV_PANEL_WIDTH } else { SIDE_PANEL_WIDTH },
-      rect.h,
-    );
+    let content =
+      RectF::new(rect.x + side_w, rect.y, rect.w - if show_nav { NAV_PANEL_WIDTH } else { SIDE_PANEL_WIDTH }, rect.h);
 
     canvas.push_clip(content);
 
@@ -1160,18 +1118,8 @@ impl OnroadRenderer {
           width: frame.width,
           height: frame.height,
           stride: frame.stride,
-          src_rect: [
-            src_rect.x.to_bits(),
-            src_rect.y.to_bits(),
-            src_rect.w.to_bits(),
-            src_rect.h.to_bits(),
-          ],
-          content: [
-            content.x.to_bits(),
-            content.y.to_bits(),
-            content.w.to_bits(),
-            content.h.to_bits(),
-          ],
+          src_rect: [src_rect.x.to_bits(), src_rect.y.to_bits(), src_rect.w.to_bits(), src_rect.h.to_bits()],
+          content: [content.x.to_bits(), content.y.to_bits(), content.w.to_bits(), content.h.to_bits()],
           sat_256,
         };
         if self.cam_bg_cache.key.as_ref() == Some(&key) {
@@ -1262,11 +1210,8 @@ impl OnroadRenderer {
       let cy = content.y as i32;
       let cw = content.w as u32;
       let ch = content.h as u32;
-      let needs_rebuild = self
-        .viewport_corners
-        .as_ref()
-        .map(|c| c.x != cx || c.y != cy || c.w != cw || c.h != ch)
-        .unwrap_or(true);
+      let needs_rebuild =
+        self.viewport_corners.as_ref().map(|c| c.x != cx || c.y != cy || c.w != cw || c.h != ch).unwrap_or(true);
       if needs_rebuild {
         self.viewport_corners = ViewportCornerCache::build(cx, cy, cw, ch);
       }
@@ -1296,19 +1241,33 @@ impl OnroadRenderer {
       let bx = rect.x + rect.w - self.bm_offset.x;
       let by = rect.y + (rect.h - 180.0) * 0.5;
       let armed = st.now - self.bm_triggered_at < 1.5 || (self.swiping_left && self.bm_start_x - self.bm_cur_x > 150.0);
-      let icon = if armed {
-        "icons_mici/onroad/bookmark_fill.png"
-      } else {
-        "icons_mici/onroad/bookmark.png"
-      };
+      let icon = if armed { "icons_mici/onroad/bookmark_fill.png" } else { "icons_mici/onroad/bookmark.png" };
       canvas.draw_icon(assets, icon, bx, by, 180, 180, 0.95);
     }
 
     // 9. Left side panel (hide DMoji + LongIndicator in nav mode while MAX/personality text shows)
     if !show_nav {
-      self.render_left_panel(canvas, assets, st, resolved_alert.as_ref(), RectF::new(rect.x, rect.y, SIDE_PANEL_WIDTH, rect.h), true, false, dt);
+      self.render_left_panel(
+        canvas,
+        assets,
+        st,
+        resolved_alert.as_ref(),
+        RectF::new(rect.x, rect.y, SIDE_PANEL_WIDTH, rect.h),
+        true,
+        false,
+        dt,
+      );
     } else {
-      self.render_left_panel(canvas, assets, st, resolved_alert.as_ref(), RectF::new(rect.x, rect.y, 92.0, rect.h), true, top_text_active, dt);
+      self.render_left_panel(
+        canvas,
+        assets,
+        st,
+        resolved_alert.as_ref(),
+        RectF::new(rect.x, rect.y, 92.0, rect.h),
+        true,
+        top_text_active,
+        dt,
+      );
       let nav_r = RectF::new(rect.x + rect.w - NAV_PANEL_WIDTH, rect.y, NAV_PANEL_WIDTH, rect.h);
       self.render_nav_panel(canvas, assets, st, nav_r);
     }
@@ -1331,14 +1290,10 @@ impl OnroadRenderer {
         }
       } else if st.radar_valid {
         if st.lead_one.present {
-          self
-            .scratch_leads
-            .push((st.lead_one.d_rel + RADAR_TO_CAMERA, -st.lead_one.y_rel));
+          self.scratch_leads.push((st.lead_one.d_rel + RADAR_TO_CAMERA, -st.lead_one.y_rel));
         }
         if st.lead_two.present && (!st.lead_one.present || (st.lead_two.d_rel - st.lead_one.d_rel).abs() >= 3.0) {
-          self
-            .scratch_leads
-            .push((st.lead_two.d_rel + RADAR_TO_CAMERA, -st.lead_two.y_rel));
+          self.scratch_leads.push((st.lead_two.d_rel + RADAR_TO_CAMERA, -st.lead_two.y_rel));
         }
       }
     }
@@ -1415,12 +1370,7 @@ impl OnroadRenderer {
       // Driving path polygon (0.9m half-width; acceleration HSLA gradient when openpilot long)
       self.scratch_path_pts.clear();
       self.scratch_path_pts.extend(
-        st.model
-          .path_x
-          .iter()
-          .zip(st.model.path_y.iter())
-          .zip(st.model.path_z.iter())
-          .map(|((&x, &y), &z)| (x, y, z)),
+        st.model.path_x.iter().zip(st.model.path_y.iter()).zip(st.model.path_z.iter()).map(|((&x, &y), &z)| (x, y, z)),
       );
       build_strip_polygon_into(
         m,
@@ -1438,16 +1388,10 @@ impl OnroadRenderer {
           let a_near = st.model.accel_x.first().copied().unwrap_or(0.0);
           let a_far = st.model.accel_x.get(st.model.accel_x.len() / 2).copied().unwrap_or(a_near);
           let hue_of = |acc: f32| (148.0 + acc.clamp(-1.5, 1.5) * 40.0).clamp(0.0, 148.0);
-          (
-            hsla_to_rgba(hue_of(a_far), 0.94, 0.50, 0.16 * vis),
-            hsla_to_rgba(hue_of(a_near), 0.94, 0.48, 0.68 * vis),
-          )
+          (hsla_to_rgba(hue_of(a_far), 0.94, 0.50, 0.16 * vis), hsla_to_rgba(hue_of(a_near), 0.94, 0.48, 0.68 * vis))
         } else {
           // Stock longitudinal gradient
-          (
-            Rgba::new(0, 255, 128, (35.0 * vis) as u8),
-            Rgba::new(0, 210, 96, (165.0 * vis) as u8),
-          )
+          (Rgba::new(0, 255, 128, (35.0 * vis) as u8), Rgba::new(0, 210, 96, (165.0 * vis) as u8))
         };
         canvas.fill_polygon_gradient(
           &self.scratch_poly,
@@ -1460,22 +1404,10 @@ impl OnroadRenderer {
       // StopPoint planned stop bar
       if self.stop_point.alpha.x > 0.02 && self.stop_point.dist > 1.5 {
         let sd = self.stop_point.dist;
-        let path_z = st
-          .model
-          .path_x
-          .iter()
-          .zip(st.model.path_z.iter())
-          .find(|(&x, _)| x >= sd)
-          .map(|(_, &z)| z)
-          .unwrap_or(0.0);
-        let path_y = st
-          .model
-          .path_x
-          .iter()
-          .zip(st.model.path_y.iter())
-          .find(|(&x, _)| x >= sd)
-          .map(|(_, &y)| y)
-          .unwrap_or(0.0);
+        let path_z =
+          st.model.path_x.iter().zip(st.model.path_z.iter()).find(|(&x, _)| x >= sd).map(|(_, &z)| z).unwrap_or(0.0);
+        let path_y =
+          st.model.path_x.iter().zip(st.model.path_y.iter()).find(|(&x, _)| x >= sd).map(|(_, &y)| y).unwrap_or(0.0);
         if let (Some(lp), Some(rp)) = (
           project_pt(m, sd, path_y - 1.1, path_z + z_off, rect.x, rect.y),
           project_pt(m, sd, path_y + 1.1, path_z + z_off, rect.x, rect.y),
@@ -1500,14 +1432,8 @@ impl OnroadRenderer {
         if d_rel < 2.0 || d_rel > MAX_DRAW_DISTANCE {
           continue;
         }
-        let path_z = st
-          .model
-          .path_x
-          .iter()
-          .zip(st.model.path_z.iter())
-          .find(|(&x, _)| x >= d_rel)
-          .map(|(_, &z)| z)
-          .unwrap_or(0.0);
+        let path_z =
+          st.model.path_x.iter().zip(st.model.path_z.iter()).find(|(&x, _)| x >= d_rel).map(|(_, &z)| z).unwrap_or(0.0);
         if let (Some(lp), Some(rp)) = (
           project_pt(m, d_rel, y_rel - 0.9, path_z + z_off, rect.x, rect.y),
           project_pt(m, d_rel, y_rel + 0.9, path_z + z_off, rect.x, rect.y),
@@ -1523,8 +1449,8 @@ impl OnroadRenderer {
 
   fn render_torque_bar(&mut self, canvas: &mut Canvas, _st: &UiState, rect: RectF, hidden: bool, dt: f32) {
     let engaged = self.status.weight(UiStatus::Engaged);
-    let line_alpha = self.torque_alpha.update(if hidden { 0.0 } else { 1.0 }, dt)
-      * (1.0 - self.status.weight(UiStatus::Disengaged));
+    let line_alpha =
+      self.torque_alpha.update(if hidden { 0.0 } else { 1.0 }, dt) * (1.0 - self.status.weight(UiStatus::Disengaged));
     if line_alpha < 0.02 {
       return;
     }
@@ -1554,7 +1480,11 @@ impl OnroadRenderer {
     );
     let c1 = Rgba::lerp(
       dim,
-      Rgba::lerp(Rgba::WHITE.with_alpha(0.9 * line_alpha), Rgba::new(255, 200, 0, 255).with_alpha(line_alpha), orange_w),
+      Rgba::lerp(
+        Rgba::WHITE.with_alpha(0.9 * line_alpha),
+        Rgba::new(255, 200, 0, 255).with_alpha(line_alpha),
+        orange_w,
+      ),
       engaged,
     );
     // Gradient spans 65% of actual arc half-width (matches torque_bar.py:224-243)
@@ -1614,8 +1544,34 @@ impl OnroadRenderer {
       let border = if over { Rgba::new(235, 90, 20, 255) } else { Rgba::new(30, 110, 220, 255) };
       canvas.fill_rounded_rect(RectF::new(bx, sy, w, h), 11.0, bg);
       canvas.stroke_rounded_rect(RectF::new(bx, sy, w, h), 11.0, 3.0, border);
-      canvas.draw_text_box(assets, RectF::new(bx, sy + 5.0, w, 18.0), "CAM", FontWeight::SemiBold, 14.0, border, AlignH::Center, AlignV::Top, false, 1.0, 0.0, false);
-      canvas.draw_text_box(assets, RectF::new(bx, sy + 24.0, w, 40.0), &format!("{}", cam_lim.round() as i32), FontWeight::Bold, 34.0, Rgba::new(15, 15, 15, 255), AlignH::Center, AlignV::Top, false, 1.0, 0.0, false);
+      canvas.draw_text_box(
+        assets,
+        RectF::new(bx, sy + 5.0, w, 18.0),
+        "CAM",
+        FontWeight::SemiBold,
+        14.0,
+        border,
+        AlignH::Center,
+        AlignV::Top,
+        false,
+        1.0,
+        0.0,
+        false,
+      );
+      canvas.draw_text_box(
+        assets,
+        RectF::new(bx, sy + 24.0, w, 40.0),
+        &format!("{}", cam_lim.round() as i32),
+        FontWeight::Bold,
+        34.0,
+        Rgba::new(15, 15, 15, 255),
+        AlignH::Center,
+        AlignV::Top,
+        false,
+        1.0,
+        0.0,
+        false,
+      );
       bx += w + 8.0;
     }
     if st.stop_sign_detected {
@@ -1624,12 +1580,33 @@ impl OnroadRenderer {
       let sy = rect.y + rect.h - h - 14.0;
       canvas.fill_rounded_rect(RectF::new(bx, sy, w, h), 10.0, Rgba::new(210, 25, 25, 240));
       canvas.stroke_rounded_rect(RectF::new(bx, sy, w, h), 10.0, 3.0, Rgba::new(255, 255, 255, 245));
-      canvas.draw_text_box(assets, RectF::new(bx, sy, w, h), "STOP", FontWeight::Bold, 20.0, Rgba::WHITE, AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
+      canvas.draw_text_box(
+        assets,
+        RectF::new(bx, sy, w, h),
+        "STOP",
+        FontWeight::Bold,
+        20.0,
+        Rgba::WHITE,
+        AlignH::Center,
+        AlignV::Middle,
+        false,
+        1.0,
+        0.0,
+        false,
+      );
     }
   }
 
   /// Returns `true` when MAX speed or personality text is visible (used to fade left nav icons).
-  fn render_set_speed(&mut self, canvas: &mut Canvas, assets: &mut Assets, st: &UiState, rect: RectF, can_draw: bool, dt: f32) -> bool {
+  fn render_set_speed(
+    &mut self,
+    canvas: &mut Canvas,
+    assets: &mut Assets,
+    st: &UiState,
+    rect: RectF,
+    can_draw: bool,
+    dt: f32,
+  ) -> bool {
     let visible = can_draw && (st.now - self.set_speed_changed_at) < SET_SPEED_PERSISTENCE;
     let engaged = 1.0 - self.status.weight(UiStatus::Disengaged);
     let alpha = self.set_speed_alpha.update(if visible && !self.show_personality { 1.0 } else { 0.0 }, dt) * engaged;
@@ -1641,19 +1618,66 @@ impl OnroadRenderer {
         2 => "relaxed",
         _ => "standard",
       };
-      canvas.draw_text_line(assets, FontWeight::Bold, 72.0, rect.x + 17.0, rect.y + 8.0, ptxt, Rgba::WHITE.with_alpha(0.92 * pers_alpha), 0.0, true);
-      canvas.draw_text_line(assets, FontWeight::SemiBold, 36.0, rect.x + 17.0, rect.y + 86.0, "driving personality", Rgba::WHITE.with_alpha(0.85 * pers_alpha), 0.0, true);
+      canvas.draw_text_line(
+        assets,
+        FontWeight::Bold,
+        72.0,
+        rect.x + 17.0,
+        rect.y + 8.0,
+        ptxt,
+        Rgba::WHITE.with_alpha(0.92 * pers_alpha),
+        0.0,
+        true,
+      );
+      canvas.draw_text_line(
+        assets,
+        FontWeight::SemiBold,
+        36.0,
+        rect.x + 17.0,
+        rect.y + 86.0,
+        "driving personality",
+        Rgba::WHITE.with_alpha(0.85 * pers_alpha),
+        0.0,
+        true,
+      );
     }
     if alpha > 0.02 && st.v_cruise_cluster > 0.0 && st.v_cruise_cluster < 255.0 {
       let sp = if st.is_metric { st.v_cruise_cluster } else { st.v_cruise_cluster * 0.621_371 };
       let txt = format!("{}", sp.round() as i32);
-      canvas.draw_text_line(assets, FontWeight::Display, 112.0, rect.x + 17.0, rect.y + 2.0, &txt, Rgba::WHITE.with_alpha(0.92 * alpha), 0.0, true);
-      canvas.draw_text_line(assets, FontWeight::SemiBold, 36.0, rect.x + 25.0, rect.y + 110.0, "MAX", Rgba::WHITE.with_alpha(0.88 * alpha), 0.0, true);
+      canvas.draw_text_line(
+        assets,
+        FontWeight::Display,
+        112.0,
+        rect.x + 17.0,
+        rect.y + 2.0,
+        &txt,
+        Rgba::WHITE.with_alpha(0.92 * alpha),
+        0.0,
+        true,
+      );
+      canvas.draw_text_line(
+        assets,
+        FontWeight::SemiBold,
+        36.0,
+        rect.x + 25.0,
+        rect.y + 110.0,
+        "MAX",
+        Rgba::WHITE.with_alpha(0.88 * alpha),
+        0.0,
+        true,
+      );
     }
     alpha > 0.05 || pers_alpha > 0.05
   }
 
-  fn render_right_badges(&self, canvas: &mut Canvas, assets: &mut Assets, st: &UiState, rect: RectF, show_conf_rail: bool) -> f32 {
+  fn render_right_badges(
+    &self,
+    canvas: &mut Canvas,
+    assets: &mut Assets,
+    st: &UiState,
+    rect: RectF,
+    show_conf_rail: bool,
+  ) -> f32 {
     let conv = if st.is_metric { MS_TO_KPH } else { MS_TO_MPH };
     let v_ego = if st.v_ego_cluster_seen { st.v_ego_cluster } else { st.v_ego };
     let speed = (v_ego * conv).max(0.0);
@@ -1666,11 +1690,7 @@ impl OnroadRenderer {
     let sign_h = 82.0;
     let sx = rect.x + rect.w - sign_w - right_pad;
     let sy = rect.y + 12.0;
-    let mapd_lim = if st.mapd.tile_loaded && st.mapd.speed_limit > 0.0 {
-      st.mapd.speed_limit * conv
-    } else {
-      0.0
-    };
+    let mapd_lim = if st.mapd.tile_loaded && st.mapd.speed_limit > 0.0 { st.mapd.speed_limit * conv } else { 0.0 };
     if mapd_lim > 0.5 {
       top_right_left = sx;
       let over = speed > mapd_lim + 5.0;
@@ -1678,19 +1698,75 @@ impl OnroadRenderer {
       let border = if over { Rgba::new(235, 90, 20, 255) } else { Rgba::new(25, 25, 25, 255) };
       canvas.fill_rounded_rect(RectF::new(sx, sy, sign_w, sign_h), 12.0, bg);
       canvas.stroke_rounded_rect(RectF::new(sx, sy, sign_w, sign_h), 12.0, 3.0, border);
-      canvas.draw_text_box(assets, RectF::new(sx, sy + 6.0, sign_w, 18.0), "LIMIT", FontWeight::SemiBold, 16.0, Rgba::new(30, 30, 30, 255), AlignH::Center, AlignV::Top, false, 1.0, 0.0, false);
-      canvas.draw_text_box(assets, RectF::new(sx, sy + 28.0, sign_w, 46.0), &format!("{}", mapd_lim.round() as i32), FontWeight::Bold, 40.0, Rgba::new(15, 15, 15, 255), AlignH::Center, AlignV::Top, false, 1.0, 0.0, false);
+      canvas.draw_text_box(
+        assets,
+        RectF::new(sx, sy + 6.0, sign_w, 18.0),
+        "LIMIT",
+        FontWeight::SemiBold,
+        16.0,
+        Rgba::new(30, 30, 30, 255),
+        AlignH::Center,
+        AlignV::Top,
+        false,
+        1.0,
+        0.0,
+        false,
+      );
+      canvas.draw_text_box(
+        assets,
+        RectF::new(sx, sy + 28.0, sign_w, 46.0),
+        &format!("{}", mapd_lim.round() as i32),
+        FontWeight::Bold,
+        40.0,
+        Rgba::new(15, 15, 15, 255),
+        AlignH::Center,
+        AlignV::Top,
+        false,
+        1.0,
+        0.0,
+        false,
+      );
 
       let next_lim = st.mapd.next_speed_limit * conv;
-      if next_lim > 0.5 && (next_lim - mapd_lim).abs() >= 3.0 && st.mapd.next_speed_limit_dist > 0.0 && st.mapd.next_speed_limit_dist < 300.0 {
+      if next_lim > 0.5
+        && (next_lim - mapd_lim).abs() >= 3.0
+        && st.mapd.next_speed_limit_dist > 0.0
+        && st.mapd.next_speed_limit_dist < 300.0
+      {
         let (nw, nh) = (54.0, 58.0);
         let (nx, ny) = (sx - nw - 8.0, sy + 12.0);
         top_right_left = nx;
         let nb = if next_lim < mapd_lim { Rgba::new(245, 155, 25, 255) } else { Rgba::new(90, 180, 255, 255) };
         canvas.fill_rounded_rect(RectF::new(nx, ny, nw, nh), 10.0, Rgba::new(20, 20, 20, 195));
         canvas.stroke_rounded_rect(RectF::new(nx, ny, nw, nh), 10.0, 2.0, nb);
-        canvas.draw_text_box(assets, RectF::new(nx, ny + 4.0, nw, 16.0), "NEXT", FontWeight::SemiBold, 13.0, nb, AlignH::Center, AlignV::Top, false, 1.0, 0.0, false);
-        canvas.draw_text_box(assets, RectF::new(nx, ny + 22.0, nw, 32.0), &format!("{}", next_lim.round() as i32), FontWeight::Bold, 28.0, Rgba::WHITE, AlignH::Center, AlignV::Top, false, 1.0, 0.0, false);
+        canvas.draw_text_box(
+          assets,
+          RectF::new(nx, ny + 4.0, nw, 16.0),
+          "NEXT",
+          FontWeight::SemiBold,
+          13.0,
+          nb,
+          AlignH::Center,
+          AlignV::Top,
+          false,
+          1.0,
+          0.0,
+          false,
+        );
+        canvas.draw_text_box(
+          assets,
+          RectF::new(nx, ny + 22.0, nw, 32.0),
+          &format!("{}", next_lim.round() as i32),
+          FontWeight::Bold,
+          28.0,
+          Rgba::WHITE,
+          AlignH::Center,
+          AlignV::Top,
+          false,
+          1.0,
+          0.0,
+          false,
+        );
       }
     }
 
@@ -1706,7 +1782,20 @@ impl OnroadRenderer {
       let py = bottom_y - ph;
       bottom_y = py - 6.0;
       canvas.fill_rounded_rect(RectF::new(px, py, pw, ph), 11.0, Rgba::new(0, 0, 0, 155));
-      canvas.draw_text_box(assets, RectF::new(px, py, pw, ph), &lbl, FontWeight::SemiBold, 19.0, Rgba::WHITE.with_alpha(0.92), AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
+      canvas.draw_text_box(
+        assets,
+        RectF::new(px, py, pw, ph),
+        &lbl,
+        FontWeight::SemiBold,
+        19.0,
+        Rgba::WHITE.with_alpha(0.92),
+        AlignH::Center,
+        AlignV::Middle,
+        false,
+        1.0,
+        0.0,
+        false,
+      );
     }
 
     let mut pill_right = rect.x + rect.w - right_pad;
@@ -1727,7 +1816,20 @@ impl OnroadRenderer {
       let px = pill_right - pw;
       pill_right = px - 6.0;
       canvas.fill_rounded_rect(RectF::new(px, pill_y, pw, pill_h), 10.0, bg);
-      canvas.draw_text_box(assets, RectF::new(px, pill_y, pw, pill_h), lbl, FontWeight::SemiBold, 15.0, Rgba::WHITE, AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
+      canvas.draw_text_box(
+        assets,
+        RectF::new(px, pill_y, pw, pill_h),
+        lbl,
+        FontWeight::SemiBold,
+        15.0,
+        Rgba::WHITE,
+        AlignH::Center,
+        AlignV::Middle,
+        false,
+        1.0,
+        0.0,
+        false,
+      );
     }
 
     if st.early_e2e_nav {
@@ -1736,9 +1838,13 @@ impl OnroadRenderer {
       let ds = &st.model.desire_state;
       let nav_mod = st.nav.maneuver_modifier.to_lowercase();
       let nav_dir = if st.nav.alive && st.nav.valid && st.nav.maneuver_distance < 250.0 {
-        if nav_mod.contains("left") { Some(("L", st.nav.maneuver_distance)) }
-        else if nav_mod.contains("right") { Some(("R", st.nav.maneuver_distance)) }
-        else { None }
+        if nav_mod.contains("left") {
+          Some(("L", st.nav.maneuver_distance))
+        } else if nav_mod.contains("right") {
+          Some(("R", st.nav.maneuver_distance))
+        } else {
+          None
+        }
       } else {
         None
       };
@@ -1771,7 +1877,20 @@ impl OnroadRenderer {
       let pw = tw + 14.0;
       let px = pill_right - pw;
       canvas.fill_rounded_rect(RectF::new(px, pill_y, pw, pill_h), 10.0, bg);
-      canvas.draw_text_box(assets, RectF::new(px, pill_y, pw, pill_h), &lbl, FontWeight::SemiBold, 15.0, Rgba::WHITE, AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
+      canvas.draw_text_box(
+        assets,
+        RectF::new(px, pill_y, pw, pill_h),
+        &lbl,
+        FontWeight::SemiBold,
+        15.0,
+        Rgba::WHITE,
+        AlignH::Center,
+        AlignV::Middle,
+        false,
+        1.0,
+        0.0,
+        false,
+      );
     }
     top_right_left
   }
@@ -1877,7 +1996,15 @@ impl OnroadRenderer {
     canvas.fill_circle_gradient_shadow(cx, cy, r, top, bot, alpha);
   }
 
-  fn render_alert(&mut self, canvas: &mut Canvas, assets: &mut Assets, st: &UiState, cur: Option<&ActiveAlert>, rect: RectF, dt: f32) {
+  fn render_alert(
+    &mut self,
+    canvas: &mut Canvas,
+    assets: &mut Assets,
+    st: &UiState,
+    cur: Option<&ActiveAlert>,
+    rect: RectF,
+    dt: f32,
+  ) {
     self.alert_y.update(if cur.is_some() { rect.y } else { rect.y - 50.0 }, dt);
     self.alert_alpha.update(if cur.is_some() { 1.0 } else { 0.0 }, dt);
 
@@ -1923,12 +2050,24 @@ impl OnroadRenderer {
         (Some(("icons_mici/onroad/turn_signal_left.png", 104, 96)), false, true)
       }
       "laneChange" => {
-        let left = if st.left_blinker { true } else if st.right_blinker { false } else { self.last_icon_left };
+        let left = if st.left_blinker {
+          true
+        } else if st.right_blinker {
+          false
+        } else {
+          self.last_icon_left
+        };
         self.last_icon_left = left;
         (Some(("icons_mici/onroad/turn_signal_left.png", 104, 96)), left, !left)
       }
       "laneChangeBlocked" => {
-        let left = if st.left_blinker { true } else if st.right_blinker { false } else { self.last_icon_left };
+        let left = if st.left_blinker {
+          true
+        } else if st.right_blinker {
+          false
+        } else {
+          self.last_icon_left
+        };
         self.last_icon_left = left;
         (Some(("icons_mici/onroad/blind_spot_left.png", 134, 150)), left, !left)
       }
@@ -1968,7 +2107,13 @@ impl OnroadRenderer {
     }
 
     let t1 = alert.text1.to_lowercase().replace("calibrating: ", "calibrating:\n");
-    let base_fs1: f32 = if t1.len() <= 12 { 80.0 } else if t1.len() <= 18 { 68.0 } else { 54.0 };
+    let base_fs1: f32 = if t1.len() <= 12 {
+      80.0
+    } else if t1.len() <= 18 {
+      68.0
+    } else {
+      54.0
+    };
     let fs1 = if icon_rel.is_some() { (base_fs1 - 10.0).max(46.0) } else { base_fs1 };
     let align = if icon_rel.is_some() && icon_left { AlignH::Right } else { AlignH::Left };
     let t1_lines = assets.wrap_lines(FontWeight::Display, fs1, &t1, tw, -0.02);
@@ -2039,7 +2184,17 @@ impl OnroadRenderer {
     let w_val = self.dm_warn.update(if dm_warn { 1.0 } else { 0.0 }, dt);
     if dm_alpha > 0.02 {
       let person_col = Rgba::lerp(Rgba::WHITE, Rgba::ORANGE, w_val).with_alpha(0.9 * dm_alpha);
-      canvas.draw_icon_tinted_rot(assets, "icons_mici/onroad/driver_monitoring/dm_person.png", dm_cx, dm_cy, 52, 52, false, 0.0, person_col);
+      canvas.draw_icon_tinted_rot(
+        assets,
+        "icons_mici/onroad/driver_monitoring/dm_person.png",
+        dm_cx,
+        dm_cy,
+        52,
+        52,
+        false,
+        0.0,
+        person_col,
+      );
 
       if dm_active && dimmed < 0.99 {
         let unfull = st.dm.awareness_pct < 95.0 || dm_warn;
@@ -2055,7 +2210,17 @@ impl OnroadRenderer {
           diff = 0.0;
         }
         let r_deg = self.dm_rot.update(self.dm_rot.x + diff, dt);
-        canvas.draw_icon_tinted_rot(assets, "icons_mici/onroad/driver_monitoring/dm_cone.png", dm_cx, dm_cy, 52, 52, false, r_deg - 90.0, cone_col);
+        canvas.draw_icon_tinted_rot(
+          assets,
+          "icons_mici/onroad/driver_monitoring/dm_cone.png",
+          dm_cx,
+          dm_cy,
+          52,
+          52,
+          false,
+          r_deg - 90.0,
+          cone_col,
+        );
       }
     }
 
@@ -2115,12 +2280,9 @@ impl OnroadRenderer {
 
   fn render_nav_panel(&self, canvas: &mut Canvas, assets: &mut Assets, st: &UiState, rect: RectF) {
     canvas.fill_rect(rect, Rgba::new(12, 14, 18, 255));
-    let map_fresh = self
-      .map_cam
-      .last_frame_time
-      .map(|t| t.elapsed() < std::time::Duration::from_secs(3))
-      .unwrap_or(false)
-      && self.map_cam.latest().is_some();
+    let map_fresh =
+      self.map_cam.last_frame_time.map(|t| t.elapsed() < std::time::Duration::from_secs(3)).unwrap_or(false)
+        && self.map_cam.latest().is_some();
 
     if !st.nav.alive || !st.nav.valid {
       // Waiting for route + 3-line GPS/Route/Map readiness checklist (`mici/onroad/navigation.py`)
@@ -2138,11 +2300,7 @@ impl OnroadRenderer {
         0.0,
         false,
       );
-      let checks = [
-        ("GPS fix", st.gps_has_fix),
-        ("Route", st.nav.alive && st.nav.valid),
-        ("Map frames", map_fresh),
-      ];
+      let checks = [("GPS fix", st.gps_has_fix), ("Route", st.nav.alive && st.nav.valid), ("Map frames", map_fresh)];
       for (i, (label, ok)) in checks.iter().enumerate() {
         let y = rect.y + 74.0 + i as f32 * 36.0;
         let col = if *ok { Rgba::GREEN } else { Rgba::GREY };
@@ -2168,7 +2326,17 @@ impl OnroadRenderer {
     // Bold mint-green vector turn arrow + 34px distance
     draw_nav_turn_arrow(canvas, rect.x + 30.0, rect.y + 28.0, &st.nav.maneuver_type, &st.nav.maneuver_modifier);
     let dist_str = format_nav_dist(st.nav.maneuver_distance, st.is_metric);
-    canvas.draw_text_line(assets, FontWeight::Bold, 34.0, rect.x + 56.0, rect.y + 8.0, &dist_str, Rgba::WHITE, 0.0, false);
+    canvas.draw_text_line(
+      assets,
+      FontWeight::Bold,
+      34.0,
+      rect.x + 56.0,
+      rect.y + 8.0,
+      &dist_str,
+      Rgba::WHITE,
+      0.0,
+      false,
+    );
     let instr = if !st.nav.primary_text.is_empty() {
       st.nav.primary_text.as_str()
     } else if !st.nav.maneuver_modifier.is_empty() {
@@ -2176,7 +2344,20 @@ impl OnroadRenderer {
     } else {
       "navigating"
     };
-    canvas.draw_text_box(assets, RectF::new(rect.x + 12.0, rect.y + 48.0, rect.w - 24.0, 30.0), instr, FontWeight::Medium, 22.0, Rgba::GREY, AlignH::Left, AlignV::Top, false, 1.0, 0.0, false);
+    canvas.draw_text_box(
+      assets,
+      RectF::new(rect.x + 12.0, rect.y + 48.0, rect.w - 24.0, 30.0),
+      instr,
+      FontWeight::Medium,
+      22.0,
+      Rgba::GREY,
+      AlignH::Left,
+      AlignV::Top,
+      false,
+      1.0,
+      0.0,
+      false,
+    );
 
     // Footer: "{max(1, min)} min / {format_distance(remaining)}"
     let mins = ((st.nav.time_remaining / 60.0).round() as i32).max(1);
@@ -2185,7 +2366,17 @@ impl OnroadRenderer {
     } else {
       format!("{} min", mins)
     };
-    canvas.draw_text_line(assets, FontWeight::Bold, 28.0, rect.x + 12.0, rect.y + rect.h - 36.0, &rem_str, Rgba::WHITE.with_alpha(0.92), 0.0, false);
+    canvas.draw_text_line(
+      assets,
+      FontWeight::Bold,
+      28.0,
+      rect.x + 12.0,
+      rect.y + rect.h - 36.0,
+      &rem_str,
+      Rgba::WHITE.with_alpha(0.92),
+      0.0,
+      false,
+    );
   }
 
   /// Full `CabinCameraDialog` (`mici/onroad/cabin_camera_dialog.py`):
@@ -2201,12 +2392,7 @@ impl OnroadRenderer {
       // 1.5x zoomed center crop with driver brightening LUT
       let cw = (frame.width as f32) / 1.5;
       let ch = (cw * (cam_r.h / cam_r.w)).min(frame.height as f32);
-      let src_r = RectF::new(
-        (frame.width as f32 - cw) * 0.5,
-        (frame.height as f32 - ch) * 0.5,
-        cw,
-        ch,
-      );
+      let src_r = RectF::new((frame.width as f32 - cw) * 0.5, (frame.height as f32 - ch) * 0.5, cw, ch);
       canvas.blit_nv12_src(
         frame.y_plane(),
         frame.uv_plane(),
@@ -2247,7 +2433,20 @@ impl OnroadRenderer {
       }
     } else {
       canvas.fill_rect(cam_r, Rgba::new(16, 18, 22, 255));
-      canvas.draw_text_box(assets, cam_r, "waiting for cabin camera...", FontWeight::Medium, 28.0, Rgba::GREY, AlignH::Center, AlignV::Middle, false, 1.0, 0.0, false);
+      canvas.draw_text_box(
+        assets,
+        cam_r,
+        "waiting for cabin camera...",
+        FontWeight::Medium,
+        28.0,
+        Rgba::GREY,
+        AlignH::Center,
+        AlignV::Middle,
+        false,
+        1.0,
+        0.0,
+        false,
+      );
     }
 
     // Auto-hiding status label ("driver detected" hides after 2.5s)
@@ -2285,7 +2484,8 @@ impl OnroadRenderer {
     let lp = RectF::new(0.0, y_off, SIDE_PANEL_WIDTH, LOGICAL_H as f32);
     self.render_left_panel(canvas, assets, st, None, lp, true, false, dt);
     let cx = SIDE_PANEL_WIDTH * 0.5;
-    let eye_vis = ((st.dm.left_eye_prob + st.dm.right_eye_prob) * 0.5
+    let eye_vis = ((st.dm.left_eye_prob + st.dm.right_eye_prob)
+      * 0.5
       * (1.0 - (st.dm.left_blink_prob + st.dm.right_blink_prob) * 0.5))
       .clamp(0.0, 1.0);
     let eye_col = if st.dm.sunglasses_prob > 0.5 {
@@ -2330,12 +2530,7 @@ impl OnroadRenderer {
       // Slightly zoomed center crop (1.35x) so phone QR codes fill the viewfinder cleanly.
       let cw = (frame.width as f32) / 1.35;
       let ch = (cw * (full.h / full.w)).min(frame.height as f32);
-      let src_r = RectF::new(
-        (frame.width as f32 - cw) * 0.5,
-        (frame.height as f32 - ch) * 0.5,
-        cw,
-        ch,
-      );
+      let src_r = RectF::new((frame.width as f32 - cw) * 0.5, (frame.height as f32 - ch) * 0.5, cw, ch);
       canvas.blit_nv12_src(
         frame.y_plane(),
         frame.uv_plane(),
@@ -2549,11 +2744,7 @@ mod tests {
     for wide in [false, true] {
       let (src_rect, model_m) = calc_camera_and_model_transform(content, 1344, 760, &st, wide);
       let (vx, vy) = project_pt(&model_m, 1000.0, 0.0, 0.0, 0.0, 0.0).expect("vp visible");
-      assert!(
-        (vx - content.w * 0.5).abs() < 0.5,
-        "wide={wide}: vp x={vx} expected {}",
-        content.w * 0.5
-      );
+      assert!((vx - content.w * 0.5).abs() < 0.5, "wide={wide}: vp x={vx} expected {}", content.w * 0.5);
       assert!(
         (vy - (content.h * 0.5 - CAM_Y_OFFSET)).abs() < 0.5,
         "wide={wide}: vp y={vy} expected {} (CAM_Y_OFFSET sign check)",
@@ -2876,9 +3067,8 @@ mod tests {
       );
       ref_c.pop_clip();
 
-      let corners =
-        ViewportCornerCache::build(content.x as i32, content.y as i32, content.w as u32, content.h as u32)
-          .expect("build corners");
+      let corners = ViewportCornerCache::build(content.x as i32, content.y as i32, content.w as u32, content.h as u32)
+        .expect("build corners");
       opt_c.push_clip(content);
       corners.draw(&mut opt_c);
       opt_c.pop_clip();
@@ -2941,9 +3131,7 @@ mod tests {
   #[test]
   #[ignore]
   fn bench_onroad_hot_paths() {
-    use crate::canvas::test_helpers::{
-      blit_nv12_reference, draw_icon_old_bilinear_masked, rebuild_clip_mask_uncached,
-    };
+    use crate::canvas::test_helpers::{blit_nv12_reference, draw_icon_old_bilinear_masked, rebuild_clip_mask_uncached};
     use crate::display::{blit_portrait_transpose, blit_portrait_transpose_scalar};
     use std::hint::black_box;
     use std::time::Instant;
@@ -2971,13 +3159,7 @@ mod tests {
     for i in stride * fh..raw_data.len() {
       raw_data[i] = ((i * 29 + 64) & 0xFF) as u8;
     }
-    let raw = RawNv12Frame {
-      width: fw,
-      height: fh,
-      stride,
-      uv_offset: stride * fh,
-      data: raw_data,
-    };
+    let raw = RawNv12Frame { width: fw, height: fh, stride, uv_offset: stride * fh, data: raw_data };
 
     let content = RectF::new(SIDE_PANEL_WIDTH, 0.0, LOGICAL_W as f32 - SIDE_PANEL_WIDTH, LOGICAL_H as f32);
     let (src_rect, _) = calc_camera_and_model_transform(content, fw, fh, &st, false);
@@ -3025,18 +3207,7 @@ mod tests {
       black_box(canvas.data()[0]);
     });
     let nv12_new = bench("1b. blit_nv12_src NEW (x_map+LUT+NEON)", 200, &mut || {
-      canvas.blit_nv12_src(
-        raw.y_plane(),
-        raw.uv_plane(),
-        fw,
-        fh,
-        stride,
-        src_rect,
-        content,
-        false,
-        51,
-        &lut,
-      );
+      canvas.blit_nv12_src(raw.y_plane(), raw.uv_plane(), fw, fh, stride, src_rect, content, false, 51, &lut);
       black_box(canvas.data()[0]);
     });
     let mut bg_buf = Vec::new();
