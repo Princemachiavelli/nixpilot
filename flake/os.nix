@@ -19,13 +19,14 @@ in
     default = deviceModule;
     device = deviceModule;
     blendful = ../os/modules/blendful.nix;
-    boot-rollback = ../os/modules/boot-rollback.nix;
+    boot-health = ../os/modules/boot-health.nix;
     comma-system = ../os/modules/comma-system.nix;
     dsp = ../os/modules/dsp.nix;
     fastfetch = ../os/modules/fastfetch.nix;
     hardware = ../os/modules/hardware;
     isolation = ../os/modules/isolation.nix;
     jetlink = ../os/modules/jetlink.nix;
+    live-switch = ../os/modules/live-switch.nix;
     low-latency-controls = ../os/modules/low-latency-controls.nix;
     mapd = ../os/modules/mapd.nix;
     nav-bridge = ../os/modules/nav-bridge.nix;

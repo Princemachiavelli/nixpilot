@@ -155,8 +155,8 @@ in
         ))
       ];
 
-      # A specialisation keeps the value of its base system. A live switch and scripts/deploy-device
-      # write it too: this is for the start of another generation.
+      # A specialisation keeps the value of its base system. nixpilot-switch
+      # writes it too: this is for the start of another generation.
       nixpilot-base-system = lib.mkIf (!cfg.isSpecialisation) {
         description = "Record the base system for the switch between profiles";
         wantedBy = [ "multi-user.target" ];

@@ -292,11 +292,12 @@ if meta_txt:
       k, v = line.split("=", 1)
       meta[k.strip()] = v.strip()
 
-bootctl_status = None
-if Path("/run/current-system/sw/bin/nixpilot-bootctl").exists():
-  rc, out, _ = run_cmd(["sudo", "-n", "/run/current-system/sw/bin/nixpilot-bootctl", "status"])
+boot_status = None
+if meta.get("boot_loader") == "systemd-boot":
+  # good, bad, indeterminate (nixpilot-healthy.service did not end yet), or clean (an entry without a counter)
+  rc, out, _ = run_cmd(["sudo", "-n", "/run/current-system/systemd/lib/systemd/systemd-bless-boot", "status"])
   if rc == 0 and out:
-    bootctl_status = " ".join(out.splitlines())
+    boot_status = out.strip()
 
 last_working = None
 if Path("/run/current-system/sw/bin/nixpilot-last-working").exists():
@@ -320,7 +321,7 @@ report["system"] = {
   "uptime_s": uptime_seconds(),
   "loadavg": read_text("/proc/loadavg"),
   "nixpilot_meta": meta,
-  "bootctl": bootctl_status,
+  "boot_status": boot_status,
   "last_working": last_working,
   "last_boot_metric": boot_metric,
   "disk_root": df_info("/"),
@@ -338,7 +339,7 @@ key_units = [
   "tailscaled.service",
   "nixpilot-mapd.service",
   "nixpilot-nav-bridge.service",
-  "nixpilot-boot-confirm.service",
+  "nixpilot-healthy.service",
   "nixpilot-rt-irq.service",
   "nixpilot-r2-sync.timer",
 ]
@@ -741,8 +742,8 @@ if mem_avail and mem_avail < 300.0:
 elif mem_avail and mem_avail < 550.0:
   warnings.append(f"low available RAM ({mem_avail} MB)")
 
-if bootctl_status and "trial" in bootctl_status.lower() and "confirmed" not in bootctl_status.lower():
-  warnings.append(f"boot trial unconfirmed ({bootctl_status})")
+if boot_status in ("bad", "indeterminate"):
+  warnings.append(f"the boot entry is not marked good ({boot_status})")
 
 if spi0_info and spi0_info["cls"] == "FF" and str(spi0_info["rtprio"]).isdigit() and int(spi0_info["rtprio"]) <= 10:
   warnings.append(f"spi0 RT priority inversion (FF {spi0_info['rtprio']} <= 10; expected >= 55)")
@@ -815,8 +816,8 @@ print(f"memory:  {m['available_mb']} MB avail / {m['total_mb']} MB total (swap={
 if m["psi"]:
   for k, v in m["psi"].items():
     print(f"  psi.{k}: {v}")
-if sys_info["bootctl"]:
-  print(f"bootctl: {sys_info['bootctl']}")
+if sys_info["boot_status"]:
+  print(f"boot:    {sys_info['boot_status']}")
 if sys_info["last_working"]:
   print(f"working: {sys_info['last_working']}")
 

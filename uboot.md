@@ -104,7 +104,7 @@ First installation on a device with `boot_a`: mount the ESP at `/boot`, delete t
 Tests: `checks.xbl-uboot-capsule-test` (update, restore, open trial, full ESP, damaged capsule, active `xbl_a`, saved kernel console) and `vms.os-matrix.uefi-boot` (NixOS installer, U-Boot, `systemd-boot`, Linux). On `comma4`: a marked test build was installed, then a trial count of 3 was written by hand. The next boot restored the previous U-Boot, and the boot after that did not restore again.
 
 ### Boot timestamps (`ubstamp`)
-U-Boot adds its stage times to `/chosen` of the Linux device tree. `nixpilot-boot-confirm` reports them as `U-Boot: ...` and as `uboot_stamps_ms` in `boot-metrics.jsonl`. The fallback XBL does not write them. `boot-metrics.jsonl` also has the failure counts and the raw reset reason registers (`uboot_health`), and the start history after a restore (`ubguard_log`). After a watchdog bite, `ubguard` saves the kernel console, and the service moves it to `/data/nixpilot/hang-console-<boot_id>.log` (`hang_console`).
+U-Boot adds its stage times to `/chosen` of the Linux device tree. `nixpilot-boot-metrics` reports them as `U-Boot: ...` and as `uboot_stamps_ms` in `boot-metrics.jsonl`. The fallback XBL does not write them. `boot-metrics.jsonl` also has the failure counts and the raw reset reason registers (`uboot_health`), and the start history after a restore (`ubguard_log`). After a watchdog bite, `ubguard` saves the kernel console, and the service moves it to `/data/nixpilot/hang-console-<boot_id>.log` (`hang_console`).
 ```bash
 for s in start dm-f dm-r init ufs guard board dtb; do echo "$s $((16#$(od -An -tx1 /proc/device-tree/chosen/u-boot,stamp-$s-us | tr -d ' \n'))) us"; done
 ```

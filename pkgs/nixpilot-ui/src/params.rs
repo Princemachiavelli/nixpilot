@@ -288,12 +288,6 @@ pub fn read_last_working() -> Option<LastWorking> {
   })
 }
 
-pub fn read_trial_state() -> String {
-  fs::read_to_string("/run/nixpilot-trial-state")
-    .map(|s| s.trim().to_string())
-    .unwrap_or_default()
-}
-
 pub fn system_time_valid() -> bool {
   let now = std::time::SystemTime::now()
     .duration_since(std::time::UNIX_EPOCH)

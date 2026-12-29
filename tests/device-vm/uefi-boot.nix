@@ -2,7 +2,10 @@
 #   1. The kernel starts directly, and `switch-to-configuration boot` writes the ESP.
 #   2. U-Boot (EFI) -> systemd-boot -> Linux from that ESP. systemd-boot counts the try, and the
 #      upstream systemd-bless-boot marks the entry good. tmpfiles ends the firmware trial.
-#   3. The same again: the entry has no counter now, and stays good.
+#   3. The same again: the entry has no counter now, and stays good. It then installs a second generation
+#      with an openpilot that does not start.
+#   4. The bad generation reboots until its tries end (nixpilot-healthy.service), and systemd-boot starts
+#      the first generation again.
 # The device tree is not on the ESP here (QEMU makes its own), and U-Boot is the QEMU build of nixpkgs.
 {
   lib,
@@ -18,8 +21,31 @@
 }:
 let
   vmLib = import ./lib.nix { inherit lib; };
+  # The second generation: comma.service stops at once
+  bad = system.extendModules {
+    modules = [
+      common
+      (
+        { lib, pkgs, ... }:
+        {
+          systemd.services.comma.serviceConfig.ExecStart = lib.mkOverride 30 [
+            ""
+            "${pkgs.coreutils}/bin/false"
+          ];
+          systemd.services.uefi-vm-test.enable = lib.mkForce false;
+        }
+      )
+    ];
+  };
+  badToplevel = bad.config.system.build.toplevel;
   vm = system.extendModules {
     modules = [
+      common
+      { environment.etc."uefi-vm-bad".source = badToplevel; }
+    ];
+  };
+  common = {
+    imports = [
       (
         { config, pkgs, ... }:
         {
@@ -34,7 +60,25 @@ let
             ""
             "${pkgs.coreutils}/bin/true"
           ];
-          systemd.services.comma.enable = lib.mkForce false;
+          nixpilot.uefiBoot.tries = 2;
+          nixpilot.bootHealth.stableSec = 5;
+          # They power the VM off: no battery sensor
+          systemd.services.power_monitor.enable = lib.mkForce false;
+          systemd.services.power_drop_monitor.enable = lib.mkForce false;
+          # No userdata partition here
+          systemd.services.comma.unitConfig.RequiresMountsFor = lib.mkForce [ ];
+          systemd.services.comma.serviceConfig = {
+            Type = lib.mkOverride 40 "simple";
+            WatchdogSec = lib.mkForce 0;
+            ExecStartPre = lib.mkForce [ "" ];
+            ExecStart = lib.mkOverride 40 [
+              ""
+              "${pkgs.coreutils}/bin/sleep infinity"
+            ];
+            ExecStop = lib.mkForce [ "" ];
+            Restart = lib.mkForce "no";
+            RemainAfterExit = lib.mkForce false;
+          };
           systemd.services.uefi-vm-test = {
             wantedBy = [ "multi-user.target" ];
             after = [ "boot.service" ];
@@ -77,8 +121,15 @@ let
                 say cmdline "$(cat /proc/cmdline)"
                 say root "$(findmnt -no SOURCE,FSTYPE /)"
                 say bless "$(systemctl show -p ActiveState --value systemd-bless-boot.service)" "$(/run/current-system/systemd/lib/systemd/systemd-bless-boot status 2>&1)"
+                say comma "$(systemctl show -P ActiveState -P Result comma.service nixpilot-healthy.service boot-complete.target | tr '\n' ' ')" jobs "$(systemctl list-jobs --no-legend | tr '\n' ' ')"
                 say failed "$(systemctl --failed --no-legend --plain | cut -d' ' -f1 | tr '\n' ' ')"
                 say analyze "$(systemd-analyze 2>&1 | head -n 1)"
+                if [ -e /var/uefi-vm-second ] && [ ! -e /nix/var/nix/profiles/system-2-link ]; then
+                  ln -sfn "$(readlink -f /etc/uefi-vm-bad)" /nix/var/nix/profiles/system-2-link
+                  ln -sfn system-2-link /nix/var/nix/profiles/system
+                  timeout 200 /nix/var/nix/profiles/system/bin/switch-to-configuration boot && say install-bad ok
+                fi
+                touch /var/uefi-vm-second
               fi
               find /boot -type f -printf 'esp %P %s\n' | sort
             '';
@@ -123,7 +174,7 @@ runCommand "uefi-boot-vm-test"
     }}
     check install 'uefi-vm: install ok'
     entries | tee entries.txt
-    grep -qE 'nixos-[0-9a-f]{64}\+3\.conf' entries.txt
+    grep -qE 'nixos-[0-9a-f]{64}\+2\.conf' entries.txt
     for f in EFI/BOOT/BOOTAA64.EFI EFI/systemd/systemd-bootaa64.efi EFI/UpdateCapsule/xbl-uboot.cap loader/loader.conf; do
       check install "uefi-vm: esp $f "
     done
@@ -150,5 +201,43 @@ runCommand "uefi-boot-vm-test"
       ]
     }
     check uefi1 'uefi-vm: bless active'
+    check uefi2 'uefi-vm: install-bad ok'
+
+    # nixpilot-healthy.service reboots the bad generation, and -no-reboot ends QEMU then
+    ${lib.concatMapStrings
+      (
+        {
+          name,
+          entry,
+          end ? "Restarting system",
+        }:
+        ''
+          ${vmLib.runQemuFailFast {
+            qemuCmd = "${machine} -bios ${uboot}/u-boot.bin";
+            logFile = "${name}.log";
+            timeoutSec = 400;
+          }}
+          check ${name} 'reboot: ${end}'
+          entries > entries.txt; cat entries.txt
+          grep -qE 'nixos-[0-9a-f]{64}${entry}\.conf' entries.txt || { echo "FAIL (${name}): no entry with ${entry}" >&2; exit 1; }
+        ''
+      )
+      [
+        {
+          name = "bad1";
+          entry = "\\+1-1";
+        }
+        {
+          name = "bad2";
+          entry = "\\+0-2";
+        }
+        {
+          name = "fallback";
+          entry = "";
+          end = "Power down";
+        }
+      ]
+    }
+    check fallback 'uefi-vm: cmdline .*init=${toplevel}'
     mkdir $out; cp *.log entries.txt $out/
   ''

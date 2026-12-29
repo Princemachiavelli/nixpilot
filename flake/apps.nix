@@ -58,10 +58,9 @@
               inherit name;
               runtimeInputs = with pkgs; [
                 openssh
-                zstd
                 nix
               ];
-              text = ''exec bash ${../os/image/switch.sh} ${toplevel} "$@"'';
+              text = ''exec bash ${../scripts/deploy-device} --host "''${1:?usage: ${name} <ssh destination> [profile]}" ${toplevel} "''${@:2}"'';
             }
           }/bin/${name}";
         };
@@ -145,7 +144,7 @@
               description = "Flash the ${b.name} NixOS image to the device's inactive A/B slot over SSH";
               manifest = manifestFor b;
             };
-            # nix run .#switch-<ps> -- <ssh destination> [--boot]: fast incremental NixOS update on a running NixOS device
+            # nix run .#switch-<ps> -- <ssh destination> [profile]: fast incremental NixOS update on a running NixOS device
             switch = mkSwitchApp {
               name = "switch-${b.name}";
               description = "Incrementally update a running Native NixOS device to ${b.name} over SSH";

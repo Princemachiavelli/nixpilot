@@ -1484,7 +1484,7 @@ impl UiState {
   }
 }
 
-/// Parse `/dev/shm/nixpilot-live-switch-armed` written by `scripts/deploy-device --wait-disengaged`.
+/// Parse `/dev/shm/nixpilot-live-switch-armed` written by `os/modules/scripts/live-switch.py`.
 /// Format (key=value lines):
 ///   `state=armed|switching|done|failed`
 ///   `profile=<name>`

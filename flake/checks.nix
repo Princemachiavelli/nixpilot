@@ -406,11 +406,6 @@ in
         vehicle-multi-brand-eval = vehicleMultiBrandCheck;
       };
 
-      # Host unit tests for NixOS cross-kernel boot counter & two-layer rollback (os/image/bootctl.py)
-      bootRollbackTest = pkgs.runCommand "boot-rollback-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-        python3 ${../os/image/bootctl_test.py} ${../os/image/bootctl.py} | tee $out
-      '';
-
       # Host unit tests for the Tailscale/LAN NavDestination HTTP bridge (pkgs/nixpilot-nav-bridge/nav_bridge.py)
       navBridgeTest = pkgs.runCommand "nav-bridge-test" { nativeBuildInputs = [ pkgs.python3 ]; } ''
         python3 ${../pkgs/nixpilot-nav-bridge/nav_bridge_test.py} ${../pkgs/nixpilot-nav-bridge/nav_bridge.py} -v 2>&1 | tee $out
@@ -1443,7 +1438,6 @@ in
         // {
           gpu-isp-math-test-mainline-pix = gpuIspMathTest;
           openpilot-capability-check = capabilityCheck;
-          boot-rollback-test = bootRollbackTest;
           # The unit tests of the crate, and its patches (the device build is a cross build without tests)
           nixos-init-direct-test = npPkgs.nixos-init-direct;
           xbl-uboot-capsule-test = pkgs.callPackage ../tests/device-vm/xbl-uboot-capsule.nix {

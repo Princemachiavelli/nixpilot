@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collect and persist comprehensive boot timing & health metrics on comma four.
 
-Invoked by `nixpilot-boot-confirm.service` right after confirming the A/B slot:
+Started by `nixpilot-boot-metrics.service` (os/modules/boot-health.nix) at each boot:
 1. Emits a concise, structured human-readable report + `systemd-analyze critical-chain`
    to stdout (captured automatically by journald under `_BOOT_ID=<boot_id>`).
 2. Appends a compact single-line JSON record keyed by `boot_id` to

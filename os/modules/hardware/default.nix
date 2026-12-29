@@ -78,7 +78,7 @@ let
 in
 {
   imports = [
-    ../boot-rollback.nix
+    ../boot-health.nix
     ../isolation.nix
     ../tailscale.nix
     ./agnos-4.9.nix

@@ -11,6 +11,7 @@
     ./dsp.nix
     ./hardware
     ./jetlink.nix
+    ./live-switch.nix
     ./low-latency-controls.nix
     ./mapd.nix
     ./nav-bridge.nix

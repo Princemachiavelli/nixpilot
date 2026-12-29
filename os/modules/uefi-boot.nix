@@ -5,7 +5,7 @@
 #   - `boot.loader.systemd-boot` writes the boot loader, kernels, device trees and entries to the ESP
 #     at each `switch-to-configuration switch|boot`.
 #   - Boot counting: a new entry has `tries` attempts. `systemd-bless-boot` marks it good after
-#     boot.service. An entry without attempts left is skipped for the previous generation.
+#     boot.service and nixpilot-healthy.service (boot-health.nix). An entry without attempts left is skipped for the previous generation.
 #   - `hardware.deviceTree.overlays` turns on the vision DSP (CDSP).
 #   - `boot.loader.systemd-boot.extraFiles` puts the firmware on the ESP as a UEFI capsule. If xbl_b has
 #     a different image, U-Boot saves that one as the fallback (/XBLREST.IMG), installs the capsule, and
@@ -47,12 +47,6 @@ in
       type = lib.types.ints.positive;
       default = 3;
       description = "Number of boot-counting attempts (+N) before systemd-boot falls back automatically.";
-    };
-
-    configurationLimit = lib.mkOption {
-      type = lib.types.ints.positive;
-      default = 2;
-      description = "NixOS generations with an entry on the ESP. scripts/deploy-device keeps the same number in the store.";
     };
 
     slotSuffix = lib.mkOption {
@@ -114,7 +108,7 @@ in
         enable = true;
         editor = false;
         consoleMode = "keep";
-        inherit (cfg) configurationLimit;
+        configurationLimit = config.nixpilot.keepGenerations;
         # The profiles of one generation have the same kernel. Sort them after the base entries, so
         # that a bad kernel falls back to the previous generation without a try of each profile.
         sortKey = lib.mkIf config.nixpilot.isSpecialisation "nixos-profile";
@@ -189,7 +183,7 @@ in
     );
 
     # systemd-bless-boot marks the entry good after boot-complete.target. A failed boot.service
-    # (hardware setup) stops that, and the entry loses one of its tries at each boot.
+    # (hardware setup) or nixpilot-healthy.service stops that, and the entry loses one of its tries at each boot.
     systemd.generators.systemd-bless-boot-generator = lib.mkForce "${config.systemd.package}/lib/systemd/system-generators/systemd-bless-boot-generator";
     systemd.services.boot = {
       requiredBy = [ "boot-complete.target" ];

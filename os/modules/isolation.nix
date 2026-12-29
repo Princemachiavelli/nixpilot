@@ -53,7 +53,6 @@ let
     "systemd-modules-load"
     "systemd-sysctl"
     "userborn"
-    "nixpilot-boot-gate"
     # local-fs.target waits for these through systemd-tmpfiles-setup-dev-early and userborn
     "kmod-static-nodes"
     "systemd-remount-fs"

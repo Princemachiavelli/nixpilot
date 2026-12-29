@@ -29,7 +29,7 @@ Complete reference for flake outputs, NixOS modules, library functions, checks, 
 |---|---|
 | `default` / `device` | Complete self-contained comma device NixOS module (imports `comma-system`, `hardware`, `systemd-legacy`, `blendful`, `dsp`, `mapd`, `nav-bridge`, `profiles`, `qcom-builder`, `usb-gadget`, `vasm`, `vision-signs`, `wifi-ap`, and `tribuchet`) |
 | `comma-system` | Core comma userspace, `/data` wiring, declarative `nixpilot.params`, `sshKeys`, `splashImage`, `remoteLog`, powersave, and `openpilot` launcher |
-| `hardware` | SDM845 kernels (`agnos` / `vamos` / `agnos-mainline`), cameras, Qualcomm blobs / Mesa freedreno, QRTR stack, and `boot-rollback` / `isolation` / `tailscale` |
+| `hardware` | SDM845 kernels (`agnos` / `vamos` / `agnos-mainline`), cameras, Qualcomm blobs / Mesa freedreno, QRTR stack, and `boot-health` / `isolation` / `tailscale` |
 | `profiles` | Declarative `nixpilot.profiles.<name>` multi-profile NixOS specialisations builder |
 | `blendful` | Typed Blendful lane-center curvature blending & camera-offset parameters |
 | `dsp` | Qualcomm SDM845 Hexagon v65 Compute DSP runtime & FastRPC wiring (AGNOS 4.9 `/dev/adsprpc-smd` and mainline 7.3 `/dev/fastrpc-cdsp` via `quic/fastrpc` + CDSP DTB/cmdline enablement) |
@@ -40,7 +40,8 @@ Complete reference for flake outputs, NixOS modules, library functions, checks, 
 | `tailscale` | Opt-in persistent Tailscale VPN on `/data/tailscale` (`nixpilot.tailscale.enable`) |
 | `wifi-ap` | Local 5 GHz WCN3990 Wi-Fi AP for companion HUD/SSH links |
 | `usb-gadget` | Dual-role PMI8998 Type-C OTG & ECM/NCM USB-Ethernet gadget |
-| `boot-rollback` | Two-boot cross-kernel rollback (`nixpilot-bootctl`) and `last-working` GC root watcher |
+| `live-switch` | `nixpilot-switch`, `nixpilot-profile`, the UI socket, and the systemd targets of a live switch (`nixpilot-ready.target`, `nixpilot-updating.target`) |
+| `boot-health` | `nixpilot-healthy.service` (bad generations fall back with `uefiBoot`; marks the slot good with ABL), boot metrics, and the `last-working` GC root watcher |
 | `qcom-builder` | Opt-in offroad-only `tribuchet-worker` for `[qcom-gpu]` model compilations |
 | `isolation`, `systemd-legacy` | CPU/IRQ isolation (`isolcpus`, cgroups) and Linux 4.9 systemd 258/257 compatibility |
 | `orin-nx`, `orin-nx-seeed-j4012` | Generic NVIDIA Jetson Orin NX JetPack 7 BYOK base module + optional Seeed reComputer Robotics J4012 carrier board overlay |
@@ -99,7 +100,7 @@ nix flake check   # full check suite
 - `boot-img-check-<kernel>-<device>`: Android boot image header, signature, cmdline, format, and DTB checks
 - `camera-backend-<ps>`: verifies compiled `camerad` objects, VisionIPC backend, and required shared libraries
 - `openpilot-core-tests`: upstream openpilot unit tests (`selfdrived`, `controls`, `car`, `navigation`)
-- `gpu-isp-math-test-mainline-pix`, `boot-rollback-test`, `nav-bridge-test`, `aa-sender-test`, `dsp-vision-test`, `dsp-vision-nixos-check`, `sim-viewer-test`, `drive-index-test`, `drive-analyze-test`, `mapd-preflight-starpilot`, `bundles-preflight-starpilot`
+- `gpu-isp-math-test-mainline-pix`, `nav-bridge-test`, `aa-sender-test`, `dsp-vision-test`, `dsp-vision-nixos-check`, `sim-viewer-test`, `drive-index-test`, `drive-analyze-test`, `mapd-preflight-starpilot`, `bundles-preflight-starpilot`
 - `deploy-method0-{upstream,starpilot,nixpilot}`: offline end-to-end Method (0) `deploy.sh` + `git clone --recurse-submodules` regression checks
 - `deploy-method1-{upstream,starpilot,nixpilot}` & `nix-branch-test-upstream`: Method (1) `/nix/store`-symlink hygiene, `compile_qcom_models.py --dry-run`, `os-branch` wiring, `deploy.sh --tree`, and full Ubuntu 24.04 read-only chroot `launch_openpilot.sh` runtime test
 - Example Ascent 2023 behavioral checks: `blendful-test`, `early-e2e-test`, `lateral-maneuvers-test`, `controlsd-mads-card-test`, `modeld-turn-blend-test`, `ascent-longitudinal-test`, `ascent-route-replay-test`, `mapd-profiles-test`, `panda-fw-determinism`
@@ -109,7 +110,7 @@ nix flake check   # full check suite
 | Type | Location | Outputs |
 |---|---|---|
 | **1. Device QEMU VMs (TCG / KVM)** | `tests/device-vm/` | `legacyPackages.x86_64-linux.vms.device-tcg.<ps>.{boot,stock-install,ab-update}` and `legacyPackages.aarch64-linux.vms.device-kvm.<ps>.{boot,stock-install,ab-update,baseline}` |
-| **1b. OS Compatibility Matrix** | `tests/device-vm/`, `tests/nixos-vm/` | Generated from `os/modules/compat.nix` for every valid `(kernel, camera)` pair plus `systemd-257`, `nixos-systemd-257`, and `nixos-dsp-vision` (live VisionIPC + emulated `dsp_runner` + ONNX Vision Signs + cereal) |
+| **1b. OS Compatibility Matrix** | `tests/device-vm/`, `tests/nixos-vm/` | Generated from `os/modules/compat.nix` for every valid `(kernel, camera)` pair plus `systemd-257`, `nixos-systemd-257`, `nixos-live-switch` (`nixpilot-switch` with a fake openpilot), and `nixos-dsp-vision` (live VisionIPC + emulated `dsp_runner` + ONNX Vision Signs + cereal) |
 | **2. Container Simulation (`systemd-nspawn`)** | `tests/sim-container/` | `legacyPackages.x86_64-linux.vms.sim.<ps>.{cpu,cuda}` and `nix run .#sim-test-<ps>` |
 | **3. VFIO GPU KVM Guest** | `tests/gpu-vm/` | `nix run .#gpu-vm-test`, `nix run .#gpu-vm-model-test-<ps>`, `nix run .#gpu-driver -- nvidia\|vfio\|status` |
 | **4. Panda STM32H7 Renode Emulator** | `tests/panda-renode/` | `checks.x86_64-linux.panda-renode-test-<ps>` |
@@ -126,7 +127,7 @@ nix flake check   # full check suite
 | `nix run .#sim-test-<ps> -- OUT_DIR` | Run `systemd-nspawn` drive simulation with host CUDA |
 | `nix run .#sim-test-relaxed-<ps>` / `sim-test-springbok-upstream` | Container simulation with relaxed personality or Springbok 1.0 model |
 | `nix run .#flash-<ps> -- comma@<ip> [--reboot]` | Flash Native NixOS image to the inactive A/B slot over SSH (use `flash-with-models-<ps>` for QCOM models) |
-| `nix run .#switch-<ps> -- comma@<ip> [--boot]` | Incrementally update a running Native NixOS device (use `switch-with-models-<ps>` for QCOM models) |
+| `nix run .#switch-<ps> -- comma@<ip> [profile]` | Incrementally update a running Native NixOS device (use `switch-with-models-<ps>` for QCOM models) |
 | `nix run .#deploy-<ps> [-- --fork <owner> --dry-run]` | Method (0): push patched source branch (supports `--fork <owner>` on all patchsets) |
 | `nix run .#deploy-nix-<ps> [-- --fork <owner> --dry-run]` | Method (1): push `<ps>-nix` branch and upload `/data/nix` closure (also `deploy-nix-with-models-<ps>`) |
 | `nix run .#deploy-os-<ps> [-- --fork <owner> --dry-run]` | Method (2): push `<ps>-os` branch and publish NixOS OTA release (also `deploy-os-with-models-<ps>`) |
@@ -141,7 +142,7 @@ nix flake check   # full check suite
 | `scripts/sync-lfs` | Regenerate `openpilot/lfs.json` hashes from pinned `openpilot` |
 | `scripts/export-patchset <patchset> <component> <repo-dir> <base>..<branch>` | Export git commits into `patchsets/` (supports `vehicles/<car>` subpaths) |
 | `scripts/sync-fork-pins [<rev>]` | Pin the nixpilot openpilot fork and its opendbc and panda commits |
-| `scripts/deploy-device [--copy-only] [--host <host>] <toplevel> [profile]` | Daemon-mediated NixOS deployment via `nix-store -r` / `nix copy` / `zstd` export + rollback-safe switch + GC |
+| `scripts/deploy-device [--copy-only] [--host <host>] <toplevel> [profile]` | `nix copy`, then `nixpilot-switch` on the device over SSH |
 | `scripts/analyze-drive <subcmd> ...` | Wrapper for `tools/drive-analyze/analyze_drive.py` (`nix run .#drive-analyze`) |
 | `scripts/device-health-check [--rt] [--json] [--strict] comma@<ip> [sec]` | Offroad/onroad comma device telemetry, RT/`spi0`, systemd, LTE/CDC-ECM, Tailscale, moving-vehicle safety gate & verdict |
 | `scripts/system-health-check [--comma <host>] [--orin <host>] [--host] [--harness] [--json]` | Unified system health check across comma device, OBD-C harness, Jetson Orin NX Jetlink companion, and local workstation |

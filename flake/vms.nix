@@ -176,6 +176,12 @@ in
               os = upstreamOs;
               stack = stacks.upstream;
             };
+            # Type 2: x86_64 NixOS VM testing the live switch between profiles with a fake openpilot
+            nixos-live-switch = import ../tests/nixos-vm/live-switch.nix {
+              inherit pkgs npPkgs;
+              os = osFor.nixpilot;
+              stack = stacks.nixpilot;
+            };
             # Type 2: x86_64 NixOS VM testing standalone V-ASM (emulated dsp_runner + libvasm_prep)
             # and Vision Speed/STOP Signs (live VisionIPC + OpenCV ONNX + cereal)
             nixos-dsp-vision = import ../tests/nixos-vm/dsp-vision.nix {

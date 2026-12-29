@@ -497,24 +497,22 @@ pub fn tetherd_call(req: Value) -> Option<Value> {
   serde_json::from_str(resp.trim()).ok()
 }
 
-pub fn request_profile_switch(profile: &str, boot: bool) {
+pub fn request_profile_switch(profile: &str) {
   let p = profile.to_string();
   std::thread::spawn(move || {
     if let Ok(mut stream) = UnixStream::connect("/run/nixpilot-profiled/sock") {
       let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-      let payload = format!("{}\n", json!({"profile": p, "boot": boot}));
+      let payload = format!("{}\n", json!({"profile": p}));
       if stream.write_all(payload.as_bytes()).is_ok() {
         let mut buf = [0u8; 512];
         let _ = stream.read(&mut buf);
         return;
       }
     }
-    let mut cmd = std::process::Command::new("sudo");
-    cmd.arg("/run/current-system/sw/bin/nixpilot-profile").arg(&p);
-    if boot {
-      cmd.arg("--boot");
-    }
-    let _ = cmd.status();
+    let _ = std::process::Command::new("sudo")
+      .arg("/run/current-system/sw/bin/nixpilot-profile")
+      .arg(&p)
+      .status();
   });
 }
 

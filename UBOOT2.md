@@ -93,7 +93,7 @@ Because U-Boot starts at its fixed load address (`0x9FC00000` in `xbl_b` `PHDR[1
 
 7. **Compressed ARM64 kernel (`CONFIG_EFI_ZBOOT=y` → `vmlinuz.efi`): not necessary now**
    - The kernel `Image` is 20.8 MB (not 35–45 MiB). Four generations and the U-Boot files need about 91 MB of the 134 MB ESP, so they fit without compression.
-   - `configurationLimit = 2` is a setting, not a limit of the ESP. `scripts/deploy-device` keeps the same number in the store (`--delete-generations +2`). To keep more, change both.
+   - `nixpilot.keepGenerations` (4) sets the number on the ESP and in the store.
    - With zstd the kernel is about 7.5 MB. The effect on the boot time is not known: UFS reads less, but the CPU must decompress.
 
 8. **Shorter boot before Linux: measure first**
@@ -104,7 +104,7 @@ Because U-Boot starts at its fixed load address (`0x9FC00000` in `xbl_b` `PHDR[1
 9. **Remove `boot_a`/`boot_b` and the `kexec` code** (later)
    - Only after `uefiBoot` is proven on real drives. A manual recovery to the stock XBL still starts `boot_a`.
    - `LoaderEntryOneShot` does not work: `CONFIG_EFI_RT_VOLATILE_STORE` is off, so Linux cannot write EFI variables. Use a file on the ESP.
-   - The `kexec` code is in `os/modules/hardware/`, not in `boot-rollback.nix`.
+   - The `kexec` code is in `os/modules/hardware/`, not in `boot-health.nix`.
 
 ### D. Hardware UX, Multi-Board Portability & Security
 

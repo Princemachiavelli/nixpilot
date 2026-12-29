@@ -198,15 +198,17 @@ ssh $SSH_OPTS "$DEVICE" 'nixpilot-profile && systemctl --failed'
 
 ### Incremental updates
 
-Once running Native NixOS, you never need `flash-*` again — use `switch-with-models-*` (or `scripts/deploy-device`):
+Once running Native NixOS, use `switch-with-models-*` (or `scripts/deploy-device`):
 
 ```bash
 SSH_OPTS="-i ~/.ssh/id_ed25519" \
   nix run .#switch-with-models-mainline-pix -- "$DEVICE"
 ```
 
-- **Userspace-only changes:** transfers only the changed Nix store paths and live-switches via `switch-to-configuration` in seconds.
-- **Kernel / `boot.img` changes:** automatically arms a 2-boot trial via `nixpilot-bootctl` and reboots. If the new kernel fails to reach healthy boot twice, ABL/bootctl automatically restores the previous known-good boot image and profile.
+- The script copies the changed store paths and starts `nixpilot-switch` of the new system on the device. While you drive, the switch waits until cruise and openpilot are off. The screen shows what to do. In Park or offroad it does not wait.
+- **Kernel changes with `nixpilot.uefiBoot`:** the switch writes the new kernel to the ESP. It starts at the next reboot. If openpilot does not stay active after three starts, `systemd-boot` starts the previous generation.
+- **Kernel changes with ABL (without `uefiBoot`):** the switch refuses. ABL starts the kernel from `boot_a/b`, so use `flash-*` again.
+- **First update of a system from before `nixpilot-switch`:** put the car in Park, and set `NIXOS_NO_CHECK=1`.
 
 ### Returning to Stock AGNOS
 

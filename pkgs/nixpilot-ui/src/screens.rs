@@ -19,7 +19,7 @@ use crate::network::{
 use crate::onroad::{OnroadRenderer, NAV_PANEL_WIDTH, SIDE_PANEL_WIDTH};
 use crate::params::{
   list_nixpilot_profiles, read_last_working, read_nixpilot_build, read_profile_meta,
-  read_trial_state, read_uname_release, system_time_valid, LastWorking,
+  read_uname_release, system_time_valid, LastWorking,
 };
 use crate::state::{AlertStatus, ChestnutState, LiveSwitchBanner, LiveSwitchPhase, NetType, PrimeType, UiState};
 use crate::widgets::{
@@ -61,7 +61,6 @@ struct ProfilesCache {
   profiles: Vec<String>,
   metas: HashMap<String, HashMap<String, String>>,
   last_working: Option<LastWorking>,
-  trial_state: String,
   kernel_rel: String,
   wlan_ip: String,
   ts_ip: String,
@@ -78,7 +77,6 @@ impl ProfilesCache {
       profiles,
       metas,
       last_working: read_last_working(),
-      trial_state: read_trial_state(),
       kernel_rel: read_uname_release(),
       wlan_ip: iface_ipv4("wlan0"),
       ts_ip: iface_ipv4("tailscale0"),
@@ -1073,14 +1071,11 @@ impl App {
             CarouselItem::rect_btn(format!("prof:{}", name), name, sub)
               .with_icon(icon.0, icon.1, icon.2)
               .with_enabled(is_act || switching.is_none())
-              .with_desc("Switch NixOS specialisation. Cross-kernel switches use 2-try automatic rollback."),
+              .with_desc("Switch NixOS specialisation. A different kernel starts after a reboot."),
           );
         }
         let rev = self.build_info.get("nixpilot_rev").map(|s| s.as_str()).unwrap_or("unknown");
         let mut status = format!("{} · {} · {}", active, rev, cache.kernel_rel);
-        if !cache.trial_state.is_empty() && cache.trial_state != "confirmed" {
-          status.push_str(&format!(" ({})", cache.trial_state));
-        }
         if let Some(lw) = &cache.last_working {
           status.push_str(&format!("\nlast ok: {} ({})", lw.profile, lw.rev));
         }
@@ -2087,13 +2082,13 @@ impl App {
         if let Some(Screen::Profiles { switching, .. }) = self.stack.last_mut() {
           *switching = Some(name.clone());
         }
-        request_profile_switch(&name, true);
+        request_profile_switch(&name);
       }
       ConfirmAction::RevertLastWorking => {
         if let Some(Screen::Profiles { switching, .. }) = self.stack.last_mut() {
           *switching = Some("last-working".to_string());
         }
-        request_profile_switch("last-working", true);
+        request_profile_switch("last-working");
       }
       ConfirmAction::ForgetWifi(nid) => {
         self.net.forget_async(nid);

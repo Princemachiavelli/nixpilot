@@ -237,7 +237,7 @@ let
     "nixpilot-gnss-timesync"
     "modem"
     # exits 1 when comma.service (it needs the device) is not active
-    "nixpilot-boot-confirm"
+    "nixpilot-healthy"
   ];
   cmdline = lib.concatStringsSep " " (
     [

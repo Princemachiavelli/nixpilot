@@ -33,7 +33,7 @@ in
               ]
             );
             default = null;
-            description = "Optional kernel override for this profile (triggers cross-kernel boot-rollback switch).";
+            description = "Optional kernel override for this profile (a switch to a different kernel type needs a reboot).";
           };
           camera = mkOption {
             type = types.nullOr (

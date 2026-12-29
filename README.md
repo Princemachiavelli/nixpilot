@@ -76,7 +76,7 @@ nix build .#checks.x86_64-linux.opendbc-safety-tests-upstream \
 
 ### 3. Rolling Back to Stock AGNOS
 
-Native NixOS installs to the **inactive A/B slot** while leaving `/data/openpilot` untouched for the stock AGNOS slot. Cross-kernel switches arm a 2-boot automatic rollback counter (`nixpilot-bootctl`). To return to stock AGNOS manually, swap back to the stock slot via `abctl` / fastboot or flash stock AGNOS via [flash.comma.ai](https://flash.comma.ai).
+Native NixOS installs to the **inactive A/B slot** while leaving `/data/openpilot` untouched for the stock AGNOS slot. To return to stock AGNOS manually, swap back to the stock slot via `abctl` / fastboot or flash stock AGNOS via [flash.comma.ai](https://flash.comma.ai).
 
 ---
 
@@ -142,7 +142,7 @@ flowchart TB
   end
 
   subgraph L5["5. Native NixOS Modules & Profiles (os/modules/)"]
-    SVC["params · mapd · nav-bridge · wifi-ap · tailscale · usb-gadget · boot-rollback · profiles · orin-nx"]
+    SVC["params · mapd · nav-bridge · wifi-ap · tailscale · usb-gadget · live-switch · boot-health · profiles · orin-nx"]
   end
 
   L1 --> L3
@@ -160,9 +160,9 @@ flowchart TB
 | **2. Control & Planning Python** | [Princemachiavelli/openpilot `nixpilot-main`](https://github.com/Princemachiavelli/openpilot/tree/nixpilot-main) | Host unit & closed-loop tests (`openpilot-core-tests`, `blendful-test`, `early-e2e-test`, `lateral-maneuvers-test`, `controlsd-mads-card-test`) |
 | **3. OS, Daemons & Companion Hardware** | `os/modules/*.nix` | Eval-time `compat-invalid-*` checks, `boot-img-check-*`, `camera-backend-*`, `aa-sender-test`, QEMU/KVM OS matrix |
 
-### Multi-Profile NixOS Specialisations & Two-Boot Rollback
+### Profiles and the Live Switch
 
-Use `nixpilot.profiles.<name>` (`os/modules/profiles.nix`) to bundle multiple driving profiles into one immutable closure. Same-kernel profiles live-switch in seconds; cross-kernel profiles flash `boot_<slot>` and arm a 2-boot rollback counter (`os/modules/boot-rollback.nix`):
+Use `nixpilot.profiles.<name>` (`os/modules/profiles.nix`) to bundle multiple driving profiles into one immutable closure. `nixpilot-switch <toplevel> [profile]` on the device changes the system (`os/modules/live-switch.nix`). It waits until cruise and openpilot are off (or for Park), stops openpilot, and starts the new system. openpilot can engage again when the model is loaded. A profile with a different kernel type starts at the next boot. With `nixpilot.uefiBoot`, a new system that does not keep openpilot running goes back to the previous generation (`os/modules/boot-health.nix`):
 
 ```nix
 nixpilot.profiles = {
