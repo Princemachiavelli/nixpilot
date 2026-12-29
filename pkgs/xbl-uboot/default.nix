@@ -20,6 +20,8 @@
   enableRamdumpLog ? false,
   # USB mass storage of the ESP on request: create /UBUMS on the ESP and reset
   enableUsbRecovery ? true,
+  # Show the image of the splash partition from U-Boot (dwosplash.c)
+  enableSplash ? false,
   # Test only: hang once in the early start, to prove that the watchdog recovers it
   enableEarlyHangTest ? false,
 }:
@@ -68,7 +70,7 @@ let
      * delete unused downstream camera-mem (5 MiB), disabled SLPI (20 MiB), and (in headless
      * XBL_Core mode) the full 36 MiB framebuffer (no DisplayDxe splash). */
     &{/reserved-memory} {
-      ${if enableDebugVideo then ''
+      ${if enableDebugVideo || enableSplash then ''
       framebuffer@9d400000 {
         reg = <0x00 0x9d400000 0x00 0x00200000>;
       };
@@ -129,7 +131,7 @@ let
       else if enableRamdumpLog then
         "ubdiag; ubstamp guard; ${boardPrep}; ubstamp board; fatwrite scsi 0:b 0x80001000 /UB_QUP.LOG 0x4000; bootefi bootmgr; fatwrite scsi 0:b 0x80001000 /UBOOT_FAIL.LOG 0x4000; reset"
       else
-        "ubguard; ubstamp guard; ${lib.optionalString enableUsbRecovery usbRecovery}${boardPrep}; ubstamp board; ${lib.optionalString enableCapsule "ubcap; "}bootefi bootmgr; reset"
+        "ubguard; ubstamp guard; ${lib.optionalString enableUsbRecovery usbRecovery}${boardPrep}; ubstamp board; ${lib.optionalString enableSplash "dwosplash slot_a; "}${lib.optionalString enableCapsule "ubcap; "}bootefi bootmgr; reset"
     }
     ${lib.optionalString (enableDevUsb || enableUsbConsole) ''
       fastboot=fastboot -l $fastboot_addr_r usb 0
@@ -223,6 +225,11 @@ in
       CONFIG_CMD_SLEEP=y
     '' else ''
       CONFIG_VIDEO=n
+    ''}
+    ${lib.optionalString enableSplash ''
+      # The hypervisor emulates the global registers of the APPS SMMU. It cannot decode a load or
+      # store with writeback, and the compiler can use one for a plain readl().
+      CONFIG_KVM_VIRT_INS=y
     ''}
     CONFIG_MMC=n
     CONFIG_CMD_MMC=n
@@ -320,6 +327,10 @@ in
     cp ${./ubstamp.c} cmd/ubstamp.c
     cp ${./ubcache.c} cmd/ubcache.c
     printf '\nobj-y += qupfw.o rpmhvote.o ubdiag.o ubstamp.o ubcache.o\n' >> cmd/Makefile
+    ${lib.optionalString enableSplash ''
+      cp ${./dwosplash.c} cmd/dwosplash.c
+      echo 'obj-y += dwosplash.o' >> cmd/Makefile
+    ''}
     ${lib.optionalString enableEarlyHangTest "echo 'CFLAGS_ubdiag.o += -DUBGUARD_TEST_EARLY_HANG' >> cmd/Makefile"}
     ${lib.optionalString enableRamdumpLog ''
       ${buildPackages.python3}/bin/python3 ${./patch-diag.py}

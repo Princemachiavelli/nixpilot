@@ -48,6 +48,11 @@ void ubguard_linux_start(void);
 
 static u32 stamp_us[S_COUNT];
 
+/* dwosplash.c, only with enableSplash */
+__weak void splash_ft_setup(void *blob, int node)
+{
+}
+
 /*
  * This runs before relocation, where .bss is not usable and .data can be read-only (QEMU runs
  * from flash, and a write there can stop the CPU). Global data is always writable and moves
@@ -98,6 +103,7 @@ int ft_system_setup(void *blob, struct bd_info *bd)
 		fdt_setprop_u32(blob, node, "u-boot,hang-count", ubguard_hangs);
 		fdt_setprop_u32(blob, node, "u-boot,wdt-status", ubguard_wdt_sts);
 		fdt_setprop(blob, node, "u-boot,pon-regs", ubguard_pon, sizeof(ubguard_pon));
+		splash_ft_setup(blob, node);
 	}
 	return 0;
 }

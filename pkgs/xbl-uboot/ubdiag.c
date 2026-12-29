@@ -97,7 +97,7 @@
  * Start history in DDR: 16 records of 8 words, kept across a watchdog bite. ubguard writes it to
  * /UBGUARD.LOG before a restore. Words of a record: early start count, time of the early
  * start (us), hang count, trial count, progress, time of the last progress (us), watchdog status
- * before U-Boot armed it, 0.
+ * before U-Boot armed it, last step of dwosplash.
  */
 #define DDR_HIST	(DDR_STATE + 0x300)
 #define HIST_MAGIC	0x54534948U
@@ -107,7 +107,7 @@
 #define CONSOLE_FILE	"/RAMOOPS.LOG"
 #define CONSOLE_SIZE	0x40000
 #define CONSOLE_MAGIC	0x43474244U	/* "DBGC", then two words: start and size of the ring buffer */
-enum { H_EARLY, H_START_US, H_HANGS, H_TRIES, H_PROGRESS, H_LAST_US, H_WDT_STS };
+enum { H_EARLY, H_START_US, H_HANGS, H_TRIES, H_PROGRESS, H_LAST_US, H_WDT_STS, H_SPLASH };
 #define DLOAD_EDL	0x01
 
 /* Words of /UBSTAGE.BIN */
@@ -519,6 +519,14 @@ void ubguard_progress(u32 bit)
 	r[H_PROGRESS] |= bit;
 	r[H_LAST_US] = timer_get_boot_us();
 	flush_dcache_range(DDR_HIST, DDR_HIST + ALIGN(HIST_SIZE, ARCH_DMA_MINALIGN));
+}
+
+/* The step of dwosplash that starts now. After a hang, /UBGUARD.LOG shows where it stopped. */
+void ubguard_splash_step(u32 step)
+{
+	if (*(volatile u32 *)DDR_HIST == HIST_MAGIC)
+		hist_rec()[H_SPLASH] = step;
+	ubguard_progress(0);
 }
 
 static void set_early(volatile u32 *e, u32 n)

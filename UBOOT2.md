@@ -108,7 +108,8 @@ Because U-Boot starts at its fixed load address (`0x9FC00000` in `xbl_b` `PHDR[1
 
 ### D. Hardware UX, Multi-Board Portability & Security
 
-10. **Minimal early OLED sign-of-life & original splash image (DSI + DPU in U-Boot)**
+10. **Minimal early OLED sign-of-life & original splash image (DSI + DPU in U-Boot): works, off by default**
+    - `pkgs/xbl-uboot/dwosplash.c`, with `enableSplash = true` in `pkgs/xbl-uboot/default.nix`. Tested on `comma4` on 2026-12-29, see "Splash test" below. The text below is the plan from before the test.
     - In headless mode (`CONFIG_VIDEO=n`), the screen stays dark for ~10+ s until Linux brings up `panel-dwo-240x536` — making cold-start delays look dead.
     - **Showing the original splash image is feasible and reuses existing plumbing:**
       - **Splash data (trivial):** `/dev/disk/by-partlabel/splash` (built by `scripts/make-splash-img.py`) is a 16 KiB `DDPH\x01` header + uncompressed 24-bit Windows BMP at `0x4000` (slot A) / `0x84000` (slot B). U-Boot can read it from UFS and blit it into the 240×536 XRGB8888 framebuffer at `0x9D400000` (~514 KiB) in <5 ms.
@@ -119,7 +120,7 @@ Because U-Boot starts at its fixed load address (`0x9FC00000` in `xbl_b` `PHDR[1
         4. **DPU 4.0 (`0xAE01000`) single-pipe scanout:** Configure 1 SSPP (fetching `0x9D400000`) → `LM_0` → `PP_0` → `INTF_1` (video timings `240+20+20+40 × 536+20+4+12`) → `CTL_0` flush, plus MDSS SMMU bypass/stream setup compatible with Linux `arm-smmu`.
       - **Trade-offs & `cont_splash` handoff:**
         - **RAM cost:** Only **2 MiB** (re-keep the shrunk `splash_region@9d400000` proven in `XBL.md`, vs stock's 36 MiB).
-        - **Boot time:** `dwo_240x536_on()` requires ~350 ms of OLED power/sleep-out/display-on delays, but Linux's existing `drm-msm-sdm845-cont-splash.patch` + `panel-dwo-cont-splash.patch` (`boot_on`) adopts the running panel without re-running `dwo_240x536_on()`. The delays in the U-Boot driver add about 0.4 s before Linux. How much Linux gets back is not measured. The splash then comes at about **1.5 s** (estimate: UFS ready at 1.04 s, plus the delays) instead of ~10 s.
+        - **Boot time:** `dwo_240x536_on()` requires ~350 ms of OLED power/sleep-out/display-on delays, but Linux's existing `drm-msm-sdm845-cont-splash.patch` + `panel-dwo-cont-splash.patch` (`boot_on`) adopts the running panel without re-running `dwo_240x536_on()`. Measured: the U-Boot driver adds 0.47 s before Linux, and Linux gets only 0.1 s back at the first UI frame.
         - **Handoff blink test (`panel-dwo-cont-splash.patch`):** `boot_display_on_pending` currently pulses `0x28 (DISPLAY_OFF) → msleep(50) → 0x29 (DISPLAY_ON)` on the first userspace brightness write (a workaround for silent UEFI `DisplayDxe` leaving the panel latched dark). Flag/test this via a tunable (e.g. `wake_pulse_ms` module param):
           1. With `dwosplash` actively driving `0x11 → 0x29 → 0x51 A5` + live 60 Hz video, test skipping the pulse completely (`-1` / disabled) for a zero-blink handoff into `magic.service`.
           2. If any wake pulse is still needed (or for silent UEFI fallback), sweep `50 ms → 17 ms (1 frame) → 1 ms → 0 ms` (back-to-back `0x28`/`0x29`) to find the minimum reliable delay.
@@ -164,6 +165,35 @@ sudo dd if=/sys/kernel/debug/regmap/0-00/registers bs=144 count=1 iflag=skip_byt
 | Normal reboot, kernel panic, `qdl` reset | 01, 21, 61 | 00 | 80 | 02 | 80 | 00 |
 
 `8c0` is not usable: it has the same values in both cases. `ubguard` uses `8c2` and `8c4`. The watchdog status register (`wdt_status`) was 0 also after a bite, so it is not usable. There is no sample after a power cut yet.
+
+### Splash test (2026-12-29)
+
+10 reboots without and 10 with the splash, same system (generation 131, C init), medians in ms. The two stamps count from the start of the SoC, the other rows from the start of Linux.
+
+| | No splash | Splash |
+|---|---|---|
+| `board` stamp | 1106 | 1107 |
+| `dtb` stamp | 1393 | 1865 |
+| `magic.service` | 2873 | 2825 |
+| `nixpilot-ui.service` | 4035 | 3604 |
+| First UI frame | 4100 | 4004 |
+| `comma.service` | 7993 | 7991 |
+
+- All 10 splash starts were good: Linux took over the DSI and the DPU, no SMMU fault, no restore. One start without the splash had the known UFS stall (7.5 s).
+- In 2 of the 10 splash starts, the first UI frame came at 6.7 s. This also occurred in two single starts without the splash, so the splash is probably not the cause.
+- A person saw the picture on the panel. Registers cannot show a dark panel.
+- **Result of each start:** `/proc/device-tree/chosen/u-boot,splash`, 14 big-endian words: step (8 = last), error, `S2CR`, GDSC, `DSI_CTRL`, PLL, frame count 1 and 2, line, BMP error, time in us, DSI version, DSI error, DSI FIFO status. After a hang, word 8 of a record in `/UBGUARD.LOG` has the step (`boot-metrics.py` does not decode it yet).
+
+Causes of the failures before it worked:
+1. **DSI registers are 4 bytes higher than in `dsi.xml`** (`DSI_6G_REG_SHIFT` in Linux). Without this, each write went to a wrong register, and the "DMA done" check read back its own write.
+2. **The hypervisor emulates the global registers of the APPS SMMU, and cannot decode a load or store with writeback.** The compiler made `ldr w20, [x28], #-36` from a plain `readl()`: immediate reset. `CONFIG_KVM_VIRT_INS=y` prevents this in all drivers. The build without the splash does not have it, so there `qcom-hyp-smmu.c` depends on the choice of the compiler.
+3. **`S2CR` type BYPASS becomes FAULT** (read back: `0x20000`), so the display needs a context bank with its translation off.
+
+Open:
+- A flash at the handoff: the 50 ms wake pulse in `panel-dwo-cont-splash.patch`. Next test: `wake_pulse_ms=-1`.
+- About 1 s between the U-Boot splash and the `magic` splash (seen by a person). The cause is not known.
+- With a live splash, the gamma curves take 2.85 s, not 6 ms: each panel command waits for a video frame.
+- A deploy installs the U-Boot of the system. A system without `enableSplash` removes the splash at the next reboot.
 
 **Open:** a kernel panic (`panic=5`) is a hard reset, so `ramoops` lost its log in the test. A warm reset would keep it.
 
