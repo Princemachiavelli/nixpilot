@@ -124,7 +124,7 @@ runCommand "uefi-boot-vm-test"
     check install 'uefi-vm: install ok'
     entries | tee entries.txt
     grep -qE 'nixos-[0-9a-f]{64}\+3\.conf' entries.txt
-    for f in EFI/BOOT/BOOTAA64.EFI EFI/systemd/systemd-bootaa64.efi EFI/UpdateCapsule/xbl-uboot.cap XBLREST.IMG XBLREST.CRC loader/loader.conf; do
+    for f in EFI/BOOT/BOOTAA64.EFI EFI/systemd/systemd-bootaa64.efi EFI/UpdateCapsule/xbl-uboot.cap loader/loader.conf; do
       check install "uefi-vm: esp $f "
     done
     # A firmware trial, as U-Boot starts it before an update

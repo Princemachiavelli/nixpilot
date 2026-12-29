@@ -1,5 +1,5 @@
 # Native UEFI boot for comma four (SDM845): U-Boot in xbl_b (pkgs/xbl-uboot) starts systemd-boot
-# from the ESP, and systemd-boot starts Linux. ABL and boot_a/b are only the fallback.
+# from the ESP, and systemd-boot starts Linux. ABL and boot_a/b are not used.
 #
 # All of it uses upstream NixOS and systemd parts, without own install scripts or services:
 #   - `boot.loader.systemd-boot` writes the boot loader, kernels, device trees and entries to the ESP
@@ -7,9 +7,9 @@
 #   - Boot counting: a new entry has `tries` attempts. `systemd-bless-boot` marks it good after
 #     boot.service. An entry without attempts left is skipped for the previous generation.
 #   - `hardware.deviceTree.overlays` turns on the vision DSP (CDSP).
-#   - `boot.loader.systemd-boot.extraFiles` puts the firmware on the ESP as a UEFI capsule. U-Boot
-#     installs it at the next start if xbl_b has a different image, and restores the fallback
-#     image (stock XBL) if three starts do not get to the tmpfiles rule below.
+#   - `boot.loader.systemd-boot.extraFiles` puts the firmware on the ESP as a UEFI capsule. If xbl_b has
+#     a different image, U-Boot saves that one as the fallback (/XBLREST.IMG), installs the capsule, and
+#     restores the fallback if three starts do not get to the tmpfiles rule below.
 {
   config,
   lib,
@@ -111,8 +111,6 @@ in
         };
         extraFiles = lib.mkIf (cfg.firmware != null) {
           "EFI/UpdateCapsule/xbl-uboot.cap" = "${cfg.firmware}/xbl-uboot.cap";
-          "XBLREST.IMG" = "${cfg.firmware}/XBLREST.IMG";
-          "XBLREST.CRC" = "${cfg.firmware}/XBLREST.CRC";
         };
       };
     };
@@ -120,7 +118,7 @@ in
     # Linux started: end the firmware trial of U-Boot (ubguard).
     systemd.tmpfiles.rules = lib.mkIf (cfg.firmware != null) [ "r ${espMount}/UBTRIAL.BIN" ];
 
-    # The fallback path (stock XBL, ABL, boot_a) starts /sbin/init: the same profile as now.
+    # ABL and boot_a (after a manual recovery of the stock XBL) start /sbin/init: the same profile as now.
     systemd.tmpfiles.settings.nixpilot-fallback-init."/sbin/init"."L+".argument =
       "/nix/var/nix/profiles/system"
       + lib.optionalString config.nixpilot.isSpecialisation "/specialisation/${config.nixpilot.profile}"

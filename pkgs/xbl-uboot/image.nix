@@ -1,8 +1,8 @@
-# The complete `xbl_b` image with U-Boot, the UEFI capsule that installs it, and the fallback image.
+# The complete `xbl_b` image with U-Boot, and the UEFI capsule that installs it.
 #
 # comma's stock XBL (agnosupdate, unsigned) supplies XBL_SC and the other segments. Only PHDR[11]
 # (XBL_Core) and its hash change. U-Boot installs `xbl-uboot.cap` from `\EFI\UpdateCapsule` on the ESP
-# with its own EFI capsule code. `XBLREST.IMG` + `XBLREST.CRC` are the image that `ubguard` restores.
+# with its own EFI capsule code. Before that, it saves the installed image as its fallback.
 {
   runCommand,
   fetchurl,
@@ -34,12 +34,10 @@ runCommand "xbl-uboot-image"
   }
   ''
     mkdir $out
-    install -m 0644 ${stockXbl} $out/XBLREST.IMG
-    truncate -s ${toString partitionSize} $out/XBLREST.IMG
-    python3 -c 'import struct, sys, zlib; open(sys.argv[2], "wb").write(struct.pack("<I", zlib.crc32(open(sys.argv[1], "rb").read())))' \
-      $out/XBLREST.IMG $out/XBLREST.CRC
+    install -m 0644 ${stockXbl} stock.img
+    truncate -s ${toString partitionSize} stock.img
 
-    python3 ${./pack-xbl-uboot.py} $out/XBLREST.IMG ${xbl-uboot}/u-boot.bin $out/xbl_b.img
+    python3 ${./pack-xbl-uboot.py} stock.img ${xbl-uboot}/u-boot.bin $out/xbl_b.img
     test "$(stat -c %s $out/xbl_b.img)" = ${toString partitionSize}
 
     # The GUID that U-Boot makes from its board compatible and the partition type

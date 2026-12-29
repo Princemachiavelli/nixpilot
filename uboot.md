@@ -18,11 +18,13 @@ Also passed: 3 cold starts after power removal (with `dcache1`), LTE data, the s
 
 **Pre-drive check, incomplete (2026-12-28, parked, ignition on, cold start with the harness connected):** panda `normal` harness, ignition seen, frames on all 3 CAN buses with no bus errors, no steer fault. All 3 cameras and `modelV2` at 20 Hz, `carState` and `controlsState` at 100 Hz, all messages valid, `comma.service` with 0 restarts. One SMMU context fault (SID 0x818) occurred at 13.5 s, about when the cameras started. It did not repeat, and its cause is not known.
 
-**First drive, same day: openpilot showed a communication alert.** The device tree on the ESP (`sdm845-comma-mici-reclaim.dtb`) has `/remoteproc-cdsp` disabled. The `boot.img` build enables it (`enableCdsp`), but the file on the ESP was made by hand. Without the CDSP, `dsp_runner` failed again and again, and `nixpilot-vision-signs` used most of CPUs 0-3 (about 90% busy). `driverMonitoringState` was then too slow (`commIssue`). With `nixpilot-vasm` and `nixpilot-vision-signs` stopped, CPUs 0-3 went to 44-60% and no new alert came in the next 20 s. The pre-drive check did not find this, because it did not look at the helper services or the CPU load. Fix: enable the CDSP in the device tree on the ESP (not installed yet).
+**First drive, same day: openpilot showed a communication alert.** The device tree on the ESP (`sdm845-comma-mici-reclaim.dtb`) has `/remoteproc-cdsp` disabled. The `boot.img` build enables it (`enableCdsp`), but the file on the ESP was made by hand. Without the CDSP, `dsp_runner` failed again and again, and `nixpilot-vision-signs` used most of CPUs 0-3 (about 90% busy). `driverMonitoringState` was then too slow (`commIssue`). With `nixpilot-vasm` and `nixpilot-vision-signs` stopped, CPUs 0-3 went to 44-60% and no new alert came in the next 20 s. The pre-drive check did not find this, because it did not look at the helper services or the CPU load. Fixed: the CDSP is on in the device tree. In the next check with ignition on (204 s, parked) there was no `commIssue` and no DSP error.
+
+**NixOS installs all of it (2026-12-28).** `os/modules/uefi-boot.nix` uses the upstream modules: `boot.loader.systemd-boot` writes the ESP at each switch, and U-Boot installs its own update from a UEFI capsule on the ESP. No script or service of our own is necessary. Tested on `comma4`: `scripts/deploy-device`, U-Boot updates in both directions, and the restore of the last working U-Boot. Start to `multi-user.target`: about 12.4 s (U-Boot 1.4 s, `systemd-boot` 0.2 s, kernel 0.9 s, userspace 9.9 s). 0 failed units, and all 3 cameras at 20 fps.
 
 Open question: with the harness connected, one cold start showed a dark screen for about 20 s and the user removed power again. The second start was good. The first start left no kernel log, so the cause is not known. The U-Boot of that start armed the watchdog only at the end of its init, so a hang before that point stayed dark. The installed build arms it at the start (see below). If this occurs again, wait at least 60 s, then read `/proc/device-tree/chosen/u-boot,early-failures`.
 
-**Which firmware did this boot use?** `Das U-Boot` = this U-Boot. `Qualcomm Technologies` = the fallback trim XBL.
+**Which firmware did this boot use?** `Das U-Boot` = this U-Boot. `Qualcomm Technologies` = a stock or trim XBL after a manual recovery.
 ```bash
 dmesg | grep 'efi: EFI'                                  # this boot
 journalctl _TRANSPORT=kernel --grep 'efi: EFI v'         # earlier boots
@@ -47,10 +49,11 @@ journalctl _TRANSPORT=kernel --grep 'efi: EFI v'         # earlier boots
   - The mandatory `AGENTS.md` VM boot test passed with this patch on 2026-12-28.
 
 ### Current Device State
-- `xbl_b` (`/dev/sdc1`, active Boot LUN) has the production U-Boot, SHA-256 `a68d40bad8585769079e18955eb5f1af80320b0e4293e97062800727aa0d6bd0`.
-- The fallback image is the trim XBL (stock `XBL_Core` minus `DisplayDxe`), SHA-256 `554246d6a973cf0c822fe89c621927ae8a0bb4f9cb11853f9d303be400bdda93`. It is on the ESP (`/dev/sda11`) as `/XBLREST.IMG` + `/XBLREST.CRC`, and on `air1` as `~/qdl-recovery/xbl_b_trim.img`. **Do not delete the ESP files. `ubguard` needs them.**
+- `xbl_b` (`/dev/sdc1`, active Boot LUN) has the image of `.#xbl-uboot-image`, SHA-256 `31f48fd76ba28224…`.
+- `/XBLREST.IMG` + `/XBLREST.CRC` on the ESP (`/dev/sda11`) are the last working U-Boot. U-Boot writes them itself. **Do not delete them. `ubguard` needs them.**
+- The trim XBL (SHA-256 `554246d6a973cf0c822fe89c621927ae8a0bb4f9cb11853f9d303be400bdda93`) is only on `air1`, as `~/qdl-recovery/xbl_b_trim.img`.
+- `boot_a` is not updated any more. After a recovery to the stock or trim XBL, its old kernel can miss the modules of the installed system.
 - **`xbl_a` (`/dev/sdb1`) is NOT stock.** SHA-256 is `b2567240…`, stock is `d4c95e35…`. No boot test of this image is recorded. Do not count on Section 4.4 (`set_lun1.xml`) before you restore and test it.
-- The loader entry has its original options again. The temporary log files are removed.
 
 ---
 
@@ -71,25 +74,34 @@ Upstream U-Boot supports SDM845 (`qcom_defconfig`), but its documentation covers
 
 ### Automatic fallback (`ubguard`)
 `ubguard` is the first command in the production `bootcmd`. It restores `/XBLREST.IMG` to `xbl_b` in two cases:
-- **Trial:** while `/UBTRIAL.BIN` is on the ESP, each boot adds one to it. The fourth boot restores. This also finds a Linux panic loop.
+- **Trial:** while `/UBTRIAL.BIN` is on the ESP, each boot adds one to it. The fourth boot restores and ends the trial. This also finds a Linux panic loop.
 - **Hang:** a count in DDR survives a watchdog bite. The fourth start in a row that does not get to the Linux start restores. DDR sometimes also survives a normal reboot, so the Linux start clears the count. (Before `dcache1`, normal reboots could add up to a false restore.)
 
 Before a restore, `ubguard` writes the history of the last 16 starts to `/UBGUARD.LOG` on the ESP (format: `ubdiag.c`).
 
 **Early hang:** `guard_early()` runs at the start of U-Boot, before the driver model. It turns off the TrustZone debug mode (SDI) and arms the hardware watchdog with 10 s. A hang before `ubguard` resets the board and U-Boot tries again. The sixth early start in a row goes to EDL. Tested on `comma4` with a build that hangs on purpose at that point: it recovered in each of 4 boots, about 20 s slower.
 
-If the restore is not possible, it goes to EDL. Tests: QEMU (both counts, cold cycles, bad CRC), and on `comma4` with a build that crashes after `ubguard`: 3 failed boots, then the trim XBL was back, 52 s in total.
+The fallback is the last working U-Boot: `ubcap` saves the image in `xbl_b` before each update, but not while a trial is open. If `xbl_b` already has the fallback image, `ubguard` does not write it again. It goes to EDL only if that image also hangs 7 times in a row.
+
+U-Boot has no complete feature for this. `FWU` (A/B banks) needs a first-stage loader that chooses the bank, and here that is Qualcomm code. `bootcount` only counts and starts another command.
+
+If the restore is not possible, it goes to EDL. Tests with the older fallback (trim XBL): QEMU (both counts, cold cycles, bad CRC), and on `comma4` with a build that crashes after `ubguard`: 3 failed boots, then the trim XBL was back, 52 s in total.
 
 Limits:
 - A failure in PBL or `XBL_SC`, before U-Boot, has no automatic recovery.
 - An early failure that occurs on each start cannot restore `xbl_b`, because UFS is not usable there. A hang goes to EDL. A crash waits for the watchdog (`CONFIG_PANIC_HANG`), because a direct reset can clear the count in DDR. The crash case is tested only in QEMU.
-- After `/UBTRIAL.BIN` is deleted, a failure in the Linux start does not restore the trim XBL.
+- After `/UBTRIAL.BIN` is deleted, a failure in the Linux start does not restore U-Boot. `systemd-boot` goes back to the previous NixOS generation.
 
 ### Install a new U-Boot build
-1. Make sure that `/XBLREST.IMG` and `/XBLREST.CRC` (CRC-32, 4 bytes, little-endian) are on the ESP and correct.
-2. Write `/UBTRIAL.BIN`: `UBTR` + 60 zero bytes.
-3. Write the packed image to `xbl_b`, read it back, compare, and reboot.
-4. When the boot is good, delete `/UBTRIAL.BIN`. **If you do not, the fourth boot restores the trim XBL.** No service does this yet.
+`NIXPILOT_SSH_KEY=<key> scripts/deploy-device --host <host> <toplevel> e2e-rt`, then reboot. The steps are automatic:
+1. NixOS writes `/EFI/UpdateCapsule/xbl-uboot.cap` (the complete `xbl_b` image) to the ESP at each switch.
+2. `ubcap` runs before `bootefi`. If `xbl_b` already has this image, it removes the capsule. If not, it saves `xbl_b` as the fallback, compares the copy, and starts a trial. Without a good copy there is no update.
+3. The capsule code of U-Boot writes `xbl_b` and resets.
+4. When Linux starts, a `systemd-tmpfiles` rule deletes `/UBTRIAL.BIN`. `systemd-bless-boot` marks the boot entry as good.
+
+First installation on a device with `boot_a`: mount the ESP at `/boot`, delete the old system generations (their boot data has no initrd), and run `NIXOS_INSTALL_BOOTLOADER=1 <toplevel>/specialisation/e2e-rt/bin/switch-to-configuration boot`.
+
+Tests: `checks.xbl-uboot-capsule-test` (update, restore, open trial, full ESP) and `vms.os-matrix.uefi-boot` (NixOS installer, U-Boot, `systemd-boot`, Linux). On `comma4`: a marked test build was installed, then a trial count of 3 was written by hand. The next boot restored the previous U-Boot, and the boot after that did not restore again.
 
 ### Boot timestamps (`ubstamp`)
 U-Boot adds its stage times to `/chosen` of the Linux device tree. `nixpilot-boot-confirm` reports them as `U-Boot: ...` and as `uboot_stamps_ms` in `boot-metrics.jsonl`. The fallback XBL does not write them.
@@ -135,13 +147,15 @@ This replaces the `qcom_boot_stats` kernel driver, which read IMEM values that o
 | `icache1` | Hang count fixed, instruction cache on early: no gain. 3 good boots in a row. |
 | `dcache1` | Data cache on early: 690 ms faster. 11 good boots. QEMU: 320 of 320 starts at EL1, 160 of 160 at EL2. |
 | `ehang3` | Early hang with the data cache on. Recovered. |
-| `panichang1` (production) | A crash waits for the watchdog. More than 25 good boots. |
+| `panichang1` | A crash waits for the watchdog. More than 25 good boots. |
+| `capsule1` | Installs its own updates from a capsule. |
+| `31f48fd7` (production) | Saves the last working U-Boot as the fallback. Restore tested. |
 
 **Wi-Fi missing after a boot (fixed 2026-12-28, kernel):** on about one third of the boots, the modem DSP crashed about 40 s after its start, one or more times, and `wlan0` came late. The cause is in Linux, not in U-Boot: `qcom_smd_qrtr` can drop the first message (HELLO) of the DSP while the driver starts. Linux then never announced `rmtfs`, `tqftpserv` and `pd-mapper` to the DSP. Fix: `pkgs/kernels/patches/qrtr-lost-hello.patch`. With the fix, Wi-Fi started in 14 of 14 boots. The same crash also occurred with stock `XBL_Core`.
 
 **Shutdown hang (open):** in 1 of about 30 reboots, Linux hung at the end of its shutdown. The hardware watchdog reset the board after 30 s, and the next boot was good.
 
-**Kernel on the ESP:** U-Boot starts the kernel from the ESP. `scripts/deploy-device` updates only `boot_a`, so a deploy does not change the kernel that boots. Until this is automatic, copy the `Image` to `/EFI/nixos/` by hand and add a new entry with a try counter, for example `loader/entries/nixos-uefi-05+2.conf`. `systemd-boot` goes back to the previous entry after 2 failed tries (tested on `comma4`: the counter goes down, and an entry with no tries left is skipped). After a good boot, rename the entry to remove the counter.
+**Charger ADC errors (open):** `qcom-spmi-rradc` reports `Error reading in continuous mode:-110` and the boot is about 1 s slower. It started when all ADC channels were read by hand (`/sys/bus/iio/devices/iio:device1/in_*_raw`), and it stays after a warm reboot. A power cycle probably clears it (not tested yet). Do not read these files by hand.
 
 ---
 
@@ -263,8 +277,8 @@ ssh -i /run/secrets/ssh/personal 192.168.4.21 '
 ## 5. Planned Next Steps
 
 1. Test a drive. Connect the harness directly: through the USB-C extender the panda reports `harness=notConnected`.
-2. Add a NixOS service that deletes `/UBTRIAL.BIN` after a good boot, and an install script for Section 2.
-3. Restore `xbl_a` to a tested image, so that Section 4.4 is a real fallback.
-4. Repeat cold starts (power removed) with the installed build.
-5. Deploy the kernel without `qcom_boot_stats` and the new `boot-metrics.py`. Until then the installed OS still reports invalid `qcom_boot_stats` values.
+2. Do a cold start (power removed) with the installed build, and look for the charger ADC errors.
+3. Check the total CPU load, IMU and GPS with ignition on.
+4. Restore `xbl_a` to a tested image, so that Section 4.4 is a real fallback.
+5. Find the cause of the SMMU fault (SID 0x818) at each camera start, and of the shutdown hang.
 6. Remove unused U-Boot commands and drivers.

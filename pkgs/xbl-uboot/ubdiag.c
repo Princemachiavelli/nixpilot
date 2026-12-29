@@ -249,6 +249,27 @@ static u32 restore_xbl(u8 *buf)
 	return memcmp(buf, back, XBL_SIZE) ? 8 : 0x600d;
 }
 
+static void esp_remove(const char *name)
+{
+	if (fs_set_blk_dev("scsi", ESP_DEV, FS_TYPE_FAT) || fs_unlink(name))
+		printf("ubguard: cannot remove %s\n", name);
+}
+
+/* 1: xbl_b already has the fallback image, so a restore cannot help. */
+static int fallback_is_installed(u8 *buf)
+{
+	u8 *back = buf + 2 * XBL_SIZE;
+	struct disk_partition part;
+	struct blk_desc *desc;
+	u32 rc;
+
+	if (load_fallback(buf))
+		return 0;
+	desc = find_xbl(&part, &rc);
+	return desc && blk_dread(desc, part.start, XBL_BLKS, back) == XBL_BLKS &&
+	       !memcmp(buf, back, XBL_SIZE);
+}
+
 /* List the stream entries that Linux will find. Read-only. */
 static void show_smrs(void)
 {
@@ -505,9 +526,19 @@ static int do_ubguard(struct cmd_tbl *cmdtp, int flag, int argc, char *const arg
 	memcpy(buf, (void *)DDR_HIST, HIST_SIZE);
 	if (esp_write(LOG_FILE, (ulong)buf, HIST_SIZE))
 		printf("ubguard: cannot save the start history\n");
+	if (fallback_is_installed(buf)) {
+		printf("ubguard: the fallback is already installed\n");
+		if (tries)
+			esp_remove(TRIAL_FILE);
+		if (hangs > 2 * MAX_TRIES)
+			to_edl("the fallback hangs too");
+		return CMD_RET_SUCCESS;
+	}
 	rc = restore_xbl(buf);
 	printf("ubguard: restore result 0x%x\n", rc);
 	if (rc == 0x600d) {
+		/* The fallback is also a U-Boot with ubguard: the trial must end here. */
+		esp_remove(TRIAL_FILE);
 		set_hangs(0);
 		psci_reset();
 	}
@@ -524,15 +555,33 @@ void qcom_configure_capsule_updates(void);
 static void drop_capsule(const char *why)
 {
 	printf("ubcap: capsule removed: %s\n", why);
-	if (fs_set_blk_dev("scsi", ESP_DEV, FS_TYPE_FAT) || fs_unlink(CAP_FILE))
-		printf("ubcap: cannot remove the capsule\n");
+	esp_remove(CAP_FILE);
+}
+
+/*
+ * Make @cur (the image in xbl_b now) the fallback. It runs, and no trial is open, so it works.
+ * After a power cut in the middle, the CRC is wrong and xbl_b still has this image.
+ */
+static int save_fallback(u8 *buf, u8 *cur)
+{
+	if (!load_fallback(buf) && !memcmp(buf, cur, XBL_SIZE))
+		return 0;
+	rec[0] = crc32(0, cur, XBL_SIZE);
+	if (esp_write(IMG_FILE, (ulong)cur, XBL_SIZE) || esp_write(CRC_FILE, (ulong)rec, 4))
+		return -1;
+	if (load_fallback(buf) || memcmp(buf, cur, XBL_SIZE))
+		return -2;
+	printf("ubcap: saved this image as the fallback\n");
+	return 0;
 }
 
 /*
  * NixOS writes a capsule with the complete xbl_b image to the ESP at each switch. bootefi
  * installs it (the EFI capsule-on-disk code of U-Boot), then resets. Decide here if it must:
- * remove it when xbl_b already has this image, or when the fallback is not usable.
- * Before an update, start a trial, so that ubguard can restore the fallback.
+ * remove it when xbl_b already has this image, or when there is no usable fallback.
+ * Before an update, save the image in xbl_b as the fallback (the last working U-Boot) and start a
+ * trial, so that ubguard can restore it. While a trial is open, the image in xbl_b is not proven:
+ * keep the older fallback.
  */
 static int do_ubcap(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 {
@@ -563,7 +612,11 @@ static int do_ubcap(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[
 		drop_capsule("already installed");
 		return CMD_RET_SUCCESS;
 	}
-	if (load_fallback(buf)) {
+	if (!esp_read(TRIAL_FILE, rec, 64, &len) && len == 64 && rec[0] == TRIAL_MAGIC)
+		rc = load_fallback(buf);
+	else
+		rc = save_fallback(buf, back);
+	if (rc) {
 		drop_capsule("no good fallback image");
 		return CMD_RET_SUCCESS;
 	}

@@ -2,10 +2,12 @@
 #
 # QEMU has no SDM845, so this builds the same U-Boot source for the QEMU board, with the production
 # ubdiag.c (ubguard, ubcap) and the Qualcomm capsule target search. It checks these cases:
-#   1. A capsule with a new image: U-Boot writes it to xbl_b, resets, and starts a trial. Without a
-#      confirmation from Linux, the fourth start restores the fallback image.
+#   1. A capsule with a new image: U-Boot saves the installed image as the fallback, writes the new one
+#      to xbl_b, resets, and starts a trial. Without a confirmation from Linux, the fourth start restores
+#      the saved image. The restored U-Boot does not restore again.
 #   2. A capsule with the installed image: U-Boot removes it and does not write xbl_b.
-#   3. A capsule without a good fallback image: U-Boot removes it and does not write xbl_b.
+#   3. A capsule while a trial is open: the older fallback stays.
+#   4. No space to save the fallback: U-Boot removes the capsule and does not write xbl_b.
 {
   runCommand,
   pkgsCross,
@@ -88,12 +90,15 @@ runCommand "xbl-uboot-capsule-test"
     img = lambda seed: b"\x7fELF" + random.Random(seed).randbytes(3670016 - 4)
     old, new, good = (img(seed) for seed in (1, 2, 3))
     open("old", "wb").write(old); open("new", "wb").write(new); open("good", "wb").write(good)
-    open("crc", "wb").write(struct.pack("<I", zlib.crc32(good))); open("badcrc", "wb").write(b"\1\2\3\4")
+    crc = lambda name, d: open(name, "wb").write(struct.pack("<I", zlib.crc32(d)))
+    crc("good.crc", good); crc("old.crc", old)
+    open("trial", "wb").write(b"UBTR" + struct.pack("<I", 1) + bytes(56))
     E
     mkeficapsule --index 1 --guid "$guid" new new.cap
 
-    # setup <installed image> <crc file>
+    # setup <installed image> [<file> <name on the ESP>]...
     setup() {
+      local installed=$1; shift
       rm -f lun*.img
       truncate -s 160M lun0.img
       { echo 'label: gpt'; for i in 1 2 3 4 5 6 7 8 9 10; do echo 'size=1M'; done; echo 'size=128M, name=cache, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B'; } \
@@ -101,7 +106,7 @@ runCommand "xbl-uboot-capsule-test"
       esp=$(sfdisk --sector-size 4096 -J lun0.img | jq '.partitiontable.partitions[10].start')
       rm -f esp.img; truncate -s 128M esp.img; mkfs.vfat -F 16 -S 4096 -s 1 -n ESP esp.img >/dev/null
       mmd -i esp.img ::/EFI ::/EFI/UpdateCapsule
-      mcopy -i esp.img good ::/XBLREST.IMG; mcopy -i esp.img $2 ::/XBLREST.CRC
+      while [ $# -gt 0 ]; do mcopy -i esp.img "$1" "::/$2"; shift 2; done
       mcopy -i esp.img new.cap ::/EFI/UpdateCapsule/xbl-uboot.cap
       dd if=esp.img of=lun0.img bs=4096 seek=$esp conv=notrunc status=none
       for l in 3 4 5; do truncate -s 4M lun$l.img; done
@@ -110,7 +115,7 @@ runCommand "xbl-uboot-capsule-test"
         IFS=: read -r n name attrs <<<"$l"
         truncate -s 4M lun$n.img
         printf 'label: gpt\nfirst-lba: 6\nstart=6, size=896, name=%s%s\n' "$name" "$attrs" | sfdisk -q --sector-size 4096 lun$n.img
-        dd if=$1 of=lun$n.img bs=4096 seek=6 conv=notrunc status=none
+        dd if=$installed of=lun$n.img bs=4096 seek=6 conv=notrunc status=none
       done
     }
     # boot <log> <pattern> <count>: run until the pattern is in the log <count> times
@@ -143,29 +148,45 @@ runCommand "xbl-uboot-capsule-test"
       sed -n '/ubcap: install/,/Reboot after/p' "$log"
       echo "FAIL: $3"; exit 1
     }
+    # fallback <image> <crc file>: the fallback on the ESP
+    fallback() {
+      mcopy -n -o -i esp.img ::/XBLREST.IMG fb.img; mcopy -n -o -i esp.img ::/XBLREST.CRC fb.crc
+      same fb.img $1 "wrong fallback image"; cmp fb.crc $2
+    }
     absent() { ! mdir -b -i esp.img "::$1" >/dev/null 2>&1 || { echo "FAIL: $1 is still on the ESP"; exit 1; }; }
 
-    setup old crc
+    setup old
     boot install.log NO-LINUX 1
     same slot_b new "the capsule was not written to xbl_b"
     same slot_a old "xbl_a changed"
+    fallback old old.crc
     absent /EFI/UpdateCapsule/xbl-uboot.cap
     mdir -b -i esp.img ::/UBTRIAL.BIN
-    boot unconfirmed.log 'restore result 0x600d' 1
-    same slot_b good "the fallback was not restored"
+    boot unconfirmed.log 'trial boot 0' 2
+    [ "$(grep -ca 'restore result' unconfirmed.log)" = 1 ] || { echo "FAIL: not one restore"; exit 1; }
+    same slot_b old "the last working image was not restored"
+    absent /UBTRIAL.BIN
 
-    setup new crc
+    setup new good XBLREST.IMG good.crc XBLREST.CRC
     boot same.log NO-LINUX 1
     grep -aq 'ubcap: capsule removed: already installed' same.log
     same slot_b new "xbl_b changed"
+    fallback good good.crc
     absent /EFI/UpdateCapsule/xbl-uboot.cap
     absent /UBTRIAL.BIN
 
-    setup old badcrc
-    boot nofallback.log NO-LINUX 1
-    grep -aq 'ubcap: capsule removed: no good fallback image' nofallback.log
+    setup old good XBLREST.IMG good.crc XBLREST.CRC trial UBTRIAL.BIN
+    boot opentrial.log NO-LINUX 1
+    same slot_b new "the capsule was not written to xbl_b"
+    fallback good good.crc
+
+    truncate -s 124M fill
+    setup old fill FILL.BIN
+    boot nospace.log NO-LINUX 1
+    grep -aq 'ubcap: capsule removed: no good fallback image' nospace.log
     same slot_b old "xbl_b changed without a fallback"
     absent /EFI/UpdateCapsule/xbl-uboot.cap
+    absent /UBTRIAL.BIN
 
     mkdir $out; cp *.log $out/
   ''
