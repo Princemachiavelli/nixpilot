@@ -47,7 +47,7 @@ Generic nixpilot build, deployment, OS, and fork items. Vehicle-specific checkli
   - Nix: the build sandbox has no GPU. Run it as an app (`nix run`), or on NixOS allow GPU checks with `programs.nix-required-mounts` and `requiredSystemFeatures = [ "cuda" ]`.
   - Reference: [Jetlink](https://github.com/zoompilot/jetlink) (MIT) runs openpilot's large driving model on an NVIDIA PC, a Jetson or a Mac, and sends the outputs to the comma over USB 3 while driving.
 - [x] **Panda STM32H7 emulation.** `panda-renode-test-<patchset>` (`tests/panda-renode`) runs the firmware on Renode's STM32H7 with the models that the panda needs, and drives it through the panda library over USB/IP: hardware type (cuatro), version, signature, health, CAN on the three buses.
-  - Done: `examples/ascent-2023/scripts/test-panda-ascent-angle-renode.py` verified **25/25** Subaru Ascent 2023 Angle-LKAS safety checks directly on the compiled ARM firmware for both `panda-fw-example-ascent-2023` and `panda-fw-starpilot`, injecting checksummed/countered frames onto isolated FDCAN1/2/3 buses.
+  - Done: `patchsets/vehicles/ascent-2023/scripts/test-panda-ascent-angle-renode.py` verified **25/25** Subaru Ascent 2023 Angle-LKAS safety checks directly on the compiled ARM firmware for both `panda-fw-nixpilot` and `panda-fw-starpilot`, injecting checksummed/countered frames onto isolated FDCAN1/2/3 buses.
   - Not emulated: the register check (Renode does not keep all register bits) and the LSI clock check, both allowed faults; the SPI link of the comma 3X/4 (the test uses USB); the harness relay, sound, fan, ignition.
 
 ## Forks: StarPilot and others

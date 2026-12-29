@@ -204,6 +204,82 @@
         "type": "github"
       }
     },
+    "nixpilot-opendbc": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798576487,
+        "narHash": "sha256-+OZXC1f+UgOLzEFzsjTlf7VulB8pfMCXFAwBgZg0n3A=",
+        "ref": "nixpilot-main",
+        "rev": "7cb418e6c43ab6dedbfa6c7ce643dd0096f9ad8f",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/Princemachiavelli/opendbc"
+      },
+      "original": {
+        "ref": "nixpilot-main",
+        "rev": "7cb418e6c43ab6dedbfa6c7ce643dd0096f9ad8f",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/Princemachiavelli/opendbc"
+      }
+    },
+    "nixpilot-opendbc-gen2-long": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798576513,
+        "narHash": "sha256-pj551lVEqu+w67rlC+5+6VE6qOIuZG1JgrelAI6+KkY=",
+        "ref": "nixpilot-gen2-long",
+        "rev": "b4617b74b5cfd36fc55ef83cb5766ee2ac9eae93",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/Princemachiavelli/opendbc"
+      },
+      "original": {
+        "ref": "nixpilot-gen2-long",
+        "rev": "b4617b74b5cfd36fc55ef83cb5766ee2ac9eae93",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/Princemachiavelli/opendbc"
+      }
+    },
+    "nixpilot-openpilot": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798576536,
+        "narHash": "sha256-AolbmYM/5rN8yCMQ3pPwrrM1R9BKzXNAr9qwnYacP/g=",
+        "ref": "nixpilot-main",
+        "rev": "8cdc13367de74347a34f5e0a7e1fad7389e468dc",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/Princemachiavelli/openpilot"
+      },
+      "original": {
+        "ref": "nixpilot-main",
+        "rev": "8cdc13367de74347a34f5e0a7e1fad7389e468dc",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/Princemachiavelli/openpilot"
+      }
+    },
+    "nixpilot-panda": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798576512,
+        "narHash": "sha256-nTtqysNDiba3uOkOrkE0WrxXHrNRPkxK/8wIzqSaNo8=",
+        "ref": "nixpilot-main",
+        "rev": "252ebb44342f23b5b56084fa58429d3f89d07730",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/Princemachiavelli/panda"
+      },
+      "original": {
+        "ref": "nixpilot-main",
+        "rev": "252ebb44342f23b5b56084fa58429d3f89d07730",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/Princemachiavelli/panda"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1797460341,
@@ -367,6 +443,10 @@
         "jetlink": "jetlink",
         "jetpack-nixos": "jetpack-nixos",
         "msgq": "msgq",
+        "nixpilot-opendbc": "nixpilot-opendbc",
+        "nixpilot-opendbc-gen2-long": "nixpilot-opendbc-gen2-long",
+        "nixpilot-openpilot": "nixpilot-openpilot",
+        "nixpilot-panda": "nixpilot-panda",
         "nixpkgs": "nixpkgs",
         "nixpkgs-systemd257": "nixpkgs-systemd257",
         "nixpkgs-systemd258": "nixpkgs-systemd258",

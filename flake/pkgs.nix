@@ -150,16 +150,15 @@
                 osMapd
                 osMapdRegion
                 osQcomBuilder
+                provides
                 ;
               osKernel = patchsets.${name}.deviceKernel;
               inherit nixpilotRev;
             }
           ) stacks;
 
-          exampleAscent = import ../examples/ascent-2023 { inherit lib; };
-
-          # Example personal NixOS overlay module (kept in examples/ascent-2023/)
-          extraModulesFor = b: if b.name == "example-ascent-2023" then [ exampleAscent.nixosModule ] else [ ];
+          # The `nixpilot` outputs and tests use the profiles of examples/comma-four/ (mkCommaSystem does not)
+          extraModulesFor = b: if b.name == "nixpilot" then [ ../examples/comma-four ] else [ ];
 
           nixosFor = b: osFor.${b.name}.nixosWith b.openpilot-device (extraModulesFor b);
           nixosWithModelsFor =

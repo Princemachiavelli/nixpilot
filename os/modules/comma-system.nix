@@ -250,7 +250,9 @@ in
     };
     commaNotify = lib.mkOption {
       type = lib.types.bool;
-      default = (cfg.kernel or "agnos") == "agnos-mainline";
+      default =
+        (cfg.kernel or "agnos") == "agnos-mainline"
+        && ((cfg.openpilotProvides or null) == null || lib.elem "sd-notify" cfg.openpilotProvides);
       description = "Supervise openpilot manager.py directly under systemd (Type=notify, WatchdogSec=30s, Restart=on-failure, journald logs) instead of detached tmux (requires 0005-manager-sd-notify.patch).";
     };
     disableUpdates = lib.mkOption {

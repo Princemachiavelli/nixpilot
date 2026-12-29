@@ -87,8 +87,8 @@ Every composed stack is verified automatically in Nix before touching a car—fr
 ```bash
 # Run the closed-loop sim & HIL checks, then open the interactive browser viewer on their real outputs
 sim=$(nix build --no-link --print-out-paths .#checks.x86_64-linux.lateral-maneuvers-test)
-panda=$(nix build --no-link --print-out-paths .#checks.x86_64-linux.panda-renode-test-example-ascent-2023)
-vm=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.vms.device-tcg.example-ascent-2023.boot)
+panda=$(nix build --no-link --print-out-paths .#checks.x86_64-linux.panda-renode-test-nixpilot)
+vm=$(nix build --no-link --print-out-paths .#legacyPackages.x86_64-linux.vms.device-tcg.nixpilot.boot)
 
 nix run .#sim-viewer -- serve \
   --sim-dir "$sim/trajectories" \
@@ -135,7 +135,7 @@ flowchart TB
     VEH["lib.evalModules: CarSpecs geometry · lateral · longitudinal · fingerprint · MADS · features"]
   end
 
-  subgraph L4["4. Composable Feature Patchsets (patchsets/features/)"]
+  subgraph L4["4. The nixpilot openpilot fork (nixpilot-main of openpilot / opendbc / panda)"]
     F1["Lateral: blendful · subaru-gen2-mads"]
     F2["Longitudinal: subaru-gen2-sng · subaru-gen2-long"]
     F3["Planning & UI: early-e2e · mapd · nixos-profiles-ui"]
@@ -157,7 +157,7 @@ flowchart TB
 | Trust Boundary | Location | Verification Gate |
 |---|---|---|
 | **1. Safety-Critical C & Firmware** | `opendbc/safety/`, `panda/` | UBSan + **100% line & branch coverage**, MISRA C:2012 (`cppcheck`), STM32H7 Renode USB/IP test, real-route CAN replay |
-| **2. Control & Planning Python** | `patchsets/features/*/openpilot/` | Host unit & closed-loop tests (`openpilot-core-tests`, `blendful-test`, `early-e2e-test`, `lateral-maneuvers-test`, `controlsd-mads-card-test`) |
+| **2. Control & Planning Python** | [Princemachiavelli/openpilot `nixpilot-main`](https://github.com/Princemachiavelli/openpilot/tree/nixpilot-main) | Host unit & closed-loop tests (`openpilot-core-tests`, `blendful-test`, `early-e2e-test`, `lateral-maneuvers-test`, `controlsd-mads-card-test`) |
 | **3. OS, Daemons & Companion Hardware** | `os/modules/*.nix` | Eval-time `compat-invalid-*` checks, `boot-img-check-*`, `camera-backend-*`, `aa-sender-test`, QEMU/KVM OS matrix |
 
 ### Multi-Profile NixOS Specialisations & Two-Boot Rollback
@@ -175,7 +175,7 @@ nixpilot.profiles = {
 };
 ```
 
-See [`examples/`](examples/README.md) for complete real-world personal configurations (`examples/ascent-2023/` with 7 profiles and `examples/orin-nx-starlink/` for Jetson Orin NX Android Auto / CarPlay / dashcam).
+See [`examples/`](examples/README.md) for complete configurations (`examples/comma-four/` with three driving profiles, and `examples/orin-nx-starlink/` for Jetson Orin NX Android Auto / CarPlay / dashcam).
 
 ---
 
@@ -186,12 +186,12 @@ See [`examples/`](examples/README.md) for complete real-world personal configura
 | `flake.nix`, `flake/` | Minimal flake entry point + `flake-parts` modules (`pkgs`, `stacks`, `os`, `orin`, `vms`, `apps`, `checks`, `devshell`, `formatting`) |
 | `os/` | Native NixOS modules (`os/modules/`), stock AGNOS blobs/userspace (`os/agnos/`), boot/system image builders (`os/image/`), and generic Jetson Orin NX base module (`os/orin-nx/`) |
 | `openpilot/` | Fork- and vehicle-agnostic build engine (`build.nix`, `stack.nix`, `qcom-models.nix`), deploy tooling (`deploy/`), and PC tools (`tools/`) |
-| `patchsets/` | Reference forks, mainline platform patchsets, orthogonal feature patchsets (`features/`), and typed multi-brand vehicle modules (`vehicles/`) |
-| `examples/` | Complete real-world personal setups (`ascent-2023`, `orin-nx-starlink`) kept as working examples |
+| `patchsets/` | The selectable openpilot sources (upstream, forks), the mainline platform patches, and the typed vehicle modules (`vehicles/`). Driving features are commits in [Princemachiavelli/openpilot `nixpilot-main`](https://github.com/Princemachiavelli/openpilot/tree/nixpilot-main) |
+| `examples/` | Example configurations (`comma-four`, `orin-nx-starlink`) |
 | `templates/default/` | Starter downstream flake (`nix flake init -t ...`) |
 | `overlays/`, `pkgs/` | Composed nixpkgs overlays (kernels, Linux 4.9 systemd fallbacks, Mesa freedreno, Renode) and standalone derivations (`acados`, `casadi`, `mapd`, `raylib`, `pd-mapper`, etc.) |
 | `tests/` | Virtualized, containerized, emulated, and host unit/closed-loop test harnesses |
-| `scripts/` | Generic maintenance and device scripts (`sync-pins`, `sync-lfs`, `export-patchset`, `deploy-device`, `device-health-check`, `device-camera-bench`, `comma-usb-gadget`) |
+| `scripts/` | Generic maintenance and device scripts (`sync-pins`, `sync-fork-pins`, `sync-lfs`, `export-patchset`, `deploy-device`, `device-health-check`, `device-camera-bench`, `comma-usb-gadget`) |
 | `docs/` | Technical reference ([`docs/reference.md`](docs/reference.md)), OS architecture ([`docs/architecture.md`](docs/architecture.md)), and E2E maneuvers survey ([`docs/e2e-maneuvers-sota.md`](docs/e2e-maneuvers-sota.md)) |
 
 ---
@@ -200,7 +200,7 @@ See [`examples/`](examples/README.md) for complete real-world personal configura
 
 - [Full Build, Module, Check & App Reference](docs/reference.md)
 - [Drive Catalog, Cloudflare R2 Storage & Drive Explorer](docs/drive-catalog.md)
-- [Working Examples (`ascent-2023`, `orin-nx-starlink`)](examples/README.md)
+- [Working Examples (`comma-four`, `orin-nx-starlink`)](examples/README.md)
 - [AGNOS-to-NixOS Architecture Notes](docs/architecture.md)
 - [Upstream Workarounds & PR Tracker](UPSTREAM.md) · [Engineering TODO](TODO.md)
 - [Contributing](CONTRIBUTING.md) · [Security & Safety Policy](SECURITY.md) · [License (MIT)](LICENSE) · [Third-Party & Blob Notices](NOTICE)

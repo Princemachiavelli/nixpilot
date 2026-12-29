@@ -66,5 +66,5 @@ jobs:
             .#checks.x86_64-linux.panda-fw-upstream \
             .#checks.x86_64-linux.deploy-method0-upstream \
             .#checks.x86_64-linux.deploy-method0-starpilot \
-            .#checks.x86_64-linux.deploy-method0-example-ascent-2023 \
+            .#checks.x86_64-linux.deploy-method0-nixpilot \
             .#checks.x86_64-linux.nix-branch-test-upstream

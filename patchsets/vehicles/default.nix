@@ -19,6 +19,7 @@ let
 in
 {
   inherit evalVehicle evalVehicleRaw;
+  inherit (evalVehicle ./toyota-rav4-2023) patchesIn;
 
   ascent-2023 = evalVehicle ./ascent-2023;
   toyota-rav4-2023 = evalVehicle ./toyota-rav4-2023;

@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Pin the nixpilot openpilot fork, and the opendbc and panda commits that it has as submodules.
+#
+# Usage: scripts/sync-fork-pins [<rev or branch>]   (default: nixpilot-main)
+#
+# To try local commits without a push, override the inputs instead:
+#   nix build .#openpilot-host-nixpilot --override-input nixpilot-opendbc git+file:///path/to/opendbc
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+flake="$root/flake.nix"
+owner=Princemachiavelli
+rev=${1:-nixpilot-main}
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+g=(git --git-dir="$tmp/openpilot.git")
+"${g[@]}" init -q --bare
+"${g[@]}" fetch -q --depth=1 --filter=blob:none "https://github.com/$owner/openpilot.git" "$rev"
+rev=$("${g[@]}" rev-parse FETCH_HEAD)
+
+# input <repo> <commit>
+pin() {
+  if ! rg -q "$owner/$1\?ref=nixpilot-main&rev=[0-9a-f]{40}" "$flake"; then
+    echo "error: no nixpilot-main input for $1 in $flake" >&2
+    exit 1
+  fi
+  sed -i -E "s|($owner/$1\?ref=nixpilot-main&rev=)[0-9a-f]{40}|\1$2|" "$flake"
+  echo "nixpilot-$1 $2"
+}
+
+pin openpilot "$rev"
+for sub in opendbc:opendbc_repo panda:panda; do
+  commit=$("${g[@]}" ls-tree "$rev" "${sub#*:}" | awk '$2 == "commit" { print $3 }')
+  if [ -z "$commit" ]; then
+    echo "error: openpilot $rev has no submodule at ${sub#*:}" >&2
+    exit 1
+  fi
+  pin "${sub%%:*}" "$commit"
+done
+
+cd "$root"
+nix flake lock

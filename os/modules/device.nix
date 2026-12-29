@@ -6,6 +6,7 @@
   imports = [
     "${modulesPath}/profiles/minimal.nix"
     ./blendful.nix
+    ./capabilities.nix
     ./comma-system.nix
     ./dsp.nix
     ./hardware

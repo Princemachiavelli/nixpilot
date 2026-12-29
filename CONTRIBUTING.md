@@ -35,6 +35,6 @@ nix build --no-link \
 
 ## Adding a Feature Patchset
 
-1. Place minimal, orthogonal `0001-*.patch` files under `patchsets/features/<feature>/<component>/` (exported with `scripts/export-patchset`).
+1. Driving features are commits in [Princemachiavelli/openpilot `nixpilot-main`](https://github.com/Princemachiavelli/openpilot/tree/nixpilot-main) (safety and car code: `nixpilot-main` of the opendbc and panda forks). Commit there, then run `scripts/sync-fork-pins`. If an OS module needs the feature, add it to `provides` in `patchsets/default.nix` and to `os/modules/capabilities.nix`.
 2. Expose runtime knobs via a typed NixOS module in `os/modules/` (following [`os/modules/blendful.nix`](os/modules/blendful.nix)) rather than hardcoding constants in patches.
 3. Add a focused sandboxed check in [`flake/checks.nix`](flake/checks.nix). Any change touching `opendbc/safety/` must pass UBSan 100% coverage and MISRA C:2012.

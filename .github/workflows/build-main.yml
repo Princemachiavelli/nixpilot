@@ -78,13 +78,13 @@ jobs:
         run: |
           set -euo pipefail
           TARGETS=(
-            .#checks.x86_64-linux.opendbc-safety-tests-example-ascent-2023
-            .#checks.x86_64-linux.opendbc-car-tests-example-ascent-2023
-            .#checks.x86_64-linux.opendbc-misra-example-ascent-2023
+            .#checks.x86_64-linux.opendbc-safety-tests-nixpilot
+            .#checks.x86_64-linux.opendbc-car-tests-nixpilot
+            .#checks.x86_64-linux.opendbc-misra-nixpilot
             .#checks.x86_64-linux.opendbc-safety-tests-subaru-gen2-long
             .#checks.x86_64-linux.opendbc-car-tests-subaru-gen2-long
             .#checks.x86_64-linux.opendbc-misra-subaru-gen2-long
-            .#checks.x86_64-linux.panda-renode-test-example-ascent-2023
+            .#checks.x86_64-linux.panda-renode-test-nixpilot
             .#checks.x86_64-linux.panda-fw-determinism
             .#checks.x86_64-linux.gpu-isp-math-test-mainline-pix
             .#checks.x86_64-linux.boot-rollback-test
@@ -112,12 +112,12 @@ jobs:
             .#checks.x86_64-linux.openpilot-core-tests
             .#checks.x86_64-linux.deploy-method0-upstream
             .#checks.x86_64-linux.deploy-method0-starpilot
-            .#checks.x86_64-linux.deploy-method0-example-ascent-2023
+            .#checks.x86_64-linux.deploy-method0-nixpilot
             .#checks.x86_64-linux.deploy-method1-upstream
             .#checks.x86_64-linux.deploy-method1-starpilot
-            .#checks.x86_64-linux.deploy-method1-example-ascent-2023
+            .#checks.x86_64-linux.deploy-method1-nixpilot
             .#checks.x86_64-linux.nix-branch-test-upstream
-            .#os-toplevel-with-models-example-ascent-2023
+            .#os-toplevel-with-models-nixpilot
           )
           OUTS=$(nix build --eval-store auto --store ssh-ng://nixbuild@oci-hub --no-link --print-out-paths -L "${TARGETS[@]}")
           echo "$OUTS"
@@ -127,7 +127,7 @@ jobs:
             echo "### Ascent 2023 OS closure ready in R2 cache"
             echo ""
             echo '```'
-            echo "examples/ascent-2023/scripts/deploy-ascent $TOPLEVEL e2e-rt"
+            echo "scripts/deploy-device --host <ip> $TOPLEVEL e2e-rt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 

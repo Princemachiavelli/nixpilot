@@ -109,7 +109,7 @@ Details that are easy to break:
 | Test | What it checks |
 |---|---|
 | `checks.nixos-init-direct-test` | The unit tests of the crate, with all patches |
-| `vms.device-tcg.example-ascent-2023.boot` | The device image with a disk that has the partitions of the device |
+| `vms.device-tcg.nixpilot.boot` | The device image with a disk that has the partitions of the device |
 | `vms.os-matrix.slot-b` | The same image with `androidboot.slot_suffix=_b`: PID 1 must mount `modem_b` and `dsp_b` |
 | `vms.os-matrix.uefi-boot` | U-Boot, systemd-boot and Linux, with the ESP that NixOS writes |
 

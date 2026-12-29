@@ -1,5 +1,5 @@
 # Sandboxed `nix flake check` gate (formatting check is added automatically by flake/formatting.nix).
-{ lib, ... }:
+{ inputs, lib, ... }:
 let
   compat = import ../os/modules/compat.nix;
 in
@@ -27,17 +27,13 @@ in
       upstreamDev = stacks.upstream.openpilot-device;
 
       # Private internal stack for testing subaru-gen2-long opendbc/safety/panda-fw without exposing
-      # standalone package/app/VM flake outputs (profiles live as NixOS specialisations on example-ascent-2023).
+      # standalone package/app/VM flake outputs (profiles live as NixOS specialisations on nixpilot).
       ascentLongStack =
         let
-          basePs = patchsets.example-ascent-2023;
-          sngPatches =
-            basePs.vehicle.patchesIn ../patchsets/features/subaru-gen2-sng/opendbc
-            ++ basePs.vehicle.patchesIn ../patchsets/features/subaru-gen2-mads/opendbc;
-          longPatches = basePs.vehicle.patchesIn ../patchsets/features/subaru-gen2-long/opendbc;
+          basePs = patchsets.nixpilot;
           psLong = basePs // {
             opendbc = basePs.opendbc // {
-              patches = lib.subtractLists sngPatches basePs.opendbc.patches ++ longPatches;
+              src = inputs.nixpilot-opendbc-gen2-long;
             };
           };
         in
@@ -87,6 +83,30 @@ in
           device = "tizi";
         } "nixpilot.device = \"tizi\" is not supported by nixpilot.kernel = \"agnos-mainline\"";
       };
+
+      # An option that needs a change in the openpilot source must fail on a source without it
+      capabilityCheck =
+        let
+          failedFor =
+            module:
+            map (a: a.message) (
+              lib.filter (a: !a.assertion) (upstreamOs.nixosWith upstreamDev [ module ]).config.assertions
+            );
+          cases = {
+            external-ui = {
+              nixpilot.rustUi.enable = true;
+            };
+            low-latency-controls = {
+              nixpilot.lowLatency.fusedControls = true;
+            };
+            jetlink = {
+              nixpilot.jetlink.enable = true;
+            };
+          };
+        in
+        assert failedFor { } == [ ];
+        assert lib.all (c: lib.any (lib.hasInfix "\"${c}\"") (failedFor cases.${c})) (lib.attrNames cases);
+        pkgs.runCommand "openpilot-capability-check" { } "touch $out";
 
       # Boot image check for every valid (kernel, device) pair in os/modules/compat.nix:
       # verifies Android boot header, signature trailer, cmdline, kernel format, and exact appended DTBs.
@@ -324,7 +344,7 @@ in
               };
             }
           ];
-          basePs = patchsets.example-ascent-2023;
+          basePs = patchsets.nixpilot;
           opendbcOverridden = pkgs.applyPatches {
             name = "opendbc-vehicle-override-check";
             inherit (basePs.opendbc) src patches;
@@ -423,7 +443,7 @@ in
             ];
           }
           ''
-            src="${stacks.example-ascent-2023.openpilot-src}"
+            src="${stacks.nixpilot.openpilot-src}"
             export PYTHONPATH="$src:$src/opendbc_repo"
             python3 -m unittest discover -s "$src/openpilot/selfdrive/modeld/tests" -p "test_blendful.py" -v 2>&1 | tee $out
           '';
@@ -444,7 +464,7 @@ in
             ];
           }
           ''
-            src="${stacks.example-ascent-2023.openpilot-src}"
+            src="${stacks.nixpilot.openpilot-src}"
             export PYTHONPATH="$src:$src/opendbc_repo"
             pytest -v -o cache_dir="$TMPDIR/pytest-cache" "$src/openpilot/selfdrive/controls/tests/test_desire_helper.py" 2>&1 | tee $out
           '';
@@ -465,7 +485,7 @@ in
         {
           name,
           testFile,
-          stack ? stacks.example-ascent-2023,
+          stack ? stacks.nixpilot,
           extraEnv ? "",
           extraPythonPath ? "",
         }:
@@ -487,7 +507,7 @@ in
             nativeBuildInputs = [ hostTestPython ];
           }
           ''
-            host="${stacks.example-ascent-2023.openpilot-host { }}"
+            host="${stacks.nixpilot.openpilot-host { }}"
             export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
             export HOME="$TMPDIR"
             mkdir -p "$out/trajectories"
@@ -536,7 +556,7 @@ in
       # Host tests for tools/drive-analyze and health check scripts (real Cap'n Proto rlog.zst decoding + CLI gates)
       driveAnalyzeTest =
         let
-          schemas = (stacks.example-ascent-2023 or stacks.upstream).capnp-schemas;
+          schemas = (stacks.nixpilot or stacks.upstream).capnp-schemas;
           testPython = npPkgs.python312.withPackages (
             ps: with ps; [
               pycapnp
@@ -584,7 +604,7 @@ in
             hardeningDisable = [ "fortify" ];
           }
           ''
-            host="${stacks.example-ascent-2023.openpilot-host { }}"
+            host="${stacks.nixpilot.openpilot-host { }}"
             cp -r --no-preserve=mode "$host/opendbc_repo" "$TMPDIR/opendbc_repo"
             export PYTHONPATH="$TMPDIR/opendbc_repo:$host:$host/msgq_repo"
             export HOME="$TMPDIR"
@@ -621,7 +641,7 @@ in
             hardeningDisable = [ "fortify" ];
           }
           ''
-            host="${stacks.example-ascent-2023.openpilot-host { }}"
+            host="${stacks.nixpilot.openpilot-host { }}"
             cp -r --no-preserve=mode "$host/opendbc_repo" "$TMPDIR/opendbc_repo"
             export PYTHONPATH="$TMPDIR/opendbc_repo:$host:$host/msgq_repo:$host/rednose_repo"
             export HOME="$TMPDIR"
@@ -641,7 +661,7 @@ in
             ];
           }
           ''
-            opendbc="${stacks.example-ascent-2023.openpilot-src}/opendbc_repo"
+            opendbc="${stacks.nixpilot.openpilot-src}/opendbc_repo"
             cbmc "${../tests/host/cbmc_subaru_safety.c}" \
               -I "$opendbc" \
               --bounds-check \
@@ -678,7 +698,7 @@ in
             hardeningDisable = [ "fortify" ];
           }
           ''
-            host="${stacks.example-ascent-2023.openpilot-host { }}"
+            host="${stacks.nixpilot.openpilot-host { }}"
             cp -r --no-preserve=mode "$host/opendbc_repo" "$TMPDIR/opendbc_repo"
             export PYTHONPATH="$TMPDIR/opendbc_repo:$host:$host/msgq_repo"
             export ASCENT_CI_RLOG="${ascent2023CiRlog}"
@@ -816,8 +836,8 @@ in
       #   `openpilot.common.transformations`, verifies `--dump-png`, and verifies `--render-frame`
       #   on synthetic NV12 road frames, critical alerts, and offroad states.
       nixpilotUiHost = npPkgs.callPackage ../pkgs/nixpilot-ui {
-        capnpSchemas = stacks.example-ascent-2023.capnp-schemas;
-        openpilotAssets = "${stacks.example-ascent-2023.openpilot-src.src}/openpilot/selfdrive/assets";
+        capnpSchemas = stacks.nixpilot.capnp-schemas;
+        openpilotAssets = "${stacks.nixpilot.openpilot-src.src}/openpilot/selfdrive/assets";
       };
 
       nixpilotUiTest =
@@ -832,7 +852,7 @@ in
             ];
           }
           ''
-            host="${stacks.example-ascent-2023.openpilot-host { }}"
+            host="${stacks.nixpilot.openpilot-host { }}"
             export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
             export NIXPILOT_UI_BIN="${nixpilotUiHost}/bin/nixpilot-ui"
             export NIXPILOT_UI_ASSETS="$host/openpilot/selfdrive/assets"
@@ -855,7 +875,7 @@ in
             ];
           }
           ''
-            host="${stacks.example-ascent-2023.openpilot-host { }}"
+            host="${stacks.nixpilot.openpilot-host { }}"
             export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
             export NIXPILOT_CONTROLS_LIB="${npPkgs.nixpilot-controls}/lib/libnixpilot_controls.so"
             export HOME="$TMPDIR"
@@ -873,7 +893,7 @@ in
             ];
           }
           ''
-            host="${stacks.example-ascent-2023.openpilot-host { }}"
+            host="${stacks.nixpilot.openpilot-host { }}"
             export PYTHONPATH="$host:$host/jetlink_repo:$host/opendbc_repo:$host/msgq_repo"
             export HOME="$TMPDIR"
             pytest -v -o cache_dir=/tmp/pytest-cache \
@@ -883,10 +903,10 @@ in
       # NixOS profile & specialisation check for Ascent 2023:
       # - Unused specialisations (`sng`, `long`, `mainline-pix`, `mainline-pix-sng`, `mainline-pix-long`) are removed
       # - Active profiles (`e2e-rt`, `e2e-rust`, `e2e-stock`) enable Jetlink (`ios`), disable competing `usbGadget`,
-      #   and install dnsmasq + iptables; base `example-ascent-2023` keeps usbGadget enabled.
+      #   and install dnsmasq + iptables; base `nixpilot` keeps usbGadget enabled.
       jetlinkNixosCheck =
         let
-          ascentSys = nixosFor stacks.example-ascent-2023;
+          ascentSys = nixosFor stacks.nixpilot;
           baseCfg = ascentSys.config;
           specs = baseCfg.specialisation;
           e2eRtCfg = specs.e2e-rt.configuration;
@@ -966,8 +986,8 @@ in
               "$host/openpilot/selfdrive/controls/tests/test_leads.py" \
               "$host/openpilot/selfdrive/car/tests/test_cruise_speed.py" \
               "$host/openpilot/selfdrive/navigation/tests/test_navigation.py" 2>&1 | tee $out
-            # with the vehicle patches (features/early-e2e: mapsd)
-            host="${stacks.example-ascent-2023.openpilot-host { }}"
+            # with the vehicle patches (Early E2E: mapsd)
+            host="${stacks.nixpilot.openpilot-host { }}"
             PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo" pytest -v -o cache_dir=/tmp/pytest-cache-ascent \
               "$host/openpilot/selfdrive/navigation/tests/test_navigation.py" 2>&1 | tee -a $out
           '';
@@ -975,12 +995,12 @@ in
       # Verify content-addressed panda-fw determinism:
       # - Patchsets with identical panda + opendbc/safety C code (upstream vs mainline-pix)
       #   must produce bit-for-bit identical panda_h7.bin.signed, bootstub.panda_h7.bin, and version.
-      # - Patchsets with different opendbc/safety C code (upstream vs example-ascent-2023 vs subaru-gen2-long)
+      # - Patchsets with different opendbc/safety C code (upstream vs nixpilot vs subaru-gen2-long)
       #   must produce distinct versions and signatures so pandad.py's live Panda.up_to_date() always triggers a reflash.
       pandaFwDeterminismCheck = pkgs.runCommand "panda-fw-determinism" { } ''
         up=${stacks.upstream.panda-fw}
         pix=${stacks.mainline-pix.panda-fw}
-        sng=${stacks.example-ascent-2023.panda-fw}
+        sng=${stacks.nixpilot.panda-fw}
         long=${ascentLongStack.panda-fw}
 
         for f in panda_h7.bin.signed bootstub.panda_h7.bin version; do
@@ -1376,10 +1396,10 @@ in
       deployRegressionChecks = {
         deploy-method0-upstream = mkDeployMethod0Check "upstream";
         deploy-method0-starpilot = mkDeployMethod0Check "starpilot";
-        deploy-method0-example-ascent-2023 = mkDeployMethod0Check "example-ascent-2023";
+        deploy-method0-nixpilot = mkDeployMethod0Check "nixpilot";
         deploy-method1-upstream = mkDeployMethod1Check "upstream";
         deploy-method1-starpilot = mkDeployMethod1Check "starpilot";
-        deploy-method1-example-ascent-2023 = mkDeployMethod1Check "example-ascent-2023";
+        deploy-method1-nixpilot = mkDeployMethod1Check "nixpilot";
         nix-branch-test-upstream = stacks.upstream.nix-branch-test;
       };
     in
@@ -1411,6 +1431,7 @@ in
         // deployRegressionChecks
         // {
           gpu-isp-math-test-mainline-pix = gpuIspMathTest;
+          openpilot-capability-check = capabilityCheck;
           boot-rollback-test = bootRollbackTest;
           # The unit tests of the crate, and its patches (the device build is a cross build without tests)
           nixos-init-direct-test = npPkgs.nixos-init-direct;

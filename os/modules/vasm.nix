@@ -4,7 +4,7 @@
 # consuming `camerad`'s existing cabin VisionIPC stream (never starts a camera), executing
 # StarPilot's QAT ShuffleNetV2 batch-2 DLC at 10 Hz exclusively on the CDSP via SNPE 1.61,
 # and publishing advisory visual blind-spot warnings to:
-#   - cereal `nixpilotVasmState` (when openpilot is built with `patchsets/features/dsp-vision`), and
+#   - cereal `nixpilotVasmState` (when openpilot is built with the `dsp-vision` commit of the nixpilot openpilot fork), and
 #   - `/run/nixpilot/vasm.json` (always, even on unpatched stock openpilot).
 #
 # Window polygons can be declared in NixOS (`leftPolygon`/`rightPolygon`) and/or overridden

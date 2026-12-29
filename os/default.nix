@@ -32,6 +32,7 @@
   osMapd ? false,
   osMapdRegion ? null,
   osQcomBuilder ? false,
+  provides ? null,
   nixpilotRev ? "unknown",
 }:
 let
@@ -197,6 +198,7 @@ let
               # (so e.g. os-matrix overriding nixpilot.kernel falls back to compat.<kernel>.default).
               camera = lib.mkIf (config.nixpilot.kernel == osKernel) (lib.mkDefault osCamera);
               device = lib.mkDefault osDevice;
+              openpilotProvides = lib.mkDefault provides;
               bootImg = lib.mkDefault (
                 if lib.elem config.nixpilot.device compat.${config.nixpilot.kernel}.devices then
                   bootImgForSpec {

@@ -13,6 +13,7 @@
 #   pythonPackages extra Python packages (p: [ ... ]) added by the fork on top of openpilot/python-env.nix
 #   extraSubmodules additional submodules ({ <name> = { path, src, repo }; }) beyond openpilot/components.nix
 #   agnosManifest  optional agnos.json override (null: use the fork tree's own agnos.json)
+#   provides       openpilot features that OS modules need (os/modules/capabilities.nix)
 #   bootstrapNix   true to bundle static aarch64 nix + boot mount hook in Method (0) source branch
 #   deviceKernel   "agnos" (downstream 4.9, ION), "vamos" (mainline 7.3), or "agnos-mainline" (Linux 7.3 mici)
 #   osCamera       camera driver for deviceKernel (checked against os/modules/compat.nix)
@@ -30,7 +31,6 @@
   vehicles ? import ./vehicles { inherit lib; },
 }:
 let
-  exampleAscent = import ../examples/ascent-2023 { inherit lib; };
   compat = import ../os/modules/compat.nix;
 
   mkPatchset =
@@ -60,6 +60,7 @@ let
       extraSubmodules = ps.extraSubmodules or { };
       agnosManifest = ps.agnosManifest or null;
       bootstrapNix = ps.bootstrapNix or false;
+      provides = ps.provides or [ ];
       inherit
         deviceKernel
         osCamera
@@ -104,7 +105,7 @@ let
     ) components;
 
   # All *.patch files in dir, in file-name order (0001-, 0002-, ...), shared with vehicle modules.
-  inherit (vehicles.ascent-2023) patchesIn;
+  inherit (vehicles) patchesIn;
 
   # A commit of github:<owner>/<repo> that applies to the pinned source without changes
   githubCommit =
@@ -128,74 +129,6 @@ let
             inherit (src) rev lastModified;
           };
     }) components;
-
-  # Surgical upstream openpilot bugfixes & low-risk hardening PRs (all single-commit, clean apply).
-  upstreamOpenpilotFixes = [
-    # commaai/openpilot #39681: avoid locationdTemporaryError at startup
-    (githubCommit "commaai/openpilot" "628538f1f31e6b3c12daab58d7510bea82d22c92"
-      "sha256-GOgkYpXz3ldj97r766iUurvOTzKSRXZScwaJXp6yl3k="
-    )
-    # commaai/openpilot #39690: set ControlsReady in passive mode so panda exits ELM327
-    (githubCommit "commaai/openpilot" "bc8ac34654c3f998c43ca879850b78ca8e37ef00"
-      "sha256-yO/fslXSXYtaOg1E+8xdAYNuOl8YbRMI/I4ien7so4w="
-    )
-    # commaai/openpilot #39693: prevent NaN from latching a_cruise in longitudinal_planner
-    (githubCommit "commaai/openpilot" "f3d5abbe5885278f5f423b5921e773feca5810fa"
-      "sha256-zC51U4GZjRq9QMeLc4Sgf8OJ8S+BUs1bK2JL2vBIPUc="
-    )
-    # commaai/openpilot #39694: recreate acados solver on reset to recover from QP failures
-    (githubCommit "commaai/openpilot" "40bb2582d9f58ca1cc42c82754bdd30999db7555"
-      "sha256-afnGc0pWhupk+w7PDoHwS+YDW8T0Lhvb8891NUGjZ0g="
-    )
-    # commaai/openpilot #39695: check covariance finiteness and refresh P after NaN reset in paramsd
-    (githubCommit "commaai/openpilot" "61c24fe5ecee79b869f2a5ae75cea70aedf59d7e"
-      "sha256-xuhbo7QRUqxxj+zZy+tJVdODvrlqoXprFodgr4n+IR4="
-    )
-    # commaai/openpilot #39639: replay newer IMU readings once per camera frame in locationd
-    (githubCommit "commaai/openpilot" "772a2319243d7ea7ba668e6001a09443545ed8a0"
-      "sha256-ZlkheTNheGsZ2N+/BpIEasjIjfbBe+04GrKrs4UhDms="
-    )
-    # commaai/openpilot #39659: don't miss short steeringPressed/latActive events in torqued/lagd
-    (githubCommit "commaai/openpilot" "19099e0f9c13ef36b27e0bd676c32f7fde022fdc"
-      "sha256-D7E7ligM87eEbbe3ia4IjWrHEe7VroPDYvsO6RxbtOU="
-    )
-    # commaai/openpilot #39680: reuse ZSTD_CStream across segment rotations in loggerd
-    (githubCommit "commaai/openpilot" "7b10c8ea2d8f841061ab4f709501cff3da79817c"
-      "sha256-TNbefwMDkMCB52Q1dsA+KbBZPh19hy2DK64045kFuvA="
-    )
-    # commaai/openpilot #39697: clear transient button fields on stale carState in selfdrived
-    (githubCommit "commaai/openpilot" "8ee32e9b58d538a1cebdc2125ef1fc0b57c8e1f9"
-      "sha256-BozjYuAwh3Q+oaIV0R8YFOsuaF91iBevEAqwn4rk8ow="
-    )
-    # commaai/openpilot #39698: disable preEnabled on SOFT_DISABLE events
-    (githubCommit "commaai/openpilot" "25a1ac8f26f41b852129d6d2e14933c4a46cd3ee"
-      "sha256-TWYsEDXn7Mn5ruSUVB8sjMYFRUzhN2AUCNunwvuB0og="
-    )
-  ];
-
-  # Upstream opendbc Subaru fixes applied on top of opendbc master (6c49ee23 already includes
-  # the full angle-LKAS stack #3945-#3949 plus #4277 Dashlights cruise cancel and #4278).
-  upstreamOpendbcSubaruFixes = [
-    # commaai/opendbc #4128: don't raise wrongGear in CVT manual (paddle-shift) mode (rebased onto #3949 test_subaru.py)
-    ./vehicles/ascent-2023/opendbc/upstream-4128-cvt-manual-gear.patch
-    # commaai/opendbc #3957: fuzzy match incomplete EyeSight fwdCamera FW on cold startup (rebased onto #3946 values.py)
-    ./vehicles/ascent-2023/opendbc/upstream-3957-eyesight-fuzzy-fw.patch
-  ];
-
-  # Surgical upstream panda fixes (harness orientation tie & permanent fault silent lock)
-  # plus hardware-preloaded TIM1/TIM8 0.1 ms FSYNC period control (0xe9) for safe camera-CAN PLL.
-  upstreamPandaFixes = [
-    # commaai/panda #2540: keep previous orientation on equal SBU voltages
-    (githubCommit "commaai/panda" "425e9658b42246035899e07888389468bd84e93d"
-      "sha256-afl5eLnhJ5BBaVKlClzTdHVXh3u+f1qJFT2mF41O4PU="
-    )
-    # commaai/panda #2537: keep permanent faults in silent mode
-    (githubCommit "commaai/panda" "7224856d80d3a831006eed093a7b2071552d8398"
-      "sha256-Rb6evOOhlhWKzulIGi+6MpzFYRAg5EP+w2VE435y2r8="
-    )
-    ./features/low-latency-controls/panda/0001-clock-source-arpe-tenths-ms.patch
-    ./features/low-latency-controls/panda/0002-recover-transient-can-irq-rate-fault.patch
-  ];
 
   # Suburbazine Linux 7.3 mainline stack (commaai/openpilot#39649, commaai/msgq#726, tinygrad/tinygrad#19877).
   # Fetched directly via pkgs.fetchpatch by exact commit SHA + SRI hash so upstream changes are explicit.
@@ -265,7 +198,7 @@ let
       patched = pkgs.applyPatches {
         name = "jetlink-comma-patched";
         src = inputs.jetlink;
-        patches = patchesIn ./features/jetlink/jetlink;
+        patches = patchesIn ./jetlink;
       };
     in
     pkgs.runCommand "jetlink-comma-src" { passthru = { inherit (inputs.jetlink) rev; }; } ''
@@ -281,52 +214,16 @@ let
     };
   };
 
+  # What `modernizeOpenpilot` gives to the OS modules (os/modules/capabilities.nix)
+  mainlinePixProvides = [
+    "external-ui"
+    "sd-notify"
+  ];
+
   # Upstream-targeted modernization patchsets (MODERNIZE.md): evdev joystick, nlohmann/json, acados v0.6.2.
   modernizeOpenpilot = patchesIn ./modernize/openpilot;
   # systemd-networkd Varlink + wpa_supplicant WifiManager (#37752) for agnos-mainline (no NetworkManager/D-Bus).
   modernizeOpenpilotNetworkd = patchesIn ./modernize/openpilot-networkd;
-
-  # Opt-in low-latency control loop patches (all gated by NIXPILOT_* env vars; zero effect when disabled):
-  #   0001: Fix 1 — card.py same-tick carControl wait (NIXPILOT_CARD_SYNC_TX=1)
-  #   0002: Fix 2 + Fix 4 — fused_controlsd + native Rust engine (NIXPILOT_FUSED_CONTROLS=1 / NIXPILOT_NATIVE_CONTROLS=1)
-  #   0003: Fix 3 — camerad CAMSS VBLANK phase-lock to 100 Hz CAN (NIXPILOT_CAM_CAN_PLL=1)
-  #   0004: Mainline CPU isolation & RT priority hierarchy (pandad Core 4 RT 55, camerad Core 6 RT 54,
-  #         encoderd & Silver estimators demoted to CFS on Silver 2-3 off IRQ cores 0-1)
-  #   0005: Constant-time RT memory hardening (mallopt/mlockall/prefault, NIXPILOT_RT_MEMLOCK=1)
-  #         and Adreno 630 GPU TDMA phase-lock (dmonitoringmodeld after modelV2, NIXPILOT_DM_PHASE_LOCK=1)
-  lowLatencyControlsPatches = [
-    ./features/low-latency-controls/openpilot/0001-card-same-tick-carcontrol-wait.patch
-    ./features/low-latency-controls/openpilot/0002-fused-controls-and-native-engine.patch
-  ];
-  lowLatencyCameraPllPatch = [
-    ./features/low-latency-controls/openpilot/0003-camerad-can-phase-pll.patch
-    ./features/low-latency-controls/openpilot/0004-rt-cpu-pinning-hierarchy.patch
-    ./features/low-latency-controls/openpilot/0005-constant-time-rt-hardening-and-gpu-tdma.patch
-    ./features/low-latency-controls/openpilot/0006-phase2-zero-disk-rt-loops.patch
-    ./features/low-latency-controls/openpilot/0007-phase4-rust-subaru-can-fastpath.patch
-    ./features/low-latency-controls/openpilot/0008-gold-cpu-max-freq.patch
-    ./features/low-latency-controls/openpilot/0009-pandad-fsync-phase-pll.patch
-  ];
-
-  ascentOpenpilotPatches =
-    upstreamOpenpilotFixes
-    ++ modernizeOpenpilot
-    ++ patchesIn ./features/mapd/openpilot
-    ++ patchesIn ./features/dsp-vision/openpilot
-    ++ patchesIn ./features/nixos-profiles-ui/openpilot
-    ++ patchesIn ./features/subaru-gen2-mads/openpilot
-    ++ patchesIn ./features/early-e2e/openpilot
-    ++ patchesIn ./features/blendful/openpilot
-    ++ patchesIn ./features/mici-hud-polish/openpilot
-    ++ patchesIn ./features/driver-ir-cap/openpilot
-    ++ patchesIn ./features/jetlink/openpilot
-    ++ lowLatencyControlsPatches;
-
-  # Mainline vision pipeline performance patches (applied after ascentOpenpilotPatches
-  # because services.py and modeld.py stack on top of dsp-vision / early-e2e / blendful / jetlink).
-  visionPerfOpenpilotPatches = patchesIn ./features/vision-perf/openpilot;
-
-  ascentOpendbcBasePatches = upstreamOpendbcSubaruFixes;
 in
 {
   # --- Reference ---
@@ -422,37 +319,46 @@ in
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";
+    provides = mainlinePixProvides;
     openpilot.patches = mainlinePixOpenpilot ++ modernizeOpenpilot ++ modernizeOpenpilotNetworkd;
     msgq.patches = mainlinePixMsgq;
     tinygrad.patches = mainlinePixTinygrad;
   };
 
-  # --- Personal vehicle example (see examples/ascent-2023/ and patchsets/vehicles/) ---
-  # Single unified Subaru Ascent 2023 stack on Linux 7.3 mainline (agnos-mainline + camss-pix, mici only)
-  # with elkoled angle LKAS, Gen2 SNG + MADS, mapd, DSP vision, Jetlink, and opt-in low-latency controls;
-  # individual driving profiles (`e2e-rt`, `e2e-rust`, `e2e-stock`) are NixOS specialisations in examples/ascent-2023/.
-  example-ascent-2023 = mkPatchset {
-    kind = "vehicle";
-    inherit (exampleAscent) fork;
-    vehicle = vehicles.ascent-2023;
+  # --- The nixpilot openpilot fork ---
+  # Princemachiavelli/openpilot `nixpilot-main` (Linux 7.3 mainline, mici only). Its commits include the
+  # patches of `mainline-pix` and `modernize`, so only the tinygrad patches are applied here.
+  # It has angle LKAS, MADS and stop-and-go for the Subaru Ascent 2023, Early E2E, Blendful, mapd, DSP vision,
+  # Jetlink and the opt-in low-latency controls.
+  nixpilot = mkPatchset {
+    kind = "fork";
+    fork = "Princemachiavelli";
     bootstrapNix = true;
     deviceKernel = "agnos-mainline";
     osCamera = "camss-pix";
     osDevice = "mici";
+    osMapd = true;
+    provides = mainlinePixProvides ++ [
+      "blendful"
+      "driver-ir-cap"
+      "early-e2e"
+      "jetlink"
+      "low-latency-controls"
+    ];
     extraSubmodules = jetlinkSubmodules;
-    openpilot.patches =
-      mainlinePixOpenpilot
-      ++ ascentOpenpilotPatches
-      ++ visionPerfOpenpilotPatches
-      ++ lowLatencyCameraPllPatch
-      ++ modernizeOpenpilotNetworkd;
-    panda.patches = upstreamPandaFixes;
+    openpilot = {
+      src = inputs.nixpilot-openpilot;
+      repo = "Princemachiavelli/openpilot";
+    };
+    opendbc = {
+      src = inputs.nixpilot-opendbc;
+      repo = "Princemachiavelli/opendbc";
+    };
+    panda = {
+      src = inputs.nixpilot-panda;
+      repo = "Princemachiavelli/panda";
+    };
     msgq.patches = mainlinePixMsgq;
     tinygrad.patches = mainlinePixTinygrad;
-    opendbc = {
-      patches = ascentOpendbcBasePatches;
-      extraPatches =
-        patchesIn ./features/subaru-gen2-sng/opendbc ++ patchesIn ./features/subaru-gen2-mads/opendbc;
-    };
   };
 }

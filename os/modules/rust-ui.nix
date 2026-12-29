@@ -22,7 +22,10 @@ in
   options.nixpilot.rustUi = {
     enable = lib.mkOption {
       type = lib.types.bool;
-      default = cfg.isMainline && (cfg.device or "mici") == "mici";
+      default =
+        cfg.isMainline
+        && (cfg.device or "mici") == "mici"
+        && (cfg.openpilotProvides == null || lib.elem "external-ui" cfg.openpilotProvides);
       description = "Run the native Rust `nixpilot-ui` service in place of openpilot's Python/raylib `ui.py` on comma four (`mici`).";
     };
     package = lib.mkOption {

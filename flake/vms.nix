@@ -2,7 +2,7 @@
 # and aarch64-linux (KVM runners wrapping the x86_64-linux cross-compiled device images).
 #
 # Only sensible patchset x OS combinations are instantiated:
-#   - AGNOS 4.9 patchsets (upstream, ascent-2023, starpilot): 4.9 boot, stock-install, ab-update (+ KVM baseline)
+#   - AGNOS 4.9 patchsets (upstream, starpilot): 4.9 boot, stock-install, ab-update (+ KVM baseline)
 #   - Mainline patchsets (mainline -> vamos/spectra, mainline-camss -> vamos/camss, mainline-pix -> agnos-mainline/camss-pix): matched boot
 #   - OS compatibility matrix: generated from os/modules/compat.nix for every valid (kernel, camera) pair,
 #     plus legacy systemd 257/current and x86_64 NixOS systemd-257 on upstream
@@ -164,9 +164,9 @@ in
           }
           // {
             # U-Boot -> systemd-boot -> Linux, with the ESP that NixOS writes
-            uefi-boot = deviceVmsFor.example-ascent-2023.tcg.uefi-boot (nixosFor stacks.example-ascent-2023);
+            uefi-boot = deviceVmsFor.nixpilot.tcg.uefi-boot (nixosFor stacks.nixpilot);
             # /firmware and /dsp of the other slot (nixos-init reads androidboot.slot_suffix=)
-            slot-b = deviceVmsFor.example-ascent-2023.tcg.boot-slot-b (nixosFor stacks.example-ascent-2023);
+            slot-b = deviceVmsFor.nixpilot.tcg.boot-slot-b (nixosFor stacks.nixpilot);
             systemd-257 = upstreamTcg.boot (upstreamOs.nixosWith upstreamDev [ { nixpilot.systemd = "257"; } ]);
             # Type 2: x86_64 NixOS VM on Linux 6.1 testing comma-system + systemd-legacy + isolation
             nixos-systemd-257 = import ../tests/nixos-vm/systemd-legacy.nix {
@@ -178,13 +178,13 @@ in
             # and Vision Speed/STOP Signs (live VisionIPC + OpenCV ONNX + cereal)
             nixos-dsp-vision = import ../tests/nixos-vm/dsp-vision.nix {
               inherit pkgs npPkgs;
-              os = osFor.example-ascent-2023;
-              stack = stacks.example-ascent-2023;
+              os = osFor.nixpilot;
+              stack = stacks.nixpilot;
             };
           };
 
         # Interactive comma four (mici) QEMU + noVNC mockup (waits for browser GUI click to start boot)
-        ui-mockup = deviceVmsFor.example-ascent-2023.tcg.ui-mockup (nixosFor stacks.example-ascent-2023);
+        ui-mockup = deviceVmsFor.nixpilot.tcg.ui-mockup (nixosFor stacks.nixpilot);
 
         # Type 3: systemd-nspawn container live simulation on the demo route
         sim = lib.mapAttrs (_: s: {
@@ -231,7 +231,7 @@ in
           ;
       };
 
-      ui-mockup = deviceVmsFor.example-ascent-2023.kvm.ui-mockup (nixosFor stacks.example-ascent-2023);
+      ui-mockup = deviceVmsFor.nixpilot.kvm.ui-mockup (nixosFor stacks.nixpilot);
     }
   );
 }

@@ -309,7 +309,7 @@
           # Interactive comma four (mici) QEMU + noVNC hardware mockup showing full boot + Rust nixpilot-ui
           vm-ui =
             let
-              runner = deviceVmsFor.example-ascent-2023.tcg.ui-mockup (nixosFor stacks.example-ascent-2023);
+              runner = deviceVmsFor.nixpilot.tcg.ui-mockup (nixosFor stacks.nixpilot);
             in
             {
               type = "app";
@@ -364,7 +364,7 @@
           # Deep offline rlog/qlog drive telemetry, timing, CAN, event timeline, and safe SSH pull analyzer
           drive-analyze =
             let
-              schemas = (stacks.example-ascent-2023 or stacks.upstream).capnp-schemas;
+              schemas = (stacks.nixpilot or stacks.upstream).capnp-schemas;
             in
             {
               type = "app";

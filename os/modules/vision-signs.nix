@@ -4,7 +4,7 @@
 # consuming `camerad`'s existing road VisionIPC stream (never starts a camera), running StarPilot's
 # quantized US sign detector, PAN96 proposals, face verifier, and multi-head digit readers on the
 # SDM845 CDSP via SNPE 1.61, and publishing observations to:
-#   - cereal `nixpilotVisionSigns` (when openpilot is built with `patchsets/features/dsp-vision`), and
+#   - cereal `nixpilotVisionSigns` (when openpilot is built with the `dsp-vision` commit of the nixpilot openpilot fork), and
 #   - `/run/nixpilot/vision-signs.json` (always, even on unpatched stock openpilot).
 #
 # Optionally enables vision speed-limit blending in `plannerd` via `NIXPILOT_VISION_SLC=1`

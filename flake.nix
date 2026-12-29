@@ -78,6 +78,25 @@
     };
     # sync-pins: end
 
+    # The nixpilot openpilot fork and its forked submodules. Update them with scripts/sync-fork-pins.
+    nixpilot-openpilot = {
+      url = "git+https://github.com/Princemachiavelli/openpilot?ref=nixpilot-main&rev=8cdc13367de74347a34f5e0a7e1fad7389e468dc&shallow=1";
+      flake = false;
+    };
+    nixpilot-opendbc = {
+      url = "git+https://github.com/Princemachiavelli/opendbc?ref=nixpilot-main&rev=7cb418e6c43ab6dedbfa6c7ce643dd0096f9ad8f&shallow=1";
+      flake = false;
+    };
+    nixpilot-panda = {
+      url = "git+https://github.com/Princemachiavelli/panda?ref=nixpilot-main&rev=252ebb44342f23b5b56084fa58429d3f89d07730&shallow=1";
+      flake = false;
+    };
+    # Test only: Subaru Gen2 longitudinal control in place of stop-and-go and MADS (flake/checks.nix)
+    nixpilot-opendbc-gen2-long = {
+      url = "git+https://github.com/Princemachiavelli/opendbc?ref=nixpilot-gen2-long&rev=b4617b74b5cfd36fc55ef83cb5766ee2ac9eae93&shallow=1";
+      flake = false;
+    };
+
     # Kernel of AGNOS 20.8 (openpilot's agnos.json): agnos-builder 65b6cbf5 pins this commit. For the uapi headers.
     agnos-kernel = {
       url = "github:commaai/agnos-kernel-sdm845/17cbf506c481e84827f309d5f55f7df71a0694f7";
