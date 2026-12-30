@@ -1,5 +1,5 @@
 ** Drc report for cruise_switch_can.kicad_pcb **
-** Created on 2026-12-30T01:34:02 **
+** Created on 2026-12-30T09:53:45 **
 ** Report includes: Errors **
 
 ** Found 0 DRC violations **

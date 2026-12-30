@@ -1,101 +1,226 @@
-# Subaru Ascent 2023 — EyeSight CAN + Full In-Line Cruise Switch Interposer PCB (`v2.1`)
+# Subaru Ascent 2023 — EyeSight CAN and In-Line Cruise Switch Interposer PCB (Rev 2.2)
 
-Turnkey, zero-soldering **JLCPCB-ready** PCB (`98 × 66 mm`, 2-layer, **`-40°C ~ +85°C`+ rated across all active parts**, formally verified via **ST official XML + KiCad 10 real-symbol ERC + KiCad PCB DRC + `ngspice` analog simulation**):
+A 2-layer, 98 × 66 mm board for JLCPCB assembly. The board connects to the `P/U1 CAN` bus and
+goes in line with the steering-wheel cruise switch lines (`CR+`, `CRM`, `CRG`) of the EyeSight
+connector `Rf21`. It can read the steering-wheel buttons and can simulate button presses to
+EyeSight.
 
-1. **CAN FD / CAN 2.0B Control (`500 kbps` Bus 1 `P/U1 CAN`, `Rf21` Pins 14/2)** — zero USB cable to comma 4 while driving! Uses **NXP `TJA1042T/3/1J`** (`C132227`, AEC-Q100 `-40..+150°C`, 5 Mbps, 5 V `VCC` + 3.3 V `VIO`, built-in TXD dominant timeout, boot-safe `STB` pull-up) + **`PESD1CAN`** (`C2687121`, `24 V` `12 pF` automotive CAN ESD diode surviving 14.4 V short-to-battery!).
-2. **Full In-Line MITM + Dual Hardware Fail-Safe Relays (`2× Hongfa HFD4/5-SR DC5`, `C64399`, `-40..+85°C`, pin-compatible with Omron `G6K-2F-Y`)** — breaks both `Pin 19 (CR+)` and `Pin 20 (CRM)` with automatic metal-to-metal copper pass-through on power-off, MCU reset, or `> 250 ms` CAN heartbeat loss. Also supports **zero-cut parallel-tap mode** in software (leave `K1`/`K2` off).
-3. **STM32G0B1RBT6 (`C5143679`, LQFP-64)** — modern 2021 Cortex-M0+ (`64 MHz`, `128 KB` Flash, `144 KB` RAM), **2× FDCAN** (`FDCAN1` on dedicated `PD0/PD1` with zero USB/BOOT0 conflict), and native **factory ROM USB-C DFU bootloader (`PA11/PA12`)**: blank chips from JLCPCB auto-boot directly into USB-C DFU on first plug-in (zero programmer required!). `SW1` (`BOOT0`) includes a `1 kΩ` series protection resistor (`R35`) so pressing it can never short ST-Link `SWCLK`.
-4. **6× SUPSiC `GAQY212GS` PhotoMOS Relays (`C7435107`, `R_on ≈ 0.24 Ω`, `2.5 kV`, `-40..+85°C`)** + 1% JLCPCB Basic resistors matching the exact Subaru Gen2 FSM ladder (`4,020 Ω` idle, `1,470 Ω` `RES/+`, `680 Ω` `DIST+`/`LKAS`, `250 Ω` `SET/-`, `< 1 Ω` `DIST-`/`MAIN`).
-5. **Automotive `12 V → 5.04 V → 3.30 V` Power Tree:**
-   - `F1` **`JK-nSMD050-30`** (`C720075`, `500 mA / 30 V` PTC resettable fuse) → `D1` `SS34` reverse-polarity Schottky + `D2` `SMBJ18A` 600 W load-dump TVS (`C19077573`, Preferred).
-   - `U8` **TI `TPS5430DDAR`** (`C9864`, **JLCPCB Basic**, 500 kHz, 5.5–36 V, `-40..+125°C`) set to **`5.29 V`** (`10 kΩ / 3.0 kΩ`) so after the `D4` `SS34` OR-ing diode, **`+5V = 5.04 V` dead-on** (giving `TJA1042T/3` `+0.54 V` UVLO margin and `HFD4/5-SR` coils full `5.0 V` nominal drive!).
-   - `U9` **Torex `XC6206P332MR-G`** (`C5446`, **JLCPCB Basic**, `0.20 V` dropout, `200 mA`, `-40..+85°C`) giving **`> 0.95 V` headroom** even on sagging `4.75 V` USB-C power.
-6. **Pluggable `3.81 mm` Screw Terminals (`J1` 4-pin + `J2` 6-pin)** — keyed differently so Power/CAN can never be swapped with Steering/EyeSight; zero soldering or crimping on install.
+**Status: not built, not tested on a vehicle. No STM32G0B1 firmware is in this repository.**
+The fail-safe functions that follow depend on firmware that is not written yet. Read
+[Limits and open items](#limits-and-open-items) before you order boards.
 
----
+## Function
 
-## Instant Quote & Turnkey Assembly on JLCPCB (or PCB Unlimited)
+| Block | Parts | Function |
+| --- | --- | --- |
+| MCU | `U10` STM32G0B1RBT6 (LQFP-64) | FDCAN1 on `PB8`/`PB9`, USB full speed on `PA11`/`PA12`, 16 MHz crystal |
+| CAN | `U7` TJA1042T/3, `D7` PESD1CAN | 500 kbit/s `P/U1 CAN` (`Rf21` pins 14 and 2). `STB` has a pull-up: the transceiver is in standby until the firmware sets `CAN_STB` low |
+| Bypass relays | `K1`, `K2` HFD4/5-SR (DPDT) | Coil off: the wheel lines connect directly to the EyeSight lines through the NC contacts. Coil on: the board is between the wheel and EyeSight. `K1` = `CR+`, `K2` = `CRM`. Each relay has its own driver |
+| Button simulation | `U1`–`U6` GAQY212GS PhotoMOS + resistors | Connect a resistor in parallel with the 4.02 kΩ idle resistor |
+| Wheel button sense | `R11`, `R12` 1 kΩ to +3V3 | Ratiometric ADC measurement of the wheel ladder when the relays are on |
+| EyeSight monitors | 100 kΩ / 100 kΩ dividers | ADC measurement of `ES_CR+` and `ES_CRM` (read-back of each simulated press) |
+| Power | `F1` PTC, `D2` SMBJ33A, `D1` SS34, `U8` TPS5430 (5.29 V), `D4`/`D5` SS34 OR-ing, `U9` XC6206 (3.3 V) | 12 V ignition or USB-C 5 V |
 
-All manufacturing files are pre-generated and formally verified (`0` DRC errors, `0` unconnected pads, `0` ERC electrical errors, `0` schematic-to-PCB mismatches) in [`manufacturing/`](manufacturing/):
+Resistance that EyeSight sees for each simulated button (idle resistor in parallel, PhotoMOS
+on-resistance included):
 
-1. Go to **[JLCPCB Quote](https://cart.jlcpcb.com/quote)** (or PCB Unlimited).
-2. **Upload Gerbers:** upload [`manufacturing/gerbers.zip`](manufacturing/gerbers.zip).
-   - Board size auto-detects as **`98 × 66 mm`**, **2-Layer**, **1.6 mm FR-4** (fits inside JLCPCB's `< 100 × 100 mm` `$2` base PCB tier).
-   - Recommended options: `1 oz` copper, `HASL (Lead-Free)` or `ENIG` finish.
-3. **Enable "PCB Assembly":**
-   - Assembly Side: **Top Side only** (100% of SMT and THT parts are on the top side!).
-   - Upload:
-     - **BOM file:** [`manufacturing/bom_jlcpcb.csv`](manufacturing/bom_jlcpcb.csv)
-     - **CPL (Pick & Place) file:** [`manufacturing/cpl_jlcpcb.csv`](manufacturing/cpl_jlcpcb.csv) *(includes housing-centroid offsets for `J1`/`J2` and `+180°` rotation offset for `J3` `C165948`)*
-   - Enable **Standard THT Assembly** so JLCPCB solders `J1` and `J2` too (100% zero soldering on your end!).
-4. **Add the 2 Matching Wire-Side Screw Plugs** (LCSC / DigiKey / Amazon):
-   - **1× `KF2EDGK-3.81-4P`** (LCSC **`C440909`**) — 4-pin `3.81 mm` pluggable screw plug for `J1`
-   - **1× `KF2EDGK-3.81-6P`** (LCSC **`C440911`**) — 6-pin `3.81 mm` pluggable screw plug for `J2`
+| Button | Line | Parts | Nominal | FSM value |
+| --- | --- | --- | ---: | ---: |
+| Idle | `CR+`, `CRM` | 4.02 kΩ | 4020 Ω | approx. 4 kΩ |
+| `RES/+` | `CR+` | 2.2 kΩ + 120 Ω | 1471 Ω | approx. 1.47 kΩ |
+| `DIST+` | `CR+` | 820 Ω | 681 Ω | approx. 680 Ω |
+| `SET/-` | `CR+` | 220 Ω + 47 Ω | 251 Ω | approx. 250 Ω |
+| `DIST-` | `CR+` | 0 Ω | < 1 Ω | < 1 Ω |
+| `MAIN` (CRUISE) | `CRM` | 0 Ω | < 1 Ω | < 1 Ω |
+| `LKAS` (lane centering) | `CRM` | 820 Ω | 681 Ω | approx. 680 Ω |
 
----
+## Changes from Rev 2.1 to Rev 2.2
 
-## Terminal Block Wiring Pinout
+Rev 2.1 had defects that made it unsafe or not functional. Do not build Rev 2.1.
 
-### `J1` — Power & CAN Bus (`4-Pin 3.81 mm`, Left Edge)
+1. **Simulated `SET/-` during DFU.** The ROM bootloader of the STM32G0B1 drives `PA6` to 3.3 V
+   (AN2606). Rev 2.1 had `CH_SET` on `PA6`, so the `SET/-` PhotoMOS was on while the bootloader
+   ran. Rev 2.2 uses no pin that the bootloader drives or pulls, and no pin with a UCPD
+   dead-battery pull-down, for a PhotoMOS, relay or CAN function. `verify_design.py` examines
+   this rule.
+2. **`LED1` on `PC13`.** `PC13` cannot supply LED current. `LED_STAT` is now on `PD6`.
+3. **MCU decoupling.** The 100 nF capacitor is now 2.5 mm from the VDD pin (was 10 mm or more).
+   One 10 µF bulk capacitor replaces three capacitors.
+4. **Buck converter input.** A 10 µF 50 V ceramic capacitor (`C13`) is now at the VIN pin of
+   `U8`. The TPS5430 data sheet makes this mandatory.
+5. **Buck converter output.** The 100 µF electrolytic capacitor (no ESR specification) is
+   replaced by 4 × 10 µF 50 V ceramic capacitors and the compensation network of TI SLVA237
+   (`C24`, `C25`, `C26`, `R42`). `L1` is 100 µH (was 47 µH): the TI inductor equation gives
+   94 µH for a 0.25 A load.
+6. **Independent relay drivers.** `K1` and `K2` each have a MOSFET, a gate pull-down and a
+   flyback diode. The firmware can keep `CRM` in bypass and operate only `CR+`.
+7. **Wheel sense.** The pull-ups go to +3V3 (the ADC reference), not to +5V. The measurement
+   is ratiometric and the ADC input cannot go above VDDA. The 10 kΩ / 10 kΩ dividers are removed.
+8. **`ES_CRM` monitor.** Added (Rev 2.1 monitored only `ES_CR+`).
+9. **Supply input.** `D2` is SMBJ33A (was SMBJ18A) and is now before `D1`. `C1` is a
+   100 µF 50 V low-ESR part (was 35 V). This is the usual practice for 12 V vehicle
+   electronics: the TVS breakdown voltage (36.7 V minimum) is above the 24 V to 26 V jump
+   start and above the 35 V suppressed load dump, and the parts after it tolerate 35 V. The
+   TVS clamps only the fast pulses. SMBJ18A can start to conduct at 20 V, so a jump start
+   from a 24 V vehicle can destroy it. `D2` before `D1` also clamps the negative pulses.
+10. **Footprints.** PhotoMOS: `SO-4_4.4x4.3mm_P2.54mm` (the data sheet land pattern). Terminal
+    blocks: 1.4 mm holes (were 1.2 mm; the KF2EDGR pins need 1.4 mm). `D6`/`D8`: larger
+    SOD-323 pads. Relays: the pads cover the Hongfa and the Omron land patterns.
+11. **CAN pins.** `PB8`/`PB9` (were `PD0`/`PD1`, which the bootloader uses).
+12. **Silkscreen.** Signal names are adjacent to each terminal of `J1` and `J2`.
+13. **Crystal load capacitors.** 12 pF (were 15 pF) for the 9 pF load capacitance of the crystal.
+14. **Placement file.** By the EasyEDA footprint comparison, Rev 2.1 had wrong rotations for
+    `K1`, `K2`, `U1`–`U7`, `D7`, `J3` and `C1` (reversed polarity), and the `J1`/`J2` centroids
+    were 3.4 mm off. The file now agrees with the EasyEDA footprints.
+15. **Checks.** `verify_spice.py` uses an EyeSight input model that agrees with the FSM voltage
+    table (approx. 2.9 V through 1.1 kΩ) and the FSM voltage windows are hard limits.
+    `build.sh` runs all steps and stops on the first failure.
 
-| Pin | Label | Vehicle / Harness #2 Connection |
+## Order from JLCPCB
+
+All files are in [`manufacturing/`](manufacturing/).
+
+1. Upload [`manufacturing/gerbers.zip`](manufacturing/gerbers.zip): 98 × 66 mm, 2 layers, 1.6 mm FR-4, 1 oz copper.
+2. Select **PCB Assembly**, top side only. Upload
+   [`manufacturing/bom_jlcpcb.csv`](manufacturing/bom_jlcpcb.csv) and
+   [`manufacturing/cpl_jlcpcb.csv`](manufacturing/cpl_jlcpcb.csv).
+3. **Examine the position and rotation of each part in the JLCPCB placement viewer.** The CPL
+   rotations and centroids were compared with the EasyEDA footprint of each LCSC part (all
+   rows agree), but the JLCPCB viewer is the final authority. Look carefully at `K1`, `K2`,
+   `U1`–`U7`, `D7`, `J3` and `C1`: the Rev 2.1 placement file did not agree with the EasyEDA
+   footprints for these parts. For `C1` (polarity) and `J3`, an older public rotation table
+   agrees with the Rev 2.1 values, so the viewer must decide for these two parts.
+4. Select through-hole assembly for `J1` and `J2`, or solder them yourself.
+5. Order the mating plugs: KF2EDGK-3.81-4P (LCSC `C440909`) and KF2EDGK-3.81-6P (LCSC `C440911`).
+
+## Terminals
+
+### `J1` — power and CAN (4 pins, left edge)
+
+| Pin | Silk | Connection |
 | ---: | --- | --- |
-| **1** | `+12V_IGN` | Switched `+12 V` Ignition (protected by `F1` 500 mA PTC + `D1` + `D2`) |
-| **2** | `GND` | Chassis / Harness Ground |
-| **3** | `CAN_H` | `P/U1 CAN_H` (`Rf21` Pin 14, Bus 1, 500 kbps; `PESD1CAN` ESD protected) |
-| **4** | `CAN_L` | `P/U1 CAN_L` (`Rf21` Pin 2, Bus 1, 500 kbps; `PESD1CAN` ESD protected) |
+| 1 | `12V` | Switched +12 V (ignition) |
+| 2 | `GND` | Ground |
+| 3 | `H` | `P/U1 CAN_H` (`Rf21` pin 14) |
+| 4 | `L` | `P/U1 CAN_L` (`Rf21` pin 2) |
 
-- **`JP1` (`CAN_120R`):** Open by default (vehicle `P/U1 CAN` is already terminated). Bridge with solder only for point-to-point bench testing.
+`JP1` connects a 120 Ω termination. Keep it open on the vehicle.
 
-### `J2` — Steering-Wheel & EyeSight Switch Lines (`6-Pin 3.81 mm`, Right Edge)
+### `J2` — wheel and EyeSight switch lines (6 pins, right edge)
 
-| Pin | Label | Full In-Line MITM Mode | Zero-Cut Parallel-Tap Mode |
+| Pin | Silk | In-line mode | Parallel-tap mode (no wire cut) |
 | ---: | --- | --- | --- |
-| **1** | `WHL_CR+` | Steering-wheel side of `Rf21` Pin 19 (`CR+`, `PT10`) | *(leave unconnected)* |
-| **2** | `WHL_CRM` | Steering-wheel side of `Rf21` Pin 20 (`CRM`, `PT9`) | *(leave unconnected)* |
-| **3** | `CRG` | Steering-wheel side of `Rf21` Pin 7 (`CRG`, `PT2`) | *(optional / tied to Pin 6)* |
-| **4** | `ES_CR+` | EyeSight camera side of `Rf21` Pin 19 (`CR+`, `PT10`) | Parallel tap to `Rf21` Pin 19 (`CR+`) |
-| **5** | `ES_CRM` | EyeSight camera side of `Rf21` Pin 20 (`CRM`, `PT9`) | Parallel tap to `Rf21` Pin 20 (`CRM`) |
-| **6** | `CRG` | EyeSight camera side of `Rf21` Pin 7 (`CRG`, `PT2`) | Parallel tap to `Rf21` Pin 7 (`CRG`) |
+| 1 | `W+` | Wheel side of `Rf21` pin 19 (`CR+`) | Not connected |
+| 2 | `WM` | Wheel side of `Rf21` pin 20 (`CRM`) | Not connected |
+| 3 | `G` | Wheel side of `Rf21` pin 7 (`CRG`) | Not connected |
+| 4 | `E+` | EyeSight side of pin 19 | Tap on pin 19 |
+| 5 | `EM` | EyeSight side of pin 20 | Tap on pin 20 |
+| 6 | `G` | EyeSight side of pin 7 | Tap on pin 7 |
 
-- **`NT1` (`CRG_GND`):** Star-ground copper net-tie joining `CRG` to board `GND`.
+`NT1` connects `CRG` to board `GND`.
 
----
+In parallel-tap mode, keep the relays off and do not use the idle resistor: the board can
+only add a resistor in parallel with the wheel ladder.
 
-## STM32G0B1RBT6 Firmware Pin Map (LQFP-64)
+## MCU pin map (STM32G0B1RBT6, LQFP-64)
 
-| STM32 Pin | Function | Circuit Net | Notes |
-| --- | --- | --- | --- |
-| `PA0` (Pin 17) | `ADC1_IN0` | `ADC_WHL_CRM` | Wheel `CRM` sense (`3.9 kΩ` pull-up + `10k/10k` divider, `< 2.0 V` max) |
-| `PA1` (Pin 18) | `ADC1_IN1` | `ADC_ES_CR_P` | EyeSight `CR+` high-Z monitor (`100k/100k` divider) |
-| `PA2` (Pin 19) | `ADC1_IN2` | `ADC_WHL_CR_P` | Wheel `CR+` sense (`3.9 kΩ` pull-up + `10k/10k` divider, `< 2.0 V` max) |
-| `PA3` (Pin 20) | `GPIO_OUT` | `CH_LKAS` | `U6` (`GAQY212GS`) → `820 Ω` on `ES_CRM` (`681 Ω` parallel) |
-| `PA4` (Pin 21) | `GPIO_OUT` | `CH_DIST_UP` | `U3` (`GAQY212GS`) → `820 Ω` (`679 Ω` parallel) |
-| `PA5` (Pin 22) | `GPIO_OUT` | `CH_MAIN` | `U5` (`GAQY212GS`) → `0 Ω` direct on `ES_CRM` (`~0.24 Ω`) |
-| `PA6` (Pin 23) | `GPIO_OUT` | `CH_SET` | `U2` (`GAQY212GS`) → `220 Ω + 47 Ω = 267 Ω` (`250.3 Ω` parallel) |
-| `PA7` (Pin 24) | `GPIO_OUT` | `CH_DIST_DN` | `U4` (`GAQY212GS`) → `0 Ω` direct (`~0.24 Ω`) |
-| `PB0` (Pin 27) | `GPIO_OUT` | `CH_RES` | `U1` (`GAQY212GS`) → `2.2 kΩ + 120 Ω = 2,320 Ω` (`1,460 Ω` parallel) |
-| `PB1` (Pin 28) | `GPIO_OUT` | `RELAY_EN` | Drives `Q1` (`AO3400A`) → `K1` + `K2` (`10 kΩ` fail-safe pull-down) |
-| `PC12` (Pin 2) | `GPIO_OUT` | `LED_CAN` | Red `CAN/MITM` LED (`C2286` Basic, `1 kΩ`, `1.30 mA`, active-HIGH) |
-| `PC13` (Pin 3) | `GPIO_OUT` | `LED_STAT` | White `STAT` LED (`C2290` Basic, `220 Ω`, `1.36 mA`, active-HIGH) |
-| `PD0` (Pin 50) | `FDCAN1_RX` (AF3) | `CAN_RX` | `TJA1042T/3/1J` Pin 4 (500 kbps Bus 1 `P/U1 CAN`) |
-| `PD1` (Pin 51) | `FDCAN1_TX` (AF3) | `CAN_TX` | `TJA1042T/3/1J` Pin 1 |
-| `PD2` (Pin 52) | `GPIO_OUT` | `CAN_STB` | `TJA1042T/3/1J` Pin 8 (`10 kΩ` pull-up -> silent standby at boot; drive LOW to enable TX) |
-| `PA11/PA12` (43/44) | `USB_DM/DP` | `USB_DM/DP` | Native USB-C FS + Factory ROM DFU bootloader |
-| `PA13/PA14` (45/46) | `SWDIO` / `SWCLK-BOOT0` | `SWDIO` / `SWCLK_BOOT0` | `10 kΩ` pull-down + `SW1` via `1 kΩ` `R35` (`3.0 V` BOOT0, short-safe) |
-| `PF0/PF1` (10/11) | `HSE_IN/OUT` | `OSC_IN/OUT` | `16 MHz` ±20 ppm quartz (`C13738` Basic) + `15 pF` (`C1644` Basic) |
+| Pin | Port | Function | Net | Notes |
+| ---: | --- | --- | --- | --- |
+| 2 | `PC12` | Output | `LED_CAN` | Red LED, active high |
+| 16 | `PC3` | Output | `CH_LKAS` | `U6`, 820 Ω on `ES_CRM` |
+| 17 | `PA0` | `ADC1_IN0` | `ADC_WHL_CRM` | Wheel `CRM` sense |
+| 18 | `PA1` | `ADC1_IN1` | `ADC_ES_CRM` | `ES_CRM` / 2 |
+| 21 | `PA4` | `ADC1_IN4` | `ADC_ES_CR_P` | `ES_CR+` / 2 |
+| 22 | `PA5` | `ADC1_IN5` | `ADC_WHL_CR_P` | Wheel `CR+` sense |
+| 25 | `PC4` | Output | `CH_DIST_UP` | `U3`, 820 Ω on `ES_CR+` |
+| 26 | `PC5` | Output | `CH_MAIN` | `U5`, 0 Ω on `ES_CRM` |
+| 27 | `PB0` | Output | `CH_SET` | `U2`, 267 Ω on `ES_CR+` |
+| 28 | `PB1` | Output | `CH_DIST_DN` | `U4`, 0 Ω on `ES_CR+` |
+| 29 | `PB2` | Output | `CH_RES` | `U1`, 2320 Ω on `ES_CR+` |
+| 38 | `PC6` | Output | `RELAY_EN_CRP` | `Q1` → `K1`. 10 kΩ gate pull-down |
+| 39 | `PC7` | Output | `RELAY_EN_CRM` | `Q2` → `K2`. 10 kΩ gate pull-down |
+| 43, 44 | `PA11`, `PA12` | USB | `USB_DM`, `USB_DP` | USB-C, ROM DFU |
+| 45, 46 | `PA13`, `PA14` | SWD | `SWDIO`, `SWCLK_BOOT0` | `J4`. `SW1` pulls `PA14` high through 1 kΩ |
+| 56 | `PD6` | Output | `LED_STAT` | White LED, active high |
+| 59 | `PB5` | Output | `CAN_STB` | Low = normal mode. 10 kΩ pull-up |
+| 62 | `PB8` | `FDCAN1_RX` (AF3) | `CAN_RX` | |
+| 63 | `PB9` | `FDCAN1_TX` (AF3) | `CAN_TX` | |
+| 10, 11 | `PF0`, `PF1` | HSE | `OSC_IN`, `OSC_OUT` | 16 MHz |
 
----
+Wheel button codes (12 bit, ratiometric, 1 kΩ pull-up): see the output of `verify_spice.py`.
 
-## Running the Full Formal Verification Suite
+## Firmware requirements
+
+The hardware is fail-safe only if the firmware obeys these rules:
+
+1. Start the independent watchdog (IWDG) first. A reset releases all outputs: the PhotoMOS
+   relays go off and the bypass relays connect the wheel directly to EyeSight.
+2. Program the option byte `nBOOT_SEL = 0` on the first start. The factory value is 1, and
+   then the `BOOT` button (`SW1`) has no effect. An empty chip starts the ROM DFU bootloader
+   without the button.
+3. Release all buttons and the relays if no valid CAN command arrives for 250 ms.
+4. Read back `ADC_ES_CR_P` and `ADC_ES_CRM` for each simulated press. If the value is not in
+   the expected window, release all outputs.
+5. Limit the time of one simulated press.
+6. Do the DFU update only when the board is not connected to the vehicle, or when the
+   ignition is off.
+
+## Limits and open items
+
+- **The PhotoMOS relays are on the EyeSight side of the bypass relays.** This permits the
+  parallel-tap mode, but a PhotoMOS that stays on (part failure, or a firmware fault that the
+  watchdog does not catch) still simulates a button when the bypass relays are off.
+  `DIST-` and `MAIN` have no series resistor.
+- **Relay switching opens the EyeSight line for approx. 1 ms to 3 ms.** It is not known if
+  EyeSight sets a diagnostic code (B28B8) for this. Switch the relays only when cruise is off
+  until this is tested.
+- **The ladder values are from the 2023 Ascent service manual** (`CR+` and `CRM`). Other
+  model years and models can be different (the 2020 Impreza is). Measure the vehicle first:
+  see `HARNESS_SOURCES.md`, section 5.
+- **`CRG` is connected to supply ground on the board (`NT1`).** The supply return current
+  can add an offset to the EyeSight switch measurement if the `J1` ground wire has resistance.
+  Use a short ground wire of sufficient cross section.
+- **USB-only supply (4.75 V or less) is for bench work.** The relays possibly do not close
+  when hot, and the CAN transceiver supply is below its 4.5 V minimum in the worst case.
+- **Supply input limits.** The board does not survive an unsuppressed load dump (79 V to
+  101 V). The PTC `F1` is rated 30 V. With an ISO 7637-2 pulse 2a of +50 V, the simulated
+  peak at `U8` is 35 V or less. With +112 V and a cold `C1` the simulation gives more than
+  the 40 V absolute maximum of `U8`. SMBJ33A survives a jump start, but its clamp for fast
+  pulses is weaker than that of a lower-voltage TVS. A buck converter with a 60 V rating
+  removes this conflict. With reverse battery, `D2` conducts until `F1` trips.
+- **Light load.** The buck converter is in discontinuous mode below approx. 25 mA to 45 mA.
+  Measure the output ripple on the prototype.
+- **Relay pick-up voltage when hot.** The HFD4/5 coil needs 3.75 V at 23 °C, which is
+  approx. 4.7 V at a coil temperature of 85 °C (estimate). The +5V rail is 4.92 V minimum from
+  the buck converter. Hongfa recommends the 4.5 V coil for a 5 V transistor drive; JLCPCB does
+  not stock the HFD4/4.5-SR.
+- **`L1` is rated 0.85 A.** The TPS5430 limits at 4 A to 6 A. A short circuit on +5V can damage
+  `L1`. The PTC `F1` (0.5 A hold) limits the input current.
+- **Screw terminals in a vehicle** can become loose with vibration. Use ferrules and apply
+  strain relief.
+- **The schematic file is generated** as a grid of symbols with net labels. It is correct for
+  ERC and netlist comparison, but it is not easy to read.
+
+## Build and checks
 
 ```bash
-nix shell --inputs-from . nixpkgs#kicad-small nixpkgs#python3 nixpkgs#ngspice -c bash -c '
-  cd patchsets/vehicles/ascent-2023/hardware/cruise_switch_can
-  python3 generate_board.py
-  kicad-cli pcb drc --refill-zones --save-board --severity-error --exit-code-violations -o manufacturing/drc_errors.txt cruise_switch_can.kicad_pcb
-  python3 verify_design.py
-  python3 verify_erc.py
-  python3 verify_spice.py
-'
+nix shell nixpkgs#kicad-small nixpkgs#python3 nixpkgs#ngspice nixpkgs#librsvg nixpkgs#zip nixpkgs#poppler-utils -c \
+  patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/build.sh
 ```
+
+`build.sh` does these steps and stops on the first failure:
+
+1. `generate_board.py`: PCB, schematic, BOM, CPL.
+2. KiCad DRC (`manufacturing/drc_errors.txt`; all warnings are in `manufacturing/drc_all.txt`).
+3. `verify_design.py`: pin names against the ST pin data, polarity, fail-safe nets, the
+   bootloader pin rule, input protection, buck converter values and loop estimate, capacitor
+   distances.
+4. `verify_erc.py`: KiCad ERC and schematic-to-PCB netlist comparison.
+5. `verify_spice.py`: ngspice analysis of the ladder, the sense inputs, the power tree and
+   the supply input pulse.
+6. Gerber, drill, PDF and picture export.
+7. `generate_harnesses.py`: harness schematics, ERC, PDF and PNG.
+
+What these checks do not show: the generator, the checkers and the expected values come from
+the same source, so a wrong assumption passes all checks. The checks do not replace a review
+of the data sheets, a prototype test, or a measurement on the vehicle.

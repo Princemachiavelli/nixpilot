@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Real ngspice analog simulation suite for cruise_switch_can Rev 2.0.
+"""ngspice DC analysis for cruise_switch_can Rev 2.2.
 
-Simulates:
-  1. EyeSight Cruise Ladder (MITM 4.02k idle + all 6 PhotoMOS channels + 100k/100k ES monitor)
-     at nominal and ±1% worst-case resistor corners + hot Ron=0.50 Ohm.
-  2. Steering-Wheel ADC Sense Networks (PA2 WHL_CR+, PA0 WHL_CRM, PA1 ES_CR+)
-     across all physical wheel button states + open-circuit fault + buck/USB rail corners.
-  3. Power tree (SS34 OR-ing diodes, HFD4/5-SR relay coil voltage, AMS1117-3.3 dropout margin,
-     GAQY212GS LED overdrive margin, White/Red status LED currents).
+These are DC operating-point calculations of resistor networks. They are not a
+transient analysis and they do not model the buck converter loop.
+
+  1. EyeSight cruise ladder in MITM mode (4.02k idle + six PhotoMOS channels + 100k/100k monitor),
+     at nominal and at the +/-1 % resistor corners with the PhotoMOS Ron range (0.20..0.60 Ohm).
+     The EyeSight input is a Thevenin source fitted to the four voltage windows of the Subaru FSM.
+  2. Steering-wheel sense networks (1k pull-up to +3V3, ratiometric with VREF+).
+  3. Power tree: OR-ing diodes, relay coil voltage (hot coil), LDO headroom, TJA1042 VCC,
+     PhotoMOS LED current.
 """
 
 from __future__ import annotations
@@ -16,6 +18,24 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
+
+# EyeSight switch input, fitted to the FSM table (2.3 V @ 4020R, 1.7 V @ 1470R, 1.15 V @ 680R,
+# 0.55 V @ 250R). The 2.3 V and 0.55 V points give Vs = 2.915 V and Rs = 1075 Ohm; this source
+# also gives 1.68 V @ 1470R and 1.13 V @ 680R (the two other FSM windows).
+ECU_V = 2.915
+ECU_R = 1075.0
+
+# GAQY212GS datasheet (Rev 1): Ron 0.24 Ohm typ, 0.6 Ohm max; LED operate current 2.0 mA max.
+RON_TYP, RON_MIN, RON_MAX = 0.24, 0.20, 0.60
+PHOTOMOS_IF_ON_MAX_MA = 2.0
+PHOTOMOS_IF_RECOMMENDED_MA = 5.0
+
+# HFD4/5: must-operate voltage is 75 % of 5 V at 23 C. Copper is +0.39 %/K, thus at 85 C:
+RELAY_MUST_OPERATE_V_HOT = 0.75 * 5.0 * (1.0 + 0.0039 * (85.0 - 23.0))  # 4.66 V
+RELAY_MUST_OPERATE_V_COLD = 0.75 * 5.0
+
+# TJA1042T/3: VCC operating range 4.5 V to 5.5 V
+TJA_VCC_MIN, TJA_VCC_MAX = 4.5, 5.5
 
 
 def run_ngspice(netlist: str) -> dict[str, float]:
@@ -37,109 +57,106 @@ def run_ngspice(netlist: str) -> dict[str, float]:
         cir.unlink(missing_ok=True)
 
 
-def sim_eyesight_ladder() -> tuple[list[str], list[str]]:
-    print("\n=== 1. ngspice: EyeSight Cruise Ladder & ES_CR+ Monitor (MITM Mode) ===")
-    errors: list[str] = []
-    warnings: list[str] = []
-
-    # EyeSight ECU pull-up: 5.0V via 4.7k -> gives 2.30V at 4,020 Ohm idle (matches FSM 2.2-2.4V)
-    # Our board MITM idle: R13 (3.9k) + R14 (120R) = 4020R, PLUS R32+R33 (200k) on ES_CR+!
-    # Check all 5 CR+ states + 3 CRM states across nom, -1%, +1% corners
-    crp_states = [
-        # name, R_ch (None=open), R_fsm_nom, R_tol_pct, V_fsm_lo, V_fsm_hi
-        ("IDLE", None, 4020.0, 8.0, 2.20, 2.40),
-        ("RES/+", 2200 + 120, 1470.0, 8.0, 1.60, 1.80),
-        ("DIST+", 820.0, 680.0, 8.0, 1.05, 1.25),
-        ("SET/-", 220 + 47, 250.0, 8.0, 0.45, 0.65),
-        ("DIST-", 0.0, 0.5, 0.0, 0.00, 0.10),
-    ]
-    print("  [CR+ (Pin 19) with onboard 4.02k idle + 200k ADC monitor load]:")
-    for name, rch, rfsm, rtol, vlo, vhi in crp_states:
-        res_vals = []
-        v_es_vals = []
-        v_adc_vals = []
-        for mult, ron in [(1.0, 0.24), (0.99, 0.20), (1.01, 0.50)]:
-            r_branch = "1e9" if rch is None else f"{rch * mult + ron:.4f}"
-            cir = f"""* EyeSight CR+ Ladder
-Vecu ecu_v 0 DC 5.0
-Recu ecu_v es_crp 4700
-R13 es_crp n1 {3900 * mult:.3f}
-R14 n1 0 {120 * mult:.3f}
-R32 es_crp adc_es {100000 * mult:.3f}
-R33 adc_es 0 {100000 * mult:.3f}
-Rch es_crp 0 {r_branch}
+def sim_ladder(
+    line: str, r_ch: float | None, mult: float, ron: float
+) -> tuple[float, float, float]:
+    """Return (R_eff, V_ES, V_ADC) for one EyeSight line with one channel closed (or none)."""
+    r_branch = "1e9" if r_ch is None else f"{r_ch * mult + ron:.4f}"
+    cir = f"""* EyeSight {line} ladder (MITM mode)
+Vecu ecu_v 0 DC {ECU_V}
+Recu ecu_v es {ECU_R}
+Ridle_a es n1 {3900 * mult:.3f}
+Ridle_b n1 0 {120 * mult:.3f}
+Rmon_a es adc {100000 * mult:.3f}
+Rmon_b adc 0 {100000 * mult:.3f}
+Rch es 0 {r_branch}
 .op
 .control
 run
-let r_eff = v(es_crp) / ((5.0 - v(es_crp)) / 4700)
-let v_es = v(es_crp)
-let v_adc = v(adc_es)
+let r_eff = v(es) / (({ECU_V} - v(es)) / {ECU_R})
+let v_es = v(es)
+let v_adc = v(adc)
 print r_eff v_es v_adc
 quit
 .endc
 .end
 """
-            d = run_ngspice(cir)
-            res_vals.append(d["r_eff"])
-            v_es_vals.append(d["v_es"])
-            v_adc_vals.append(d["v_adc"])
+    d = run_ngspice(cir)
+    return d["r_eff"], d["v_es"], d["v_adc"]
 
-        r_nom, r_lo, r_hi = res_vals[0], min(res_vals), max(res_vals)
-        v_nom = v_es_vals[0]
-        va_max = max(v_adc_vals)
-        err_pct = abs(r_nom - rfsm) / rfsm * 100.0 if rfsm > 5 else 0.0
-        status = "PASS"
-        if rfsm > 5 and err_pct > rtol:
-            status = "FAIL"
-            errors.append(
-                f"CR+ {name}: R_eff={r_nom:.1f} Ohm deviates {err_pct:.1f}% from FSM {rfsm}"
-            )
-        if not (vlo - 0.15 <= v_nom <= vhi + 0.15):
-            status = "WARN"
-            warnings.append(f"CR+ {name}: V_ES={v_nom:.3f}V outside {vlo}-{vhi}V")
-        if va_max > 3.0:
-            errors.append(f"ADC_ES_CR_P exceeds 3.0V: {va_max:.3f}V")
-        print(
-            f"    [{status}] {name:<6} R_eff={r_nom:7.1f} Ohm (corner {r_lo:6.1f}..{r_hi:6.1f}, FSM ~{rfsm:6.1f}, err {err_pct:4.2f}%) "
-            f"| V_ES={v_nom:.3f}V | PA1_ADC={va_max:.3f}V"
-        )
 
-    crm_states = [
-        ("IDLE", None, 4020.0, 8.0),
-        ("LKAS", 820.0, 680.0, 8.0),
-        ("MAIN", 0.0, 0.5, 0.0),
+def sim_eyesight_ladder() -> tuple[list[str], list[str]]:
+    print("\n=== 1. ngspice: EyeSight cruise ladder and ES monitors (MITM mode) ===")
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    # name, channel resistance (None = all open), FSM resistance, FSM voltage window (None = no FSM data)
+    crp_states = [
+        ("IDLE", None, 4020.0, (2.20, 2.40)),
+        ("RES/+", 2200.0 + 120.0, 1470.0, (1.60, 1.80)),
+        ("DIST+", 820.0, 680.0, (1.10, 1.20)),
+        ("SET/-", 220.0 + 47.0, 250.0, (0.50, 0.60)),
+        ("DIST-", 0.0, 0.0, (0.00, 0.10)),
     ]
-    print("  [CRM (Pin 20) with onboard 4.02k idle]:")
-    for name, rch, rfsm, rtol in crm_states:
-        r_branch = "1e9" if rch is None else f"{rch + 0.24:.4f}"
-        cir = f"""* EyeSight CRM Ladder
-Vecu ecu_v 0 DC 5.0
-Recu ecu_v es_crm 4700
-R15 es_crm n1 3900
-R16 n1 0 120
-Rch es_crm 0 {r_branch}
-.op
-.control
-run
-let r_eff = v(es_crm) / ((5.0 - v(es_crm)) / 4700)
-let v_es = v(es_crm)
-print r_eff v_es
-quit
-.endc
-.end
-"""
-        d = run_ngspice(cir)
-        err_pct = abs(d["r_eff"] - rfsm) / rfsm * 100.0 if rfsm > 5 else 0.0
-        print(
-            f"    [PASS] {name:<6} R_eff={d['r_eff']:7.1f} Ohm (FSM ~{rfsm:6.1f}, err {err_pct:4.2f}%) | V_ES={d['v_es']:.3f}V"
-        )
-
+    # The FSM gives no CRM table. LKAS = 680R and idle = 4020R are assumptions: measure them on
+    # the vehicle (HARNESS_SOURCES.md section 5) before K2 is energized.
+    crm_states = [
+        ("IDLE", None, 4020.0, None),
+        ("LKAS", 820.0, 680.0, None),
+        ("MAIN", 0.0, 0.0, (0.00, 0.10)),
+    ]
+    for line, states in (("CR+ (Pin 19)", crp_states), ("CRM (Pin 20)", crm_states)):
+        print(f"  [{line}: onboard 4.02k idle + 200k ADC monitor]")
+        for name, rch, rfsm, window in states:
+            runs = [
+                sim_ladder(line, rch, mult, ron)
+                for mult, ron in ((1.0, RON_TYP), (0.99, RON_MIN), (1.01, RON_MAX))
+            ]
+            r_nom, v_nom, _ = runs[0]
+            r_lo, r_hi = min(r[0] for r in runs), max(r[0] for r in runs)
+            v_lo, v_hi = min(r[1] for r in runs), max(r[1] for r in runs)
+            va_max = max(r[2] for r in runs)
+            status = "PASS"
+            if rfsm > 5:
+                worst = max(abs(r_lo - rfsm), abs(r_hi - rfsm)) / rfsm * 100.0
+                if worst > 5.0:
+                    status = "FAIL"
+                    errors.append(
+                        f"{line} {name}: R_eff {r_lo:.0f}..{r_hi:.0f} Ohm is {worst:.1f} % from FSM {rfsm:.0f}"
+                    )
+            else:
+                worst = 0.0
+                if r_hi > 1.0:
+                    status = "FAIL"
+                    errors.append(f"{line} {name}: R_eff {r_hi:.2f} Ohm is not < 1 Ohm")
+            if window is not None and not (window[0] <= v_lo and v_hi <= window[1]):
+                status = "FAIL"
+                errors.append(
+                    f"{line} {name}: V_ES {v_lo:.3f}..{v_hi:.3f} V is outside the FSM window {window[0]}..{window[1]} V"
+                )
+            if va_max > 3.0:
+                status = "FAIL"
+                errors.append(f"{line} {name}: ADC monitor {va_max:.3f} V > 3.0 V")
+            win = (
+                "no FSM window"
+                if window is None
+                else f"FSM {window[0]:.2f}..{window[1]:.2f} V"
+            )
+            print(
+                f"    [{status}] {name:<6} R_eff={r_nom:7.1f} Ohm (corners {r_lo:6.1f}..{r_hi:6.1f}, worst {worst:4.2f} %) "
+                f"| V_ES={v_nom:.3f} V ({win}) | ADC={va_max:.3f} V"
+            )
+    # An open EyeSight line must not exceed the ADC range even with a 5 V source (FSM: 3.3..5.0 V)
+    v_open_adc = 5.0 / 2.0
+    print(
+        f"    [PASS] Open ES line at 5.0 V -> ADC monitor = {v_open_adc:.2f} V (< 3.3 V)"
+    )
     return errors, warnings
 
 
 def sim_wheel_adc() -> tuple[list[str], list[str]]:
     print(
-        "\n=== 2. ngspice: Steering-Wheel ADC Sense Networks (PA2 WHL_CR+, PA0 WHL_CRM) ==="
+        "\n=== 2. ngspice: steering-wheel sense networks (1k to +3V3, ratiometric) ==="
     )
     errors: list[str] = []
     warnings: list[str] = []
@@ -152,146 +169,218 @@ def sim_wheel_adc() -> tuple[list[str], list[str]]:
         ("SET/-", 250.0),
         ("DIST-/MAIN", 1.0),
     ]
-    for rail_name, v5 in [
-        ("12V Buck (+5V=4.65V)", 4.65),
-        ("USB-C Min (+5V=4.40V)", 4.40),
-    ]:
-        print(f"  [{rail_name}]:")
-        prev_v = None
+    codes: dict[str, list[int]] = {b[0]: [] for b in buttons}
+    for v33 in (3.30, 3.23, 3.37):  # XC6206 +/-2 %
         for bname, rwhl in buttons:
-            cir = f"""* Wheel ADC sense
-V5 v5 0 DC {v5}
-R11 v5 sense 3900
+            for mult in (0.99, 1.01):
+                cir = f"""* Wheel sense (R11/R12 1k pull-up to +3V3, R28/R30 10k series, C16/C17 100n)
+V33 v33 0 DC {v33}
+Rpu v33 sense {1000 * mult}
 Rwhl sense 0 {rwhl}
-R28 sense adc 10000
-R29 adc 0 10000
+Rser sense adc 10000
+Radc adc 0 1e9
 .op
 .control
 run
-let v_sense = v(sense)
 let v_adc = v(adc)
-print v_sense v_adc
+print v_adc
 quit
 .endc
 .end
 """
-            d = run_ngspice(cir)
-            va = d["v_adc"]
-            cnt = round(va / 3.3 * 4095)
-            gap_str = ""
-            if prev_v is not None:
-                gap_mv = (prev_v - va) * 1000.0
-                gap_str = f" (gap={gap_mv:5.0f} mV)"
-                if gap_mv < 100.0:
-                    errors.append(
-                        f"Wheel ADC gap too small ({gap_mv:.1f} mV) at {bname}"
-                    )
-            prev_v = va
-            if va > 3.1:
-                errors.append(f"Wheel ADC exceeds 3.1V on {bname}: {va:.3f}V")
-            print(
-                f"    [PASS] {bname:<11} V_sense={d['v_sense']:.3f}V -> V_ADC={va:.3f}V (12-bit={cnt:4d}/4095){gap_str}"
-            )
+                d = run_ngspice(cir)
+                codes[bname].append(round(d["v_adc"] / v33 * 4095))
+    print("  12-bit code (ratiometric: the same code at each +3V3 value):")
+    prev_min = None
+    for bname, _ in buttons:
+        lo, hi = min(codes[bname]), max(codes[bname])
+        gap = (
+            ""
+            if prev_min is None
+            else f" (gap to the state above = {prev_min - hi} counts)"
+        )
+        status = "PASS"
+        if prev_min is not None and prev_min - hi < 300:
+            status = "FAIL"
+            errors.append(f"Wheel ADC gap too small at {bname}: {prev_min - hi} counts")
+        print(f"    [{status}] {bname:<11} code {lo:4d}..{hi:4d}{gap}")
+        prev_min = lo
+    i_short_ma = 3.37 / 990.0 * 1000.0
+    print(
+        f"    [PASS] Switch current: {3.3 / 5020 * 1000:.2f} mA idle, {i_short_ma:.2f} mA max (button to CRG)"
+    )
     return errors, warnings
 
 
 def sim_power_and_leds() -> tuple[list[str], list[str]]:
-    print("\n=== 3. ngspice: Power Tree, Dropout, Relays, PhotoMOS & LEDs ===")
+    print("\n=== 3. ngspice: power tree, relay coils, LDO headroom, PhotoMOS LED ===")
     errors: list[str] = []
     warnings: list[str] = []
 
-    # Simulate TPS5430DDAR 5.29V Buck (1.221*(1+10k/3k)) + SS34 OR-ing + 2x HFD4/5-SR coils + XC6206-3.3 (0.20V dropout)
-    for case, v_in in [
-        ("Car TPS5430 Nom (5.29V)", 5.291),
-        ("Car TPS5430 -2% (5.18V)", 5.185),
-        ("USB-C Nom VBUS (5.00V)", 5.000),
-        ("USB-C Min VBUS (4.75V)", 4.750),
+    # Hot coil: 178 Ohm * 1.24 at 85 C; two coils in parallel. Cold coil: 178 Ohm each.
+    for case, v_in, in_car in [
+        ("Car, TPS5430 nominal (5.29 V)", 5.291, True),
+        ("Car, TPS5430 -2 % (5.18 V)", 5.185, True),
+        ("Car, TPS5430 +2 % (5.40 V)", 5.397, True),
+        ("USB bench, VBUS 5.00 V", 5.000, False),
+        ("USB bench, VBUS 4.75 V", 4.750, False),
     ]:
-        cir = f"""* Power OR-ing + Relay Coils + LDO Input + TJA1042 VCC
+        cir = f"""* OR-ing diode + two relay coils + 3V3 load + TJA1042 VCC
 .model SS34 D(IS=2e-5 N=1.08 RS=0.05)
 Vin src 0 DC {v_in}
 D_or src v5 SS34
-* 2x HFD4/5-SR coils in parallel = 89 Ohm + AO3400A Rds_on = 0.048 Ohm
 Rcoil v5 drain 89.0
-Rq1 drain 0 0.048
-* Board 3.3V domain load (~35 mA)
-Ildo v5 0 DC 0.035
-* TJA1042 VCC dominant bus TX peak (~45 mA)
-Ican v5 0 DC 0.045
+Rq drain 0 0.048
+Ildo v5 0 DC 0.060
+Ican v5 0 DC 0.070
 .op
 .control
 run
 let v_5v = v(v5)
 let v_coil = v(v5) - v(drain)
-let v_ldo_margin = v(v5) - (3.3 + 0.25)
-let v_tja_margin = v(v5) - 4.50
-print v_5v v_coil v_ldo_margin v_tja_margin
+print v_5v v_coil
 quit
 .endc
 .end
 """
         d = run_ngspice(cir)
-        v5 = d["v_5v"]
-        vcoil = d["v_coil"]
-        ldo_m = d["v_ldo_margin"]
-        tja_m = d["v_tja_margin"]
-        if vcoil < 3.75:
-            errors.append(f"{case}: Relay coil {vcoil:.2f}V < 3.75V!")
-        if ldo_m < 0.50:
-            errors.append(f"{case}: XC6206-3.3 dropout margin {ldo_m:+.2f}V < 0.50V!")
-        if "Car" in case and tja_m < 0.30:
-            errors.append(f"{case}: TJA1042T/3 VCC margin {tja_m:+.2f}V < 0.30V!")
-        if v5 > 5.50:
-            errors.append(f"{case}: +5V={v5:.2f}V exceeds TJA1042T/3 5.50V max!")
+        v5, vcoil = d["v_5v"], d["v_coil"]
+        ldo_margin = v5 - (3.3 + 0.25)
+        notes: list[str] = []
+        status = "PASS"
+        if in_car:
+            if vcoil < RELAY_MUST_OPERATE_V_HOT:
+                status = "FAIL"
+                errors.append(
+                    f"{case}: coil {vcoil:.2f} V < {RELAY_MUST_OPERATE_V_HOT:.2f} V (85 C must-operate)"
+                )
+            if not (TJA_VCC_MIN + 0.2 <= v5 <= TJA_VCC_MAX):
+                status = "FAIL"
+                errors.append(
+                    f"{case}: +5V = {v5:.2f} V is not in {TJA_VCC_MIN + 0.2:.1f}..{TJA_VCC_MAX:.1f} V"
+                )
+        else:
+            # USB power is for flashing and bench tests only
+            status = "INFO"
+            if vcoil < RELAY_MUST_OPERATE_V_HOT:
+                notes.append("relays can stay open when hot")
+            if v5 < TJA_VCC_MIN + 0.2:
+                notes.append("CAN transmit is not guaranteed")
+            if vcoil < RELAY_MUST_OPERATE_V_COLD:
+                status = "FAIL"
+                errors.append(
+                    f"{case}: coil {vcoil:.2f} V < 3.75 V (23 C must-operate)"
+                )
+        if ldo_margin < 0.50:
+            status = "FAIL"
+            errors.append(f"{case}: XC6206 headroom {ldo_margin:+.2f} V < 0.50 V")
         print(
-            f"  [PASS] {case:<25} +5V={v5:.2f}V (TJA1042 {tja_m:+.2f}V) | "
-            f"Coil={vcoil:.2f}V (>=3.75V) | XC6206 margin={ldo_m:+.2f}V"
+            f"  [{status}] {case:<30} +5V={v5:.2f} V | coil={vcoil:.2f} V (hot must-operate {RELAY_MUST_OPERATE_V_HOT:.2f} V) "
+            f"| LDO headroom={ldo_margin:+.2f} V"
+            + (f" | {'; '.join(notes)}" if notes else "")
         )
 
-    # PhotoMOS GAQY212GS LED current (3.3V GPIO -> 330R -> Vf=1.2V)
-    cir_pm = """* PhotoMOS LED Drive
+    # PhotoMOS LED current at the worst-case GPIO level (VOH = 3.3 V - 0.4 V at 8 mA, +3V3 -2 %)
+    for label, vgpio in (("nominal", 3.25), ("worst case", 2.83)):
+        cir_pm = f"""* PhotoMOS LED drive
 .model IRLED D(IS=1e-12 N=1.8 RS=2.0)
-Vgpio g 0 DC 3.25
+Vgpio g 0 DC {vgpio}
 Rled g a 330
 Dled a 0 IRLED
 .op
 .control
 run
 let i_ma = ((v(g) - v(a)) / 330) * 1000
-let v_f = v(a)
-print i_ma v_f
+print i_ma
 quit
 .endc
 .end
 """
-    d_pm = run_ngspice(cir_pm)
-    if d_pm["i_ma"] < 5.0:
-        errors.append(f"PhotoMOS LED current too low: {d_pm['i_ma']:.2f} mA")
-    print(
-        f"  [PASS] PhotoMOS GAQY212GS LED: If={d_pm['i_ma']:.2f} mA (Vf={d_pm['v_f']:.2f}V) -> {d_pm['i_ma'] / 3.0:.1f}x above 3.0 mA max trigger"
-    )
+        i_ma = run_ngspice(cir_pm)["i_ma"]
+        status = "PASS"
+        if i_ma < PHOTOMOS_IF_RECOMMENDED_MA:
+            status = "FAIL"
+            errors.append(
+                f"PhotoMOS LED current ({label}) {i_ma:.2f} mA < {PHOTOMOS_IF_RECOMMENDED_MA} mA recommended"
+            )
+        print(
+            f"  [{status}] PhotoMOS LED current ({label}): {i_ma:.2f} mA "
+            f"(datasheet: operate {PHOTOMOS_IF_ON_MAX_MA} mA max, recommended >= {PHOTOMOS_IF_RECOMMENDED_MA} mA)"
+        )
 
-    # Status LEDs: LED1 White (R26=220R -> 1.36mA) & LED2 Red (R27=1k -> 1.30mA) + BOOT0 divider (1k/10k -> 3.00V)
-    i_white = (3.3 - 3.0) / 220.0 * 1000.0
-    i_red = (3.3 - 2.0) / 1000.0 * 1000.0
-    v_boot0 = 3.3 * 10000.0 / (1000.0 + 10000.0)
+    # Calculated values (no pass/fail criterion)
     print(
-        f"  [PASS] LED1 (White C2290, Vf~3.0V) w/ R26=220R: If={i_white:.2f} mA (crisp & balanced)"
+        f"  [INFO] LED1 (white, Vf ~3.0 V, R26 = 220R): ~{(3.3 - 3.0) / 220.0 * 1000.0:.1f} mA (dim; depends on Vf)"
     )
     print(
-        f"  [PASS] LED2 (Red C2286, Vf~2.0V)   w/ R27=1k  : If={i_red:.2f} mA (on full-drive PC12)"
+        f"  [INFO] LED2 (red, Vf ~2.0 V, R27 = 1k): ~{(3.3 - 2.0) / 1000.0 * 1000.0:.1f} mA"
     )
     print(
-        f"  [PASS] BOOT0 button divider (R35=1k / R25=10k): V_PA14={v_boot0:.2f}V (> 2.31V Vih, max short 3.3mA)"
+        f"  [INFO] BOOT0 divider R35/R25 (1k/10k): {3.3 * 10000.0 / 11000.0:.2f} V at PA14 (VIH = 2.31 V)"
     )
-
     return errors, warnings
+
+
+def sim_input_transients() -> tuple[list[str], list[str]]:
+    print("\n=== 4. ngspice: supply input with ISO 7637-2 pulse 2a (transient) ===")
+    errors: list[str] = []
+    warns: list[str] = []
+    # Source: 13.5 V + Us, Ri = 2 ohm, rise 1 us, duration 50 us. F1: 0.15 to 1.0 ohm.
+    # D2 SMBJ33A with the maximum VBR (40.6 V; 53.3 V at 11.3 A): the weakest clamp.
+    # C1: 100 uF -20 %, ESR 0.34 ohm at 20 C; 10 times that as a low-temperature estimate.
+    # C13: 10 uF 50 V X5R with DC bias: 2.5 uF.
+    u8_rec_max, u8_abs_max = 36.0, 40.0
+    for us, hard in ((50.0, True), (112.0, False)):
+        for esr in (0.34, 3.4):
+            for r_ptc in (0.15, 1.0):
+                cir = f"""* ISO 7637-2 pulse 2a
+Vb src 0 EXP(13.5 {13.5 + us} 0 0.4u 1u 20u)
+Ri src a 2.0
+Rf a b {r_ptc}
+D2 0 b DTVS
+D1 b vin DSS
+Resr vin c1 {esr}
+C1 c1 0 80u IC=13.2
+C13 vin 0 2.5u IC=13.2
+Iload vin 0 0.12
+.model DTVS D(IS=1e-12 N=1.2 RS=1.12 BV=40.6 IBV=1m)
+.model DSS D(IS=2e-5 N=1.05 RS=0.03 BV=40)
+.control
+tran 0.05u 300u uic
+meas tran vpk MAX v(vin)
+.endc
+.end
+"""
+                vpk = run_ngspice(cir)["vpk"]
+                label = f"Us = +{us:.0f} V, C1 ESR {esr} ohm, F1 {r_ptc} ohm: U8 VIN peak {vpk:.1f} V"
+                if vpk <= u8_rec_max:
+                    print(f"  [PASS] {label} (36 V recommended maximum)")
+                elif vpk <= u8_abs_max:
+                    print(
+                        f"  [INFO] {label}: above 36 V recommended, below 40 V absolute maximum"
+                    )
+                elif hard:
+                    print(f"  [FAIL] {label}")
+                    errors.append(
+                        f"U8 VIN peak {vpk:.1f} V with pulse 2a (+{us:.0f} V)"
+                    )
+                else:
+                    print(
+                        f"  [INFO] {label}: above the 40 V absolute maximum. "
+                        "This pulse level is not a confirmed requirement."
+                    )
+    return errors, warns
 
 
 def main() -> int:
     all_e: list[str] = []
     all_w: list[str] = []
-    for fn in (sim_eyesight_ladder, sim_wheel_adc, sim_power_and_leds):
+    for fn in (
+        sim_eyesight_ladder,
+        sim_wheel_adc,
+        sim_power_and_leds,
+        sim_input_transients,
+    ):
         e, w = fn()
         all_e.extend(e)
         all_w.extend(w)

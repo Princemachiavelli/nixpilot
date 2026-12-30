@@ -1,18 +1,18 @@
-G04 #@! TF.GenerationSoftware,KiCad,Pcbnew,10.0.9*
-G04 #@! TF.CreationDate,2026-12-30T01:35:44-08:00*
-G04 #@! TF.ProjectId,cruise_switch_can,63727569-7365-45f7-9377-697463685f63,rev?*
-G04 #@! TF.SameCoordinates,Original*
-G04 #@! TF.FileFunction,Profile,NP*
+%TF.GenerationSoftware,KiCad,Pcbnew,10.0.9*%
+%TF.CreationDate,2026-12-30T09:53:49-08:00*%
+%TF.ProjectId,cruise_switch_can,63727569-7365-45f7-9377-697463685f63,rev?*%
+%TF.SameCoordinates,Original*%
+%TF.FileFunction,Profile,NP*%
 %FSLAX46Y46*%
 G04 Gerber Fmt 4.6, Leading zero omitted, Abs format (unit mm)*
-G04 Created by KiCad (PCBNEW 10.0.9) date 2026-12-30 01:35:44*
+G04 Created by KiCad (PCBNEW 10.0.9) date 2026-12-30 09:53:49*
 %MOMM*%
 %LPD*%
 G01*
 G04 APERTURE LIST*
-G04 #@! TA.AperFunction,Profile*
+%TA.AperFunction,Profile*%
 %ADD10C,0.150000*%
-G04 #@! TD*
+%TD*%
 G04 APERTURE END LIST*
 D10*
 X0Y0D02*

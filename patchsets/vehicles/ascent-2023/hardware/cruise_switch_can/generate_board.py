@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""Generate KiCad project, real-symbol ERC-clean schematic, DRC-clean 2-layer PCB,
-Gerbers, and JLCPCB BOM/CPL for the Subaru Ascent 2023 EyeSight CAN + Full In-Line
-Cruise Switch Interposer (Rev 2.1).
+"""Generate the KiCad project, the schematic, the 2-layer PCB and the JLCPCB BOM/CPL for the
+Subaru Ascent 2023 EyeSight CAN + in-line cruise switch interposer (Rev 2.2).
 
-Hardware summary (Rev 2.1 — all -40..+85°C+ automotive temp, ERC+DRC+SPICE verified):
-  - MCU: STM32G0B1RBT6 (LQFP-64, C5143679) — 2021 Cortex-M0+ 64 MHz, 128 KB Flash, 144 KB RAM,
-    2x FDCAN (PD0/PD1, zero USB/BOOT0 conflict) + native USB-C DFU (PA11/PA12) + single VDD/VSS cluster
-  - Clock: 16 MHz YXC X322516MLB4SI (C13738, JLCPCB Basic) + 2x 15 pF C0G (C1644, JLCPCB Basic)
-  - CAN: NXP TJA1042T/3/1J (SOIC-8, C132227, AEC-Q100 -40..+150°C, 5 Mbps CAN FD, 5V VCC + 3.3V VIO,
-    TXD dominant timeout, boot-safe STB pullup) + PESD1CAN 24V 12pF ESD (C2687121) + opt 120R JP1
-  - Power: +12V IGN -> 500mA/30V PTC (C720075) -> SS34 reverse-pol + SMBJ18A TVS (C19077573 Preferred)
-    -> TI TPS5430DDAR 500kHz Buck (C9864 Basic, set to 5.29V so +5V=5.04V after SS34 OR-ing diode!)
-    -> OR-ed with USB-C -> Torex XC6206P332MR-G 0.2V LDO (C5446 Basic)
-  - Fail-Safe MITM Relays: 2x Hongfa HFD4/5-SR DC5 DPDT (C64399, -40..+85°C; pin-compatible w/ Omron G6K-2F-Y)
-  - PhotoMOS Switch Bank: 6x SUPSiC GAQY212GS (SOP-4, C7435107, Ron ~0.24 Ohm, -40..+85°C) + 1% Basic resistors
-  - Connectors: Pluggable 3.81 mm headers KF2EDGR-3.81-4P (C441184) & KF2EDGR-3.81-6P (C441186) + USB-C (C165948)
+Hardware summary (Rev 2.2). See README.md for the limits and the firmware requirements.
+  - MCU: STM32G0B1RBT6 (LQFP-64, C5143679), FDCAN1 on PB8/PB9, USB DFU on PA11/PA12.
+    No PhotoMOS, relay or CAN function is on a pin that the ROM bootloader drives or pulls.
+  - Clock: 16 MHz YXC X322516MLB4SI (C13738, CL = 9 pF) + 2x 12 pF C0G (C38523)
+  - CAN: NXP TJA1042T/3/1J (C132227) + PESD1CAN-type ESD diode (C2687121) + optional 120R (JP1)
+  - Power: +12V IGN -> 0.5 A PTC (C720075) -> SMBJ33A TVS (C19077586) -> SS34
+    -> TPS5430DDAR buck (C9864) set to 5.29 V, ceramic input and output capacitors with the
+       TI SLVA237 compensation network -> SS34 OR-ing with USB-C -> XC6206P332MR-G LDO (C5446)
+  - Bypass relays: 2x Hongfa HFD4/5-SR DPDT (C64399) on the Omron G6K-2F-Y land pattern,
+    one driver for each relay
+  - Button simulation: 6x GAQY212GS PhotoMOS (C7435107) + 1 % resistors
+  - Connectors: KF2EDGR-3.81-4P (C441184), KF2EDGR-3.81-6P (C441186), USB-C (C165948)
 """
 
 from __future__ import annotations
@@ -60,6 +59,9 @@ def find_fp_root() -> Path:
 
 
 FP_ROOT = find_fp_root()
+
+# GND pads that get a via before signal routing (see route_board)
+PRE_GND_VIA: set[tuple[str, str]] = {("R33", "2"), ("C21", "2")}
 
 
 def uid(seed: str) -> str:
@@ -169,7 +171,7 @@ COMPONENTS: list[Comp] = [
             "B7": "USB_DM",
         },
         lcsc="C165948",
-        jlc_rot_offset=180,
+        jlc_rot_offset=0,
         comment="TYPE-C-31-M-12",
         fp_short="USB-C-16P",
     ),
@@ -235,28 +237,28 @@ COMPONENTS: list[Comp] = [
     ),
     Comp(
         "D2",
-        "SMBJ18A",
+        "SMBJ33A",
         "Diode_SMD.pretty/D_SMB.kicad_mod",
         17.0,
         15.6,
         0,
-        {"1": "+12V_PROT", "2": "GND"},
-        lcsc="C19077573",
+        {"1": "+12V_FUSED", "2": "GND"},
+        lcsc="C19077586",
         jlc_rot_offset=0,
-        comment="SMBJ18A 18V TVS",
+        comment="SMBJ33A 33V TVS",
         fp_short="SMB",
     ),
     Comp(
         "C1",
-        "100uF/35V",
+        "100uF/50V",
         "Capacitor_SMD.pretty/CP_Elec_6.3x7.7.kicad_mod",
         26.0,
         9.5,
         0,
         {"1": "+12V_PROT", "2": "GND"},
-        lcsc="C2836442",
-        jlc_rot_offset=180,
-        comment="100uF 35V Elec",
+        lcsc="C165974",
+        jlc_rot_offset=0,
+        comment="100uF 50V Elec 0.34R EEEFTH101XAP",
         fp_short="SMD_6.3x7.7",
     ),
     Comp(
@@ -270,6 +272,19 @@ COMPONENTS: list[Comp] = [
         lcsc="C14663",
         comment="100nF 50V X7R",
         fp_short="0603",
+    ),
+    # C13: ceramic VIN bypass at U8 pin 7 / pin 6 (TI: X5R/X7R ceramic is required, close to the pins)
+    Comp(
+        "C13",
+        "10uF/50V",
+        "Capacitor_SMD.pretty/C_1206_3216Metric.kicad_mod",
+        40.9,
+        11.5,
+        270,
+        {"1": "+12V_PROT", "2": "GND"},
+        lcsc="C13585",
+        comment="10uF 50V X5R",
+        fp_short="1206",
     ),
     # U8: TI TPS5430DDAR (Basic C9864, 500kHz, -40..+125C, 5.5-36V): Vout = 1.221*(1 + 10k/3.0k) = 5.29V
     # Use non-ThermalVias footprint + explicit 0.60/0.30mm JLCPCB-compliant GND thermal vias inside EP!
@@ -309,7 +324,7 @@ COMPONENTS: list[Comp] = [
         "R36",
         "10k",
         "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
-        31.5,
+        32.2,
         16.5,
         0,
         {"1": "+5V_BUCK", "2": "BUCK_FB"},
@@ -321,7 +336,7 @@ COMPONENTS: list[Comp] = [
         "R37",
         "3.0k",
         "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
-        31.5,
+        32.2,
         19.5,
         0,
         {"1": "BUCK_FB", "2": "GND"},
@@ -344,43 +359,116 @@ COMPONENTS: list[Comp] = [
     ),
     Comp(
         "L1",
-        "47uH",
+        "100uH",
         "Inductor_SMD.pretty/L_7.3x7.3_H4.5.kicad_mod",
         46.5,
         10.0,
         0,
         {"1": "BUCK_SW", "2": "+5V_BUCK"},
-        lcsc="C216198",
+        lcsc="C182195",
         jlc_rot_offset=0,
-        comment="47uH 1A SLH0704S470MTT",
+        comment="100uH 0.85A SLH0704S101MTT",
         fp_short="SMD_7.3x7.3",
     ),
+    # Output filter per TI SLVA237 section 3 / SLVS632 Fig. 7-11 (all-ceramic output, "30 uF" case):
+    # 4x 10 uF 50 V 1206 (C3, C4, C22, C23) + C25/R42 (VSENSE-GND), C24 (across R36), C26 (VSENSE-GND).
     Comp(
         "C3",
-        "100uF/35V",
-        "Capacitor_SMD.pretty/CP_Elec_6.3x7.7.kicad_mod",
-        56.0,
-        9.5,
-        0,
+        "10uF/50V",
+        "Capacitor_SMD.pretty/C_1206_3216Metric.kicad_mod",
+        52.6,
+        10,
+        270,
         {"1": "+5V_BUCK", "2": "GND"},
-        lcsc="C2836442",
-        jlc_rot_offset=180,
-        comment="100uF 35V Elec",
-        fp_short="SMD_6.3x7.7",
+        lcsc="C13585",
+        comment="10uF 50V X5R",
+        fp_short="1206",
     ),
     Comp(
         "C4",
-        "10uF",
-        "Capacitor_SMD.pretty/C_0805_2012Metric.kicad_mod",
-        55.5,
-        15.5,
-        0,
+        "10uF/50V",
+        "Capacitor_SMD.pretty/C_1206_3216Metric.kicad_mod",
+        55.1,
+        10,
+        270,
         {"1": "+5V_BUCK", "2": "GND"},
-        lcsc="C15850",
-        comment="10uF 25V X5R",
-        fp_short="0805",
+        lcsc="C13585",
+        comment="10uF 50V X5R",
+        fp_short="1206",
     ),
-    # Buck (5.29V -> 5.04V) / USB-C 5V OR-ing diodes
+    Comp(
+        "C22",
+        "10uF/50V",
+        "Capacitor_SMD.pretty/C_1206_3216Metric.kicad_mod",
+        57.6,
+        10,
+        270,
+        {"1": "+5V_BUCK", "2": "GND"},
+        lcsc="C13585",
+        comment="10uF 50V X5R",
+        fp_short="1206",
+    ),
+    Comp(
+        "C23",
+        "10uF/50V",
+        "Capacitor_SMD.pretty/C_1206_3216Metric.kicad_mod",
+        60.1,
+        10,
+        270,
+        {"1": "+5V_BUCK", "2": "GND"},
+        lcsc="C13585",
+        comment="10uF 50V X5R",
+        fp_short="1206",
+    ),
+    Comp(
+        "C24",
+        "2.2nF",
+        "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
+        29.1,
+        16.5,
+        0,
+        {"1": "+5V_BUCK", "2": "BUCK_FB"},
+        lcsc="C1604",
+        comment="2.2nF 50V X7R (Buck Feed-Forward, TI C11)",
+        fp_short="0603",
+    ),
+    Comp(
+        "R42",
+        "1k",
+        "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
+        29.1,
+        19.5,
+        0,
+        {"1": "BUCK_FB", "2": "BUCK_COMP"},
+        lcsc="C21190",
+        comment="1k 1% (Buck Comp, TI R7)",
+        fp_short="0603",
+    ),
+    Comp(
+        "C25",
+        "100nF",
+        "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
+        26,
+        19.5,
+        0,
+        {"1": "BUCK_COMP", "2": "GND"},
+        lcsc="C14663",
+        comment="100nF 50V X7R (Buck Comp, TI C12)",
+        fp_short="0603",
+    ),
+    Comp(
+        "C26",
+        "150pF",
+        "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
+        34.5,
+        18,
+        90,
+        {"1": "BUCK_FB", "2": "GND"},
+        lcsc="C1594",
+        comment="150pF X7R (Buck Comp, TI C13)",
+        fp_short="0603",
+    ),
+    # Buck (5.29 V) / USB-C 5 V OR-ing diodes
     Comp(
         "D4",
         "SS34",
@@ -479,32 +567,37 @@ COMPONENTS: list[Comp] = [
         37.5,
         90,
         {
-            "2": "LED_CAN",  # PC12 (full 20mA GPIO -> LED2 Red; avoids LSE PC14 3mA limit!)
-            "3": "LED_STAT",  # PC13 (bottom-left -> LED1 White)
+            # Rev 2.2 rule: no output and no PhotoMOS/relay drive on a pin that the ROM bootloader
+            # (AN2606, STM32G0B1) drives or pulls: PA2/PA3 (USART2), PA4-PA7 (SPI1), PA9/PA10,
+            # PB6/PB7, PB10-PB15, PC10/PC11, PD0/PD1 (FDCAN1). PA6 (SPI1 MISO) is driven to 3.3 V!
+            "2": "LED_CAN",  # PC12 -> LED2 Red (active-HIGH)
             "6": "+3V3",  # VBAT
             "7": "+3V3",  # VREF+
-            "8": "+3V3",  # VDD
-            "9": "GND",  # VSS
+            "8": "+3V3",  # VDD/VDDA
+            "9": "GND",  # VSS/VSSA
             "10": "OSC_IN",  # PF0 (16 MHz HSE)
             "11": "OSC_OUT",  # PF1 (16 MHz HSE)
             "12": "NRST",  # PF2-NRST
-            "17": "ADC_WHL_CRM",  # PA0 (ADC1_IN0 -> WHL CRM bottom-right)
-            "18": "ADC_ES_CR_P",  # PA1 (ADC1_IN1 -> ES CR+ mid-right)
-            "19": "ADC_WHL_CR_P",  # PA2 (ADC1_IN2 -> WHL CR+ top-right)
-            "20": "CH_LKAS",  # PA3 -> U6
-            "21": "CH_DIST_UP",  # PA4 -> U3
-            "22": "CH_MAIN",  # PA5 -> U5
-            "23": "CH_SET",  # PA6 -> U2
-            "24": "CH_DIST_DN",  # PA7 -> U4
-            "27": "CH_RES",  # PB0 -> U1
-            "28": "RELAY_EN",  # PB1 -> Q1
+            "16": "CH_LKAS",  # PC3 -> U6
+            "17": "ADC_WHL_CRM",  # PA0 (ADC1_IN0)
+            "18": "ADC_ES_CRM",  # PA1 (ADC1_IN1)
+            "21": "ADC_ES_CR_P",  # PA4 (ADC1_IN4; bootloader: input, pull-down only)
+            "22": "ADC_WHL_CR_P",  # PA5 (ADC1_IN5; bootloader: input, pull-down only)
+            "25": "CH_DIST_UP",  # PC4 -> U3
+            "26": "CH_MAIN",  # PC5 -> U5
+            "27": "CH_SET",  # PB0 -> U2
+            "28": "CH_DIST_DN",  # PB1 -> U4
+            "29": "CH_RES",  # PB2 -> U1
+            "38": "RELAY_EN_CRP",  # PC6 -> Q1 -> K1 (CR+)
+            "39": "RELAY_EN_CRM",  # PC7 -> Q2 -> K2 (CRM)
             "43": "USB_DM",  # PA11 (USB FS DM)
             "44": "USB_DP",  # PA12 (USB FS DP)
             "45": "SWDIO",  # PA13
             "46": "SWCLK_BOOT0",  # PA14-BOOT0 (10k pulldown + 1k series SW1 to +3V3)
-            "50": "CAN_RX",  # PD0 (AF3 FDCAN1_RX)
-            "51": "CAN_TX",  # PD1 (AF3 FDCAN1_TX)
-            "52": "CAN_STB",  # PD2 (TJA1042T/3 Standby, pulled HIGH at boot)
+            "56": "LED_STAT",  # PD6 -> LED1 (active-HIGH; PC13 cannot source current)
+            "59": "CAN_STB",  # PB5 (TJA1042T/3 Standby, pulled HIGH at boot)
+            "62": "CAN_RX",  # PB8 (AF3 FDCAN1_RX; not a ROM-bootloader FDCAN pin)
+            "63": "CAN_TX",  # PB9 (AF3 FDCAN1_TX)
         },
         lcsc="C5143679",
         jlc_rot_offset=270,
@@ -527,26 +620,26 @@ COMPONENTS: list[Comp] = [
     ),
     Comp(
         "C8",
-        "15pF",
+        "12pF",
         "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
         33.0,
         54.0,
         0,
         {"1": "OSC_IN", "2": "GND"},
-        lcsc="C1644",
-        comment="15pF 50V C0G",
+        lcsc="C38523",
+        comment="12pF 50V C0G",
         fp_short="0603",
     ),
     Comp(
         "C9",
-        "15pF",
+        "12pF",
         "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
         42.0,
         54.0,
         0,
         {"1": "OSC_OUT", "2": "GND"},
-        lcsc="C1644",
-        comment="15pF 50V C0G",
+        lcsc="C38523",
+        comment="12pF 50V C0G",
         fp_short="0603",
     ),
     # MCU +3V3 Decoupling Caps (adjacent to U10 single VDD/VREF+/VBAT cluster + board rail)
@@ -554,49 +647,25 @@ COMPONENTS: list[Comp] = [
         "C7",
         "100nF",
         "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
-        30.0,
-        50.0,
-        0,
+        35.5,
+        45.75,
+        270,
         {"1": "+3V3", "2": "GND"},
         lcsc="C14663",
-        comment="100nF 50V X7R",
+        comment="100nF 50V X7R (U10 VDD, at the pin)",
         fp_short="0603",
     ),
     Comp(
         "C10",
-        "100nF",
-        "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
-        45.0,
-        50.0,
+        "10uF",
+        "Capacitor_SMD.pretty/C_0805_2012Metric.kicad_mod",
+        30.0,
+        49.0,
         0,
         {"1": "+3V3", "2": "GND"},
-        lcsc="C14663",
-        comment="100nF 50V X7R",
-        fp_short="0603",
-    ),
-    Comp(
-        "C11",
-        "100nF",
-        "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
-        48.0,
-        25.0,
-        0,
-        {"1": "+3V3", "2": "GND"},
-        lcsc="C14663",
-        comment="100nF 50V X7R",
-        fp_short="0603",
-    ),
-    Comp(
-        "C12",
-        "100nF",
-        "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
-        37.5,
-        26.0,
-        0,
-        {"1": "+3V3", "2": "GND"},
-        lcsc="C14663",
-        comment="100nF 50V X7R",
-        fp_short="0603",
+        lcsc="C15850",
+        comment="10uF 25V X5R",
+        fp_short="0805",
     ),
     # BOOT0 & NRST tactile buttons (R35=1k series limits current if BOOT0 pressed while ST-Link drives SWCLK LOW!)
     Comp(
@@ -661,7 +730,7 @@ COMPONENTS: list[Comp] = [
         comment="100nF 50V X7R",
         fp_short="0603",
     ),
-    # Status LEDs (White STAT on PC13 w/ 220R -> 1.4mA, Red CAN/MITM on PC12 w/ 1k -> 1.3mA)
+    # Status LEDs (white STAT on PD6 with 220R, red CAN/MITM on PC12 with 1k)
     Comp(
         "LED1",
         "WHITE",
@@ -722,8 +791,8 @@ COMPONENTS: list[Comp] = [
         0,
         {"1": "CAN_H", "2": "CAN_L", "3": "GND"},
         lcsc="C2687121",
-        jlc_rot_offset=180,
-        comment="PESD1CAN 24V 12pF CAN ESD",
+        jlc_rot_offset=270,
+        comment="PESD1CAN-type 24V CAN ESD (UMW)",
         fp_short="SOT-23",
     ),
     Comp(
@@ -744,7 +813,7 @@ COMPONENTS: list[Comp] = [
             "8": "CAN_STB",
         },
         lcsc="C132227",
-        jlc_rot_offset=0,
+        jlc_rot_offset=270,
         comment="NXP TJA1042T/3/1J CAN FD XCVR",
         fp_short="SOIC-8",
     ),
@@ -752,8 +821,8 @@ COMPONENTS: list[Comp] = [
         "C14",
         "100nF",
         "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
-        22.5,
-        26.5,
+        27.8,
+        31.4,
         0,
         {"1": "+5V", "2": "GND"},
         lcsc="C14663",
@@ -764,9 +833,9 @@ COMPONENTS: list[Comp] = [
         "C19",
         "100nF",
         "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
-        22.5,
-        36.5,
-        0,
+        20.0,
+        27.7,
+        90,
         {"1": "+3V3", "2": "GND"},
         lcsc="C14663",
         comment="100nF 50V X7R",
@@ -818,7 +887,7 @@ COMPONENTS: list[Comp] = [
         90,
         {
             "A1": "+5V",
-            "A2": "RELAY_COIL_N",
+            "A2": "RELAY_COIL_CRP_N",
             "11": "ES_CR_P",
             "12": "WHL_CR_P",
             "14": "ES_CR_P_IDLE",
@@ -826,7 +895,7 @@ COMPONENTS: list[Comp] = [
             "24": "SENSE_WHL_CR_P",
         },
         lcsc="C64399",
-        jlc_rot_offset=0,
+        jlc_rot_offset=270,
         comment="Hongfa HFD4/5-SR DC5 DPDT (-40..85C)",
         fp_short="G6K-2F-Y",
     ),
@@ -839,7 +908,7 @@ COMPONENTS: list[Comp] = [
         90,
         {
             "A1": "+5V",
-            "A2": "RELAY_COIL_N",
+            "A2": "RELAY_COIL_CRM_N",
             "11": "ES_CRM",
             "12": "WHL_CRM",
             "14": "ES_CRM_IDLE",
@@ -847,7 +916,7 @@ COMPONENTS: list[Comp] = [
             "24": "SENSE_WHL_CRM",
         },
         lcsc="C64399",
-        jlc_rot_offset=0,
+        jlc_rot_offset=270,
         comment="Hongfa HFD4/5-SR DC5 DPDT (-40..85C)",
         fp_short="G6K-2F-Y",
     ),
@@ -858,7 +927,7 @@ COMPONENTS: list[Comp] = [
         66.5,
         11.5,
         0,
-        {"1": "RELAY_GATE", "2": "GND", "3": "RELAY_COIL_N"},
+        {"1": "RELAY_GATE_CRP", "2": "GND", "3": "RELAY_COIL_CRP_N"},
         lcsc="C20917",
         jlc_rot_offset=180,
         comment="AO3400A 30V NMOS",
@@ -867,11 +936,11 @@ COMPONENTS: list[Comp] = [
     Comp(
         "D6",
         "1N4148WS",
-        "Diode_SMD.pretty/D_SOD-323F.kicad_mod",
+        "Diode_SMD.pretty/D_SOD-323_HandSoldering.kicad_mod",
         66.5,
         16.0,
         0,
-        {"1": "+5V", "2": "RELAY_COIL_N"},
+        {"1": "+5V", "2": "RELAY_COIL_CRP_N"},
         lcsc="C2128",
         jlc_rot_offset=0,
         comment="1N4148WS Flyback Diode",
@@ -884,7 +953,7 @@ COMPONENTS: list[Comp] = [
         60.0,
         19.5,
         0,
-        {"1": "RELAY_EN", "2": "RELAY_GATE"},
+        {"1": "RELAY_EN_CRP", "2": "RELAY_GATE_CRP"},
         lcsc="C21190",
         comment="1k 1%",
         fp_short="0603",
@@ -896,7 +965,58 @@ COMPONENTS: list[Comp] = [
         66.0,
         19.0,
         0,
-        {"1": "RELAY_GATE", "2": "GND"},
+        {"1": "RELAY_GATE_CRP", "2": "GND"},
+        lcsc="C25804",
+        comment="10k 1% (Fail-Safe Pulldown)",
+        fp_short="0603",
+    ),
+    # K2 (CRM) has its own driver: CRM can stay in copper bypass while CR+ is in MITM mode
+    Comp(
+        "Q2",
+        "AO3400A",
+        "Package_TO_SOT_SMD.pretty/SOT-23.kicad_mod",
+        66.5,
+        54.5,
+        0,
+        {"1": "RELAY_GATE_CRM", "2": "GND", "3": "RELAY_COIL_CRM_N"},
+        lcsc="C20917",
+        jlc_rot_offset=180,
+        comment="AO3400A 30V NMOS",
+        fp_short="SOT-23",
+    ),
+    Comp(
+        "D8",
+        "1N4148WS",
+        "Diode_SMD.pretty/D_SOD-323_HandSoldering.kicad_mod",
+        66.5,
+        59,
+        0,
+        {"1": "+5V", "2": "RELAY_COIL_CRM_N"},
+        lcsc="C2128",
+        jlc_rot_offset=0,
+        comment="1N4148WS Flyback Diode",
+        fp_short="SOD-323",
+    ),
+    Comp(
+        "R38",
+        "1k",
+        "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
+        60,
+        58.5,
+        0,
+        {"1": "RELAY_EN_CRM", "2": "RELAY_GATE_CRM"},
+        lcsc="C21190",
+        comment="1k 1%",
+        fp_short="0603",
+    ),
+    Comp(
+        "R39",
+        "10k",
+        "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
+        66,
+        50.5,
+        0,
+        {"1": "RELAY_GATE_CRM", "2": "GND"},
         lcsc="C25804",
         comment="10k 1% (Fail-Safe Pulldown)",
         fp_short="0603",
@@ -966,14 +1086,14 @@ COMPONENTS: list[Comp] = [
     # --- Wheel Button ADC Sense Networks ---
     Comp(
         "R11",
-        "3.9k",
+        "1k",
         "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
         54.5,
         23.5,
         0,
-        {"1": "+5V", "2": "SENSE_WHL_CR_P"},
-        lcsc="C23018",
-        comment="3.9k 1% (WHL CR+ Pullup)",
+        {"1": "+3V3", "2": "SENSE_WHL_CR_P"},
+        lcsc="C21190",
+        comment="1k 1% (WHL CR+ Pullup to 3V3)",
         fp_short="0603",
     ),
     Comp(
@@ -984,18 +1104,6 @@ COMPONENTS: list[Comp] = [
         26.5,
         0,
         {"1": "SENSE_WHL_CR_P", "2": "ADC_WHL_CR_P"},
-        lcsc="C25804",
-        comment="10k 1%",
-        fp_short="0603",
-    ),
-    Comp(
-        "R29",
-        "10k",
-        "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
-        54.5,
-        29.5,
-        0,
-        {"1": "ADC_WHL_CR_P", "2": "GND"},
         lcsc="C25804",
         comment="10k 1%",
         fp_short="0603",
@@ -1014,14 +1122,14 @@ COMPONENTS: list[Comp] = [
     ),
     Comp(
         "R12",
-        "3.9k",
+        "1k",
         "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
         54.5,
         55.0,
         0,
-        {"1": "+5V", "2": "SENSE_WHL_CRM"},
-        lcsc="C23018",
-        comment="3.9k 1% (WHL CRM Pullup)",
+        {"1": "+3V3", "2": "SENSE_WHL_CRM"},
+        lcsc="C21190",
+        comment="1k 1% (WHL CRM Pullup to 3V3)",
         fp_short="0603",
     ),
     Comp(
@@ -1032,18 +1140,6 @@ COMPONENTS: list[Comp] = [
         52.0,
         0,
         {"1": "SENSE_WHL_CRM", "2": "ADC_WHL_CRM"},
-        lcsc="C25804",
-        comment="10k 1%",
-        fp_short="0603",
-    ),
-    Comp(
-        "R31",
-        "10k",
-        "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
-        54.5,
-        49.0,
-        0,
-        {"1": "ADC_WHL_CRM", "2": "GND"},
         lcsc="C25804",
         comment="10k 1%",
         fp_short="0603",
@@ -1097,18 +1193,55 @@ COMPONENTS: list[Comp] = [
         comment="100nF 50V X7R",
         fp_short="0603",
     ),
+    # ES_CRM high-Z monitor (100k/100k) -> PA1 (read-back of the synthesized CRM value)
+    Comp(
+        "R40",
+        "100k",
+        "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
+        54.5,
+        44.5,
+        0,
+        {"1": "ES_CRM", "2": "ADC_ES_CRM"},
+        lcsc="C25803",
+        comment="100k 1% (ES CRM Monitor)",
+        fp_short="0603",
+    ),
+    Comp(
+        "R41",
+        "100k",
+        "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
+        54.5,
+        47.5,
+        0,
+        {"1": "ADC_ES_CRM", "2": "GND"},
+        lcsc="C25803",
+        comment="100k 1%",
+        fp_short="0603",
+    ),
+    Comp(
+        "C21",
+        "100nF",
+        "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
+        50.5,
+        46.5,
+        0,
+        {"1": "ADC_ES_CRM", "2": "GND"},
+        lcsc="C14663",
+        comment="100nF 50V X7R",
+        fp_short="0603",
+    ),
     # --- 6x SUPSiC GAQY212GS PhotoMOS Relays (SOP-4, Ron ~0.24 Ohm, -40..+85C) + Channel Resistors ---
     # U1: RES/+ (2.2k + 120R = 2,320 Ohm)
     Comp(
         "U1",
         "GAQY212GS",
-        "Package_SO.pretty/SOP-4_3.8x4.1mm_P2.54mm.kicad_mod",
+        "Package_SO.pretty/SO-4_4.4x4.3mm_P2.54mm.kicad_mod",
         65.5,
         24.5,
         0,
         {"1": "LED_RES", "2": "GND", "3": "CRG", "4": "SW_RES"},
         lcsc="C7435107",
-        jlc_rot_offset=0,
+        jlc_rot_offset=90,
         comment="GAQY212GS PhotoMOS (RES/+)",
         fp_short="SOP-4",
     ),
@@ -1152,13 +1285,13 @@ COMPONENTS: list[Comp] = [
     Comp(
         "U2",
         "GAQY212GS",
-        "Package_SO.pretty/SOP-4_3.8x4.1mm_P2.54mm.kicad_mod",
+        "Package_SO.pretty/SO-4_4.4x4.3mm_P2.54mm.kicad_mod",
         65.5,
         32.5,
         0,
         {"1": "LED_SET", "2": "GND", "3": "CRG", "4": "SW_SET"},
         lcsc="C7435107",
-        jlc_rot_offset=0,
+        jlc_rot_offset=90,
         comment="GAQY212GS PhotoMOS (SET/-)",
         fp_short="SOP-4",
     ),
@@ -1202,13 +1335,13 @@ COMPONENTS: list[Comp] = [
     Comp(
         "U3",
         "GAQY212GS",
-        "Package_SO.pretty/SOP-4_3.8x4.1mm_P2.54mm.kicad_mod",
+        "Package_SO.pretty/SO-4_4.4x4.3mm_P2.54mm.kicad_mod",
         65.5,
         40.5,
         0,
         {"1": "LED_DIST_UP", "2": "GND", "3": "CRG", "4": "SW_DIST_UP"},
         lcsc="C7435107",
-        jlc_rot_offset=0,
+        jlc_rot_offset=90,
         comment="GAQY212GS PhotoMOS (DIST+)",
         fp_short="SOP-4",
     ),
@@ -1240,13 +1373,13 @@ COMPONENTS: list[Comp] = [
     Comp(
         "U4",
         "GAQY212GS",
-        "Package_SO.pretty/SOP-4_3.8x4.1mm_P2.54mm.kicad_mod",
+        "Package_SO.pretty/SO-4_4.4x4.3mm_P2.54mm.kicad_mod",
         79.5,
         23.0,
         0,
         {"1": "LED_DIST_DN", "2": "GND", "3": "CRG", "4": "ES_CR_P"},
         lcsc="C7435107",
-        jlc_rot_offset=0,
+        jlc_rot_offset=90,
         comment="GAQY212GS PhotoMOS (DIST-)",
         fp_short="SOP-4",
     ),
@@ -1266,13 +1399,13 @@ COMPONENTS: list[Comp] = [
     Comp(
         "U5",
         "GAQY212GS",
-        "Package_SO.pretty/SOP-4_3.8x4.1mm_P2.54mm.kicad_mod",
+        "Package_SO.pretty/SO-4_4.4x4.3mm_P2.54mm.kicad_mod",
         79.5,
         31.0,
         0,
         {"1": "LED_MAIN", "2": "GND", "3": "CRG", "4": "ES_CRM"},
         lcsc="C7435107",
-        jlc_rot_offset=0,
+        jlc_rot_offset=90,
         comment="GAQY212GS PhotoMOS (MAIN)",
         fp_short="SOP-4",
     ),
@@ -1292,13 +1425,13 @@ COMPONENTS: list[Comp] = [
     Comp(
         "U6",
         "GAQY212GS",
-        "Package_SO.pretty/SOP-4_3.8x4.1mm_P2.54mm.kicad_mod",
+        "Package_SO.pretty/SO-4_4.4x4.3mm_P2.54mm.kicad_mod",
         79.5,
         39.0,
         0,
         {"1": "LED_LKAS", "2": "GND", "3": "CRG", "4": "SW_LKAS"},
         lcsc="C7435107",
-        jlc_rot_offset=0,
+        jlc_rot_offset=90,
         comment="GAQY212GS PhotoMOS (LKAS)",
         fp_short="SOP-4",
     ),
@@ -1356,6 +1489,12 @@ def kicad_rot_point(lx: float, ly: float, deg: float) -> tuple[float, float]:
 def parse_footprint_pads(comp: Comp) -> tuple[str, list[PadInfo]]:
     fp_path = FP_ROOT / comp.fp_rel
     raw = fp_path.read_text()
+    if comp.ref in ("K1", "K2"):
+        # Land pattern for the two sources: Omron G6K-2F-Y (pad 2.6..4.4 mm from the center line)
+        # and Hongfa HFD4-S (recommended pad 2.1..4.25 mm). The pad is the union: 2.1..4.4 mm.
+        assert raw.count("(size 1.8 0.8)") == 8, "unexpected G6K-2F-Y footprint"
+        raw = raw.replace("(at -3.5 ", "(at -3.25 ").replace("(at 3.5 ", "(at 3.25 ")
+        raw = raw.replace("(size 1.8 0.8)", "(size 2.3 0.8)")
 
     pads: list[PadInfo] = []
     i = 0
@@ -1515,6 +1654,10 @@ def embed_footprint(comp: Comp, raw: str, net_ids: dict[str, int]) -> str:
             return blk[:-1] + f'\n\t\t(net {nid} "{net}")\n\t)'
         return blk
 
+    # KF2EDGR-3.81 datasheet: PCB hole 1.40 mm (+0.10/-0). The Phoenix MC footprint has 1.2 mm.
+    if comp.ref in ("J1", "J2"):
+        body = body.replace("(drill 1.2)", "(drill 1.4)")
+
     body = replace_balanced(body, '(property "Reference"', repl_ref)
     body = replace_balanced(body, '(property "Value"', repl_val)
     body = replace_balanced(body, "(pad ", repl_pad)
@@ -1645,7 +1788,7 @@ def route_board(
     def pad_escape(p: PadInfo) -> tuple[float, float, int]:
         """Escape fine-pitch 0.5mm pads cleanly outward past pad outer edge (+0.75mm) to grid nodes."""
         if p.comp_ref == "U10":
-            # LQFP-48 pad outer edge is +0.75mm from pad center; 1.75mm puts escape tip 1.0mm clear of pad!
+            # LQFP-64 pad outer edge is +0.75mm from pad center; 1.75mm puts escape tip 1.0mm clear of pad!
             dist = 1.75
             dx, dy = p.wx - u10_cx, p.wy - u10_cy
             if abs(dx) > abs(dy):
@@ -1883,6 +2026,20 @@ def route_board(
     else:
         u10_vdd_via_xy = (u10_cx, u10_cy)
 
+    # Rev 2.2: short direct stub from the U10 supply cluster (pin 6) to the +3V3 pad of C7 (100 nF at the pin)
+    c7_p1 = next((p for p in all_pads if p.comp_ref == "C7" and p.pad_num == "1"), None)
+    u10_p6 = next(
+        (p for p in all_pads if p.comp_ref == "U10" and p.pad_num == "6"), None
+    )
+    if c7_p1 and u10_p6 and c7_p1.net == "+3V3":
+        stub_y = round((c7_p1.wy - 0.25) / GRID) * GRID
+        for a, b in (
+            ((u10_p6.wx, u10_p6.wy), (u10_p6.wx, stub_y)),
+            ((u10_p6.wx, stub_y), (c7_p1.wx, stub_y)),
+        ):
+            segments.append(Segment(a[0], a[1], b[0], b[1], 0.25, "F.Cu", "+3V3"))
+            mark_segment_cells(a[0], a[1], b[0], b[1], 0, "+3V3")
+
     # Direct copper ties for multi-pad same-pin components (SW1/SW2/U9) and J3/X1 GND pads so KiCad DRC has 0 unconnected pads!
     # 1) U9 SOT-223 Pin 2 <-> Tab Pin 2 straight across body
     u9_p2 = [p for p in all_pads if p.comp_ref == "U9" and p.pad_num == "2"]
@@ -1991,8 +2148,27 @@ def route_board(
             vias.append(Via(vx, vy, 0.55, 0.30, "GND"))
             mark_via_cells(vx, vy, "GND")
 
+    # Rev 2.2: GND pads that the post-route via search cannot reach get their via before signal routing.
+    # The via goes 1.25 mm outward (away from the other pad of the same 2-pad part).
+    for p in all_pads:
+        if p.net != "GND" or (p.comp_ref, p.pad_num) not in PRE_GND_VIA:
+            continue
+        other = next(
+            (q for q in all_pads if q.comp_ref == p.comp_ref and q is not p), None
+        )
+        if other is None:
+            continue
+        dn = math.hypot(p.wx - other.wx, p.wy - other.wy) or 1.0
+        ux, uy = (p.wx - other.wx) / dn, (p.wy - other.wy) / dn
+        vx = round((p.wx + ux * 1.25) / GRID) * GRID
+        vy = round((p.wy + uy * 1.25) / GRID) * GRID
+        segments.append(Segment(p.wx, p.wy, vx, vy, 0.25, "F.Cu", "GND"))
+        mark_segment_cells(p.wx, p.wy, vx, vy, 0, "GND")
+        vias.append(Via(vx, vy, 0.55, 0.30, "GND"))
+        mark_via_cells(vx, vy, "GND")
+
     # Place clean deterministic non-crossing >=1.00mm-pitch staircase fanout on all 4 sides of U10!
-    # Include U10's 4 GND pins (8, 23, 35, 47) in the fanout so they get clean >=1.00mm-spaced GND vias at exit!
+    # Include the GND pin of U10 in the fanout so they get clean >=1.00mm-spaced GND vias at exit!
     pad_attach: dict[int, tuple[float, float, int]] = {}
     u10_sides: dict[str, list[PadInfo]] = {"L": [], "R": [], "T": [], "B": []}
     for p in all_pads:
@@ -2241,6 +2417,7 @@ def route_board(
             or (p.comp_ref == "D7" and p.pad_num == "3")
             or (p.comp_ref == "C19" and p.pad_num == "2")
             or (p.comp_ref == "X1" and p.pad_num in ("2", "4"))
+            or (p.comp_ref, p.pad_num) in PRE_GND_VIA
         ):
             continue
         if any(math.hypot(p.wx - sx, p.wy - sy) < 0.2 for sx, sy in seen_gnd_xy):
@@ -2251,8 +2428,8 @@ def route_board(
         best_via = None
         px, py = gx(p.wx), gy(p.wy)
         cands: list[tuple[float, int, int]] = []
-        for dy in range(-16, 17):
-            for dx in range(-16, 17):
+        for dy in range(-24, 25):
+            for dx in range(-24, 25):
                 cx, cy = px + dx, py + dy
                 if cx < 4 or cx >= NX - 4 or cy < 4 or cy >= NY - 4:
                     continue
@@ -2260,10 +2437,11 @@ def route_board(
                     continue
                 if cell_free(cx, cy, 0, "GND", 2) and cell_free(cx, cy, 1, "GND", 2):
                     d = math.hypot(cx * GRID - p.wx, cy * GRID - p.wy)
-                    if 0.7 <= d <= 4.5:
+                    if 0.7 <= d <= 6.0:
                         cands.append((d, cx, cy))
         cands.sort()
-        for d, cx, cy in cands[:8]:
+        # Rev 2.2: try many candidate spots (the nearest ones can be behind a wall of signal tracks)
+        for d, cx, cy in cands[:120]:
             path = astar(px, py, 0, cx, cy, 0, "GND", r=1)
             if path is not None:
                 best_path = path
@@ -2279,11 +2457,44 @@ def route_board(
                     lname = "F.Cu" if a[0] == 0 else "B.Cu"
                     segments.append(Segment(a[1], a[2], b[1], b[2], 0.25, lname, "GND"))
                     mark_segment_cells(a[1], a[2], b[1], b[2], a[0], "GND")
+                elif a[0] != b[0]:
+                    # Rev 2.2 fix: a layer change in the path needs its own via
+                    vias.append(Via(a[1], a[2], 0.55, 0.30, "GND"))
+                    mark_via_cells(a[1], a[2], "GND")
             vias.append(Via(vx, vy, 0.55, 0.30, "GND"))
             mark_via_cells(vx, vy, "GND")
             gnd_vias_added += 1
         else:
-            print(f"  [WARN] No direct GND via for {p.comp_ref}.{p.pad_num}")
+            # Rev 2.2 fallback: F.Cu track to the nearest other GND pad (that pad has its own via)
+            tied = False
+            others = sorted(
+                (
+                    q
+                    for q in nets.get("GND", [])
+                    if q is not p and not q.is_npth and q.comp_ref != p.comp_ref
+                ),
+                key=lambda q: math.hypot(q.wx - p.wx, q.wy - p.wy),
+            )
+            for q in others[:6]:
+                path = astar(px, py, 0, gx(q.wx), gy(q.wy), 0, "GND", r=1)
+                if path is None or any(lay != 0 for lay, _, _ in path):
+                    continue
+                pts_w = [(lay, x * GRID, y * GRID) for lay, x, y in path]
+                pts_w.insert(0, (0, p.wx, p.wy))
+                pts_w.append((0, q.wx, q.wy))
+                for a, b in itertools.pairwise(pts_w):
+                    if math.hypot(b[1] - a[1], b[2] - a[2]) > 1e-4:
+                        segments.append(
+                            Segment(a[1], a[2], b[1], b[2], 0.25, "F.Cu", "GND")
+                        )
+                        mark_segment_cells(a[1], a[2], b[1], b[2], 0, "GND")
+                tied = True
+                print(
+                    f"  [INFO] {p.comp_ref}.{p.pad_num} GND tied to {q.comp_ref}.{q.pad_num}"
+                )
+                break
+            if not tied:
+                print(f"  [WARN] No direct GND via for {p.comp_ref}.{p.pad_num}")
 
     for y_mm in range(10, int(BOARD_H) - 6, 12):
         for x_mm in range(14, int(BOARD_W) - 10, 12):
@@ -2398,7 +2609,18 @@ def build_pcb(
 
     # Clean silkscreen labels positioned away from pads & board edges
     silk_labels = [
-        ("EYESIGHT CAN INTERPOSER v2.1", 49.0, 2.5, 1.0, 0.16, "F.SilkS"),
+        ("EYESIGHT CAN INTERPOSER v2.2", 49.0, 2.5, 1.0, 0.16, "F.SilkS"),
+        # Front pin names at the two terminal blocks (no need to turn the board over)
+        ("12V", 12.3, 10.2, 0.8, 0.13, "F.SilkS"),
+        ("GND", 12.0, 14.0, 0.8, 0.13, "F.SilkS"),
+        ("H", 12.0, 20.1, 0.8, 0.13, "F.SilkS"),
+        ("L", 12.0, 23.9, 0.8, 0.13, "F.SilkS"),
+        ("W+", 85.8, 43.5, 0.8, 0.13, "F.SilkS"),
+        ("WM", 85.8, 39.7, 0.8, 0.13, "F.SilkS"),
+        ("G", 86.1, 35.9, 0.8, 0.13, "F.SilkS"),
+        ("E+", 85.8, 31.2, 0.8, 0.13, "F.SilkS"),
+        ("EM", 85.8, 28.3, 0.8, 0.13, "F.SilkS"),
+        ("G", 86.1, 24.5, 0.8, 0.13, "F.SilkS"),
         (
             "SUBARU GEN2 (STM32G0B1 + TJA1042 + TPS5430 + MITM)",
             49.0,
@@ -2409,7 +2631,7 @@ def build_pcb(
         ),
         # Back silkscreen summary + pinout legend (plenty of clear solder-mask area!)
         (
-            "nixpilot / openpilot-nix  -  Subaru Gen2 EyeSight CAN Interposer v2.1",
+            "nixpilot / openpilot-nix  -  Subaru Gen2 EyeSight CAN Interposer v2.2",
             49.0,
             12.0,
             1.05,
@@ -2433,7 +2655,7 @@ def build_pcb(
             "B.SilkS",
         ),
         (
-            "USB-C DFU: Blank chip auto-DFU; after flash hold BOOT + tap RST",
+            "USB-C DFU: blank chip auto-DFU; BOOT btn needs nBOOT_SEL=0 (FW sets it)",
             49.0,
             34.0,
             0.95,
@@ -2559,9 +2781,9 @@ def build_sch() -> str:
         "\t(title_block",
         '\t\t(title "Subaru Ascent 2023 EyeSight CAN + Full In-Line Cruise Switch Interposer")',
         '\t\t(date "2026-12-29")',
-        '\t\t(rev "2.0")',
+        '\t\t(rev "2.2")',
         '\t\t(company "openpilot-nix / nixpilot")',
-        '\t\t(comment 1 "MCU: STM32G0B1RBT6 (FDCAN1 PD0/PD1 + Native USB-C DFU PA11/PA12) + TJA1042T/3/1J")',
+        '\t\t(comment 1 "MCU: STM32G0B1RBT6 (FDCAN1 PB8/PB9 + USB-C DFU PA11/PA12) + TJA1042T/3/1J")',
         '\t\t(comment 2 "Fail-Safe: 2x Hongfa HFD4/5-SR DPDT NC Pass-Through + 6x GAQY212GS PhotoMOS (-40..+85C)")',
         "\t)",
         "\t(lib_symbols",
@@ -2711,20 +2933,26 @@ def write_jlcpcb_bom_cpl():
             if c.dnp or not c.lcsc:
                 continue
             cx, cy = c.x, c.y
-            # KiCad PhoenixContact_MC footprints anchor origin at Pin 1 instead of housing center;
-            # JLCPCB CPL centers the 3D/THT connector body at its true F.Fab centroid
-            # (local mid_x = (N-1)*3.81/2, local mid_y = +3.40 mm toward the mating opening).
+            # The KiCad PhoenixContact_MC footprint origin is pin 1. The JLCPCB (EasyEDA) origin of
+            # KF2EDGR-3.81 is the center of the pin row: local mid_x = (N-1)*3.81/2, mid_y = 0.
             if c.ref in ("J1", "J2"):
                 _, pads = parse_footprint_pads(c)
                 n_pins = len(pads)
                 lx_mid = (n_pins - 1) * 3.81 / 2.0
-                ly_mid = 3.40
+                ly_mid = 0.0
                 dx, dy = kicad_rot_point(lx_mid, ly_mid, c.rot)
+                cx, cy = c.x + dx, c.y + dy
+            if c.ref == "J3":
+                # The EasyEDA origin of TYPE-C-31-M-12 is 1.5 mm from the KiCad origin, toward the pad row
+                dx, dy = kicad_rot_point(0.0, J3_JLC_DY, c.rot)
                 cx, cy = c.x + dx, c.y + dy
             jlc_rot = (c.rot + c.jlc_rot_offset) % 360.0
             w.writerow([c.ref, f"{cx:.4f}mm", f"{-cy:.4f}mm", "Top", f"{jlc_rot:g}"])
 
     print(f"Wrote {bom_path} ({len(groups)} unique LCSC parts) and {cpl_path}")
+
+
+J3_JLC_DY = -1.5
 
 
 def main() -> int:

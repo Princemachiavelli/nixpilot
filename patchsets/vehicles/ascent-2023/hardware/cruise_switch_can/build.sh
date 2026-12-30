@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Build all outputs of the cruise_switch_can board and run all checks.
+# Usage (from the repository root or from this directory):
+#   nix shell nixpkgs#kicad-small nixpkgs#python3 nixpkgs#ngspice nixpkgs#librsvg nixpkgs#zip nixpkgs#poppler-utils -c \
+#     patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/build.sh
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+
+mfg=manufacturing
+gerbers="$mfg/gerbers"
+mkdir -p "$gerbers"
+
+echo "== 1. Generate the PCB, the schematic, the BOM and the CPL"
+python3 generate_board.py
+
+echo "== 2. KiCad DRC (errors stop the build; zones are filled and saved)"
+kicad-cli pcb drc --refill-zones --save-board --severity-error --exit-code-violations \
+  -o "$mfg/drc_errors.txt" cruise_switch_can.kicad_pcb
+# Full report with warnings, for review (does not stop the build)
+kicad-cli pcb drc --severity-all -o "$mfg/drc_all.txt" cruise_switch_can.kicad_pcb >/dev/null || true
+
+echo "== 3. Netlist, pinout and placement rules"
+python3 verify_design.py
+
+echo "== 4. KiCad ERC and schematic-to-PCB netlist parity"
+python3 verify_erc.py
+
+echo "== 5. ngspice DC analysis"
+python3 verify_spice.py
+
+echo "== 6. Gerbers, drill files and the zip for the PCB manufacturer"
+rm -f "$gerbers"/* "$mfg/gerbers.zip"
+kicad-cli pcb export gerbers -o "$gerbers/" \
+  --layers F.Cu,B.Cu,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts \
+  cruise_switch_can.kicad_pcb >/dev/null
+kicad-cli pcb export drill -o "$gerbers/" --format excellon \
+  --generate-map --map-format gerberx2 cruise_switch_can.kicad_pcb >/dev/null
+(cd "$gerbers" && zip -q -X ../gerbers.zip ./*)
+
+echo "== 7. Schematic PDF and board pictures"
+kicad-cli sch export pdf -o "$mfg/schematic.pdf" cruise_switch_can.kicad_sch >/dev/null
+kicad-cli pcb export svg -o "$mfg/board_top.svg" --layers F.Cu,F.SilkS,Edge.Cuts \
+  --mode-single --page-size-mode 2 --exclude-drawing-sheet cruise_switch_can.kicad_pcb >/dev/null
+kicad-cli pcb export svg -o "$mfg/board_bottom.svg" --layers B.Cu,B.SilkS,Edge.Cuts --mirror \
+  --mode-single --page-size-mode 2 --exclude-drawing-sheet cruise_switch_can.kicad_pcb >/dev/null
+rsvg-convert -w 1800 -b white "$mfg/board_top.svg" -o "$mfg/board_top.png"
+rsvg-convert -w 1800 -b white "$mfg/board_bottom.svg" -o "$mfg/board_bottom.png"
+
+echo "== 8. Harness schematics (symbol library, ERC, PDF, PNG)"
+python3 generate_harnesses.py
+for name in harness_comma_subaru_d_v3 harness_konik_subaru_d_v1_swapped system_architecture; do
+  kicad-cli sch erc --severity-error --exit-code-violations -o "$mfg/erc_$name.rpt" "$name.kicad_sch" >/dev/null
+  kicad-cli sch export pdf -o "$mfg/$name.pdf" "$name.kicad_sch" >/dev/null
+  pdftoppm -png -r 100 -singlefile "$mfg/$name.pdf" "$mfg/$name"
+done
+
+echo "== Done: all checks passed, outputs are in $mfg/"

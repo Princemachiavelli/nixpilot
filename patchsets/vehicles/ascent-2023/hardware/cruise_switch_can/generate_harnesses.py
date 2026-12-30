@@ -4,7 +4,7 @@
   2. Steering-Wheel Cruise Switch Resistor Ladder & EyeSight Pull-Up Circuit
   3. Harness Variant A: Comma Subaru D (New Gen2 / v3 — 18-pin Molex 501646-1800)
   4. Harness Variant B: Konik Subaru D (Gen1 / v1 — 26-pin Molex 501646-2600 w/ 4-pair CAN swap)
-  5. Complete Dual-Bus System Schematic linking EyeSight <-> Harnesses <-> Interposer PCB v2.1 <-> Vehicle
+  5. Complete Dual-Bus System Schematic linking EyeSight <-> Harnesses <-> Interposer PCB v2.2 <-> Vehicle
 
 Every pin number, wire color, connector MPN, and resistor value is traced to primary sources:
   - commaai/hardware harness/v3/Subaru_D_Harness.pdf (2025-03-07)
@@ -33,11 +33,21 @@ def uid(seed: str) -> str:
 # ---------------------------------------------------------------------------
 RF21_PINS: list[tuple[int, str, str, str]] = [
     # (pin_num, subaru_fsm_label, comma_d_wire_color, role)
-    (1, "A_S_CAN_L [GRN]", "GREEN", "(H)_A/S Chassis CAN_L (CAN2_L cam / CAN0_L car)"),
+    (
+        1,
+        "A_S_CAN_L [GRN]",
+        "GREEN",
+        "(H)_A/S (Advanced Safety) CAN_L (CAN2_L cam / CAN0_L car)",
+    ),
     (2, "PU1_CAN_L [BLU]", "BLUE", "P/U1 Powertrain/ACC CAN_L (CAN1_L)"),
     (3, "NC_3", "EMPTY", "Unused cavity"),
-    (4, "PT11 [BLU/WHT]", "BLUE/WHITE", "Pass-through PT11"),
-    (5, "HRLY_PT4 [PUR]", "PURPLE", "Headlight Relay / Pass-through PT4"),
+    (
+        4,
+        "PT11 [BLU/WHT]",
+        "BLUE/WHITE",
+        "LOCAL CAN2-L (2023 Ascent FSM) / Pass-through PT11",
+    ),
+    (5, "HRLY_PT4 [PUR]", "PURPLE", "Heater relay control / Pass-through PT4"),
     (
         6,
         "LIN_OPT [NC_USDM]",
@@ -46,20 +56,20 @@ RF21_PINS: list[tuple[int, str, str, str]] = [
     ),
     (
         7,
-        "CRG_PT2 [WHAT]",
+        "CRG_PT2 [WHT]",
         "WHITE",
         "Cruise Switch Ground CRG (Roll Conn Pin 4, <1R to GND)",
     ),
-    (8, "GND_PT1 [GRY]", "GREY", "EyeSight Shield/Signal GND (PT1)"),
+    (8, "GND_PT1 [GRY]", "GREY", "EyeSight GND (PT1)"),
     (9, "IG_IGN [BRN]", "BROWN", "Switched +12V Ignition (IGN)"),
     (10, "BATT_12VIN [RED]", "RED", "Constant +12V Battery (+B / 12VIN)"),
     (11, "GND_MAIN [BLK]", "BLACK", "Main Chassis Ground (GND)"),
-    (12, "HTHR_PT3 [YEL]", "YELLOW", "Heater / Pass-through PT3"),
+    (12, "HTHR_PT3 [YEL]", "YELLOW", "Heater thermistor / Pass-through PT3"),
     (
         13,
         "A_S_CAN_H [ORN]",
         "ORANGE",
-        "(H)_A/S Chassis CAN_H (CAN2_H cam / CAN0_H car)",
+        "(H)_A/S (Advanced Safety) CAN_H (CAN2_H cam / CAN0_H car)",
     ),
     (
         14,
@@ -68,7 +78,12 @@ RF21_PINS: list[tuple[int, str, str, str]] = [
         "P/U1 Powertrain/ACC CAN_H (CAN1_H; Black on Konik)",
     ),
     (15, "NC_15", "EMPTY", "Unused cavity"),
-    (16, "PT12 [GRY/WHT]", "GREY/WHITE", "Pass-through PT12"),
+    (
+        16,
+        "PT12 [GRY/WHT]",
+        "GREY/WHITE",
+        "LOCAL CAN2-H (2023 Ascent FSM) / Pass-through PT12",
+    ),
     (17, "NC_17", "EMPTY", "Unused cavity"),
     (18, "NC_18", "EMPTY", "Unused cavity"),
     (
@@ -81,7 +96,7 @@ RF21_PINS: list[tuple[int, str, str, str]] = [
         20,
         "CRM_PT9 [PUR/WHT]",
         "PURPLE/WHITE",
-        "Cruise Ladder 2 CRM (Roll Pin 12: MAIN/LKAS/LIM)",
+        "Cruise Ladder 2 CRM (Roll Pin 12: MAIN/LKAS)",
     ),
     (21, "IG2_PT8 [BRN/BLK]", "BROWN/BLACK", "Secondary IG / Pass-through PT8"),
     (22, "GND2_PT7 [RED/BLK]", "RED/BLACK", "Secondary GND / Pass-through PT7"),
@@ -285,8 +300,8 @@ def build_symbol_library() -> tuple[
         ),
         "Interposer_PCB_v2_1": (
             "MOD",
-            "Cruise_CAN_Interposer_v2.1",
-            "STM32G0B1RBT6 + TJA1042T/3 + 2x HFD4/5-SR Fail-Safe MITM Interposer PCB v2.1",
+            "Cruise_CAN_Interposer_v2.2",
+            "STM32G0B1RBT6 + TJA1042T/3 + 2x HFD4/5-SR Fail-Safe MITM Interposer PCB v2.2",
             "README.md",
             ip_left,
             ip_right,
@@ -502,7 +517,7 @@ def main() -> int:
         "2": "CAM_PU1_CAN1_L",
         "4": "PT11_BLUWHT",
         "5": "PT4_HRLY_PURP",
-        "7": "CRG_PT2_WHAT",
+        "7": "CRG_PT2_WHT",
         "8": "PT1_GND_GRY",
         "9": "CAM_IGN_BRN",
         "10": "CAM_12VIN_RED",
@@ -523,7 +538,7 @@ def main() -> int:
         "2": "CAR_PU1_CAN1_L",
         "4": "PT11_BLUWHT",
         "5": "PT4_HRLY_PURP",
-        "7": "CRG_PT2_WHAT",
+        "7": "CRG_PT2_WHT",
         "8": "PT1_GND_GRY",
         "9": "CAR_IGN_BRN",
         "10": "CAR_12VIN_RED",
@@ -560,7 +575,7 @@ def main() -> int:
     v3_sw_nets = {
         "11": "WHL_CR_PLUS_PT10",
         "12": "WHL_CRM_PT9",
-        "4": "CRG_PT2_WHAT",
+        "4": "CRG_PT2_WHT",
     }
     v3_interposer_nets = {
         "1": "CAR_IGN_BRN",
@@ -569,10 +584,10 @@ def main() -> int:
         "4": "CAR_PU1_CAN1_L",
         "5": "WHL_CR_PLUS_PT10",
         "6": "WHL_CRM_PT9",
-        "7": "CRG_PT2_WHAT",
+        "7": "CRG_PT2_WHT",
         "8": "ES_CR_PLUS_PT10",
         "9": "ES_CRM_PT9",
-        "10": "CRG_PT2_WHAT",
+        "10": "CRG_PT2_WHT",
     }
 
     v3_notes = [
@@ -589,7 +604,7 @@ def main() -> int:
                 "  • Harness Box plug:        Molex 501646-1800 (iGrid 2.0mm 18-pos, contacts 501648-1000)\n"
                 "  • Bus 0 termination:       40mm GREY loopback installed P3 <-> P5 (120 Ohm Bus 0 term per v3 PDF)\n"
                 "  • Pass-throughs PT1-PT12:  Routed directly 1318917-1 <-> 1376103-1 (not via 18-pin box).\n\n"
-                "Role in Car: Breaks (H)_A/S Chassis CAN (Rf21 Pins 13/1) across Harness Box #1 NC relay;\n"
+                "Role in Car: Breaks (H)_A/S (Advanced Safety) CAN (Rf21 Pins 13/1) across Harness Box #1 NC relay;\n"
                 "taps P/U1 CAN (Rf21 Pins 14/2) pass-through on CAN1. Inline MITM breaks PT10 (Pin 19 CR+) & PT9 (Pin 20 CRM)."
             ),
             25.4,
@@ -606,11 +621,11 @@ def main() -> int:
                 "  • RES / +:        ~1,470 Ohm  | EyeSight IG-ON: 1.6 - 1.8 V  | Parallel R7(2.2k)+R8(120R)=2,320R -> 1,471R (U1)\n"
                 "  • DIST +:           ~680 Ohm  | EyeSight IG-ON: 1.1 - 1.2 V  | Parallel R17(820R)                ->   681R (U3)\n"
                 "  • SET / -:          ~250 Ohm  | EyeSight IG-ON: 0.5 - 0.6 V  | Parallel R9(220R)+R10(47R)=267R   ->   250R (U2)\n"
-                "  • DIST - / CANCEL:    <1 Ohm  | EyeSight IG-ON: 0.0 - 0.1 V  | Direct PhotoMOS Ron ~0.24R        ->   0.2R (U4)\n\n"
+                "  • DIST -:             <1 Ohm  | EyeSight IG-ON: 0.0 - 0.1 V  | Direct PhotoMOS Ron ~0.24R        ->   0.2R (U4)\n\n"
                 "Rf21 Pin 20 (CRM, PT9 Purple/White) <-> Pin 7 (CRG, PT2 White) [FSM Switch Terminals 4-9]:\n"
-                "  • MAIN: <1 Ohm (U5 direct); LKAS: ~680 Ohm (U6 + R18 820R). CHECK 2023 Ascent Pin 20<->7 Idle (4,020R vs Open >=3M) before MITM on CRM!\n"
-                "  • PULL-UP ARCHITECTURE: In Stock/Bypass (K1/K2 off), EyeSight supplies its own internal pull-up (~3.3V Thevenin / ~1.4kR; NO external pull-up!).\n"
-                "    In Active MITM (K1/K2 on), wheel is isolated from EyeSight; Interposer R11/R12 (3.9kR to +5V) + 10k/10k divider biases wheel safely (<2.0V ADC)."
+                "  • MAIN: <1 Ohm (U5 direct); LKAS: ~680 Ohm (U6 + R18 820R). Idle: ~4,020 Ohm (2023 Ascent FSM). Measure the vehicle before MITM on CRM.\n"
+                "  • PULL-UP ARCHITECTURE: In Stock/Bypass (K1/K2 off), EyeSight supplies its own internal pull-up (approx. 2.9V Thevenin / 1.1kR; NO external pull-up!).\n"
+                "    In Active MITM (K1/K2 on), wheel is isolated from EyeSight; Interposer R11/R12 (1kR to +3V3) bias the wheel ladder for the ratiometric ADC."
             ),
             25.4,
             295.0,
@@ -621,7 +636,7 @@ def main() -> int:
     emit_schematic(
         HERE / "harness_comma_subaru_d_v3.kicad_sch",
         "Variant A: Comma Subaru D (Gen2 / v3 — 18P)",
-        "2.1",
+        "2.2",
         [
             "Source: commaai/hardware v3/Subaru_D_Harness.pdf (2025-03-07)",
             "Rf21: TE 1318917-1 & 1376103-1 | Box: Molex 501646-1800",
@@ -648,7 +663,7 @@ def main() -> int:
             (
                 "MOD_IP",
                 "Interposer_PCB_v2_1",
-                "Interposer_PCB_v2.1",
+                "Interposer_PCB_v2.2",
                 246.38,
                 241.30,
                 v3_interposer_nets,
@@ -721,7 +736,7 @@ def main() -> int:
     }
     # POST-SWAP 26-pin Molex 501646-2600 (mpurnell1 Step 3: 24<->20, 22<->18, 8<->4, 6<->10!)
     # Result: CAN0(4/6) & CAN2(22/24) now intercept P/U1 CAN (Rf21 14/2) across Harness Box #2 relay!
-    #         CAN1(8/10 <-> 18/20) now passes (H)_A/S Chassis CAN (Rf21 13/1) straight through!
+    #         CAN1(8/10 <-> 18/20) now passes (H)_A/S (Advanced Safety) CAN (Rf21 13/1) straight through!
     v1_hb_nets = {
         "1": "CAR_GND_BLK",
         "2": "CAR_IGN_BRN",
@@ -746,7 +761,7 @@ def main() -> int:
         "21": "PT4_HRLY_CAM",
         "22": "CAM_PU1_CAN2_H",  # SWAPPED from Pin 18 (pos 5 <-> pos 3)
         "24": "CAM_PU1_CAN2_L",
-        "26": "CAM_GND_BLK",  # SWAPPED from Pin 20 (pos 4 <-> pos 2)
+        "26": "CAM_GND_BLK",
     }
     v1_sw_nets = {
         "11": "WHL_CR_PLUS_PT10",
@@ -792,7 +807,7 @@ def main() -> int:
                 "     -> Specifically, Rf21 Pin 7 (CRG, PT2 White) routes through Molex Pins 11 <-> 17 inside the v1 Harness Box!\n"
                 "     -> PT5-PT12 (including Pin 19 CR+ PT10 & Pin 20 CRM PT9) loop directly between TE 1318917-1 <-> 1376103-1.\n"
                 "  2. Intercepted Bus: After the 4-pair swap, Harness Box #2's NC relay breaks P/U1 CAN (Rf21 Pins 14/2) while passing\n"
-                "     (H)_A/S Chassis CAN (Rf21 Pins 13/1) straight through on CAN1 (Pins 8/10 <-> 18/20).\n"
+                "     (H)_A/S (Advanced Safety) CAN (Rf21 Pins 13/1) straight through on CAN1 (Pins 8/10 <-> 18/20).\n"
                 "  3. Verified mpurnell1 Step 4 Dual-Harness Series Order (SUBARU_GEN2_INSTALL.md):\n"
                 "     Camera -> [Stock Comma v3 + Red Panda (breaks A/S)] -> [Swapped Konik v1 + comma 4 (breaks P/U1)] -> Car.\n"
                 "     Interposer J1 CAN taps Car-side P/U1 CAN (comma 4 Bus 0 in mpurnell1 stack / Bus 1 in standalone v3 stack)."
@@ -806,7 +821,7 @@ def main() -> int:
     emit_schematic(
         HERE / "harness_konik_subaru_d_v1_swapped.kicad_sch",
         "Variant B: Konik Subaru D (Gen1 / v1 — 26P Swapped)",
-        "2.1",
+        "2.2",
         [
             "Source: commaai/hardware v1/Subaru_D & mpurnell1 Step 3",
             "Rf21: TE 1318917-1 & 1376103-1 | Box: Molex 501646-2600",
@@ -833,7 +848,7 @@ def main() -> int:
             (
                 "MOD_IP",
                 "Interposer_PCB_v2_1",
-                "Interposer_PCB_v2.1",
+                "Interposer_PCB_v2.2",
                 246.38,
                 266.70,
                 v1_interposer_nets,
@@ -862,9 +877,9 @@ def main() -> int:
     # ------------------------------------------------------------------
     # Schematic 3: Complete End-to-End Dual-Bus System Architecture (mpurnell1 Verified Series Order!)
     # Order: [EyeSight Camera TE 1318917-1]
-    #     -> [Stock Comma v3 18P + Red Panda (breaks A/S Chassis CAN 13/1; passes P/U1 14/2)]
+    #     -> [Stock Comma v3 18P + Red Panda (breaks A/S (Advanced Safety) CAN 13/1; passes P/U1 14/2)]
     #     -> [Swapped Konik v1 26P + comma 4 (breaks P/U1 CAN 14/2; passes Car A/S 13/1 on Bus 1)]
-    #     -> [Interposer PCB v2.1 inline on CR+/CRM/CRG; CAN tapped to Car P/U1 CAN]
+    #     -> [Interposer PCB v2.2 inline on CR+/CRM/CRG; CAN tapped to Car P/U1 CAN]
     #     -> [Vehicle Roof Cap TE 1376103-1 + Steering Wheel Cruise Switch Ladder]
     # ------------------------------------------------------------------
     sys_cam_nets = {
@@ -889,7 +904,7 @@ def main() -> int:
         "24": "PT5_THRG_DIRECT",
     }
     # Nearest Camera: Stock Comma v3 (18-pin) -> Red Panda (OBD-C)
-    # Relay breaks A/S Chassis CAN (CAM_AS <-> MID_AS); CAN1 passes P/U1 straight through (CAM_PU1 <-> MID_PU1)
+    # Relay breaks A/S (Advanced Safety) CAN (CAM_AS <-> MID_AS); CAN1 passes P/U1 straight through (CAM_PU1 <-> MID_PU1)
     sys_hb_v3_nets = {
         "1": "GND",
         "2": "IGN_12V",
@@ -982,12 +997,12 @@ def main() -> int:
                 "END-TO-END DUAL-BUS SYSTEM ARCHITECTURE: SUBARU ASCENT 2023 (EYESIGHT GEN2 Rf21 — VERIFIED mpurnell1 ORDER)\n"
                 "Verified Series Stack (mpurnell1/sunnypilot docs/SUBARU_GEN2_INSTALL.md Step 4):\n"
                 "  [EyeSight Camera TE 1318917-1] -> [Stock Comma v3 18P + Red Panda (OBD-C)] -> [Swapped Konik v1 26P + comma 4 (Port 1 OBD-C)]\n"
-                "                                 -> [Cruise Switch Interposer PCB v2.1 (Inline MITM on CR+/CRM/CRG)] -> [Vehicle Cap TE 1376103-1]\n\n"
+                "                                 -> [Cruise Switch Interposer PCB v2.2 (Inline MITM on CR+/CRM/CRG)] -> [Vehicle Cap TE 1376103-1]\n\n"
                 "Why This Exact Series Order Is Mandatory for mpurnell1 Red Panda Bridge Firmware:\n"
-                "  • (H)_A/S Chassis CAN (Rf21 13/1): Broken by Comma v3 + Red Panda (CAM_AS <-> MID_AS); passed via Konik v1 CAN1 (MID_AS <-> CAR_AS)\n"
+                "  • (H)_A/S (Advanced Safety) CAN (Rf21 13/1): Broken by Comma v3 + Red Panda (CAM_AS <-> MID_AS); passed via Konik v1 CAN1 (MID_AS <-> CAR_AS)\n"
                 "    so comma 4 Bus 1 talks directly to Red Panda Bus 0 on the shared A/S Car-side segment (keeps steering bridged!).\n"
                 "  • P/U1 ACC/Long CAN   (Rf21 14/2): Passed via Comma v3 CAN1 (CAM_PU1 <-> MID_PU1); broken by Swapped Konik v1 + comma 4 (Bus 2 <-> Bus 0).\n"
-                "    Interposer PCB v2.1 taps CAR_PU1_CAN (comma 4 Bus 0) and sits inline on Rf21 Pins 19 (CR+), 20 (CRM), and 7 (CRG) via K1/K2 NC relays."
+                "    Interposer PCB v2.2 taps CAR_PU1_CAN (comma 4 Bus 0) and sits inline on Rf21 Pins 19 (CR+), 20 (CRM), and 7 (CRG) via K1/K2 NC relays."
             ),
             25.4,
             22.86,
@@ -999,8 +1014,8 @@ def main() -> int:
                 "  • Rf21 Pin 19 (CR+, PT10 Grn/Wht) <-> Roll Conn Pin 11 <-> Switch Term 3 | Rf21 Pin 7 (CRG, PT2 Wht) <-> Roll Pin 4 <-> Switch Term 9\n"
                 "  • Rf21 Pin 20 (CRM, PT9 Pur/Wht)  <-> Roll Conn Pin 12 <-> Switch Term 4 | PT1-PT4 (incl. CRG) pass through Konik 26-pin Pins 17<->11!\n"
                 "  • Ladder Spec (CR+ <-> CRG): Idle 4,020R (2.2-2.4V) | RES/+ 1,470R (1.6-1.8V) | DIST+ 680R (1.1-1.2V) | SET/- 250R (0.5-0.6V) | DIST- <1R (0V)\n"
-                "  • Pull-Up: EyeSight provides internal ~3.3V/~1.4kR pull-up in Bypass mode (do NOT add external pull-up to ES side!).\n"
-                "    In Active MITM mode (K1/K2 energized), Interposer R11/R12 = 3.9 kOhm (+5V) + 10k/10k divider biases the isolated wheel for STM32 ADC."
+                "  • Pull-Up: EyeSight provides internal pull-up (approx. 2.9V / 1.1kR) in Bypass mode (do NOT add external pull-up to ES side!).\n"
+                "    In Active MITM mode (K1/K2 energized), Interposer R11/R12 = 1 kOhm to +3V3 bias the isolated wheel for the STM32 ADC."
             ),
             25.4,
             330.0,
@@ -1011,7 +1026,7 @@ def main() -> int:
     emit_schematic(
         HERE / "system_architecture.kicad_sch",
         "Ascent 2023 Dual-Bus & Cruise Switch Architecture",
-        "2.1",
+        "2.2",
         [
             "Rf21 (TE 1318917-1/1376103-1) + Comma v3 + Konik v1 Swap",
             "Verified: commaai v1/v3 PDFs, #18, mpurnell1 & Subaru FSM",
@@ -1054,7 +1069,7 @@ def main() -> int:
             (
                 "INTERPOSER",
                 "Interposer_PCB_v2_1",
-                "Interposer_PCB_v2.1",
+                "Interposer_PCB_v2.2",
                 228.60,
                 279.40,
                 sys_ip_nets,
