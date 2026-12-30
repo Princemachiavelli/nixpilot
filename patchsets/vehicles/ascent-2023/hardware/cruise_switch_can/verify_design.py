@@ -818,6 +818,21 @@ def main() -> int:
         err(f"Via hole in a solder pad: {', '.join(in_pad)}")
     else:
         ok(f"No hole of the {len(vias)} vias touches a solder pad")
+    # Screw holes: no solder pad below the screw head (DRC examines the tracks and the areas)
+    for i, (x, y) in enumerate(gb.HOLES, 1):
+        dist, ref = min(
+            (
+                math.hypot(
+                    max(abs(x - p.wx) - p.sx / 2, 0), max(abs(y - p.wy) - p.sy / 2, 0)
+                ),
+                c.ref,
+            )
+            for c in gb.COMPONENTS
+            for p in gb.parse_footprint_pads(c)[1]
+        )
+        need = gb.HOLE_KEEPOUT / 2 + 0.3
+        msg = f"H{i}: {dist:.1f} mm from the center to the nearest pad ({ref}), minimum {need:.1f} mm"
+        (ok if dist >= need else err)(msg)
     # Buck converter: each ground pad has its own vias to the GND plane (small switching loop)
     gnd_pads = {
         ref: next(

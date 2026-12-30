@@ -50,9 +50,10 @@ smaller (50 × 40 mm, was 98 × 66 mm).
    negative pulse.
 4. **Smaller parts.** Most resistors and 100 nF capacitors are 0402. `D1`, `D3`, `D4`, `D5`
    are SOD-123FL. `SW1` and `SW2` are smaller.
-5. **Removed.** The four M3 holes and the SWD pin header `J4`. Five test pads on the bottom side
-   (`TP1`–`TP5`, 2.54 mm pitch) have the SWD signals. Hold the board in an enclosure or in
-   heat-shrink tube.
+5. **Removed.** Two of the four M3 holes and the SWD pin header `J4`. Five test pads on the bottom side
+   (`TP1`–`TP5`, 2.54 mm pitch) have the SWD signals. The two M3 holes `H1` and `H2` are at the
+   right corners, 3.5 mm from the edges. They have no connection to `GND`, and no copper within
+   3.2 mm of the center.
 6. **Routing.** Freerouting makes the tracks. `layout.json` contains the placement and the
    tracks, and `generate_board.py` uses this file. After a change of the parts or the placement,
    run `route_board.sh`, then `build.sh`. The crystal tracks, the +5V tracks and the ground vias
@@ -223,8 +224,9 @@ The hardware is fail-safe only if the firmware obeys these rules:
 - **Relay change-over.** The EyeSight line is open for approx. 2 ms (2.9 V) each time a relay
   changes. The reaction of EyeSight to this pulse is not known. Change the mode only when
   parked until this is measured.
-- **The board has no mounting holes.** The connectors hold the wires with latches, but the wires
-  must not carry the weight of the board. Fix the board and apply strain relief.
+- **The board has only two mounting holes, at the right side.** Support the left side (`J1` and
+  the USB connector) below the board, or it bends when you push in a plug. The wires must not
+  carry the weight of the board: apply strain relief.
 - **The schematic file is generated** as a grid of symbols with net labels. It is correct for
   ERC and netlist comparison, but it is not easy to read.
 

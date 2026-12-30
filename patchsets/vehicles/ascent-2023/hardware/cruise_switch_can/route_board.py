@@ -137,7 +137,7 @@ def main() -> int:
 
 def write_layout(path: Path, layout: dict) -> None:
     """One item for each line, so that the diff is easy to review."""
-    rows = [f'"board": {json.dumps(layout["board"])}']
+    rows = [f'"{k}": {json.dumps(layout[k])}' for k in ("board", "holes")]
     place = ",\n".join(
         f"    {json.dumps(k)}: {json.dumps(v)}" for k, v in layout["placement"].items()
     )

@@ -34,6 +34,9 @@ JLC_LOCK = OUT_DIR / "jlc_parts.json"
 # Board size, placement, tracks and vias. route_board.py writes the tracks and vias.
 LAYOUT = json.loads((OUT_DIR / "layout.json").read_text())
 BOARD_W, BOARD_H = LAYOUT["board"]
+# M3 screw holes [x, y]: not plated, no copper on any layer below the screw head or the post
+HOLES = LAYOUT["holes"]
+HOLE_DRILL, HOLE_KEEPOUT = 3.2, 6.4  # diameters in mm
 # Polygons of the logo on the top silkscreen. make_logo.py writes this file.
 LOGO = json.loads((OUT_DIR / "logo.json").read_text())
 # The JLCPCB order page shows a Chinese package name for these parts, and the catalog shows an
@@ -1386,6 +1389,32 @@ def build_pcb(
 
     for comp in COMPONENTS:
         out.append(embed_footprint(comp, raw_fps[comp.ref], net_ids))
+
+    for i, (x, y) in enumerate(HOLES, 1):
+        out.append(
+            f'\t(footprint "MountingHole_3.2mm_M3" (layer "F.Cu") (uuid "{uid(f"hole_{i}")}") (at {x:g} {y:g})\n'
+            f'\t\t(property "Reference" "H{i}" (at 0 0 0) (layer "F.Fab") (hide yes) (uuid "{uid(f"hole_ref_{i}")}") '
+            "(effects (font (size 1 1) (thickness 0.15))))\n"
+            "\t\t(attr board_only exclude_from_pos_files exclude_from_bom)\n"
+            f"\t\t(fp_circle (center 0 0) (end {HOLE_KEEPOUT / 2:g} 0) (stroke (width 0.05) (type solid)) "
+            f'(fill no) (layer "F.CrtYd") (uuid "{uid(f"hole_crtyd_{i}")}"))\n'
+            f'\t\t(pad "" np_thru_hole circle (at 0 0) (size {HOLE_DRILL} {HOLE_DRILL}) (drill {HOLE_DRILL}) '
+            f'(layers "*.Cu" "*.Mask") (uuid "{uid(f"hole_pad_{i}")}"))\n'
+            "\t)"
+        )
+        r = (
+            HOLE_KEEPOUT / 2 / math.cos(math.pi / 32)
+        )  # the polygon is outside the circle
+        xy = " ".join(
+            f"(xy {x + r * math.cos(k * math.pi / 16):.3f} {y + r * math.sin(k * math.pi / 16):.3f})"
+            for k in range(32)
+        )
+        out.append(
+            f'\t(zone (net 0) (net_name "") (layers "F.Cu" "In1.Cu" "In2.Cu" "B.Cu") (uuid "{uid(f"hole_zone_{i}")}") '
+            f'(name "H{i}") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.18)\n'
+            "\t\t(keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))\n"
+            f"\t\t(polygon (pts {xy}))\n\t)"
+        )
 
     n_locked = len(critical_tracks())
     for i, (x1, y1, x2, y2, width, layer, net) in enumerate(all_tracks()):
