@@ -48,6 +48,10 @@ JLC_BOM_FOOTPRINT = {
 }
 
 
+# The KiCad library has no 3D model for these parts: 3d/make_models.py makes a simple one
+MODELS_3D = {"J1", "J2", "J3", "L1"}
+
+
 def critical_tracks() -> list[list]:
     """Manual tracks from layout.json as segments [x1, y1, x2, y2, width, layer, net]."""
     return [
@@ -1241,7 +1245,12 @@ def embed_footprint(comp: Comp, raw: str, net_ids: dict[str, int]) -> str:
     body = replace_balanced(body, '(property "Reference"', repl_ref)
     body = replace_balanced(body, '(property "Value"', repl_val)
     body = replace_balanced(body, "(pad ", repl_pad)
-    body = replace_balanced(body, "(model ", lambda _: "")
+    if comp.ref in MODELS_3D:
+        model = (
+            f'(model "${{KIPRJMOD}}/3d/models/{comp.ref}.step" (offset (xyz 0 0 0)) '
+            "(scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))"
+        )
+        body = replace_balanced(body, "(model ", lambda _: model)
     if comp.layer == "B.Cu":
         # Only for footprints that are symmetrical (test pads): the pads are not mirrored
         body = body.replace('"F.', '"B.')
