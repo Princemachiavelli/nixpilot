@@ -115,7 +115,7 @@ def main() -> int:
         if mode == "main":
             main_marks = marks
         lines += [
-            f"## Firmware build: {'status frames on' if mode == 'main' else 'default (listen only)'}",
+            f"## Firmware build: {'default (status frame on)' if mode == 'main' else 'listen only (CAN_TX_ENABLE=0)'}",
             "",
             f"Simulated time {doc['sim_ms'] / 1000:.1f} s, {doc['frames_sent']} CAN frames sent by the firmware.",
             "",

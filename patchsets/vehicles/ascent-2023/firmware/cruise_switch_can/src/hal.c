@@ -187,8 +187,8 @@ static void can_init(bool tx_enable) {
   FDCAN_CCCR |= FDCAN_CCCR_INIT;
   (void)wait_set(&FDCAN_CCCR, FDCAN_CCCR_INIT, 200000u);
   FDCAN_CCCR |= FDCAN_CCCR_CCE;
-  // Bus monitoring mode: the node sends nothing (no acknowledge bit, no error frame).
-  // This is the default, because the board is connected to a vehicle CAN bus.
+  // Bus monitoring mode (CAN_TX_ENABLE=0): the node sends nothing (no acknowledge bit, no
+  // error frame). The default build is a normal node that sends the status frame.
   if (tx_enable) {
     FDCAN_CCCR &= ~FDCAN_CCCR_MON;
   } else {

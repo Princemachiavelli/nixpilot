@@ -1,6 +1,6 @@
 # Co-simulation measurements
 
-## Firmware build: status frames on
+## Firmware build: default (status frame on)
 
 Simulated time 16.8 s, 333 CAN frames sent by the firmware.
 
@@ -106,7 +106,7 @@ Test steps:
 - 14.8 s: 10. Firmware hang during a press in in-line mode (watchdog)
 - 15.9 s: 11. The crystal does not start: operation from the internal oscillator
 
-## Firmware build: default (listen only)
+## Firmware build: listen only (CAN_TX_ENABLE=0)
 
 Simulated time 1.0 s, 0 CAN frames sent by the firmware.
 
@@ -119,4 +119,4 @@ Simulated time 1.0 s, 0 CAN frames sent by the firmware.
 
 Test steps:
 
-- 0.0 s: Listen-only firmware (default build): no CAN transmission
+- 0.0 s: Listen-only firmware (CAN_TX_ENABLE=0): no CAN transmission

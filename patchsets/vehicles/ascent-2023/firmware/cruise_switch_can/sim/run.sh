@@ -12,7 +12,7 @@ fw="$(dirname "$here")"
 out="$(mkdir -p "${1:-$fw/build/sim}" && cd "${1:-$fw/build/sim}" && pwd)"
 hw="${CRUISE_SWITCH_HARDWARE_DIR:-$fw/../../hardware/cruise_switch_can}"
 
-echo "== 1. Firmware (two builds: status frames on, and the default listen-only build)"
+echo "== 1. Firmware (two builds: the default with the status frame, and the listen-only build)"
 make -s -C "$fw" BUILD="$out/fw_tx" CAN_TX_ENABLE=1
 make -s -C "$fw" BUILD="$out/fw_listen" CAN_TX_ENABLE=0
 
@@ -49,9 +49,9 @@ EOF
   }
 }
 
-echo "== 3. Renode co-simulation: firmware with status frames"
+echo "== 3. Renode co-simulation: default firmware (status frame on)"
 run_renode main "$out/fw_tx/cruise_switch_can.elf"
-echo "== 4. Renode co-simulation: default listen-only firmware"
+echo "== 4. Renode co-simulation: listen-only firmware"
 run_renode listen_only "$out/fw_listen/cruise_switch_can.elf"
 
 echo "== 5. Report"

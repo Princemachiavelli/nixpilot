@@ -4,7 +4,7 @@
 #include "pins.h"
 
 #ifndef CAN_TX_ENABLE
-#define CAN_TX_ENABLE 0 // 0: listen only (no acknowledge, no status frame)
+#define CAN_TX_ENABLE 1 // 0: listen only (no acknowledge, no status frame)
 #endif
 
 int main(void) {

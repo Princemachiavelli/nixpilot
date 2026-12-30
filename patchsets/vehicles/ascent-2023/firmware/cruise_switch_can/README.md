@@ -6,6 +6,11 @@ It receives press commands on CAN and simulates the steering-wheel cruise button
 
 **Status: simulated only.** No board exists at this time. The firmware was not run on hardware.
 
+> **Open item: panda safety change.** The comma device cannot send the command frame `0x6E0`
+> until the panda safety code for this vehicle permits this ID on the bus that the board
+> connects to. This change is not made. Without it, the board gives its status (`0x6E1`) but
+> does not receive commands from openpilot.
+
 ## Function
 
 Each switch line (`CR+` and `CRM`) has two modes. The host selects the mode in the command frame.
@@ -31,8 +36,9 @@ Safety rules of the firmware:
    no channel is closed (50 ms), or if the ADC gives no result, the line gets a latched fault:
    channel off, relay off. The host must send the clear flag.
 7. The relay closes only when the line is idle, and opens immediately on a fault or a lost link.
-8. The default build only listens on CAN: no acknowledge bit, no error frame, no status frame.
-   Build with `CAN_TX_ENABLE=1` for the status frame.
+8. The default build is a normal CAN node: it acknowledges frames and sends the status frame.
+   Build with `CAN_TX_ENABLE=0` for a firmware that only listens (no acknowledge bit, no error
+   frame, no status frame).
 
 ## CAN protocol
 
@@ -55,8 +61,8 @@ send `0x6E0` until the panda safety code permits this ID. That change is not par
 nix shell nixpkgs#gcc-arm-embedded nixpkgs#gnumake nixpkgs#gcc -c make all test
 ```
 
-- `make`: `build/cruise_switch_can.elf` and `.bin` (approx. 4 KB), listen-only.
-- `make CAN_TX_ENABLE=1`: with the status frame.
+- `make`: `build/cruise_switch_can.elf` and `.bin` (approx. 4 KB), with the status frame.
+- `make CAN_TX_ENABLE=0`: listen-only.
 - `make PROGRAM_NBOOT_SEL=0`: do not program the option bit (see below).
 - `make test`: host tests of the control logic (`tests/test_logic.c`) with an ideal model of
   the switch lines. The tests also calculate the CAN bit timing (500 kbit/s, sample point 87.5 %).
@@ -117,7 +123,7 @@ The short 2.9 V pulses are the relay change-overs (the line is open for 2 ms).
 | CAN link lost: all outputs off after | 250 ms | 255 ms maximum |
 | Firmware hang: all outputs off after (watchdog) | 99 ms | 105 ms maximum |
 | Relay change-over: EyeSight line open (2.90 V) for | 2 ms | information |
-| Default build: CAN frames sent | 0 | 0 |
+| Listen-only build (`CAN_TX_ENABLE=0`): CAN frames sent | 0 | 0 |
 
 Fault injection that the tests use: a PhotoMOS that does not close, a PhotoMOS that stays
 closed, a host that stops, an endless loop in the firmware, a crystal that does not start, an

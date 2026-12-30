@@ -349,7 +349,7 @@ def check_press(label, name, t0, time_ms, tolerance_ms=4):
 
 
 def scenario_listen_only():
-    mark("Listen-only firmware (default build): no CAN transmission")
+    mark("Listen-only firmware (CAN_TX_ENABLE=0): no CAN transmission")
     run(300)
     host.on = True
     run(300)

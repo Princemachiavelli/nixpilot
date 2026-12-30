@@ -170,6 +170,8 @@ Make the connection on the second (Konik) harness, not on the vehicle harness.
 ## Firmware requirements
 
 The firmware is in [`../../firmware/cruise_switch_can`](../../firmware/cruise_switch_can/README.md).
+**Open item:** the panda safety code must permit the command frame `0x6E0` before openpilot can
+operate the board. This change is not made.
 It obeys the rules below. A co-simulation (the firmware in Renode with an ngspice model of this
 board) examines them. The firmware was not run on hardware.
 

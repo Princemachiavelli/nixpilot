@@ -1,10 +1,10 @@
 # Cruise switch interposer firmware (STM32G0B1RBT6).
-#   make                    firmware that only listens on CAN (default)
-#   make CAN_TX_ENABLE=1    firmware that also sends the status frame 0x6E1
+#   make                    firmware that sends the status frame 0x6E1 (default)
+#   make CAN_TX_ENABLE=0    firmware that only listens on CAN (no acknowledge, no status frame)
 #   make test               host tests of the control logic
 CROSS ?= arm-none-eabi-
 BUILD ?= build
-CAN_TX_ENABLE ?= 0
+CAN_TX_ENABLE ?= 1
 PROGRAM_NBOOT_SEL ?= 1
 
 CFLAGS_COMMON = -std=c11 -Wall -Wextra -Werror -Wshadow -Wconversion -Isrc

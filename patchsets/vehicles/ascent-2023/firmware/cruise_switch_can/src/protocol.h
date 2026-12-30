@@ -12,8 +12,8 @@
 //   byte 7  CRC-8 (SAE J1850: polynomial 0x1D, start 0xFF, final XOR 0xFF) of the two ID bytes
 //           (low, high) and bytes 0..6
 //
-// Status frame (interposer -> host), ID 0x6E1, 8 bytes, each 50 ms. Only a firmware that is
-// built with CAN_TX_ENABLE=1 sends it. The default firmware does not transmit.
+// Status frame (interposer -> host), ID 0x6E1, 8 bytes, each 50 ms. A firmware that is built
+// with CAN_TX_ENABLE=0 does not send it.
 //   byte 0  bit 0 relay K1 on, bit 1 relay K2 on, bit 2 command link alive, bit 3 driver press
 //           or hold-off, bit 4 fault latched, bit 5 last reset was the watchdog, bit 6 crystal
 //           clock in use
