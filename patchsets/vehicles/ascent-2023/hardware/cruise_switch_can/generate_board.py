@@ -41,6 +41,24 @@ LOGO = json.loads((OUT_DIR / "logo.json").read_text())
 JLC_BOM_FOOTPRINT = {"C277721": "43045-0412", "C234188": "43045-0612"}
 
 
+def critical_tracks() -> list[list]:
+    """Manual tracks from layout.json as segments [x1, y1, x2, y2, width, layer, net]."""
+    return [
+        [*a, *b, line["width"], line["layer"], line["net"]]
+        for line in LAYOUT["critical_tracks"]
+        for a, b in zip(line["points"], line["points"][1:])
+    ]
+
+
+def all_tracks() -> list[list]:
+    """The manual tracks (the router cannot move them), then the tracks of the router."""
+    return critical_tracks() + LAYOUT["tracks"]
+
+
+def all_vias() -> list[list]:
+    return LAYOUT["critical_vias"] + LAYOUT["vias"]
+
+
 def find_fp_root() -> Path:
     env = os.environ.get("KICAD_FOOTPRINT_DIR")
     if env and Path(env).is_dir():
@@ -1369,16 +1387,20 @@ def build_pcb(
     for comp in COMPONENTS:
         out.append(embed_footprint(comp, raw_fps[comp.ref], net_ids))
 
-    for i, (x1, y1, x2, y2, width, layer, net) in enumerate(LAYOUT["tracks"]):
+    n_locked = len(critical_tracks())
+    for i, (x1, y1, x2, y2, width, layer, net) in enumerate(all_tracks()):
+        locked = "(locked yes) " if i < n_locked else ""
         out.append(
             f"\t(segment (start {x1:.4f} {y1:.4f}) (end {x2:.4f} {y2:.4f}) "
-            f'(width {width:.3f}) (layer "{layer}") (net {net_ids[net]}) (uuid "{uid(f"seg_{i}")}"))'
+            f'(width {width:.3f}) {locked}(layer "{layer}") (net {net_ids[net]}) (uuid "{uid(f"seg_{i}")}"))'
         )
 
-    for i, (x, y, size, drill, net) in enumerate(LAYOUT["vias"]):
+    n_locked = len(LAYOUT["critical_vias"])
+    for i, (x, y, size, drill, net) in enumerate(all_vias()):
+        locked = "(locked yes) " if i < n_locked else ""
         out.append(
             f"\t(via (at {x:.4f} {y:.4f}) (size {size:.3f}) (drill {drill:.3f}) "
-            f'(layers "F.Cu" "B.Cu") (net {net_ids[net]}) (uuid "{uid(f"via_{i}")}"))'
+            f'(layers "F.Cu" "B.Cu") {locked}(net {net_ids[net]}) (uuid "{uid(f"via_{i}")}"))'
         )
 
     # In1 is a full GND plane and In2 is a full +3V3 plane. GND also fills the free area of the

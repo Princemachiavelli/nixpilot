@@ -10,6 +10,8 @@ Verifies generate_board.py COMPONENTS against:
 
 from __future__ import annotations
 
+import heapq
+import math
 import re
 import sys
 import urllib.request
@@ -25,6 +27,58 @@ ST_XML_URL = (
     "master/mcu/STM32G0B1R(B-C-E)Tx.xml"
 )
 ST_XML_CACHE = Path("/tmp/STM32G0B1RBTx.xml")
+
+
+R_SHEET = 0.49e-3 * 1.3  # Ohm per square: 1 oz copper at 85 to 100 C
+R_VIA = 1.5e-3  # 0.3 mm hole, 20 um plating
+R_5V_MAX = 0.060
+
+
+def net_resistance(
+    net: str, source: str, tracks: list, vias: list, comps: dict
+) -> dict[str, float]:
+    """Resistance of the best single path from the source part to each other part of the net.
+
+    Parallel paths are not included, so the real resistance is not higher. Tracks connect only at
+    their end points. A part without a connection gets an infinite resistance.
+    """
+    edges: dict[tuple, list[tuple[tuple, float]]] = {}
+
+    def connect(a: tuple, b: tuple, r: float) -> None:
+        edges.setdefault(a, []).append((b, r))
+        edges.setdefault(b, []).append((a, r))
+
+    for x1, y1, x2, y2, w, layer, n in tracks:
+        if n == net:
+            r = R_SHEET * math.dist((x1, y1), (x2, y2)) / w
+            connect((layer, x1, y1), (layer, x2, y2), r)
+    for x, y, _, _, n in vias:
+        if n == net:
+            connect(("F.Cu", x, y), ("B.Cu", x, y), R_VIA)
+    loads = [c for c in comps.values() if net in c.pins.values()]
+    for c in loads:
+        for p in gb.parse_footprint_pads(c)[1]:
+            if c.pins.get(p.pad_num) != net:
+                continue
+            for node in list(edges):
+                if (
+                    node[0] == c.layer
+                    and abs(node[1] - p.wx) <= p.sx / 2
+                    and abs(node[2] - p.wy) <= p.sy / 2
+                ):
+                    connect(("part", c.ref), node, 0.0)
+    best: dict[tuple, float] = {}
+    queue = [(0.0, ("part", source))]
+    while queue:
+        r, node = heapq.heappop(queue)
+        if node in best:
+            continue
+        best[node] = r
+        for other, dr in edges.get(node, []):
+            heapq.heappush(queue, (r + dr, other))
+    return {
+        c.ref: best.get(("part", c.ref), math.inf) for c in loads if c.ref != source
+    }
 
 
 def load_st_xml() -> dict[str, tuple[list[str], set[str], set[str]]]:
@@ -730,6 +784,47 @@ def main() -> int:
             ok(f"{cap}.{cpad} is {dist:.1f} mm from {ic}.{ipad} (limit {lim} mm)")
         else:
             err(f"{cap}.{cpad} is {dist:.1f} mm from {ic}.{ipad} (limit {lim} mm)")
+
+    # Critical nets: limits that DRC does not know
+    tracks, vias = gb.all_tracks(), gb.all_vias()
+    for net, max_len in (
+        ("OSC_IN", 8.0),
+        ("OSC_OUT", 8.0),
+        ("BUCK_SW", 12.0),
+        ("USB_DP", 18.0),
+        ("USB_DM", 18.0),
+        ("CAN_H", 22.0),
+        ("CAN_L", 22.0),
+    ):
+        segs = [t for t in tracks if t[6] == net]
+        length = sum(math.dist(t[:2], t[2:4]) for t in segs)
+        n_vias = sum(v[4] == net for v in vias)
+        msg = (
+            f"{net}: {length:.1f} mm (limit {max_len:.0f} mm), {n_vias} vias (limit 0)"
+        )
+        good = segs and length <= max_len and not n_vias
+        (ok if good else err)(msg)
+    # A via in a solder pad takes the solder away from the joint. Test pads have no part.
+    in_pad = [
+        f"{c.ref}.{p.pad_num}"
+        for c in gb.COMPONENTS
+        if not c.ref.startswith("TP")
+        for p in gb.parse_footprint_pads(c)[1]
+        if not (p.is_npth or p.is_th)
+        for x, y, *_ in vias
+        if abs(x - p.wx) < p.sx / 2 + 0.15 and abs(y - p.wy) < p.sy / 2 + 0.15
+    ]
+    if in_pad:
+        err(f"Via hole in a solder pad: {', '.join(in_pad)}")
+    else:
+        ok(f"No hole of the {len(vias)} vias touches a solder pad")
+    # +5V: the resistance to each load is important, not the total length
+    for ref, r in sorted(net_resistance("+5V", "D4", tracks, vias, comps).items()):
+        msg = (
+            f"+5V from D4 to {ref}: {r * 1000:.0f} mOhm (limit {R_5V_MAX * 1000:.0f} mOhm), "
+            f"{r * I_LOAD_MAX * 1000:.0f} mV at {I_LOAD_MAX} A"
+        )
+        (ok if r <= R_5V_MAX else err)(msg)
 
     # Check SW1 series short-circuit protection resistor R35
     if (
