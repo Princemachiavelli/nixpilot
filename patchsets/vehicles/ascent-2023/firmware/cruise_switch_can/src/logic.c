@@ -67,6 +67,22 @@ enum level logic_level_from_wheel_code(uint16_t code) {
   return LVL_OPEN;
 }
 
+int logic_readback_compare(uint16_t es_code, enum level expected) {
+  // Service manual windows (mV) for LVL_SHORT, LVL_250, LVL_680, LVL_1470, LVL_IDLE
+  static const uint16_t window_mv[5][2] = {{0u, 100u}, {500u, 600u}, {1100u, 1200u}, {1600u, 1800u}, {2200u, 2400u}};
+  if (es_code > 4095u || (uint8_t)expected > (uint8_t)LVL_IDLE) {
+    return 1;
+  }
+  uint32_t mv = ((uint32_t)es_code * 6600u) / 4095u;
+  uint32_t lo = window_mv[expected][0];
+  uint32_t hi = window_mv[expected][1] + READBACK_MARGIN_MV;
+  lo = lo > READBACK_MARGIN_MV ? lo - READBACK_MARGIN_MV : 0u;
+  if (mv < lo) {
+    return -1;
+  }
+  return mv > hi ? 1 : 0;
+}
+
 void logic_init(struct logic_state *s) {
   *s = (struct logic_state){0};
   for (uint8_t i = 0u; i < LINE_COUNT; i++) {
@@ -224,6 +240,10 @@ static void line_step(struct logic_state *s, enum line_id id, const struct logic
       l->wheel_candidate = lvl;
       l->wheel_candidate_ms = now;
     } else if ((uint32_t)(now - l->wheel_candidate_ms) >= WHEEL_DEBOUNCE_MS) {
+      if (lvl == LVL_UNKNOWN) {
+        // No ADC result: the firmware cannot see the wheel buttons. Go back to bypass.
+        l->fault = FAULT_WHEEL_OPEN;
+      }
       l->wheel_level = lvl;
     }
   } else if (!l->relay_on) {
@@ -259,8 +279,10 @@ static void line_step(struct logic_state *s, enum line_id id, const struct logic
 
   // 6. Read-back of the EyeSight line.
   bool bad = false;
+  int compare = 0;
   if (l->drive != BTN_NONE) {
-    bad = settled(l, now) && l->es_level != (enum level)BUTTON_LEVEL[l->drive];
+    compare = logic_readback_compare(l->es_code, (enum level)BUTTON_LEVEL[l->drive]);
+    bad = settled(l, now) && compare != 0;
   } else if (l->relay_on) {
     bad = settled(l, now) && l->wheel_level == LVL_IDLE && l->es_level != LVL_IDLE;
   }
@@ -271,8 +293,7 @@ static void line_step(struct logic_state *s, enum line_id id, const struct logic
     l->mismatch_ms = now;
   } else if (l->drive != BTN_NONE) {
     if ((uint32_t)(now - l->mismatch_ms) >= READBACK_FAIL_MS) {
-      bool lower = (uint8_t)l->es_level < BUTTON_LEVEL[l->drive];
-      if (!l->relay_on && !l->drive_is_driver && lower) {
+      if (!l->relay_on && !l->drive_is_driver && compare < 0) {
         // Tap mode: the driver pushed a button at the same time. Stop the simulated press.
         s->last_result = PRESS_DRIVER;
         driver_activity(l, now);

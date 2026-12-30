@@ -38,6 +38,11 @@
 // The monitor is a 100k/100k divider: code = mV / 2 * 4095 / 3300
 #define ES_CODE(mv) ((uint16_t)(((uint32_t)(mv) * 4095u) / 6600u))
 
+// Read-back of a simulated press: the EyeSight line voltage must be in the service manual
+// window of the button, with this margin. A wheel button in parallel moves the voltage out
+// of the window (see the README for the two cases in which it does not).
+#define READBACK_MARGIN_MV 50u
+
 // Wheel sense: 1 kOhm pull-up to the ADC reference, thus code = 4095 * R / (R + 1000).
 // The thresholds are the middle between the codes of 0, 250, 680, 1470, 4020 Ohm and open.
 #define WHEEL_CODE_SHORT_MAX 409u
@@ -104,6 +109,8 @@ void logic_step(struct logic_state *s, const struct logic_inputs *in, struct log
 
 enum level logic_level_from_es_code(uint16_t code);
 enum level logic_level_from_wheel_code(uint16_t code);
+// -1: below the read-back window of this level, 0: in the window, +1: above
+int logic_readback_compare(uint16_t es_code, enum level expected);
 enum line_id logic_button_line(enum button b);
 enum level logic_button_level(enum button b);
 

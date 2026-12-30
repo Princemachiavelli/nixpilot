@@ -309,6 +309,20 @@ quit
             f"(datasheet: operate {PHOTOMOS_IF_ON_MAX_MA} mA max, recommended >= {PHOTOMOS_IF_RECOMMENDED_MA} mA)"
         )
 
+    # Light load (relays off, approx. 15 mA) with the maximum buck voltage and a hot D4
+    # (forward voltage 0.10 V minimum, estimate): +5V must not be above the TJA1042 maximum.
+    v5_light = 5.568 - 0.10
+    if v5_light <= TJA_VCC_MAX:
+        print(
+            f"  [PASS] Light load, buck maximum 5.57 V, hot D4: +5V = {v5_light:.2f} V "
+            f"(TJA1042 maximum {TJA_VCC_MAX:.1f} V)"
+        )
+    else:
+        print(f"  [FAIL] Light load: +5V = {v5_light:.2f} V")
+        errors.append(
+            f"+5V = {v5_light:.2f} V at light load is above {TJA_VCC_MAX:.1f} V"
+        )
+
     # Calculated values (no pass/fail criterion)
     print(
         f"  [INFO] LED1 (white, Vf ~3.0 V, R26 = 220R): ~{(3.3 - 3.0) / 220.0 * 1000.0:.1f} mA (dim; depends on Vf)"

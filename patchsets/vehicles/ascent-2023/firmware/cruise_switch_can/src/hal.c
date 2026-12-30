@@ -256,7 +256,7 @@ bool hal_can_send(const struct can_frame *frame) {
 // effect. Clear the bit one time. The new value becomes active with the option byte reload,
 // which is a reset. Not more than one try for each power-on: after an option byte reload
 // reset (OBLRSTF) there is no second try.
-// This sequence is from RM0444 section 3.4.2. The simulator does not model it.
+// The simulator does not model this sequence, and it did not run on a chip.
 static void boot_button_enable(bool reset_was_option_reload) {
 #if PROGRAM_NBOOT_SEL
   if ((FLASH_OPTR & FLASH_OPTR_NBOOT_SEL) == 0u || reset_was_option_reload) {

@@ -24,10 +24,12 @@ Safety rules of the firmware:
    counter that changed. The first frame of a new link cannot start a press.
 4. One simulated press at a time. Press time 40 ms to 1200 ms. 80 ms minimum between presses.
 5. The driver has priority. A wheel button stops a simulated press, and new presses are refused
-   for 1500 ms.
-6. The firmware reads back the EyeSight line voltage for each press. If the level is not the
-   expected level for 30 ms, or if the line is not idle when no channel is closed (50 ms), the
-   line gets a latched fault: channel off, relay off. The host must send the clear flag.
+   for 1500 ms. In in-line mode this is always true. In tap mode the firmware sees the wheel
+   only as a change of the line voltage, and there are cases that it cannot see (see the limits).
+6. The firmware reads back the EyeSight line voltage for each press. If the voltage is not in
+   the service manual window of the button (±50 mV) for 30 ms, or if the line is not idle when
+   no channel is closed (50 ms), or if the ADC gives no result, the line gets a latched fault:
+   channel off, relay off. The host must send the clear flag.
 7. The relay closes only when the line is idle, and opens immediately on a fault or a lost link.
 8. The default build only listens on CAN: no acknowledge bit, no error frame, no status frame.
    Build with `CAN_TX_ENABLE=1` for the status frame.
@@ -42,9 +44,10 @@ byte layout.
 | `0x6E0` | Host → board | 100 ms or less (50 ms recommended) | Mode flags, button, press sequence number, press time, magic byte, counter, CRC-8 |
 | `0x6E1` | Board → host | 50 ms | Relay state, link, driver activity, faults, simulated button, EyeSight line voltages, wheel levels, result of the last press |
 
-The two IDs are not in the CAN logs of the 2023 Ascent (`../../CAN_FINDINGS.md`). The comma
-device cannot send `0x6E0` until the panda safety code permits this ID. That change is not
-part of this work.
+The two IDs are not in the Subaru DBC files of opendbc and not in the ID lists of the CAN notes
+in this directory (`../../CAN_FINDINGS.md` and related files). A complete log of the bus that
+the board connects to was not examined: do this before the first use. The comma device cannot
+send `0x6E0` until the panda safety code permits this ID. That change is not part of this work.
 
 ## Build
 
@@ -122,12 +125,23 @@ open wheel connector (host test), a host that repeats one frame (host test).
 
 ### What the simulation does not prove
 
+- **Tap mode cannot always give the driver priority.** A simulated button and a wheel button
+  are in parallel. In 15 of the 24 combinations the voltage leaves the window and the firmware
+  stops the press in approx. 50 ms. In 9 combinations EyeSight sees the simulated button until
+  the press ends (1.2 s maximum): a simulated `DIST-` or `CRUISE` main (a short circuit hides
+  each wheel button), and a simulated `SET/-` while the driver pushes `RES/+`. The host test
+  `test_tap_driver_combinations` records this. In-line mode does not have this limit.
+
 - **The Renode peripheral models are not the silicon.** The FDCAN model is the model of the
   STM32L5 at the addresses of the G0 (same register layout). The RCC and flash interface are
   small stubs. The clock setup, the ADC calibration and sample time, and the real CAN bit
   timing are not tested. The bit timing is only calculated in the host test.
-- **The option byte write (`nBOOT_SEL`) is not simulated.** The code follows the sequence of
-  the reference manual, but it did not run on a chip. Do the first start on the bench.
+- **The option byte write (`nBOOT_SEL`) is not simulated.** The code did not run on a chip.
+  Do the first start on the bench.
+- **Register definitions.** `src/stm32g0b1.h` was compared with the ST device header
+  (`stm32g0b1xx.h`: bases, offsets, bit positions) and the ST HAL (flash keys, FDCAN message
+  RAM layout). The pin functions (AF3 on PB8/PB9) agree with the data sheet. The sequences
+  (clock switch, ADC start, option byte write) were not compared with a reference.
 - **The watchdog reset flag** in the status frame is not simulated.
 - **USB DFU** is a function of the ROM bootloader and is not simulated.
 - **The analog model is DC** with fixed delays. It does not model contact bounce, the PhotoMOS

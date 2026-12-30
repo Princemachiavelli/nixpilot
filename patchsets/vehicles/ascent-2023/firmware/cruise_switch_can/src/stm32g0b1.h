@@ -1,5 +1,7 @@
-// Minimal register definitions for the STM32G0B1 (RM0444). Only the registers that this
-// firmware uses are here.
+// Minimal register definitions for the STM32G0B1. Only the registers that this firmware uses
+// are here. The bases, offsets and bit positions were compared with the ST device header
+// stm32g0b1xx.h (cmsis_device_g0), and the FDCAN message RAM layout and the flash keys with the
+// ST HAL (stm32g0xx_hal_fdcan.c, stm32g0xx_hal_flash.h).
 #ifndef STM32G0B1_H
 #define STM32G0B1_H
 

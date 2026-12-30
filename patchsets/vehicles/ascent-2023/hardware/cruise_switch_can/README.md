@@ -150,6 +150,23 @@ only add a resistor in parallel with the wheel ladder.
 
 Wheel button codes (12 bit, ratiometric, 1 kΩ pull-up): see the output of `verify_spice.py`.
 
+## Harness connection
+
+Make the connection on the second (Konik) harness, not on the vehicle harness.
+
+- **Tap mode only (no cut):** one tap for each line. Pin 19 (`CR+`) to `E+`, pin 20 (`CRM`) to
+  `EM`, pin 7 (`CRG`) to `G`. Leave `W+` and `WM` open. Do the first tests in this configuration.
+- **In-line mode:** cut the wires of pin 19 and pin 20. Put the cut ends directly into the
+  screw terminals with ferrules: wheel side to `W+` / `WM`, EyeSight side to `E+` / `EM`.
+  Do not use two taps and a cut: that gives four pierced joints for each line. If an end is
+  too short, extend it with a crimped butt splice and heat-shrink tube. Do not cut pin 7: use
+  one tap for `G`.
+- **Bypass plug:** keep a spare 6-pin plug with `W+` bridged to `E+` and `WM` bridged to
+  `EM`. With cut wires, the wheel buttons do not work when `J2` is unplugged.
+- **Before the first power-on**, confirm the sides with a multimeter. Wheel side: approx.
+  4.02 kΩ to pin 7 with the ignition off. EyeSight side: approx. 2.3 V with the wheel connected
+  and the ignition on.
+
 ## Firmware requirements
 
 The firmware is in [`../../firmware/cruise_switch_can`](../../firmware/cruise_switch_can/README.md).
@@ -203,6 +220,15 @@ The hardware is fail-safe only if the firmware obeys these rules:
   not stock the HFD4/4.5-SR.
 - **`L1` is rated 1.0 A.** The LMR16006X limits at 1.2 A typical (1.7 A maximum). A continuous
   short circuit on +5V can saturate `L1`. The PTC `F1` (0.5 A hold) limits the input current.
+- **`L1` land pattern.** The KiCad pads (1.5 mm × 2.2 mm) are smaller than the JLCPCB land
+  pattern for this part (2.3 mm × 2.5 mm). The solder fillet on the outer edge is smaller.
+  Examine the joints on the first boards.
+- **A PhotoMOS that stays closed is a button that stays pushed.** The PhotoMOS bank is always
+  on the EyeSight line (tap connection). The firmware detects this fault in in-line mode and
+  goes to bypass, but it cannot remove the resistor from the line.
+- **Relay change-over.** The EyeSight line is open for approx. 2 ms (2.9 V) each time a relay
+  changes. The reaction of EyeSight to this pulse is not known. Change the mode only when
+  parked until this is measured.
 - **Screw terminals in a vehicle** can become loose with vibration. Use ferrules and apply
   strain relief.
 - **The schematic file is generated** as a grid of symbols with net labels. It is correct for

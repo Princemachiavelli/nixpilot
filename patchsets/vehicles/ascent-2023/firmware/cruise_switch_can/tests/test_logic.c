@@ -412,6 +412,76 @@ static void test_faults(void) {
   CHECK(m.out.relay[0]);
 }
 
+static void test_adc_timeout(void) {
+  // In-line mode and no ADC result for the wheel input: fault, back to bypass
+  struct sim m;
+  sim_init(&m);
+  start_host(&m, CMD_FLAG_INLINE_CRP);
+  CHECK(m.out.relay[0]);
+  for (uint32_t i = 0; i < 40u; i++) {
+    m.now++;
+    if (m.now % 50u == 0u) {
+      struct can_frame f = command(&m, BTN_NONE, 0);
+      logic_command(&m.st, &f, m.now);
+    }
+    struct logic_inputs in = {.now_ms = m.now};
+    plant(&m, &in);
+    in.adc_wheel[0] = 0xFFFFu;
+    logic_step(&m.st, &in, &m.out);
+  }
+  CHECK(m.st.line[0].fault == FAULT_WHEEL_OPEN && !m.out.relay[0]);
+  // No ADC result for the EyeSight monitor: fault in in-line mode, no press in tap mode
+  sim_init(&m);
+  start_host(&m, CMD_FLAG_INLINE_CRP);
+  for (uint32_t i = 0; i < 100u; i++) {
+    m.now++;
+    if (m.now % 50u == 0u) {
+      struct can_frame f = command(&m, BTN_NONE, 0);
+      logic_command(&m.st, &f, m.now);
+    }
+    struct logic_inputs in = {.now_ms = m.now};
+    plant(&m, &in);
+    in.adc_es[0] = 0xFFFFu;
+    logic_step(&m.st, &in, &m.out);
+  }
+  CHECK(m.st.line[0].fault != FAULT_NONE && !m.out.relay[0]);
+  press(&m, BTN_RES, 100);
+  CHECK(m.st.last_result != PRESS_OK);
+}
+
+// Tap mode: each combination of a simulated button and a wheel button on the same line.
+// Result: the press is stopped (driver priority), or EyeSight sees a voltage that is in the
+// service manual window of the simulated button. A voltage between two windows must not stay.
+static void test_tap_driver_combinations(void) {
+  static const double window[BTN_COUNT][2] = {{0, 0}, {1.6, 1.8}, {0.5, 0.6}, {1.1, 1.2}, {0.0, 0.1}, {0.0, 0.1}, {1.1, 1.2}};
+  static const double wheel_ohm[] = {1470.0, 680.0, 250.0, 0.5};
+  int stopped = 0;
+  int masked = 0;
+  for (int b = BTN_RES; b < BTN_COUNT; b++) {
+    for (unsigned w = 0; w < 4; w++) {
+      struct sim m;
+      sim_init(&m);
+      start_host(&m, 0);
+      int line = (int)logic_button_line((enum button)b);
+      press(&m, (enum button)b, 1000);
+      run(&m, 100);
+      m.wheel_ohm[line] = wheel_ohm[w];
+      run(&m, READBACK_FAIL_MS + 3u);
+      bool is_stopped = m.out.channel_mask == 0u && m.st.last_result == PRESS_DRIVER;
+      bool in_window = m.v_es[line] >= window[b][0] && m.v_es[line] <= window[b][1];
+      CHECK(m.st.line[line].fault == FAULT_NONE);
+      CHECK(is_stopped || (m.out.channel_mask == mask_of((enum button)b) && in_window));
+      stopped += is_stopped ? 1 : 0;
+      masked += is_stopped ? 0 : 1;
+      // The masked cases are only: a simulated short (DIST- or MAIN), and SET with wheel RES
+      if (!is_stopped) {
+        CHECK(b == BTN_DIST_DN || b == BTN_MAIN || (b == BTN_SET && wheel_ohm[w] == 1470.0));
+      }
+    }
+  }
+  CHECK(stopped == 15 && masked == 9);
+}
+
 static void test_status_frame(void) {
   struct sim m;
   sim_init(&m);
@@ -444,6 +514,8 @@ int main(void) {
   test_inline_copy();
   test_driver_priority();
   test_faults();
+  test_adc_timeout();
+  test_tap_driver_combinations();
   test_status_frame();
   printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
