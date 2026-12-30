@@ -34,7 +34,7 @@ python3 verify_spice.py
 echo "== 6. Gerbers, drill files and the zip for the PCB manufacturer"
 rm -f "$gerbers"/* "$mfg/gerbers.zip"
 kicad-cli pcb export gerbers -o "$gerbers/" \
-  --layers F.Cu,B.Cu,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts \
+  --layers F.Cu,In1.Cu,In2.Cu,B.Cu,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts \
   cruise_switch_can.kicad_pcb >/dev/null
 kicad-cli pcb export drill -o "$gerbers/" --format excellon \
   --generate-map --map-format gerberx2 cruise_switch_can.kicad_pcb >/dev/null

@@ -8,7 +8,7 @@
 # Each simulated millisecond:
 #   1. The host model sends CAN frames (heartbeat each 50 ms, press commands).
 #   2. Renode runs the firmware for 1 ms.
-#   3. The plant model reads the MCU output pins, applies the relay and PhotoMOS delays, looks
+#   3. The plant model reads the MCU output pins, applies the relay and MOSFET delays, looks
 #      up the node voltages that ngspice calculated for this switch state, applies the RC
 #      filters of the ADC inputs and sets the ADC input voltages.
 #
@@ -48,9 +48,9 @@ BUTTON_LINE = {
 WHEEL_IDLE = 1
 WHEEL_FOR = {"RES": 2, "DIST_UP": 3, "LKAS": 3, "SET": 4, "DIST_DN": 5, "MAIN": 5}
 
-# Component delays (data sheets): GAQY212GS turn-on 0.5 ms maximum; HFD4 operate and release
+# Component delays (data sheets): AO3400A less than 1 us (1 ms = one step); HFD4 operate and release
 # 3 ms maximum. The relay contacts are all open between "break" and "make".
-PHOTOMOS_DELAY_MS = 1
+SWITCH_DELAY_MS = 1
 RELAY_BREAK_MS = 1
 RELAY_MAKE_MS = 3
 # ADC input filters: ES monitor 100k || 100k with 100 nF = 5 ms; wheel sense 10k with 100 nF = 1 ms
@@ -320,7 +320,7 @@ def first_time(predicate, t0):
 
 
 def outputs_off(row):
-    """All PhotoMOS pins and relay pins are low."""
+    """All MOSFET pins and relay pins are low."""
     return row[5] == 0 and row[8] == 0
 
 
@@ -433,7 +433,7 @@ def scenario_main():
         "%d",
     )
     check_true(
-        "No PhotoMOS channel closed", all(r[5] == 0 for r in TRACE if t0 < r[0] <= T[0])
+        "No MOSFET channel closed", all(r[5] == 0 for r in TRACE if t0 < r[0] <= T[0])
     )
     check(
         "Status: press result (5 = refused, driver)",
@@ -575,7 +575,7 @@ def scenario_main():
     run(1500)
 
     # ---------------------------------------------------------------- 7
-    mark("7. Fault: the SET PhotoMOS does not close (read-back)")
+    mark("7. Fault: the SET MOSFET does not close (read-back)")
     plant.broken.add("CH_SET")
     t0 = T[0]
     host.press("SET", 500)
@@ -613,7 +613,7 @@ def scenario_main():
     )
 
     # ---------------------------------------------------------------- 8
-    mark("8. Fault: the RES PhotoMOS stays closed (stuck)")
+    mark("8. Fault: the RES MOSFET stays closed (stuck)")
     plant.stuck.add("CH_RES")
     t0 = T[0]
     run(300)

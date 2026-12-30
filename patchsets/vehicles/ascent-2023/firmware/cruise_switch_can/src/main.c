@@ -1,4 +1,4 @@
-// Cruise switch interposer firmware (STM32G0B1RBT6, board Rev 2.2).
+// Cruise switch interposer firmware (STM32G0B1RBT6, board Rev 2.3).
 #include "hal.h"
 #include "logic.h"
 #include "pins.h"

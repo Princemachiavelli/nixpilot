@@ -1,4 +1,4 @@
-// Pin assignment of board Rev 2.2. tools/check_pins.py compares this file with the U10 pin
+// Pin assignment of board Rev 2.3. tools/check_pins.py compares this file with the U10 pin
 // map in hardware/cruise_switch_can/generate_board.py.
 #ifndef PINS_H
 #define PINS_H

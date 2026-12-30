@@ -4,7 +4,7 @@
   2. Steering-Wheel Cruise Switch Resistor Ladder & EyeSight Pull-Up Circuit
   3. Harness Variant A: Comma Subaru D (New Gen2 / v3 — 18-pin Molex 501646-1800)
   4. Harness Variant B: Konik Subaru D (Gen1 / v1 — 26-pin Molex 501646-2600 w/ 4-pair CAN swap)
-  5. Complete Dual-Bus System Schematic linking EyeSight <-> Harnesses <-> Interposer PCB v2.2 <-> Vehicle
+  5. Complete Dual-Bus System Schematic linking EyeSight <-> Harnesses <-> Interposer PCB v2.3 <-> Vehicle
 
 Every pin number, wire color, connector MPN, and resistor value is traced to primary sources:
   - commaai/hardware harness/v3/Subaru_D_Harness.pdf (2025-03-07)
@@ -300,8 +300,8 @@ def build_symbol_library() -> tuple[
         ),
         "Interposer_PCB_v2_1": (
             "MOD",
-            "Cruise_CAN_Interposer_v2.2",
-            "STM32G0B1RBT6 + TJA1042T/3 + 2x HFD4/5-SR Fail-Safe MITM Interposer PCB v2.2",
+            "Cruise_CAN_Interposer_v2.3",
+            "STM32G0B1RBT6 + TJA1042T/3 + 2x HFD4/5-SR Fail-Safe MITM Interposer PCB v2.3",
             "README.md",
             ip_left,
             ip_right,
@@ -621,7 +621,7 @@ def main() -> int:
                 "  • RES / +:        ~1,470 Ohm  | EyeSight IG-ON: 1.6 - 1.8 V  | Parallel R7(2.2k)+R8(120R)=2,320R -> 1,471R (U1)\n"
                 "  • DIST +:           ~680 Ohm  | EyeSight IG-ON: 1.1 - 1.2 V  | Parallel R17(820R)                ->   681R (U3)\n"
                 "  • SET / -:          ~250 Ohm  | EyeSight IG-ON: 0.5 - 0.6 V  | Parallel R9(220R)+R10(47R)=267R   ->   250R (U2)\n"
-                "  • DIST -:             <1 Ohm  | EyeSight IG-ON: 0.0 - 0.1 V  | Direct PhotoMOS Ron ~0.24R        ->   0.2R (U4)\n\n"
+                "  • DIST -:             <1 Ohm  | EyeSight IG-ON: 0.0 - 0.1 V  | Direct MOSFET Ron ~0.03R          ->  <0.1R (Q6)\n\n"
                 "Rf21 Pin 20 (CRM, PT9 Purple/White) <-> Pin 7 (CRG, PT2 White) [FSM Switch Terminals 4-9]:\n"
                 "  • MAIN: <1 Ohm (U5 direct); LKAS: ~680 Ohm (U6 + R18 820R). Idle: ~4,020 Ohm (2023 Ascent FSM). Measure the vehicle before MITM on CRM.\n"
                 "  • PULL-UP ARCHITECTURE: In Stock/Bypass (K1/K2 off), EyeSight supplies its own internal pull-up (approx. 2.9V Thevenin / 1.1kR; NO external pull-up!).\n"
@@ -663,7 +663,7 @@ def main() -> int:
             (
                 "MOD_IP",
                 "Interposer_PCB_v2_1",
-                "Interposer_PCB_v2.2",
+                "Interposer_PCB_v2.3",
                 246.38,
                 241.30,
                 v3_interposer_nets,
@@ -848,7 +848,7 @@ def main() -> int:
             (
                 "MOD_IP",
                 "Interposer_PCB_v2_1",
-                "Interposer_PCB_v2.2",
+                "Interposer_PCB_v2.3",
                 246.38,
                 266.70,
                 v1_interposer_nets,
@@ -879,7 +879,7 @@ def main() -> int:
     # Order: [EyeSight Camera TE 1318917-1]
     #     -> [Stock Comma v3 18P + Red Panda (breaks A/S (Advanced Safety) CAN 13/1; passes P/U1 14/2)]
     #     -> [Swapped Konik v1 26P + comma 4 (breaks P/U1 CAN 14/2; passes Car A/S 13/1 on Bus 1)]
-    #     -> [Interposer PCB v2.2 inline on CR+/CRM/CRG; CAN tapped to Car P/U1 CAN]
+    #     -> [Interposer PCB v2.3 inline on CR+/CRM/CRG; CAN tapped to Car P/U1 CAN]
     #     -> [Vehicle Roof Cap TE 1376103-1 + Steering Wheel Cruise Switch Ladder]
     # ------------------------------------------------------------------
     sys_cam_nets = {
@@ -997,12 +997,12 @@ def main() -> int:
                 "END-TO-END DUAL-BUS SYSTEM ARCHITECTURE: SUBARU ASCENT 2023 (EYESIGHT GEN2 Rf21 — VERIFIED mpurnell1 ORDER)\n"
                 "Verified Series Stack (mpurnell1/sunnypilot docs/SUBARU_GEN2_INSTALL.md Step 4):\n"
                 "  [EyeSight Camera TE 1318917-1] -> [Stock Comma v3 18P + Red Panda (OBD-C)] -> [Swapped Konik v1 26P + comma 4 (Port 1 OBD-C)]\n"
-                "                                 -> [Cruise Switch Interposer PCB v2.2 (Inline MITM on CR+/CRM/CRG)] -> [Vehicle Cap TE 1376103-1]\n\n"
+                "                                 -> [Cruise Switch Interposer PCB v2.3 (Inline MITM on CR+/CRM/CRG)] -> [Vehicle Cap TE 1376103-1]\n\n"
                 "Why This Exact Series Order Is Mandatory for mpurnell1 Red Panda Bridge Firmware:\n"
                 "  • (H)_A/S (Advanced Safety) CAN (Rf21 13/1): Broken by Comma v3 + Red Panda (CAM_AS <-> MID_AS); passed via Konik v1 CAN1 (MID_AS <-> CAR_AS)\n"
                 "    so comma 4 Bus 1 talks directly to Red Panda Bus 0 on the shared A/S Car-side segment (keeps steering bridged!).\n"
                 "  • P/U1 ACC/Long CAN   (Rf21 14/2): Passed via Comma v3 CAN1 (CAM_PU1 <-> MID_PU1); broken by Swapped Konik v1 + comma 4 (Bus 2 <-> Bus 0).\n"
-                "    Interposer PCB v2.2 taps CAR_PU1_CAN (comma 4 Bus 0) and sits inline on Rf21 Pins 19 (CR+), 20 (CRM), and 7 (CRG) via K1/K2 NC relays."
+                "    Interposer PCB v2.3 taps CAR_PU1_CAN (comma 4 Bus 0) and sits inline on Rf21 Pins 19 (CR+), 20 (CRM), and 7 (CRG) via K1/K2 NC relays."
             ),
             25.4,
             22.86,
@@ -1069,7 +1069,7 @@ def main() -> int:
             (
                 "INTERPOSER",
                 "Interposer_PCB_v2_1",
-                "Interposer_PCB_v2.2",
+                "Interposer_PCB_v2.3",
                 228.60,
                 279.40,
                 sys_ip_nets,

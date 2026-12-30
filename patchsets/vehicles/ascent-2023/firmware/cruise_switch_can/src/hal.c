@@ -1,4 +1,4 @@
-// Hardware layer for the STM32G0B1RBT6 on board Rev 2.2. No vendor library.
+// Hardware layer for the STM32G0B1RBT6 on board Rev 2.3. No vendor library.
 #include "hal.h"
 
 #include "can_timing.h"

@@ -1,4 +1,4 @@
-# Cruise switch interposer firmware (STM32G0B1RBT6, board Rev 2.2)
+# Cruise switch interposer firmware (STM32G0B1RBT6, board Rev 2.3)
 
 Firmware for the board in [`../../hardware/cruise_switch_can`](../../hardware/cruise_switch_can/README.md).
 It receives press commands on CAN and simulates the steering-wheel cruise buttons of the
@@ -17,14 +17,14 @@ Each switch line (`CR+` and `CRM`) has two modes. The host selects the mode in t
 
 | Mode | Relay | Function |
 |---|---|---|
-| Tap (default) | Off | The wheel is connected directly to EyeSight. For a simulated press, one PhotoMOS channel puts a resistor in parallel with the 4.02 kΩ idle resistor of the wheel. |
+| Tap (default) | Off | The wheel is connected directly to EyeSight. For a simulated press, one MOSFET channel puts a resistor in parallel with the 4.02 kΩ idle resistor of the wheel. |
 | In-line | On | The wheel is connected to the sense input of the board. EyeSight sees only the board. The firmware copies each wheel button to EyeSight (delay 13 ms to 16 ms in the simulation). |
 
 Safety rules of the firmware:
 
 1. The independent watchdog starts first (100 ms). The main loop feeds it one time for each
    1 ms tick. A reset releases all outputs: the wheel is then connected directly to EyeSight.
-2. Without a valid command frame for 250 ms, all PhotoMOS channels and the two relays go off.
+2. Without a valid command frame for 250 ms, all MOSFET channels and the two relays go off.
 3. A command frame is valid only with the correct ID, length, magic byte, CRC-8 and a rolling
    counter that changed. The first frame of a new link cannot start a press.
 4. One simulated press at a time. Press time 40 ms to 1200 ms. 80 ms minimum between presses.
@@ -85,7 +85,7 @@ The same test is a flake check: `nix build .#checks.x86_64-linux.cruise-switch-c
 How it works:
 
 1. `sim/analog_model.py` reads the component list of the board generator
-   (`generate_board.py`) and makes an ngspice netlist: all resistors, the PhotoMOS outputs,
+   (`generate_board.py`) and makes an ngspice netlist: all resistors, the MOSFET outputs,
    the relay contacts, the EyeSight input (2.915 V, 1075 Ω, fitted to the service manual) and
    the wheel switch. ngspice solves 360 operating points (relay state × closed channels × wheel
    resistance). The same script reads the MCU pin map from the board netlist and the KiCad
@@ -93,7 +93,7 @@ How it works:
 2. Renode runs the unmodified firmware ELF on a model of the STM32G0B1
    (`sim/cruise_switch_can.repl`: Cortex-M0+, GPIO, ADC, FDCAN, independent watchdog).
 3. `sim/cosim.py` connects the two. Each simulated millisecond it reads the MCU output pins,
-   applies the component delays (PhotoMOS 1 ms; relay 3 ms with all contacts open during the
+   applies the component delays (MOSFET 1 ms; relay 3 ms with all contacts open during the
    change-over), looks up the node voltages, applies the RC filters of the ADC inputs and sets
    the ADC input voltages. A host model sends the CAN frames.
 4. `sim/report.py` writes `build/sim/measurements.md` and `build/sim/eyesight_pin_voltage.png`.
@@ -118,14 +118,14 @@ The short 2.9 V pulses are the relay change-overs (the line is open for 2 ms).
 | Length of a 120 ms press at the EyeSight pin | 119 ms | 116 ms to 124 ms |
 | In-line mode: delay from the wheel button to EyeSight | 13 ms to 16 ms | 25 ms maximum |
 | Driver override of a simulated press (in-line) | 14 ms | 25 ms maximum |
-| PhotoMOS that does not close: line released after | 50 ms | 70 ms maximum |
-| PhotoMOS that stays closed: relay off after | 55 ms | 90 ms maximum |
+| MOSFET that does not close: line released after | 50 ms | 70 ms maximum |
+| MOSFET that stays closed: relay off after | 55 ms | 90 ms maximum |
 | CAN link lost: all outputs off after | 250 ms | 255 ms maximum |
 | Firmware hang: all outputs off after (watchdog) | 99 ms | 105 ms maximum |
 | Relay change-over: EyeSight line open (2.90 V) for | 2 ms | information |
 | Listen-only build (`CAN_TX_ENABLE=0`): CAN frames sent | 0 | 0 |
 
-Fault injection that the tests use: a PhotoMOS that does not close, a PhotoMOS that stays
+Fault injection that the tests use: a MOSFET that does not close, a MOSFET that stays
 closed, a host that stops, an endless loop in the firmware, a crystal that does not start, an
 open wheel connector (host test), a host that repeats one frame (host test).
 
@@ -150,11 +150,11 @@ open wheel connector (host test), a host that repeats one frame (host test).
   (clock switch, ADC start, option byte write) were not compared with a reference.
 - **The watchdog reset flag** in the status frame is not simulated.
 - **USB DFU** is a function of the ROM bootloader and is not simulated.
-- **The analog model is DC** with fixed delays. It does not model contact bounce, the PhotoMOS
+- **The analog model is DC** with fixed delays. It does not model contact bounce, the MOSFET
   output capacitance, or the real EyeSight input (the model is a fit to four voltages).
 - **The reaction of EyeSight** is not modeled: the debounce time, the reaction to the 2 ms open
   line at each relay change-over, and the fault detection time (DTC B28B8/B28B9).
-- A PhotoMOS that stays closed cannot be removed from the line by the firmware. The firmware
+- A MOSFET that stays closed cannot be removed from the line by the firmware. The firmware
   reports the fault and goes to bypass, but EyeSight continues to see that button.
 
 Measure these items on the first board before you connect it to the vehicle.

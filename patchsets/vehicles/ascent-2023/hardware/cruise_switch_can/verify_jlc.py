@@ -27,6 +27,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -45,8 +46,6 @@ _LED = {"2": {"1"}, "1": {"2"}}  # EasyEDA: 2 = K. KiCad: 1 = K.
 PAD_ALIAS: dict[str, dict[str, set[str]]] = {
     "C2290": _LED,
     "C2286": _LED,
-    # Tactile switch: KiCad gives the same number to the two connected pads
-    "C318884": {"1": {"1"}, "2": {"1"}, "3": {"2"}, "4": {"2"}},
     # DPDT relay: KiCad uses the contact numbers
     "C64399": {
         "1": {"A1"},
@@ -96,6 +95,7 @@ def fetch_pads(lcsc: str, easyeda_dir: Path | None) -> list[list]:
     if easyeda_dir:
         reply = json.loads((easyeda_dir / f"{lcsc}.json").read_text(encoding="utf-8"))
     else:
+        time.sleep(3)  # EasyEDA blocks fast requests
         reply = get_json(url)
     res = reply["result"]
     if res["dataStr"]["head"]["c_para"].get("Supplier Part", lcsc) != lcsc:

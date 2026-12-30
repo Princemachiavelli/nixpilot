@@ -15,6 +15,7 @@
         "min_copper_edge_clearance": 0.3,
         "min_hole_clearance": 0.2,
         "min_hole_to_hole": 0.25,
+        "min_resolved_spokes": 1,
         "min_silk_clearance": 0.0,
         "min_through_hole_diameter": 0.3,
         "min_track_width": 0.15,
@@ -33,10 +34,34 @@
       {
         "clearance": 0.15,
         "name": "Default",
-        "track_width": 0.25,
+        "track_width": 0.16,
+        "via_diameter": 0.55,
+        "via_drill": 0.3
+      },
+      {
+        "clearance": 0.15,
+        "name": "Power",
+        "track_width": 0.4,
         "via_diameter": 0.6,
         "via_drill": 0.3
+      },
+      {
+        "clearance": 0.15,
+        "name": "Supply",
+        "track_width": 0.25,
+        "via_diameter": 0.55,
+        "via_drill": 0.3
       }
+    ],
+    "netclass_patterns": [
+      {"netclass": "Power", "pattern": "+12V*"},
+      {"netclass": "Power", "pattern": "+5V*"},
+      {"netclass": "Power", "pattern": "BUCK_SW"},
+      {"netclass": "Supply", "pattern": "USB_VBUS"},
+      {"netclass": "Supply", "pattern": "CRG"},
+      {"netclass": "Supply", "pattern": "RELAY_COIL*"},
+      {"netclass": "Supply", "pattern": "+3V3"},
+      {"netclass": "Supply", "pattern": "GND"}
     ]
   }
 }

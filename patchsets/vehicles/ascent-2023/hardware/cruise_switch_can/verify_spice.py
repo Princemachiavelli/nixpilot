@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""ngspice DC analysis for cruise_switch_can Rev 2.2.
+"""ngspice DC analysis for cruise_switch_can Rev 2.3.
 
-These are DC operating-point calculations of resistor networks. They are not a
-transient analysis and they do not model the buck converter loop.
+Sections 1 to 3 are DC operating-point calculations. Sections 4 and 5 have transient parts.
+There is no model of the buck converter loop.
 
-  1. EyeSight cruise ladder in MITM mode (4.02k idle + six PhotoMOS channels + 100k/100k monitor),
-     at nominal and at the +/-1 % resistor corners with the PhotoMOS Ron range (0.20..0.60 Ohm).
+  1. EyeSight cruise ladder in MITM mode (4.02k idle + six MOSFET channels + 100k/100k monitor),
+     at nominal and at the +/-1 % resistor corners with the MOSFET Ron range (0.02..0.10 Ohm).
      The EyeSight input is a Thevenin source fitted to the four voltage windows of the Subaru FSM.
   2. Steering-wheel sense networks (1k pull-up to +3V3, ratiometric with VREF+).
   3. Power tree: OR-ing diodes, relay coil voltage (hot coil), LDO headroom, TJA1042 VCC,
-     PhotoMOS LED current.
+     relay driver.
+  4. Supply input with ISO 7637-2 pulse 2a.
+  5. Button MOSFETs: gate drive, unpowered board, fast edges and negative pulses on the lines.
 """
 
 from __future__ import annotations
@@ -25,10 +27,14 @@ from pathlib import Path
 ECU_V = 2.915
 ECU_R = 1075.0
 
-# GAQY212GS datasheet (Rev 1): Ron 0.24 Ohm typ, 0.6 Ohm max; LED operate current 2.0 mA max.
-RON_TYP, RON_MIN, RON_MAX = 0.24, 0.20, 0.60
-PHOTOMOS_IF_ON_MAX_MA = 2.0
-PHOTOMOS_IF_RECOMMENDED_MA = 5.0
+# AO3400A data sheet: 48 mOhm maximum at VGS = 2.5 V and 25 C. 0.10 Ohm includes a hot junction.
+RON_TYP, RON_MIN, RON_MAX = 0.03, 0.02, 0.10
+FET_VGS_SPEC = 2.5  # lowest VGS with a specified Ron
+FET_VTH_MIN = 0.65
+FET_CISS, FET_CRSS = 630e-12, 75e-12
+FET_IDSS_HOT = 5e-6  # maximum at 55 C and VDS = 30 V
+FET_IS_MAX = 2.0  # body diode, continuous
+GATE_PULLDOWN = 10e3
 
 # HFD4/5: must-operate voltage is 75 % of 5 V at 23 C. Copper is +0.39 %/K, thus at 85 C:
 RELAY_MUST_OPERATE_V_HOT = 0.75 * 5.0 * (1.0 + 0.0039 * (85.0 - 23.0))  # 4.66 V
@@ -212,8 +218,8 @@ quit
     return errors, warnings
 
 
-def sim_power_and_leds() -> tuple[list[str], list[str]]:
-    print("\n=== 3. ngspice: power tree, relay coils, LDO headroom, PhotoMOS LED ===")
+def sim_power() -> tuple[list[str], list[str]]:
+    print("\n=== 3. ngspice: power tree, relay coils, LDO headroom ===")
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -279,34 +285,6 @@ quit
             f"  [{status}] {case:<30} +5V={v5:.2f} V | coil={vcoil:.2f} V (hot must-operate {RELAY_MUST_OPERATE_V_HOT:.2f} V) "
             f"| LDO headroom={ldo_margin:+.2f} V"
             + (f" | {'; '.join(notes)}" if notes else "")
-        )
-
-    # PhotoMOS LED current at the worst-case GPIO level (VOH = 3.3 V - 0.4 V at 8 mA, +3V3 -2 %)
-    for label, vgpio in (("nominal", 3.25), ("worst case", 2.83)):
-        cir_pm = f"""* PhotoMOS LED drive
-.model IRLED D(IS=1e-12 N=1.8 RS=2.0)
-Vgpio g 0 DC {vgpio}
-Rled g a 330
-Dled a 0 IRLED
-.op
-.control
-run
-let i_ma = ((v(g) - v(a)) / 330) * 1000
-print i_ma
-quit
-.endc
-.end
-"""
-        i_ma = run_ngspice(cir_pm)["i_ma"]
-        status = "PASS"
-        if i_ma < PHOTOMOS_IF_RECOMMENDED_MA:
-            status = "FAIL"
-            errors.append(
-                f"PhotoMOS LED current ({label}) {i_ma:.2f} mA < {PHOTOMOS_IF_RECOMMENDED_MA} mA recommended"
-            )
-        print(
-            f"  [{status}] PhotoMOS LED current ({label}): {i_ma:.2f} mA "
-            f"(datasheet: operate {PHOTOMOS_IF_ON_MAX_MA} mA max, recommended >= {PHOTOMOS_IF_RECOMMENDED_MA} mA)"
         )
 
     # Light load (relays off, approx. 15 mA) with the maximum buck voltage and a hot D4
@@ -386,14 +364,113 @@ meas tran vpk MAX v(vin)
     return errors, warns
 
 
+def sim_button_mosfets() -> tuple[list[str], list[str]]:
+    print("\n=== 5. ngspice: button MOSFETs Q3-Q8 (AO3400A) ===")
+    errors: list[str] = []
+
+    def check(good: bool, msg: str) -> None:
+        print(f"  [{'PASS' if good else 'FAIL'}] {msg}")
+        if not good:
+            errors.append(msg)
+
+    # Gate voltage with the lowest GPIO high level (VDD - 0.4 V, +3V3 - 2 %). The 10k pull-down
+    # takes only 0.3 mA.
+    v_gate = 3.3 * 0.98 - 0.4
+    check(
+        v_gate >= FET_VGS_SPEC,
+        f"Gate drive: {v_gate:.2f} V minimum (Ron is specified at {FET_VGS_SPEC} V)",
+    )
+    # High-impedance MCU pin: 1 uA maximum total leakage into the pull-down
+    v_off = 1e-6 * GATE_PULLDOWN * 1.01
+    check(
+        v_off < 0.1 * FET_VTH_MIN,
+        f"High-impedance MCU pin: gate at {v_off * 1000:.0f} mV (threshold {FET_VTH_MIN} V minimum)",
+    )
+
+    # Board without supply, relays in bypass, wheel idle. The ES monitor divider (100k) feeds the
+    # unpowered MCU pin (clamp diode to 0 V). Up to four MOSFETs leak on one line.
+    v_line = {}
+    for name, board in (("no board", 0), ("unpowered board", 1)):
+        load = f"""Rmon es adc 100k
+Rmon2 adc 0 100k
+Dclamp adc v33 DC
+Rv33 v33 0 1
+Ileak es 0 DC {4 * FET_IDSS_HOT}
+"""
+        cir = f"""* Unpowered board on the EyeSight line
+.model DC D(IS=1e-14 N=1)
+Vecu ecu 0 DC {ECU_V}
+Recu ecu es {ECU_R}
+Rwhl es 0 4020
+{load if board else ""}.op
+.control
+run
+let v_es = v(es)
+print v_es
+quit
+.endc
+.end
+"""
+        v_line[name] = run_ngspice(cir)["v_es"]
+    v0, v1 = v_line["no board"], v_line["unpowered board"]
+    check(
+        2.20 <= v1 <= 2.40 and v0 - v1 < 0.05,
+        f"Unpowered board: idle line {v1:.3f} V ({v0:.3f} V without the board, FSM 2.20..2.40 V)",
+    )
+
+    # Fast edge on a line (0 to 5 V in 1 us is the highest switch voltage of the service manual):
+    # the drain-gate capacitance must not turn the MOSFET on.
+    cir = f"""* Edge coupling into the gate
+Vd d 0 PULSE(0 5 1u 1u 1u 50u 200u)
+Cgd d g {FET_CRSS}
+Cgs g 0 {FET_CISS - FET_CRSS}
+Rg g 0 {GATE_PULLDOWN * 1.01}
+.control
+tran 10n 20u
+meas tran vgpk MAX v(g)
+.endc
+.end
+"""
+    vg = run_ngspice(cir)["vgpk"]
+    check(
+        vg < FET_VTH_MIN,
+        f"5 V edge in 1 us on a line: gate peak {vg:.2f} V (threshold {FET_VTH_MIN} V minimum)",
+    )
+
+    # Negative pulse directly on ES_CR+ / ES_CRM (Q6 and Q7 have no series resistor). The body
+    # diode conducts. -40 V behind 50 ohm is an assumption for a coupled pulse, not a test level.
+    cir = """* Negative pulse on a line
+.model BODY D(IS=1e-9 N=1.1 RS=0.05)
+Vp p 0 PULSE(0 -40 1u 5n 5n 1u 100u)
+Rp p es 50
+Dbody 0 es BODY
+.control
+tran 5n 5u
+meas tran vmin MIN v(es)
+meas tran imin MIN i(Vp)
+meas tran imax MAX i(Vp)
+.endc
+.end
+"""
+    d = run_ngspice(cir)
+    i_pk = max(abs(d["imin"]), abs(d["imax"]))
+    check(
+        i_pk < FET_IS_MAX,
+        f"-40 V behind 50 ohm: line clamped at {d['vmin']:.2f} V, body diode {i_pk:.2f} A "
+        f"(rating {FET_IS_MAX} A). A PhotoMOS would not conduct here",
+    )
+    return errors, []
+
+
 def main() -> int:
     all_e: list[str] = []
     all_w: list[str] = []
     for fn in (
         sim_eyesight_ladder,
         sim_wheel_adc,
-        sim_power_and_leds,
+        sim_power,
         sim_input_transients,
+        sim_button_mosfets,
     ):
         e, w = fn()
         all_e.extend(e)

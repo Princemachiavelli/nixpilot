@@ -2,7 +2,7 @@
 // time, the ADC codes and the received frames, and applies the outputs.
 //
 // Each switch line (CR+ and CRM) has two modes:
-//   Tap mode (relay off): the wheel is connected directly to EyeSight. A PhotoMOS channel puts
+//   Tap mode (relay off): the wheel is connected directly to EyeSight. A MOSFET channel puts
 //     a resistor in parallel with the 4.02 kOhm idle resistor of the wheel.
 //   In-line mode (relay on): the wheel is connected to the sense input of the board and
 //     EyeSight sees only the board. The firmware copies each wheel button to EyeSight.

@@ -113,11 +113,9 @@ def map_comp_to_official_sym(c: gb.Comp) -> tuple[str, str]:
         return ("Regulator_Switching", "LMR16006YQ")
     if ref == "U9":
         return ("Regulator_Linear", "XC6206PxxxMR")
-    if ref in ("U1", "U2", "U3", "U4", "U5", "U6"):
-        return ("Relay_SolidState", "AQY282GS")
     if ref in ("K1", "K2"):
         return ("Relay", "FINDER-30.22")
-    if ref in ("Q1", "Q2"):
+    if ref.startswith("Q"):
         return ("Transistor_FET", "AO3400A")
     if ref == "F1":
         return ("Device", "Polyfuse")
@@ -145,7 +143,9 @@ def map_comp_to_official_sym(c: gb.Comp) -> tuple[str, str]:
         return ("Switch", "SW_Push")
     if ref == "J3":
         return ("Connector", "USB_C_Receptacle_USB2.0_16P")
-    if ref in ("J1", "J4"):
+    if ref.startswith("TP"):
+        return ("Connector", "TestPoint")
+    if ref == "J1":
         return ("Connector_Generic", "Conn_01x04")
     if ref == "J2":
         return ("Connector_Generic", "Conn_01x06")
@@ -183,10 +183,10 @@ def build_real_erc_schematic(out_path: Path) -> None:
         "\t(title_block",
         '\t\t(title "Subaru Ascent 2023 EyeSight CAN + Full In-Line Cruise Switch Interposer")',
         '\t\t(date "2026-12-30")',
-        '\t\t(rev "2.2")',
+        '\t\t(rev "2.3")',
         '\t\t(company "openpilot-nix / nixpilot")',
         '\t\t(comment 1 "MCU: STM32G0B1RBT6 + NXP TJA1042T/3/1J + PESD1CAN + TI LMR16006XDDCR (5.36V) + XC6206-3.3")',
-        '\t\t(comment 2 "Fail-Safe: 2x Hongfa HFD4/5-SR DPDT NC Pass-Through + 6x GAQY212GS PhotoMOS (-40..+85C)")',
+        '\t\t(comment 2 "Fail-Safe: 2x Hongfa HFD4/5-SR DPDT NC Pass-Through + 6x AO3400A button MOSFETs")',
         "\t)",
         "\t(lib_symbols",
     ]

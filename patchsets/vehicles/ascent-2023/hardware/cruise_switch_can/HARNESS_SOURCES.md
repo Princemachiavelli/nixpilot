@@ -4,10 +4,10 @@ This document provides the primary-source verification trail for the KiCad 10 sy
 
 | File | Scope | ERC / Net Check |
 | --- | --- | --- |
-| [`subaru_eyesight_harness.kicad_sym`](subaru_eyesight_harness.kicad_sym) + [`sym-lib-table`](sym-lib-table) | 7 reusable KiCad 10 symbols: actual 24-pin EyeSight `Rf21` Plug (`TE 1318917-1`) & Cap (`TE 1376103-1`), Comma v3 18P (`Molex 501646-1800`), Konik v1 26P (`Molex 501646-2600`), Steering Cruise Switch Ladder, Interposer PCB Rev 2.2, OBD-C port | Valid KiCad 10 symbol lib |
+| [`subaru_eyesight_harness.kicad_sym`](subaru_eyesight_harness.kicad_sym) + [`sym-lib-table`](sym-lib-table) | 7 reusable KiCad 10 symbols: actual 24-pin EyeSight `Rf21` Plug (`TE 1318917-1`) & Cap (`TE 1376103-1`), Comma v3 18P (`Molex 501646-1800`), Konik v1 26P (`Molex 501646-2600`), Steering Cruise Switch Ladder, Interposer PCB Rev 2.3, OBD-C port | Valid KiCad 10 symbol lib |
 | [`harness_comma_subaru_d_v3.kicad_sch`](harness_comma_subaru_d_v3.kicad_sch) ([PDF](manufacturing/harness_comma_subaru_d_v3.pdf), [PNG](manufacturing/harness_comma_subaru_d_v3.png)) | **Variant A:** Comma `Subaru D` (New Gen2 / v3 — 18-pin Molex `501646-1800`) + `Rf21` + Interposer v2.1 + Cruise Ladder | **0 ERC errors**, 29 multi-pin nets, 0 orphans |
 | [`harness_konik_subaru_d_v1_swapped.kicad_sch`](harness_konik_subaru_d_v1_swapped.kicad_sch) ([PDF](manufacturing/harness_konik_subaru_d_v1_swapped.pdf), [PNG](manufacturing/harness_konik_subaru_d_v1_swapped.png)) | **Variant B:** Konik `Subaru D` (Gen1 / v1 — 26-pin Molex `501646-2600` w/ 4-Pair CAN Swap) + `Rf21` + Interposer v2.1 + Cruise Ladder | **0 ERC errors**, 33 multi-pin nets, 0 orphans |
-| [`system_architecture.kicad_sch`](system_architecture.kicad_sch) ([PDF](manufacturing/system_architecture.pdf), [PNG](manufacturing/system_architecture.png)) | **End-to-End System:** Actual EyeSight `Rf21` Camera → Stock Comma v3 (Red Panda) → Swapped Konik v1 (comma 4) → Interposer PCB Rev 2.2 → Vehicle Roof Cap → Steering Wheel Ladder | **0 ERC errors**, 35 multi-pin nets, 0 orphans |
+| [`system_architecture.kicad_sch`](system_architecture.kicad_sch) ([PDF](manufacturing/system_architecture.pdf), [PNG](manufacturing/system_architecture.png)) | **End-to-End System:** Actual EyeSight `Rf21` Camera → Stock Comma v3 (Red Panda) → Swapped Konik v1 (comma 4) → Interposer PCB Rev 2.3 → Vehicle Roof Cap → Steering Wheel Ladder | **0 ERC errors**, 35 multi-pin nets, 0 orphans |
 
 ---
 
@@ -105,7 +105,7 @@ This document provides the primary-source verification trail for the KiCad 10 sy
 >
 > **Why:** In `mpurnell1`'s architecture, **comma 4** directly owns `P/U1` Longitudinal CAN (`Bus 0/2` of the swapped harness) and bridges Steering to **Red Panda** over shared Car-side `(H)_A/S` Chassis CAN (`comma Bus 1 ↔ Red Panda Bus 0`). Reversing the two harnesses (`Camera → Swapped → Stock → Car`, as previously sketched in `DUAL_BUS_HARNESS.md`) will **not** connect comma 4 to Red Panda under `mpurnell1` firmware — that reversed order only applies if running a custom Red Panda firmware that bridges `P/U1` instead of `A/S`.
 >
-> **Interposer PCB Rev 2.2 compatibility:** Tapping Interposer `J1.3/J1.4` onto **Car-side `P/U1 CAN`** (`Rf21` 14/2 on the vehicle side of the stack) connects directly to comma 4's internal panda in **both** standalone stock-harness mode (`comma Bus 1`) AND `mpurnell1` dual-harness mode (`comma Bus 0`).
+> **Interposer PCB Rev 2.3 compatibility:** Tapping Interposer `J1.3/J1.4` onto **Car-side `P/U1 CAN`** (`Rf21` 14/2 on the vehicle side of the stack) connects directly to comma 4's internal panda in **both** standalone stock-harness mode (`comma Bus 1`) AND `mpurnell1` dual-harness mode (`comma Bus 0`).
 
 ---
 
@@ -113,7 +113,7 @@ This document provides the primary-source verification trail for the KiCad 10 sy
 
 ### Wiring Path (Subaru FSM DTC `B28B8` / `B28B9`)
 
-| Steering Switch Line | Switch Connector Terminals | Roll Connector (`i95`/`i72`) Pin | EyeSight `Rf21` Pin | `subaru_d` Wire | Interposer PCB Rev 2.2 (`J2`) |
+| Steering Switch Line | Switch Connector Terminals | Roll Connector (`i95`/`i72`) Pin | EyeSight `Rf21` Pin | `subaru_d` Wire | Interposer PCB Rev 2.3 (`J2`) |
 | --- | --- | ---: | ---: | --- | --- |
 | **Cruise Ground (`CRG`)** | Term `9` (common) | **Pin 4** (`< 1 Ω` to `Rf21` & GND) | **Pin 7** | `PT2` (White) | `J2.3` (`CRG_WHL`) & `J2.6` (`CRG_ES`) |
 | **Switch 1 (`CR+`, Port 19)** | Term `3 ↔ 9` | **Pin 11** (`< 1 Ω` to `Rf21`) | **Pin 19** | `PT10` (Green/White) | `J2.1` (`WHL_CR+`) → `K1` → `J2.4` (`ES_CR+`) |
@@ -123,11 +123,11 @@ This document provides the primary-source verification trail for the KiCad 10 sy
 
 | Button State | Subaru FSM Resistance (`CR+ ↔ CRG`) | EyeSight IG-ON Voltage (Port 19) | Interposer MITM Synthesis (`R13+R14 = 4,020 Ω` base) | Resulting `R_eq` | Isolated Wheel ADC (`R11 = 1 kΩ` to `+3V3`, ratiometric)  |
 | --- | ---: | ---: | --- | ---: | ---: |
-| **All OFF (Idle)** | **~4,020 Ω** | **2.2 – 2.4 V** | All PhotoMOS OPEN (`R13 3.9k + R14 120R`) | **4,020 Ω** | **2.64 V** |
-| **`RES / +`** | **~1,470 Ω** | **1.6 – 1.8 V** | `U1` (`GAQY212GS`) + `R7(2.2k) + R8(120R) = 2,320 Ω` | **1,471 Ω** | **1.96 V** |
-| **`DIST +`** | **~680 Ω** | **1.1 – 1.2 V** | `U3` (`GAQY212GS`) + `R17(820 Ω)` | **681 Ω** | **1.34 V** |
-| **`SET / -`** | **~250 Ω** | **0.5 – 0.6 V** | `U2` (`GAQY212GS`) + `R9(220R) + R10(47R) = 267 Ω` | **250 Ω** | **0.66 V** |
-| **`DIST -`** | **< 1 Ω** | **0.0 – 0.1 V** | `U4` (`GAQY212GS`, `R_on ≈ 0.24 Ω` direct) | **0.24 Ω** | **0.00 V** |
+| **All OFF (Idle)** | **~4,020 Ω** | **2.2 – 2.4 V** | All MOSFETs OFF (`R13 3.9k + R14 120R`) | **4,020 Ω** | **2.64 V** |
+| **`RES / +`** | **~1,470 Ω** | **1.6 – 1.8 V** | `Q3` (`AO3400A`) + `R7(2.2k) + R8(120R) = 2,320 Ω` | **1,471 Ω** | **1.96 V** |
+| **`DIST +`** | **~680 Ω** | **1.1 – 1.2 V** | `Q5` (`AO3400A`) + `R17(820 Ω)` | **681 Ω** | **1.34 V** |
+| **`SET / -`** | **~250 Ω** | **0.5 – 0.6 V** | `Q4` (`AO3400A`) + `R9(220R) + R10(47R) = 267 Ω` | **250 Ω** | **0.66 V** |
+| **`DIST -`** | **< 1 Ω** | **0.0 – 0.1 V** | `Q6` (`AO3400A`, `R_on ≈ 0.03 Ω` direct) | **0.03 Ω** | **0.00 V** |
 | *Open circuit (fault)* | *`≥ 3 MΩ` (`OL`)* | *`~3.3–5.0 V` (`B28B8`)* | *Never reached (K1 NC bypass + `4,020 Ω` idle)* | — | **3.30 V** *(detected)* |
 
 ### Pull-Up Circuit Analysis (Why Two Regimes Exist)
@@ -136,8 +136,8 @@ This document provides the primary-source verification trail for the KiCad 10 sy
    - EyeSight's own internal analog front-end provides the pull-up on `Rf21 Pin 19 (CR+)` and `Pin 20 (CRM)`. Fitting the FSM voltage-vs-resistance table (`2.3 V @ 4,020 Ω`, `1.7 V @ 1,470 Ω`, `1.15 V @ 680 Ω`, `0.55 V @ 250 Ω`, `0.0 V @ < 1 Ω`) yields an effective EyeSight Thevenin source of approximately **`2.9 V` through `1.1 kΩ`** (least-squares fit; this source is in all four FSM voltage windows, and `verify_spice.py` uses it). The open-circuit fault voltage in the table above (`3.3–5.0 V`) is not confirmed by a measurement.
    - **Rule:** **Never add an external pull-up resistor onto the EyeSight-facing side (`ES_CR+` / `ES_CRM`)** — an external pull-up would raise the voltage at EyeSight and shift button detection thresholds or trigger `B28B8`/`B28B9`.
 2. **Active MITM Mode (`K1`/`K2` energized):**
-   - `K1`/`K2` switch `ES_CR+`/`ES_CRM` to our onboard `4,020 Ω` + PhotoMOS ladder (which EyeSight biases with its own internal pull-up), while disconnecting the physical steering wheel from EyeSight and routing `WHL_CR+`/`WHL_CRM` into our STM32 ADC sense network.
-   - Because the steering wheel is now isolated from EyeSight's pull-up, **Interposer PCB Rev 2.2 supplies the steering-wheel pull-up through `R11 = R12 = 1 kΩ` to `+3V3`** (`3.3 mA` maximum contact current), then a `10 kΩ` series resistor (`R28`, `R30`) and a `100 nF` filter capacitor (`C16`, `C17`). The pull-up rail is the ADC reference, so the measurement is ratiometric and the ADC input cannot go above `VDDA`, also with an open wire. The smallest distance between two button states is approximately `0.6 V`.
+   - `K1`/`K2` switch `ES_CR+`/`ES_CRM` to our onboard `4,020 Ω` + MOSFET ladder (which EyeSight biases with its own internal pull-up), while disconnecting the physical steering wheel from EyeSight and routing `WHL_CR+`/`WHL_CRM` into our STM32 ADC sense network.
+   - Because the steering wheel is now isolated from EyeSight's pull-up, **Interposer PCB Rev 2.3 supplies the steering-wheel pull-up through `R11 = R12 = 1 kΩ` to `+3V3`** (`3.3 mA` maximum contact current), then a `10 kΩ` series resistor (`R28`, `R30`) and a `100 nF` filter capacitor (`C16`, `C17`). The pull-up rail is the ADC reference, so the measurement is ratiometric and the ADC input cannot go above `VDDA`, also with an open wire. The smallest distance between two button states is approximately `0.6 V`.
 
 ---
 
@@ -149,7 +149,7 @@ Before depinning the Konik 26-pin harness or enabling Active MITM on `CRM` (`Pin
 2. **Cruise Switch `CR+` (`Pin 19 ↔ Pin 7`) check:** With ignition ON (parked), confirm resting voltage is **`2.2–2.4 V`**, `RES/+` drops to **`~1.7 V`**, `DIST+` drops to **`~1.15 V`**, `SET/-` drops to **`~0.55 V`**, and `DIST-` drops to **`< 0.1 V`**.
 3. **Cruise Switch `CRM` (`Pin 20 ↔ Pin 7`) check:**
    - The 2023 Ascent service manual ("Cruise Control Command Switch > Inspection", switch terminals `4 ↔ 9`, and "Control Module I/O Signal > Stereo camera"; read from a third-party copy at lemon-manuals.la) gives for switch 2: all OFF **approx. `4,020 Ω`** (`2.2–2.4 V`), `CRUISE` (main) ON **less than `1 Ω`** (`0–0.1 V`), lane centering ON **approx. `680 Ω`** (`1.1–1.2 V`). These values agree with the interposer (`R15 + R16 = 4,020 Ω`, `U5` direct, `U6` + `820 Ω`).
-   - Measure your vehicle before you use `K2`. If the idle value is not approx. `4,020 Ω`, keep `K2` (`CRM`) in NC bypass (Rev 2.2 has an independent driver for `K2`: the firmware keeps `RELAY_EN_CRM` low).
+   - Measure your vehicle before you use `K2`. If the idle value is not approx. `4,020 Ω`, keep `K2` (`CRM`) in NC bypass (the board has an independent driver for `K2`: the firmware keeps `RELAY_EN_CRM` low).
    - The manual does not give the detection time of DTC `B28B8` / `B28B9` ("circuit is open" / "stays ON"). Operate the relays the first time with the vehicle parked, then read the EyeSight codes.
 
 ---

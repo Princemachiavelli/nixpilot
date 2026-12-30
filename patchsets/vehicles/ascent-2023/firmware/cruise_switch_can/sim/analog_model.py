@@ -2,7 +2,7 @@
 """DC model of the switch network of the cruise switch interposer, solved with ngspice.
 
 The netlist is made from the component list of the board generator
-(hardware/cruise_switch_can/generate_board.py): all resistors, the PhotoMOS outputs, the relay
+(hardware/cruise_switch_can/generate_board.py): all resistors, the button MOSFETs, the relay
 contacts and the net tie. Thus the simulation uses the same values as the PCB and the BOM.
 
 External parts:
@@ -34,8 +34,8 @@ DEFAULT_HW = HERE.parent.parent.parent / "hardware" / "cruise_switch_can"
 ECU_V = 2.915
 ECU_R = 1075.0
 V_3V3 = 3.3
-PHOTOMOS_RON = 0.24  # GAQY212GS typical
-PHOTOMOS_ROFF = 1e9
+SWITCH_RON = 0.03  # AO3400A typical at VGS = 3 V
+SWITCH_ROFF = 6e6  # AO3400A leakage: 5 uA maximum at 30 V and 55 C
 CONTACT_R = 0.1  # HFD4: 100 mOhm maximum
 OPEN_R = 1e12
 
@@ -43,7 +43,7 @@ OPEN_R = 1e12
 WHEEL_OHM = [OPEN_R, 4020.0, 1470.0, 680.0, 250.0, 0.5]
 WHEEL_NAMES = ["open", "idle", "1470", "680", "250", "short"]
 
-# line -> (relay, EyeSight net, wheel net, ES ADC net, wheel ADC net, PhotoMOS channel nets)
+# line -> (relay, EyeSight net, wheel net, ES ADC net, wheel ADC net, button MOSFET gate nets)
 LINES = {
     "crp": {
         "relay": "K1",
@@ -85,30 +85,21 @@ def node(net: str, prefix: str) -> str:
     return prefix + re.sub(r"[^A-Za-z0-9]", "_", net.replace("+", "p"))
 
 
-def photomos_channels(gb) -> dict[str, str]:
-    """MCU net (CH_x) -> PhotoMOS reference, through the LED series resistor."""
-    comps = {c.ref: c for c in gb.COMPONENTS}
+def button_switches(gb) -> dict[str, str]:
+    """MCU net (CH_x) -> reference of the MOSFET that connects the button line to CRG."""
     out = {}
-    for ref, c in comps.items():
-        if c.value != "GAQY212GS":
-            continue
-        led_net = c.pins["1"]
-        drivers = [
-            r
-            for r in comps.values()
-            if re.fullmatch(r"R\d+", r.ref) and led_net in r.pins.values()
-        ]
-        if len(drivers) != 1:
-            raise ValueError(f"{ref}: LED resistor not found")
-        mcu_net = next(n for n in drivers[0].pins.values() if n != led_net)
-        out[mcu_net] = ref
+    for c in gb.COMPONENTS:
+        if c.value == "AO3400A" and c.pins["2"] == "CRG":
+            out[c.pins["1"]] = c.ref
+    if len(out) != 6:
+        raise ValueError(f"6 button MOSFETs expected, found {out}")
     return out
 
 
 def netlist(
     gb, prefix: str, relay: dict[str, int], closed: set[str], wheel: dict[str, float]
 ) -> str:
-    """One copy of the board. relay: K ref -> state; closed: PhotoMOS refs; wheel: net -> Ohm."""
+    """One copy of the board. relay: K ref -> state; closed: button MOSFET refs; wheel: net -> Ohm."""
     lines = []
     n = 0
 
@@ -120,11 +111,11 @@ def netlist(
     for c in gb.COMPONENTS:
         if re.fullmatch(r"R\d+", c.ref):
             res(c.pins["1"], c.pins["2"], ohms(c.value))
-        elif c.value == "GAQY212GS":
+        elif c.value == "AO3400A" and c.pins["2"] == "CRG":
             res(
                 c.pins["3"],
-                c.pins["4"],
-                PHOTOMOS_RON if c.ref in closed else PHOTOMOS_ROFF,
+                c.pins["2"],
+                SWITCH_RON if c.ref in closed else SWITCH_ROFF,
             )
         elif c.ref in ("K1", "K2"):
             state = relay[c.ref]
@@ -227,7 +218,7 @@ def main() -> int:
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     gb = load_board(args.hardware_dir)
-    channel_ref = photomos_channels(gb)
+    channel_ref = button_switches(gb)
 
     keys = []
     cases = []

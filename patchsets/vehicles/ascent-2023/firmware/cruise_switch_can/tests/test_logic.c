@@ -17,7 +17,7 @@ static int g_checks;
     }                                                                    \
   } while (0)
 
-// --- Ideal plant (values of board Rev 2.2 and of the Subaru service manual) ---
+// --- Ideal plant (values of board Rev 2.3 and of the Subaru service manual) ---
 #define R_OPEN 1e12
 static const double CHANNEL_OHM[BTN_COUNT] = {0, 2320.0, 267.0, 820.0, 0.3, 0.3, 820.0};
 
@@ -26,8 +26,8 @@ struct sim {
   struct logic_outputs out;
   uint32_t now;
   double wheel_ohm[LINE_COUNT];
-  bool stuck[BTN_COUNT];  // PhotoMOS channel that stays closed
-  bool broken[BTN_COUNT]; // PhotoMOS channel that does not close
+  bool stuck[BTN_COUNT];  // MOSFET channel that stays closed
+  bool broken[BTN_COUNT]; // MOSFET channel that does not close
   uint8_t counter;
   uint8_t seq;
   uint8_t flags;

@@ -1,13 +1,13 @@
-# Subaru Ascent 2023 — EyeSight CAN and In-Line Cruise Switch Interposer PCB (Rev 2.2)
+# Subaru Ascent 2023 — EyeSight CAN and In-Line Cruise Switch Interposer PCB (Rev 2.3)
 
-A 2-layer, 98 × 66 mm board for JLCPCB assembly. The board connects to the `P/U1 CAN` bus and
+A 4-layer, 50 × 40 mm board for JLCPCB assembly. The board connects to the `P/U1 CAN` bus and
 goes in line with the steering-wheel cruise switch lines (`CR+`, `CRM`, `CRG`) of the EyeSight
 connector `Rf21`. It can read the steering-wheel buttons and can simulate button presses to
 EyeSight.
 
-**Status: not built, not tested on a vehicle. No STM32G0B1 firmware is in this repository.**
-The fail-safe functions that follow depend on firmware that is not written yet. Read
-[Limits and open items](#limits-and-open-items) before you order boards.
+**Status: not built, not tested on a vehicle.** The fail-safe functions depend on the firmware,
+which was tested only in simulation. Read [Limits and open items](#limits-and-open-items) before
+you order boards.
 
 ## Function
 
@@ -16,12 +16,12 @@ The fail-safe functions that follow depend on firmware that is not written yet. 
 | MCU | `U10` STM32G0B1RBT6 (LQFP-64) | FDCAN1 on `PB8`/`PB9`, USB full speed on `PA11`/`PA12`, 16 MHz crystal |
 | CAN | `U7` TJA1042T/3, `D7` PESD1CAN | 500 kbit/s `P/U1 CAN` (`Rf21` pins 14 and 2). `STB` has a pull-up: the transceiver is in standby until the firmware sets `CAN_STB` low |
 | Bypass relays | `K1`, `K2` HFD4/5-SR (DPDT) | Coil off: the wheel lines connect directly to the EyeSight lines through the NC contacts. Coil on: the board is between the wheel and EyeSight. `K1` = `CR+`, `K2` = `CRM`. Each relay has its own driver |
-| Button simulation | `U1`–`U6` GAQY212GS PhotoMOS + resistors | Connect a resistor in parallel with the 4.02 kΩ idle resistor |
+| Button simulation | `Q3`–`Q8` AO3400A MOSFET + resistors | Connect a resistor in parallel with the 4.02 kΩ idle resistor |
 | Wheel button sense | `R11`, `R12` 1 kΩ to +3V3 | Ratiometric ADC measurement of the wheel ladder when the relays are on |
 | EyeSight monitors | 100 kΩ / 100 kΩ dividers | ADC measurement of `ES_CR+` and `ES_CRM` (read-back of each simulated press) |
-| Power | `F1` PTC, `D2` SMBJ33A, `D1` SS34, `U8` LMR16006X (5.36 V), `D4`/`D5` SS34 OR-ing, `U9` XC6206 (3.3 V) | 12 V ignition or USB-C 5 V |
+| Power | `F1` PTC, `D2` SMBJ33A, `D1` DSS34, `U8` LMR16006X (5.36 V), `D4`/`D5` DSS34 OR-ing, `U9` XC6206 (3.3 V) | 12 V ignition or USB-C 5 V |
 
-Resistance that EyeSight sees for each simulated button (idle resistor in parallel, PhotoMOS
+Resistance that EyeSight sees for each simulated button (idle resistor in parallel, MOSFET
 on-resistance included):
 
 | Button | Line | Parts | Nominal | FSM value |
@@ -34,54 +34,38 @@ on-resistance included):
 | `MAIN` (CRUISE) | `CRM` | 0 Ω | < 1 Ω | < 1 Ω |
 | `LKAS` (lane centering) | `CRM` | 820 Ω | 681 Ω | approx. 680 Ω |
 
-## Changes from Rev 2.1 to Rev 2.2
+## Changes from Rev 2.2 to Rev 2.3
 
-Rev 2.1 had defects that made it unsafe or not functional. Do not build Rev 2.1.
+The functions, the MCU pin map and the firmware interface are the same. The board is 69 %
+smaller (50 × 40 mm, was 98 × 66 mm).
 
-1. **Simulated `SET/-` during DFU.** The ROM bootloader of the STM32G0B1 drives `PA6` to 3.3 V
-   (AN2606). Rev 2.1 had `CH_SET` on `PA6`, so the `SET/-` PhotoMOS was on while the bootloader
-   ran. Rev 2.2 uses no pin that the bootloader drives or pulls, and no pin with a UCPD
-   dead-battery pull-down, for a PhotoMOS, relay or CAN function. `verify_design.py` examines
-   this rule.
-2. **`LED1` on `PC13`.** `PC13` cannot supply LED current. `LED_STAT` is now on `PD6`.
-3. **MCU decoupling.** The 100 nF capacitor is now 2.5 mm from the VDD pin (was 10 mm or more).
-   One 10 µF bulk capacitor replaces three capacitors.
-4. **Buck converter.** `U8` is the TI LMR16006X (was TPS5430): 4 V to 60 V input, 65 V
-   absolute maximum, 700 kHz, internal compensation. The TPS5430 has a 40 V absolute maximum
-   and needs an external compensation network for ceramic output capacitors. The catch diode
-   `D3` is SS210 (100 V). The output is 5.36 V (`R36` 12 kΩ, `R37` 2 kΩ). The bootstrap
-   capacitor `C20` is 100 nF. A 10 µF 50 V ceramic capacitor (`C13`) is at the VIN pin.
-5. **Buck converter output.** The 100 µF electrolytic capacitor (no ESR specification) is
-   replaced by 2 × 10 µF 50 V ceramic capacitors. `L1` is 47 µH, 1.0 A.
-6. **Independent relay drivers.** `K1` and `K2` each have a MOSFET, a gate pull-down and a
-   flyback diode. The firmware can keep `CRM` in bypass and operate only `CR+`.
-7. **Wheel sense.** The pull-ups go to +3V3 (the ADC reference), not to +5V. The measurement
-   is ratiometric and the ADC input cannot go above VDDA. The 10 kΩ / 10 kΩ dividers are removed.
-8. **`ES_CRM` monitor.** Added (Rev 2.1 monitored only `ES_CR+`).
-9. **Supply input.** `D2` is SMBJ33A (was SMBJ18A) and is now before `D1`. `C1` is a
-   100 µF 50 V low-ESR part (was 35 V). This is the usual practice for 12 V vehicle
-   electronics: the TVS breakdown voltage (36.7 V minimum) is above the 24 V to 26 V jump
-   start and above the 35 V suppressed load dump, and the parts after it tolerate 35 V. The
-   TVS clamps only the fast pulses. SMBJ18A can start to conduct at 20 V, so a jump start
-   from a 24 V vehicle can destroy it. `D2` before `D1` also clamps the negative pulses.
-10. **Footprints.** PhotoMOS: `SO-4_4.4x4.3mm_P2.54mm` (the data sheet land pattern). Terminal
-    blocks: 1.4 mm holes (were 1.2 mm; the KF2EDGR pins need 1.4 mm). `D6`/`D8`: larger
-    SOD-323 pads. Relays: the pads cover the Hongfa and the Omron land patterns.
-11. **CAN pins.** `PB8`/`PB9` (were `PD0`/`PD1`, which the bootloader uses).
-12. **Silkscreen.** Signal names are adjacent to each terminal of `J1` and `J2`.
-13. **Crystal load capacitors.** 12 pF (were 15 pF) for the 9 pF load capacitance of the crystal.
-14. **Placement file.** By the EasyEDA footprint comparison, Rev 2.1 had wrong rotations for
-    `K1`, `K2`, `U1`–`U7`, `D7`, `J3` and `C1` (reversed polarity), and the `J1`/`J2` centroids
-    were 3.4 mm off. The file now agrees with the EasyEDA footprints.
-15. **Checks.** `verify_spice.py` uses an EyeSight input model that agrees with the FSM voltage
-    table (approx. 2.9 V through 1.1 kΩ) and the FSM voltage windows are hard limits.
-    `build.sh` runs all steps and stops on the first failure.
+1. **Four layers.** The inner layers are a full GND plane and a full +3V3 plane. All parts stay
+   on the top side, so that JLCPCB Economic assembly is possible.
+2. **Connectors.** `J1` and `J2` are vertical Molex Micro-Fit 3.0 headers with a latch (were
+   3.81 mm screw terminals). The pin numbers have the same functions. The wires need crimp contacts.
+3. **Button switches.** `Q3`–`Q8` AO3400A MOSFETs replace the PhotoMOS relays. They switch to
+   `CRG`, which `NT1` connects to `GND`, so isolation had no function here. `R1`–`R6` are now
+   10 kΩ gate pull-downs. A MOSFET has a body diode: a line below approx. -0.6 V conducts to
+   `CRG`. `verify_spice.py` examines the gate drive, the unpowered board, fast edges and a
+   negative pulse.
+4. **Smaller parts.** Most resistors and 100 nF capacitors are 0402. `D1`, `D3`, `D4`, `D5`
+   are SOD-123FL. `SW1` and `SW2` are smaller.
+5. **Removed.** The four M3 holes and the SWD pin header `J4`. Five test pads on the bottom side
+   (`TP1`–`TP5`, 2.54 mm pitch) have the SWD signals. Hold the board in an enclosure or in
+   heat-shrink tube.
+6. **Routing.** Freerouting makes the tracks. `layout.json` contains the placement and the
+   tracks, and `generate_board.py` uses this file. After a change of the parts or the placement,
+   run `route_board.sh`, then `build.sh`.
+7. **Logo.** The top silkscreen has the DuckPilot logo. `make_logo.py` writes `logo.json`.
+
+The changes from Rev 2.1 to Rev 2.2 are in the git history of this file. Do not build Rev 2.1:
+its `SET/-` output was on while the ROM bootloader ran.
 
 ## Order from JLCPCB
 
 All files are in [`manufacturing/`](manufacturing/).
 
-1. Upload [`manufacturing/gerbers.zip`](manufacturing/gerbers.zip): 98 × 66 mm, 2 layers, 1.6 mm FR-4, 1 oz copper.
+1. Upload [`manufacturing/gerbers.zip`](manufacturing/gerbers.zip): 50 × 40 mm, 4 layers, 1.6 mm FR-4, 1 oz outer copper.
 2. Select **PCB Assembly**, top side only. Upload
    [`manufacturing/bom_jlcpcb.csv`](manufacturing/bom_jlcpcb.csv) and
    [`manufacturing/cpl_jlcpcb.csv`](manufacturing/cpl_jlcpcb.csv).
@@ -91,26 +75,28 @@ All files are in [`manufacturing/`](manufacturing/).
 3. **Examine the position and rotation of each part in the JLCPCB placement viewer.** The CPL
    rotations and centroids were compared with the EasyEDA footprint of each LCSC part (all
    rows agree), but the JLCPCB viewer is the final authority. Look carefully at `K1`, `K2`,
-   `U1`–`U7`, `D7`, `J3` and `C1`: the Rev 2.1 placement file did not agree with the EasyEDA
-   footprints for these parts. For `C1` (polarity) and `J3`, an older public rotation table
-   agrees with the Rev 2.1 values, so the viewer must decide for these two parts.
+   `U7`, `D7`, `J1`–`J3`, `C1` and the diodes. For `C1` (polarity) and `J3`, an older public rotation table
+   gives other values, so the viewer must decide for these two parts.
 4. Select through-hole assembly for `J1` and `J2`, or solder them yourself.
-5. Order the mating plugs: KF2EDGK-3.81-4P (LCSC `C440909`) and KF2EDGK-3.81-6P (LCSC `C440911`).
+5. Order the mating parts: Molex Micro-Fit 3.0 receptacles 43025-0400 (4 pins) and 43025-0600
+   (6 pins), and female crimp contacts 43030-0007 (20–24 AWG). Order spare contacts.
 
 ## Terminals
 
-### `J1` — power and CAN (4 pins, left edge)
+The signal names are on the bottom side of the board, adjacent to each pin.
+
+### `J1` — power and CAN (4 pins)
 
 | Pin | Silk | Connection |
 | ---: | --- | --- |
 | 1 | `12V` | Switched +12 V (ignition) |
 | 2 | `GND` | Ground |
-| 3 | `H` | `P/U1 CAN_H` (`Rf21` pin 14) |
-| 4 | `L` | `P/U1 CAN_L` (`Rf21` pin 2) |
+| 3 | `CANH` | `P/U1 CAN_H` (`Rf21` pin 14) |
+| 4 | `CANL` | `P/U1 CAN_L` (`Rf21` pin 2) |
 
 `JP1` connects a 120 Ω termination. Keep it open on the vehicle.
 
-### `J2` — wheel and EyeSight switch lines (6 pins, right edge)
+### `J2` — wheel and EyeSight switch lines (6 pins)
 
 | Pin | Silk | In-line mode | Parallel-tap mode (no wire cut) |
 | ---: | --- | --- | --- |
@@ -131,20 +117,20 @@ only add a resistor in parallel with the wheel ladder.
 | Pin | Port | Function | Net | Notes |
 | ---: | --- | --- | --- | --- |
 | 2 | `PC12` | Output | `LED_CAN` | Red LED, active high |
-| 16 | `PC3` | Output | `CH_LKAS` | `U6`, 820 Ω on `ES_CRM` |
+| 16 | `PC3` | Output | `CH_LKAS` | `Q8`, 820 Ω on `ES_CRM` |
 | 17 | `PA0` | `ADC1_IN0` | `ADC_WHL_CRM` | Wheel `CRM` sense |
 | 18 | `PA1` | `ADC1_IN1` | `ADC_ES_CRM` | `ES_CRM` / 2 |
 | 21 | `PA4` | `ADC1_IN4` | `ADC_ES_CR_P` | `ES_CR+` / 2 |
 | 22 | `PA5` | `ADC1_IN5` | `ADC_WHL_CR_P` | Wheel `CR+` sense |
-| 25 | `PC4` | Output | `CH_DIST_UP` | `U3`, 820 Ω on `ES_CR+` |
-| 26 | `PC5` | Output | `CH_MAIN` | `U5`, 0 Ω on `ES_CRM` |
-| 27 | `PB0` | Output | `CH_SET` | `U2`, 267 Ω on `ES_CR+` |
-| 28 | `PB1` | Output | `CH_DIST_DN` | `U4`, 0 Ω on `ES_CR+` |
-| 29 | `PB2` | Output | `CH_RES` | `U1`, 2320 Ω on `ES_CR+` |
+| 25 | `PC4` | Output | `CH_DIST_UP` | `Q5`, 820 Ω on `ES_CR+` |
+| 26 | `PC5` | Output | `CH_MAIN` | `Q7`, 0 Ω on `ES_CRM` |
+| 27 | `PB0` | Output | `CH_SET` | `Q4`, 267 Ω on `ES_CR+` |
+| 28 | `PB1` | Output | `CH_DIST_DN` | `Q6`, 0 Ω on `ES_CR+` |
+| 29 | `PB2` | Output | `CH_RES` | `Q3`, 2320 Ω on `ES_CR+` |
 | 38 | `PC6` | Output | `RELAY_EN_CRP` | `Q1` → `K1`. 10 kΩ gate pull-down |
 | 39 | `PC7` | Output | `RELAY_EN_CRM` | `Q2` → `K2`. 10 kΩ gate pull-down |
 | 43, 44 | `PA11`, `PA12` | USB | `USB_DM`, `USB_DP` | USB-C, ROM DFU |
-| 45, 46 | `PA13`, `PA14` | SWD | `SWDIO`, `SWCLK_BOOT0` | `J4`. `SW1` pulls `PA14` high through 1 kΩ |
+| 45, 46 | `PA13`, `PA14` | SWD | `SWDIO`, `SWCLK_BOOT0` | `TP2`, `TP3`. `SW1` pulls `PA14` high through 1 kΩ |
 | 56 | `PD6` | Output | `LED_STAT` | White LED, active high |
 | 59 | `PB5` | Output | `CAN_STB` | Low = normal mode. 10 kΩ pull-up |
 | 62 | `PB8` | `FDCAN1_RX` (AF3) | `CAN_RX` | |
@@ -159,8 +145,8 @@ Make the connection on the second (Konik) harness, not on the vehicle harness.
 
 - **Tap mode only (no cut):** one tap for each line. Pin 19 (`CR+`) to `E+`, pin 20 (`CRM`) to
   `EM`, pin 7 (`CRG`) to `G`. Leave `W+` and `WM` open. Do the first tests in this configuration.
-- **In-line mode:** cut the wires of pin 19 and pin 20. Put the cut ends directly into the
-  screw terminals with ferrules: wheel side to `W+` / `WM`, EyeSight side to `E+` / `EM`.
+- **In-line mode:** cut the wires of pin 19 and pin 20. Crimp a Micro-Fit contact on each cut
+  end and put it into the `J2` receptacle: wheel side to `W+` / `WM`, EyeSight side to `E+` / `EM`.
   Do not use two taps and a cut: that gives four pierced joints for each line. If an end is
   too short, extend it with a crimped butt splice and heat-shrink tube. Do not cut pin 7: use
   one tap for `G`.
@@ -180,8 +166,8 @@ board) examines them. The firmware was not run on hardware.
 
 The hardware is fail-safe only if the firmware obeys these rules:
 
-1. Start the independent watchdog (IWDG) first. A reset releases all outputs: the PhotoMOS
-   relays go off and the bypass relays connect the wheel directly to EyeSight.
+1. Start the independent watchdog (IWDG) first. A reset releases all outputs: the button
+   MOSFETs go off and the bypass relays connect the wheel directly to EyeSight.
 2. Program the option byte `nBOOT_SEL = 0` on the first start. The factory value is 1, and
    then the `BOOT` button (`SW1`) has no effect. An empty chip starts the ROM DFU bootloader
    without the button.
@@ -194,8 +180,8 @@ The hardware is fail-safe only if the firmware obeys these rules:
 
 ## Limits and open items
 
-- **The PhotoMOS relays are on the EyeSight side of the bypass relays.** This permits the
-  parallel-tap mode, but a PhotoMOS that stays on (part failure, or a firmware fault that the
+- **The button MOSFETs are on the EyeSight side of the bypass relays.** This permits the
+  parallel-tap mode, but a MOSFET that stays on (part failure, or a firmware fault that the
   watchdog does not catch) still simulates a button when the bypass relays are off.
   `DIST-` and `MAIN` have no series resistor.
 - **Relay switching opens the EyeSight line for approx. 1 ms to 3 ms.** It is not known if
@@ -228,14 +214,14 @@ The hardware is fail-safe only if the firmware obeys these rules:
 - **`L1` land pattern.** The KiCad pads (1.5 mm × 2.2 mm) are smaller than the JLCPCB land
   pattern for this part (2.3 mm × 2.5 mm). The solder fillet on the outer edge is smaller.
   Examine the joints on the first boards.
-- **A PhotoMOS that stays closed is a button that stays pushed.** The PhotoMOS bank is always
+- **A MOSFET that stays closed is a button that stays pushed.** The MOSFET bank is always
   on the EyeSight line (tap connection). The firmware detects this fault in in-line mode and
   goes to bypass, but it cannot remove the resistor from the line.
 - **Relay change-over.** The EyeSight line is open for approx. 2 ms (2.9 V) each time a relay
   changes. The reaction of EyeSight to this pulse is not known. Change the mode only when
   parked until this is measured.
-- **Screw terminals in a vehicle** can become loose with vibration. Use ferrules and apply
-  strain relief.
+- **The board has no mounting holes.** The connectors hold the wires with latches, but the wires
+  must not carry the weight of the board. Fix the board and apply strain relief.
 - **The schematic file is generated** as a grid of symbols with net labels. It is correct for
   ERC and netlist comparison, but it is not easy to read.
 

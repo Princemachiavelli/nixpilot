@@ -162,7 +162,7 @@ def main() -> int:
 
     # ROM bootloader pin rule (AN2606 Rev 71, Table 112, STM32G0B1xx/0C1xx).
     # The bootloader runs on a blank chip and at each DFU update. A pin that it drives or pulls
-    # must not control a PhotoMOS, a relay, an LED or the CAN transceiver.
+    # must not control a button MOSFET, a relay, an LED or the CAN transceiver.
     boot_driven = {
         "PA2",
         "PA6",
@@ -405,15 +405,29 @@ def main() -> int:
             "J3 (TYPE-C-31-M-12) all 15 connected pins match KiCad symbol, CC1/CC2 independent"
         )
 
-    # PhotoMOS U1-U6 (SUPSiC GAQY212GS SOP-4: 1=LED_A, 2=LED_K, 3/4=MOSFET)
-    for ref in ["U1", "U2", "U3", "U4", "U5", "U6"]:
-        c = comps[ref]
-        if c.pins.get("2") != "GND" or not c.pins.get("1", "").startswith("LED_"):
-            err(f"{ref} PhotoMOS LED pins invalid: {c.pins}")
-        if c.pins.get("3") != "CRG":
-            err(f"{ref} PhotoMOS pin 3 expected CRG, got {c.pins.get('3')}")
-    if not any("PhotoMOS" in e for e in errors):
-        ok("U1–U6 (GAQY212GS PhotoMOS) all 6 match 1=LED_A, 2=GND, 3=CRG, 4=Switch")
+    # Button MOSFETs Q3-Q8 (AO3400A: 1=G, 2=S, 3=D). They switch to CRG. Each gate has a 10k
+    # pull-down, so that all channels are off while the MCU pins are high-impedance.
+    n_err = len(errors)
+    for qref, r_ref, gate, drain in (
+        ("Q3", "R1", "CH_RES", "SW_RES"),
+        ("Q4", "R2", "CH_SET", "SW_SET"),
+        ("Q5", "R3", "CH_DIST_UP", "SW_DIST_UP"),
+        ("Q6", "R4", "CH_DIST_DN", "ES_CR_P"),
+        ("Q7", "R5", "CH_MAIN", "ES_CRM"),
+        ("Q8", "R6", "CH_LKAS", "SW_LKAS"),
+    ):
+        q = comps[qref]
+        if q.value != "AO3400A" or q.pins != {"1": gate, "2": "CRG", "3": drain}:
+            err(f"{qref} button MOSFET mismatch: {q.value} {q.pins}")
+        r = comps[r_ref]
+        if r.value != "10k" or set(r.pins.values()) != {gate, "GND"}:
+            err(f"{r_ref} is not a 10k gate pull-down of {qref}: {r.value} {r.pins}")
+        if gate not in u10.pins.values():
+            err(f"{qref}: the MCU does not drive {gate}")
+    if set(comps["NT1"].pins.values()) != {"CRG", "GND"}:
+        err("NT1 does not connect CRG to GND: the MOSFET gate voltage has no reference")
+    if len(errors) == n_err:
+        ok("Q3–Q8 (AO3400A) 1=G=CH_x with a 10k pull-down, 2=S=CRG, 3=D=button line")
 
     # Relays K1, K2 (Hongfa HFD4/5-SR / Omron G6K-2F-Y: A1=+, A2=-, 11=COM1, 12=NC1, 14=NO1, 21=COM2, 24=NO2)
     for ref, es_net, whl_net, idle_net, sense_net, coil_net in [
@@ -608,7 +622,7 @@ def main() -> int:
     BUCK_ILIM_TYP, BUCK_ILIM_MAX = 1.2, 1.7
     BUCK_TON_MIN = 80e-9
     BUCK_I_RATED = 0.6
-    I_LOAD_MAX = 0.4  # CAN transceiver dominant + two relay coils + MCU + PhotoMOS LEDs
+    I_LOAD_MAX = 0.4  # CAN transceiver dominant + two relay coils + MCU
     VIN_MAX = 36.0
 
     out_caps = [
