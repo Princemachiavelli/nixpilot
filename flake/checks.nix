@@ -455,6 +455,18 @@ in
             cp "$TMPDIR/sim/measurements.md" "$TMPDIR"/sim/trace_*.csv $out/
           '';
 
+      # Cruise switch interposer board: the JLCPCB package names, land patterns and rotations agree
+      # with the lock file jlc_parts.json, and the BOM and CPL files are current.
+      cruiseSwitchCanJlcTest =
+        pkgs.runCommand "cruise-switch-can-jlc-test"
+          {
+            nativeBuildInputs = [ pkgs.python3 ];
+            KICAD_FOOTPRINT_DIR = "${pkgs.kicad-small.libraries.footprints}/share/kicad/footprints";
+          }
+          ''
+            python3 "${../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can}/verify_jlc.py" | tee $out
+          '';
+
       cruiseSwitchTest =
         pkgs.runCommand "cruise-switch-test" { nativeBuildInputs = [ purePytestPython ]; }
           ''
@@ -1480,6 +1492,7 @@ in
           panda-enum-control-test = pandaEnumControlTest;
           cruise-switch-test = cruiseSwitchTest;
           cruise-switch-can-firmware-test = cruiseSwitchCanFirmwareTest;
+          cruise-switch-can-jlc-test = cruiseSwitchCanJlcTest;
           blendful-test = blendfulTest;
           early-e2e-test = earlyE2ETest;
           lateral-maneuvers-test = lateralManeuversTest;

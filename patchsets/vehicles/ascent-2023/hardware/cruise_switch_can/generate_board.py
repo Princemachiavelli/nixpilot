@@ -21,6 +21,7 @@ from __future__ import annotations
 import csv
 import heapq
 import itertools
+import json
 import math
 import os
 import re
@@ -38,6 +39,10 @@ NY = round(BOARD_H / GRID) + 1
 OUT_DIR = Path(__file__).resolve().parent
 MFG_DIR = OUT_DIR / "manufacturing"
 GERBER_DIR = MFG_DIR / "gerbers"
+JLC_LOCK = OUT_DIR / "jlc_parts.json"
+# The JLCPCB order page shows a Chinese package name for these parts, and the catalog shows a
+# different name in English. JLCPCB accepted these names without a warning (order of 2026-12-31).
+JLC_BOM_FOOTPRINT = {"C441184": "KF2EDGR-3.81-4P", "C441186": "KF2EDGR-3.81-6P"}
 
 
 def find_fp_root() -> Path:
@@ -81,7 +86,6 @@ class Comp:
     jlc_rot_offset: float = 0.0  # added to KiCad rot for JLCPCB CPL
     dnp: bool = False
     comment: str = ""
-    fp_short: str = ""
     layer: str = "F.Cu"
 
 
@@ -143,7 +147,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C441184",
         jlc_rot_offset=0,
         comment="KF2EDGR-3.81-4P (Power/CAN)",
-        fp_short="KF2EDGR-3.81-4P",
     ),
     # J3: USB-C receptacle on LEFT edge (opening -X -> rot=270; C165948 requires +180 deg CPL rot offset)
     Comp(
@@ -173,7 +176,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C165948",
         jlc_rot_offset=0,
         comment="TYPE-C-31-M-12",
-        fp_short="USB-C-16P",
     ),
     # J2: 6-pin 3.81mm pluggable right-angle header on RIGHT edge (opening +X -> rot=90)
     Comp(
@@ -194,7 +196,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C441186",
         jlc_rot_offset=0,
         comment="KF2EDGR-3.81-6P (Wheel/ES)",
-        fp_short="KF2EDGR-3.81-6P",
     ),
     # J4: 4-pin SWD debug header (unpopulated / optional)
     Comp(
@@ -207,7 +208,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+3V3", "2": "SWDIO", "3": "SWCLK_BOOT0", "4": "GND"},
         dnp=True,
         comment="SWD 1x04 Header (DNP)",
-        fp_short="PinHeader_1x04",
     ),
     # --- Power input protection (PTC + SMBJ33A TVS + reverse-polarity diode) + TI LMR16006X 5.36 V buck + USB OR-ing + XC6206 3.3 V LDO ---
     Comp(
@@ -220,7 +220,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+12V_IGN", "2": "+12V_FUSED"},
         lcsc="C720075",
         comment="JK-nSMD050-30 500mA 30V PTC",
-        fp_short="1206",
     ),
     Comp(
         "D1",
@@ -233,7 +232,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C8678",
         jlc_rot_offset=0,
         comment="SS34 40V 3A Schottky",
-        fp_short="SMA",
     ),
     Comp(
         "D2",
@@ -246,7 +244,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C19077586",
         jlc_rot_offset=0,
         comment="SMBJ33A 33V TVS",
-        fp_short="SMB",
     ),
     Comp(
         "C1",
@@ -259,7 +256,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C165974",
         jlc_rot_offset=0,
         comment="100uF 50V Elec 0.34R EEEFTH101XAP",
-        fp_short="SMD_6.3x7.7",
     ),
     Comp(
         "C2",
@@ -271,7 +267,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+12V_PROT", "2": "GND"},
         lcsc="C14663",
         comment="100nF 50V X7R",
-        fp_short="0603",
     ),
     # C13: ceramic VIN bypass at U8 pin 5 (TI: X5R/X7R ceramic is required, close to the pin)
     Comp(
@@ -284,7 +279,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+12V_PROT", "2": "GND"},
         lcsc="C13585",
         comment="10uF 50V X5R",
-        fp_short="1206",
     ),
     # U8: TI LMR16006XDDCR (C87080, 4..60 V, 65 V absolute maximum, 700 kHz, internal compensation).
     # Vout = 0.765 V * (1 + 12k / 2k) = 5.36 V. SHDN (pin 4) stays open: the data sheet permits this
@@ -306,7 +300,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C87080",
         jlc_rot_offset=180,
         comment="TI LMR16006XDDCR 60V 0.6A 700kHz Buck",
-        fp_short="TSOT-23-6",
     ),
     Comp(
         "C20",
@@ -318,7 +311,6 @@ COMPONENTS: list[Comp] = [
         {"1": "BUCK_BOOT", "2": "BUCK_SW"},
         lcsc="C14663",
         comment="100nF 50V X7R (Buck Bootstrap)",
-        fp_short="0603",
     ),
     Comp(
         "R36",
@@ -330,7 +322,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+5V_BUCK", "2": "BUCK_FB"},
         lcsc="C22790",
         comment="12k 1% (Buck FB Top -> 5.36V)",
-        fp_short="0603",
     ),
     Comp(
         "R37",
@@ -342,7 +333,6 @@ COMPONENTS: list[Comp] = [
         {"1": "BUCK_FB", "2": "GND"},
         lcsc="C22975",
         comment="2k 1% (Buck FB Bot -> 5.36V)",
-        fp_short="0603",
     ),
     # D3: 100 V Schottky. The data sheet asks for a reverse rating above the maximum input voltage;
     # the input clamp D2 can reach 53.3 V.
@@ -357,7 +347,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C14996",
         jlc_rot_offset=0,
         comment="SS210 100V 2A Schottky",
-        fp_short="SMA",
     ),
     Comp(
         "L1",
@@ -370,7 +359,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C216198",
         jlc_rot_offset=0,
         comment="47uH 1.0A SLH0704S470MTT",
-        fp_short="SMD_7.3x7.3",
     ),
     # Output capacitors: 2x 10 uF 50 V 1206 (approx. 14 uF at 5.4 V bias). Data sheet: 4.7..100 uF,
     # 10 uF ceramic in the 5 V example.
@@ -384,7 +372,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+5V_BUCK", "2": "GND"},
         lcsc="C13585",
         comment="10uF 50V X5R",
-        fp_short="1206",
     ),
     Comp(
         "C4",
@@ -396,7 +383,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+5V_BUCK", "2": "GND"},
         lcsc="C13585",
         comment="10uF 50V X5R",
-        fp_short="1206",
     ),
     # Buck (5.36 V) / USB-C 5 V OR-ing diodes
     Comp(
@@ -410,7 +396,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C8678",
         jlc_rot_offset=0,
         comment="SS34 40V 3A Schottky",
-        fp_short="SMA",
     ),
     Comp(
         "D5",
@@ -423,7 +408,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C8678",
         jlc_rot_offset=0,
         comment="SS34 40V 3A Schottky",
-        fp_short="SMA",
     ),
     # U9: Torex XC6206P332MR-G (Basic C5446, SOT-23-3, 0.20V dropout, 200mA, -40..+85C: 1=GND, 2=+3V3, 3=+5V)
     Comp(
@@ -437,7 +421,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C5446",
         jlc_rot_offset=180,
         comment="XC6206P332MR-G 3.3V 200mA LDO",
-        fp_short="SOT-23-3",
     ),
     Comp(
         "C5",
@@ -449,7 +432,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+5V", "2": "GND"},
         lcsc="C15850",
         comment="10uF 25V X5R",
-        fp_short="0805",
     ),
     Comp(
         "C6",
@@ -461,7 +443,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+3V3", "2": "GND"},
         lcsc="C15850",
         comment="10uF 25V X5R",
-        fp_short="0805",
     ),
     # --- USB-C CC Resistors ---
     Comp(
@@ -474,7 +455,6 @@ COMPONENTS: list[Comp] = [
         {"1": "USB_CC1", "2": "GND"},
         lcsc="C23186",
         comment="5.1k 1%",
-        fp_short="0603",
     ),
     Comp(
         "R23",
@@ -486,7 +466,6 @@ COMPONENTS: list[Comp] = [
         {"1": "USB_CC2", "2": "GND"},
         lcsc="C23186",
         comment="5.1k 1%",
-        fp_short="0603",
     ),
     # --- STM32G0B1RBT6 MCU (LQFP-64, rot=90: FDCAN1 left, ADC+PhotoMOS+RELAY right, Power+OSC+LED bottom, USB+SWD top!) ---
     Comp(
@@ -532,7 +511,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C5143679",
         jlc_rot_offset=270,
         comment="STM32G0B1RBT6 Cortex-M0+ FDCAN+USB",
-        fp_short="LQFP-64",
     ),
     # 16MHz HSE Crystal (JLCPCB Basic C13738, 9pF) + 15pF C0G load caps (Basic C1644)
     Comp(
@@ -546,7 +524,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C13738",
         jlc_rot_offset=0,
         comment="16MHz 9pF X322516MLB4SI",
-        fp_short="SMD3225-4P",
     ),
     Comp(
         "C8",
@@ -558,7 +535,6 @@ COMPONENTS: list[Comp] = [
         {"1": "OSC_IN", "2": "GND"},
         lcsc="C38523",
         comment="12pF 50V C0G",
-        fp_short="0603",
     ),
     Comp(
         "C9",
@@ -570,7 +546,6 @@ COMPONENTS: list[Comp] = [
         {"1": "OSC_OUT", "2": "GND"},
         lcsc="C38523",
         comment="12pF 50V C0G",
-        fp_short="0603",
     ),
     # MCU +3V3 Decoupling Caps (adjacent to U10 single VDD/VREF+/VBAT cluster + board rail)
     Comp(
@@ -583,7 +558,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+3V3", "2": "GND"},
         lcsc="C14663",
         comment="100nF 50V X7R (U10 VDD, at the pin)",
-        fp_short="0603",
     ),
     Comp(
         "C10",
@@ -595,7 +569,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+3V3", "2": "GND"},
         lcsc="C15850",
         comment="10uF 25V X5R",
-        fp_short="0805",
     ),
     # BOOT0 & NRST tactile buttons (R35=1k series limits current if BOOT0 pressed while ST-Link drives SWCLK LOW!)
     Comp(
@@ -609,7 +582,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C318884",
         jlc_rot_offset=0,
         comment="TS-1187A Tactile Switch",
-        fp_short="SMD_5.1x5.1",
     ),
     Comp(
         "R35",
@@ -621,7 +593,6 @@ COMPONENTS: list[Comp] = [
         {"1": "BOOT0_BTN", "2": "SWCLK_BOOT0"},
         lcsc="C21190",
         comment="1k 1% (SWCLK/BOOT0 Short Protect)",
-        fp_short="0603",
     ),
     Comp(
         "SW2",
@@ -634,7 +605,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C318884",
         jlc_rot_offset=0,
         comment="TS-1187A Tactile Switch",
-        fp_short="SMD_5.1x5.1",
     ),
     Comp(
         "R25",
@@ -646,7 +616,6 @@ COMPONENTS: list[Comp] = [
         {"1": "SWCLK_BOOT0", "2": "GND"},
         lcsc="C25804",
         comment="10k 1%",
-        fp_short="0603",
     ),
     Comp(
         "C15",
@@ -658,7 +627,6 @@ COMPONENTS: list[Comp] = [
         {"1": "NRST", "2": "GND"},
         lcsc="C14663",
         comment="100nF 50V X7R",
-        fp_short="0603",
     ),
     # Status LEDs (white STAT on PD6 with 220R, red CAN/MITM on PC12 with 1k)
     Comp(
@@ -672,7 +640,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C2290",
         jlc_rot_offset=0,
         comment="0603 White LED (STAT)",
-        fp_short="0603",
     ),
     Comp(
         "R26",
@@ -684,7 +651,6 @@ COMPONENTS: list[Comp] = [
         {"1": "LED1_A", "2": "LED_STAT"},
         lcsc="C22962",
         comment="220R 1%",
-        fp_short="0603",
     ),
     Comp(
         "LED2",
@@ -697,7 +663,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C2286",
         jlc_rot_offset=0,
         comment="0603 Red LED (CAN/MITM)",
-        fp_short="0603",
     ),
     Comp(
         "R27",
@@ -709,7 +674,6 @@ COMPONENTS: list[Comp] = [
         {"1": "LED2_A", "2": "LED_CAN"},
         lcsc="C21190",
         comment="1k 1%",
-        fp_short="0603",
     ),
     # --- Automotive CAN FD Transceiver (NXP TJA1042T/3/1J) + PESD1CAN 24V 12pF ESD + Optional 120R ---
     Comp(
@@ -723,7 +687,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C2687121",
         jlc_rot_offset=270,
         comment="PESD1CAN-type 24V CAN ESD (UMW)",
-        fp_short="SOT-23",
     ),
     Comp(
         "U7",
@@ -745,7 +708,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C132227",
         jlc_rot_offset=270,
         comment="NXP TJA1042T/3/1J CAN FD XCVR",
-        fp_short="SOIC-8",
     ),
     Comp(
         "C14",
@@ -757,7 +719,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+5V", "2": "GND"},
         lcsc="C14663",
         comment="100nF 50V X7R",
-        fp_short="0603",
     ),
     Comp(
         "C19",
@@ -769,7 +730,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+3V3", "2": "GND"},
         lcsc="C14663",
         comment="100nF 50V X7R",
-        fp_short="0603",
     ),
     Comp(
         "R34",
@@ -781,7 +741,6 @@ COMPONENTS: list[Comp] = [
         {"1": "CAN_STB", "2": "+3V3"},
         lcsc="C25804",
         comment="10k 1% (CAN STB Boot-Safe Pullup)",
-        fp_short="0603",
     ),
     Comp(
         "R24",
@@ -793,7 +752,6 @@ COMPONENTS: list[Comp] = [
         {"1": "CAN_H", "2": "CAN_TERM"},
         lcsc="C22787",
         comment="120R 1% (CAN Term Opt)",
-        fp_short="0603",
     ),
     Comp(
         "JP1",
@@ -805,7 +763,6 @@ COMPONENTS: list[Comp] = [
         {"1": "CAN_TERM", "2": "CAN_L"},
         dnp=True,
         comment="Optional CAN 120R Jumper (Open)",
-        fp_short="SJ2_Open",
     ),
     # --- Fail-Safe Inline DPDT Relays (Hongfa HFD4/5-SR -40..+85°C; pin-compatible w/ Omron G6K-2F-Y) ---
     Comp(
@@ -827,7 +784,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C64399",
         jlc_rot_offset=270,
         comment="Hongfa HFD4/5-SR DC5 DPDT (-40..85C)",
-        fp_short="G6K-2F-Y",
     ),
     Comp(
         "K2",
@@ -848,7 +804,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C64399",
         jlc_rot_offset=270,
         comment="Hongfa HFD4/5-SR DC5 DPDT (-40..85C)",
-        fp_short="G6K-2F-Y",
     ),
     Comp(
         "Q1",
@@ -861,7 +816,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C20917",
         jlc_rot_offset=180,
         comment="AO3400A 30V NMOS",
-        fp_short="SOT-23",
     ),
     Comp(
         "D6",
@@ -874,7 +828,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C2128",
         jlc_rot_offset=0,
         comment="1N4148WS Flyback Diode",
-        fp_short="SOD-323",
     ),
     Comp(
         "R20",
@@ -886,7 +839,6 @@ COMPONENTS: list[Comp] = [
         {"1": "RELAY_EN_CRP", "2": "RELAY_GATE_CRP"},
         lcsc="C21190",
         comment="1k 1%",
-        fp_short="0603",
     ),
     Comp(
         "R21",
@@ -898,7 +850,6 @@ COMPONENTS: list[Comp] = [
         {"1": "RELAY_GATE_CRP", "2": "GND"},
         lcsc="C25804",
         comment="10k 1% (Fail-Safe Pulldown)",
-        fp_short="0603",
     ),
     # K2 (CRM) has its own driver: CRM can stay in copper bypass while CR+ is in MITM mode
     Comp(
@@ -912,7 +863,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C20917",
         jlc_rot_offset=180,
         comment="AO3400A 30V NMOS",
-        fp_short="SOT-23",
     ),
     Comp(
         "D8",
@@ -925,7 +875,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C2128",
         jlc_rot_offset=0,
         comment="1N4148WS Flyback Diode",
-        fp_short="SOD-323",
     ),
     Comp(
         "R38",
@@ -937,7 +886,6 @@ COMPONENTS: list[Comp] = [
         {"1": "RELAY_EN_CRM", "2": "RELAY_GATE_CRM"},
         lcsc="C21190",
         comment="1k 1%",
-        fp_short="0603",
     ),
     Comp(
         "R39",
@@ -949,7 +897,6 @@ COMPONENTS: list[Comp] = [
         {"1": "RELAY_GATE_CRM", "2": "GND"},
         lcsc="C25804",
         comment="10k 1% (Fail-Safe Pulldown)",
-        fp_short="0603",
     ),
     # Star-ground NetTie connecting CRG <-> GND
     Comp(
@@ -962,7 +909,6 @@ COMPONENTS: list[Comp] = [
         {"1": "CRG", "2": "GND"},
         dnp=True,
         comment="CRG-GND Star NetTie (Copper)",
-        fp_short="NetTie-2",
     ),
     # --- Precision MITM Onboard Idle Bias Resistors (4.02 kOhm = 3.9k + 120R each) ---
     Comp(
@@ -975,7 +921,6 @@ COMPONENTS: list[Comp] = [
         {"1": "ES_CR_P_IDLE", "2": "IDLE_CRP_MID"},
         lcsc="C23018",
         comment="3.9k 1% (4.02k Idle)",
-        fp_short="0603",
     ),
     Comp(
         "R14",
@@ -987,7 +932,6 @@ COMPONENTS: list[Comp] = [
         {"1": "IDLE_CRP_MID", "2": "CRG"},
         lcsc="C22787",
         comment="120R 1% (4.02k Idle)",
-        fp_short="0603",
     ),
     Comp(
         "R15",
@@ -999,7 +943,6 @@ COMPONENTS: list[Comp] = [
         {"1": "ES_CRM_IDLE", "2": "IDLE_CRM_MID"},
         lcsc="C23018",
         comment="3.9k 1% (4.02k Idle)",
-        fp_short="0603",
     ),
     Comp(
         "R16",
@@ -1011,7 +954,6 @@ COMPONENTS: list[Comp] = [
         {"1": "IDLE_CRM_MID", "2": "CRG"},
         lcsc="C22787",
         comment="120R 1% (4.02k Idle)",
-        fp_short="0603",
     ),
     # --- Wheel Button ADC Sense Networks ---
     Comp(
@@ -1024,7 +966,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+3V3", "2": "SENSE_WHL_CR_P"},
         lcsc="C21190",
         comment="1k 1% (WHL CR+ Pullup to 3V3)",
-        fp_short="0603",
     ),
     Comp(
         "R28",
@@ -1036,7 +977,6 @@ COMPONENTS: list[Comp] = [
         {"1": "SENSE_WHL_CR_P", "2": "ADC_WHL_CR_P"},
         lcsc="C25804",
         comment="10k 1%",
-        fp_short="0603",
     ),
     Comp(
         "C16",
@@ -1048,7 +988,6 @@ COMPONENTS: list[Comp] = [
         {"1": "ADC_WHL_CR_P", "2": "GND"},
         lcsc="C14663",
         comment="100nF 50V X7R",
-        fp_short="0603",
     ),
     Comp(
         "R12",
@@ -1060,7 +999,6 @@ COMPONENTS: list[Comp] = [
         {"1": "+3V3", "2": "SENSE_WHL_CRM"},
         lcsc="C21190",
         comment="1k 1% (WHL CRM Pullup to 3V3)",
-        fp_short="0603",
     ),
     Comp(
         "R30",
@@ -1072,7 +1010,6 @@ COMPONENTS: list[Comp] = [
         {"1": "SENSE_WHL_CRM", "2": "ADC_WHL_CRM"},
         lcsc="C25804",
         comment="10k 1%",
-        fp_short="0603",
     ),
     Comp(
         "C17",
@@ -1084,7 +1021,6 @@ COMPONENTS: list[Comp] = [
         {"1": "ADC_WHL_CRM", "2": "GND"},
         lcsc="C14663",
         comment="100nF 50V X7R",
-        fp_short="0603",
     ),
     # ES_CR+ high-Z monitor (100k/100k) -> PA1
     Comp(
@@ -1097,7 +1033,6 @@ COMPONENTS: list[Comp] = [
         {"1": "ES_CR_P", "2": "ADC_ES_CR_P"},
         lcsc="C25803",
         comment="100k 1% (ES CR+ Monitor)",
-        fp_short="0603",
     ),
     Comp(
         "R33",
@@ -1109,7 +1044,6 @@ COMPONENTS: list[Comp] = [
         {"1": "ADC_ES_CR_P", "2": "GND"},
         lcsc="C25803",
         comment="100k 1%",
-        fp_short="0603",
     ),
     Comp(
         "C18",
@@ -1121,7 +1055,6 @@ COMPONENTS: list[Comp] = [
         {"1": "ADC_ES_CR_P", "2": "GND"},
         lcsc="C14663",
         comment="100nF 50V X7R",
-        fp_short="0603",
     ),
     # ES_CRM high-Z monitor (100k/100k) -> PA1 (read-back of the synthesized CRM value)
     Comp(
@@ -1134,7 +1067,6 @@ COMPONENTS: list[Comp] = [
         {"1": "ES_CRM", "2": "ADC_ES_CRM"},
         lcsc="C25803",
         comment="100k 1% (ES CRM Monitor)",
-        fp_short="0603",
     ),
     Comp(
         "R41",
@@ -1146,7 +1078,6 @@ COMPONENTS: list[Comp] = [
         {"1": "ADC_ES_CRM", "2": "GND"},
         lcsc="C25803",
         comment="100k 1%",
-        fp_short="0603",
     ),
     Comp(
         "C21",
@@ -1158,7 +1089,6 @@ COMPONENTS: list[Comp] = [
         {"1": "ADC_ES_CRM", "2": "GND"},
         lcsc="C14663",
         comment="100nF 50V X7R",
-        fp_short="0603",
     ),
     # --- 6x SUPSiC GAQY212GS PhotoMOS Relays (SOP-4, Ron ~0.24 Ohm, -40..+85C) + Channel Resistors ---
     # U1: RES/+ (2.2k + 120R = 2,320 Ohm)
@@ -1173,7 +1103,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C7435107",
         jlc_rot_offset=90,
         comment="GAQY212GS PhotoMOS (RES/+)",
-        fp_short="SOP-4",
     ),
     Comp(
         "R1",
@@ -1185,7 +1114,6 @@ COMPONENTS: list[Comp] = [
         {"1": "CH_RES", "2": "LED_RES"},
         lcsc="C23138",
         comment="330R 1%",
-        fp_short="0603",
     ),
     Comp(
         "R7",
@@ -1197,7 +1125,6 @@ COMPONENTS: list[Comp] = [
         {"1": "SW_RES", "2": "RES_MID"},
         lcsc="C4190",
         comment="2.2k 1% (RES/+)",
-        fp_short="0603",
     ),
     Comp(
         "R8",
@@ -1209,7 +1136,6 @@ COMPONENTS: list[Comp] = [
         {"1": "RES_MID", "2": "ES_CR_P"},
         lcsc="C22787",
         comment="120R 1% (RES/+)",
-        fp_short="0603",
     ),
     # U2: SET/- (220R + 47R = 267 Ohm)
     Comp(
@@ -1223,7 +1149,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C7435107",
         jlc_rot_offset=90,
         comment="GAQY212GS PhotoMOS (SET/-)",
-        fp_short="SOP-4",
     ),
     Comp(
         "R2",
@@ -1235,7 +1160,6 @@ COMPONENTS: list[Comp] = [
         {"1": "CH_SET", "2": "LED_SET"},
         lcsc="C23138",
         comment="330R 1%",
-        fp_short="0603",
     ),
     Comp(
         "R9",
@@ -1247,7 +1171,6 @@ COMPONENTS: list[Comp] = [
         {"1": "SW_SET", "2": "SET_MID"},
         lcsc="C22962",
         comment="220R 1% (SET/-)",
-        fp_short="0603",
     ),
     Comp(
         "R10",
@@ -1259,7 +1182,6 @@ COMPONENTS: list[Comp] = [
         {"1": "SET_MID", "2": "ES_CR_P"},
         lcsc="C23182",
         comment="47R 1% (SET/-)",
-        fp_short="0603",
     ),
     # U3: DIST+ (820R)
     Comp(
@@ -1273,7 +1195,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C7435107",
         jlc_rot_offset=90,
         comment="GAQY212GS PhotoMOS (DIST+)",
-        fp_short="SOP-4",
     ),
     Comp(
         "R3",
@@ -1285,7 +1206,6 @@ COMPONENTS: list[Comp] = [
         {"1": "CH_DIST_UP", "2": "LED_DIST_UP"},
         lcsc="C23138",
         comment="330R 1%",
-        fp_short="0603",
     ),
     Comp(
         "R17",
@@ -1297,7 +1217,6 @@ COMPONENTS: list[Comp] = [
         {"1": "SW_DIST_UP", "2": "ES_CR_P"},
         lcsc="C23253",
         comment="820R 1% (DIST+)",
-        fp_short="0603",
     ),
     # U4: DIST- (0 Ohm direct -> ~0.24 Ohm)
     Comp(
@@ -1311,7 +1230,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C7435107",
         jlc_rot_offset=90,
         comment="GAQY212GS PhotoMOS (DIST-)",
-        fp_short="SOP-4",
     ),
     Comp(
         "R4",
@@ -1323,7 +1241,6 @@ COMPONENTS: list[Comp] = [
         {"1": "CH_DIST_DN", "2": "LED_DIST_DN"},
         lcsc="C23138",
         comment="330R 1%",
-        fp_short="0603",
     ),
     # U5: MAIN (0 Ohm direct on ES_CRM -> ~0.24 Ohm)
     Comp(
@@ -1337,7 +1254,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C7435107",
         jlc_rot_offset=90,
         comment="GAQY212GS PhotoMOS (MAIN)",
-        fp_short="SOP-4",
     ),
     Comp(
         "R5",
@@ -1349,7 +1265,6 @@ COMPONENTS: list[Comp] = [
         {"1": "CH_MAIN", "2": "LED_MAIN"},
         lcsc="C23138",
         comment="330R 1%",
-        fp_short="0603",
     ),
     # U6: LKAS (820R on ES_CRM)
     Comp(
@@ -1363,7 +1278,6 @@ COMPONENTS: list[Comp] = [
         lcsc="C7435107",
         jlc_rot_offset=90,
         comment="GAQY212GS PhotoMOS (LKAS)",
-        fp_short="SOP-4",
     ),
     Comp(
         "R6",
@@ -1375,7 +1289,6 @@ COMPONENTS: list[Comp] = [
         {"1": "CH_LKAS", "2": "LED_LKAS"},
         lcsc="C23138",
         comment="330R 1%",
-        fp_short="0603",
     ),
     Comp(
         "R18",
@@ -1387,7 +1300,6 @@ COMPONENTS: list[Comp] = [
         {"1": "SW_LKAS", "2": "ES_CRM"},
         lcsc="C23253",
         comment="820R 1% (LKAS)",
-        fp_short="0603",
     ),
 ]
 
@@ -1486,7 +1398,7 @@ def embed_footprint(comp: Comp, raw: str, net_ids: dict[str, int]) -> str:
     lines = raw.splitlines()
     lib_name = comp.fp_rel.split(".pretty/")[0]
     m = re.match(r'\(footprint\s+"([^"]+)"', lines[0])
-    fp_name = m.group(1) if m else comp.fp_short
+    fp_name = m.group(1) if m else Path(comp.fp_rel).stem
     out_lines = [
         f'\t(footprint "{lib_name}:{fp_name}"',
         f'\t\t(layer "{comp.layer}")',
@@ -2814,57 +2726,73 @@ def build_sch() -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_jlcpcb_bom_cpl():
-    MFG_DIR.mkdir(parents=True, exist_ok=True)
-    # Consolidate strictly by (LCSC Part #, Footprint) so each unique LCSC part gets exactly ONE BOM line!
-    groups: dict[tuple[str, str], tuple[str, list[str]]] = {}
+def load_jlc_parts() -> dict[str, dict]:
+    """The JLCPCB catalog data for each LCSC part (written by verify_jlc.py --update)."""
+    return json.loads(JLC_LOCK.read_text(encoding="utf-8")) if JLC_LOCK.exists() else {}
+
+
+def jlc_bom_rows() -> list[list[str]]:
+    # One BOM line for each LCSC part. The footprint is the package name from the JLCPCB catalog:
+    # JLCPCB compares this text with its catalog and stops the order if they are different.
+    # verify_jlc.py compares the pads.
+    parts = load_jlc_parts()
+    groups: dict[str, tuple[str, list[str]]] = {}
     for c in COMPONENTS:
         if c.dnp or not c.lcsc:
             continue
-        fp = c.fp_short or Path(c.fp_rel).stem
-        key = (c.lcsc, fp)
-        if key not in groups:
+        if c.lcsc not in parts:
+            raise RuntimeError(
+                f"{c.ref}: {c.lcsc} is not in {JLC_LOCK.name}. Run verify_jlc.py --update"
+            )
+        if c.lcsc not in groups:
             # Strip per-channel parenthetical labels for shared parts
             clean_comment = re.sub(
                 r"\s*\([^)]*\)\s*$", "", c.comment or c.value
             ).strip()
-            groups[key] = (clean_comment or c.value, [])
-        groups[key][1].append(c.ref)
+            groups[c.lcsc] = (clean_comment or c.value, [])
+        groups[c.lcsc][1].append(c.ref)
 
-    bom_path = MFG_DIR / "bom_jlcpcb.csv"
-    with bom_path.open("w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["Comment", "Designator", "Footprint", "LCSC Part #"])
-        for (lcsc, fp), (comment, refs) in sorted(
-            groups.items(), key=lambda kv: kv[1][1][0]
-        ):
-            w.writerow([comment, ",".join(sorted(refs)), fp, lcsc])
+    rows = [["Comment", "Designator", "Footprint", "JLCPCB Part #"]]
+    for lcsc, (comment, refs) in sorted(groups.items(), key=lambda kv: kv[1][1][0]):
+        package = JLC_BOM_FOOTPRINT.get(lcsc, parts[lcsc]["package"])
+        rows.append([comment, ",".join(sorted(refs)), package, lcsc])
+    return rows
 
-    cpl_path = MFG_DIR / "cpl_jlcpcb.csv"
-    with cpl_path.open("w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["Designator", "Mid X", "Mid Y", "Layer", "Rotation"])
-        for c in COMPONENTS:
-            if c.dnp or not c.lcsc:
-                continue
-            cx, cy = c.x, c.y
-            # The KiCad PhoenixContact_MC footprint origin is pin 1. The JLCPCB (EasyEDA) origin of
-            # KF2EDGR-3.81 is the center of the pin row: local mid_x = (N-1)*3.81/2, mid_y = 0.
-            if c.ref in ("J1", "J2"):
-                _, pads = parse_footprint_pads(c)
-                n_pins = len(pads)
-                lx_mid = (n_pins - 1) * 3.81 / 2.0
-                ly_mid = 0.0
-                dx, dy = kicad_rot_point(lx_mid, ly_mid, c.rot)
-                cx, cy = c.x + dx, c.y + dy
-            if c.ref == "J3":
-                # The EasyEDA origin of TYPE-C-31-M-12 is 1.5 mm from the KiCad origin, toward the pad row
-                dx, dy = kicad_rot_point(0.0, J3_JLC_DY, c.rot)
-                cx, cy = c.x + dx, c.y + dy
-            jlc_rot = (c.rot + c.jlc_rot_offset) % 360.0
-            w.writerow([c.ref, f"{cx:.4f}mm", f"{-cy:.4f}mm", "Top", f"{jlc_rot:g}"])
 
-    print(f"Wrote {bom_path} ({len(groups)} unique LCSC parts) and {cpl_path}")
+def jlc_cpl_rows() -> list[list[str]]:
+    rows = [["Designator", "Mid X", "Mid Y", "Layer", "Rotation"]]
+    for c in COMPONENTS:
+        if c.dnp or not c.lcsc:
+            continue
+        cx, cy = c.x, c.y
+        # The KiCad PhoenixContact_MC footprint origin is pin 1. The JLCPCB (EasyEDA) origin of
+        # KF2EDGR-3.81 is the center of the pin row: local mid_x = (N-1)*3.81/2, mid_y = 0.
+        if c.ref in ("J1", "J2"):
+            _, pads = parse_footprint_pads(c)
+            n_pins = len(pads)
+            lx_mid = (n_pins - 1) * 3.81 / 2.0
+            ly_mid = 0.0
+            dx, dy = kicad_rot_point(lx_mid, ly_mid, c.rot)
+            cx, cy = c.x + dx, c.y + dy
+        if c.ref == "J3":
+            # The EasyEDA origin of TYPE-C-31-M-12 is 1.5 mm from the KiCad origin, toward the pad row
+            dx, dy = kicad_rot_point(0.0, J3_JLC_DY, c.rot)
+            cx, cy = c.x + dx, c.y + dy
+        jlc_rot = (c.rot + c.jlc_rot_offset) % 360.0
+        rows.append([c.ref, f"{cx:.4f}mm", f"{-cy:.4f}mm", "Top", f"{jlc_rot:g}"])
+    return rows
+
+
+def write_jlcpcb_bom_cpl():
+    MFG_DIR.mkdir(parents=True, exist_ok=True)
+    for name, rows in (
+        ("bom_jlcpcb.csv", jlc_bom_rows()),
+        ("cpl_jlcpcb.csv", jlc_cpl_rows()),
+    ):
+        path = MFG_DIR / name
+        with path.open("w", newline="", encoding="utf-8") as f:
+            csv.writer(f).writerows(rows)
+        print(f"Wrote {path} ({len(rows) - 1} rows)")
 
 
 J3_JLC_DY = -1.5

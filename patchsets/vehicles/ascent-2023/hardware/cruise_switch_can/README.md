@@ -85,6 +85,9 @@ All files are in [`manufacturing/`](manufacturing/).
 2. Select **PCB Assembly**, top side only. Upload
    [`manufacturing/bom_jlcpcb.csv`](manufacturing/bom_jlcpcb.csv) and
    [`manufacturing/cpl_jlcpcb.csv`](manufacturing/cpl_jlcpcb.csv).
+   Before the upload, run `verify_jlc.py --live`: it finds catalog changes after the last update.
+   After the match, export the BOM from the order page and run `verify_jlc.py --export FILE`.
+   Do not order until this check passes.
 3. **Examine the position and rotation of each part in the JLCPCB placement viewer.** The CPL
    rotations and centroids were compared with the EasyEDA footprint of each LCSC part (all
    rows agree), but the JLCPCB viewer is the final authority. Look carefully at `K1`, `K2`,
@@ -250,11 +253,24 @@ nix shell nixpkgs#kicad-small nixpkgs#python3 nixpkgs#ngspice nixpkgs#librsvg ni
 3. `verify_design.py`: pin names against the ST pin data, polarity, fail-safe nets, the
    bootloader pin rule, input protection, buck converter values and loop estimate, capacitor
    distances.
+   Then `verify_jlc.py`: JLCPCB package names, land patterns and rotations (see below).
 4. `verify_erc.py`: KiCad ERC and schematic-to-PCB netlist comparison.
 5. `verify_spice.py`: ngspice analysis of the ladder, the sense inputs, the power tree and
    the supply input pulse.
 6. Gerber, drill, PDF and picture export.
 7. `generate_harnesses.py`: harness schematics, ERC, PDF and PNG.
+
+### JLCPCB part data
+
+[`jlc_parts.json`](jlc_parts.json) is a lock file with the JLCPCB package name and the EasyEDA
+pads of each LCSC part. The BOM footprint column comes from this file, so it is the same text that
+JLCPCB compares. `verify_jlc.py` puts the EasyEDA pads on the board at the CPL position and
+compares them with the KiCad pads. It stops on a wrong land pattern, rotation or pad number. The
+flake check `cruise-switch-can-jlc-test` does the same test.
+
+After you add or change a part, run `verify_jlc.py --update`, review the diff of the lock file, and
+run `build.sh`. `verify_jlc.py` needs `python3` and the KiCad footprint
+library, and `curl` for `--update` and `--live`.
 
 What these checks do not show: the generator, the checkers and the expected values come from
 the same source, so a wrong assumption passes all checks. The checks do not replace a review

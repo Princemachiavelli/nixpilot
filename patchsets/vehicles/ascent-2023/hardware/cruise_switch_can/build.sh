@@ -22,6 +22,9 @@ kicad-cli pcb drc --severity-all -o "$mfg/drc_all.txt" cruise_switch_can.kicad_p
 echo "== 3. Netlist, pinout and placement rules"
 python3 verify_design.py
 
+echo "== 3b. JLCPCB package names, land patterns and placement (offline, against jlc_parts.json)"
+python3 verify_jlc.py
+
 echo "== 4. KiCad ERC and schematic-to-PCB netlist parity"
 python3 verify_erc.py
 
