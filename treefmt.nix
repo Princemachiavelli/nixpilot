@@ -28,7 +28,9 @@ let
       Inforce = "Inforce"; # Inforce 6701 SDM845 board vendor
       NED = "NED"; # North-East-Down navigation frame (orientationNED)
       Reserv = "Reserv"; # EFI memory map output (XBL.md)
+      THT = "THT"; # Through-Hole Technology (PCB assembly)
       UDID = "UDID"; # Apple iOS Simulator / device identifier
+      Wht = "Wht"; # White wire color abbreviation (Subaru harness)
       abl = "abl"; # Qualcomm abl partition / binary
       constan = "constan"; # constan.md
       controllen = "controllen"; # POSIX struct msghdr::msg_controllen
@@ -95,12 +97,18 @@ in
       ];
     };
     global.excludes = [
-      # Upstream patches, device trees, Renode board models, and generated manifests/locks.
+      # Upstream patches, device trees, Renode board models, KiCad/Gerber CAD artifacts, and generated manifests/locks.
       "*.patch"
       "*.lock"
       "*.dtsi"
       "*.repl"
       "*.resc"
+      "*.kicad_pcb"
+      "*.kicad_pro"
+      "*.kicad_sch"
+      "*.kicad_sym"
+      "*/sym-lib-table"
+      "*/manufacturing/*"
       "openpilot/lfs.json"
     ];
   };

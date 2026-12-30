@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "subaru_harness")(type "KiCad")(uri "${KIPRJMOD}/subaru_eyesight_harness.kicad_sym")(options "")(descr "Verified Subaru Gen2 EyeSight Rf21, Comma v3, Konik v1 & Interposer symbols"))
+)
