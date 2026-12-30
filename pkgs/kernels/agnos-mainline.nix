@@ -24,6 +24,45 @@ let
     (fetchOtgPatch "0011-power-supply-qcom-smbx-otg-1000ma-softstart.patch" "sha256-OCcq5FpAjiFuDSrzPklX/BCOwrn7T9kYc3thk8SDYGI=")
   ];
 
+  # Fixes from comma's own mainline port (commaai/agnos-builder#700, Linux 7.3.11, not merged). They are not in #779:
+  # - 0002: the serial clock runs before the receiver starts (GNSS on ttyHS0 at the first open after a boot)
+  # - 0005-0008: ath10k and the modem: restarts and a modem stop do not lose Wi-Fi or stall the SoC
+  # - 0012: the MMNOC TBU power domains do not stay on (SoC hang when the display goes off through KMS)
+  # - 0016: UFS uses HS-G3 at its highest clock
+  # - 0041: one cache pass for each DMA-BUF sync, not one for each attached device
+  # - 0044: no deepest CPU idle state while the GPU has power (wake-up latency of modeld)
+  # 0043 (modem crash) is ported: patches/ath10k-snoc-survive-modem-crash.patch.
+  comma700Rev = "677bb8b9f31123f00a1824e0aee9e46db5452b6e";
+  comma700Patches =
+    lib.mapAttrsToList
+      (
+        name: hash:
+        final.fetchurl {
+          inherit name hash;
+          url = "https://raw.githubusercontent.com/adeebshihadeh/agnos-builder/${comma700Rev}/kernel/patches/${name}";
+        }
+      )
+      {
+        "0002-serial-qcom-geni-start-the-serial-clock-before-enabl.patch" =
+          "sha256-rxOZK/qYxg9LIQAa59SnnG3SLBECGWi3AkXi2s7Yeyc=";
+        "0005-wifi-ath10k-initialise-the-HTC-TX-works-before-a-sta.patch" =
+          "sha256-CUBvWsc5EsFKgdVHUKGKvjr/t4e5kYr6cobaN1AEegg=";
+        "0006-wifi-ath10k-snoc-keep-the-copy-engine-IRQs-balanced-.patch" =
+          "sha256-lpLHxm2X6E2UoGxSk39lpPPlkcyTcHq9Vn104U+J9rU=";
+        "0007-remoteproc-qcom_q6v5_mss-send-SSR-before-shutdown-be.patch" =
+          "sha256-N3BtdhO0Rks1O7BBL8Q7bYJ7hh8S9nO0V4A/HPpYbwM=";
+        "0008-wifi-ath10k-snoc-switch-WLAN-off-before-a-graceful-m.patch" =
+          "sha256-o4JJzGmO+TwogjDVMmPKfYQbmQLwHJ+5AS1qttOKEp4=";
+        "0012-clk-qcom-gcc-sdm845-don-t-keep-the-MMNOC-TBU-GDSCs-o.patch" =
+          "sha256-4RtnflK17txeHAVl/2orkYBG7infQdsFxxSFo/F63tg=";
+        "0016-scsi-ufs-qcom-allow-HS-G3-at-150-MHz-on-pre-v4-contr.patch" =
+          "sha256-xcDXJRyfrfWoDdZ1HY59Y9eNaJ9bRC8hrVuIOIcBb8M=";
+        "0041-dma-buf-heaps-system-clean-the-caches-once-per-sync.patch" =
+          "sha256-Dwj5GWXpgeN5VeFMFYCOq6ofnIRx+oACTzWJYaeTP/E=";
+        "0044-drm-msm-adreno-hold-a-CPU-latency-request-while-the-.patch" =
+          "sha256-6/9vRPCVfld8KB67uldJDrvPyTFIn5f3pamzeD8/KjE=";
+      };
+
   # Nix-managed DTS fragment (appended via #include to sdm845-comma-mici.dts):
   # - Enables PMI8998 Type-C dual-role switching on the external USB-C port (a600000.usb)
   # - Preserves Qualcomm's stock 710 MHz Adreno 630 OPP (TURBO_L1 = 416 on gfx.lvl;
@@ -372,7 +411,10 @@ in
         ./patches/rradc-not-ready-no-data.patch
         ./patches/sdm845-keep-boot-display-clocks.patch
         ./patches/drm-msm-dsi-batch-commands.patch
-      ];
+      ]
+      ++ comma700Patches
+      # after 0005-0008 of comma700Patches
+      ++ [ ./patches/ath10k-snoc-survive-modem-crash.patch ];
     # Board DTS and out-of-tree drivers from agnos-builder#779 (matches build_kernel.sh),
     # plus Nix-managed USB-C dual-role OTG DTS fragment.
     postPatch = ''
