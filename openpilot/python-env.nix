@@ -35,6 +35,8 @@ rec {
     [
       requests
       tqdm
+      # nixpilot uses fastcapnp. The upstream pin, StarPilot and sunnypilot use pycapnp.
+      comma-deps-fastcapnp
       pycapnp
       numpy
       pyjwt

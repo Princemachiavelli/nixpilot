@@ -80,6 +80,7 @@
             ps: with ps; [
               cffi
               numpy
+              comma-deps-fastcapnp
               pycapnp
               pycryptodome
               tqdm

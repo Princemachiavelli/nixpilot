@@ -223,17 +223,17 @@
     "nixpilot-opendbc": {
       "flake": false,
       "locked": {
-        "lastModified": 1798576487,
-        "narHash": "sha256-+OZXC1f+UgOLzEFzsjTlf7VulB8pfMCXFAwBgZg0n3A=",
+        "lastModified": 1798588825,
+        "narHash": "sha256-A1lpn9c1LwKqqai2TXg7NLor+K7EwG2YyBptW6mxuDg=",
         "ref": "nixpilot-main",
-        "rev": "7cb418e6c43ab6dedbfa6c7ce643dd0096f9ad8f",
+        "rev": "9eb4531bd244064aae90211ade68ba41c914ecf5",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/Princemachiavelli/opendbc"
       },
       "original": {
         "ref": "nixpilot-main",
-        "rev": "7cb418e6c43ab6dedbfa6c7ce643dd0096f9ad8f",
+        "rev": "9eb4531bd244064aae90211ade68ba41c914ecf5",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/Princemachiavelli/opendbc"
@@ -242,17 +242,17 @@
     "nixpilot-opendbc-gen2-long": {
       "flake": false,
       "locked": {
-        "lastModified": 1798576513,
-        "narHash": "sha256-pj551lVEqu+w67rlC+5+6VE6qOIuZG1JgrelAI6+KkY=",
+        "lastModified": 1798588870,
+        "narHash": "sha256-zKaW8+su9o7chzlYeSUih7ta5qT2NyVw98YjI4BnyQ8=",
         "ref": "nixpilot-gen2-long",
-        "rev": "b4617b74b5cfd36fc55ef83cb5766ee2ac9eae93",
+        "rev": "39fdaf66c8a6bbe2a32d087c6decb2a737efd36e",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/Princemachiavelli/opendbc"
       },
       "original": {
         "ref": "nixpilot-gen2-long",
-        "rev": "b4617b74b5cfd36fc55ef83cb5766ee2ac9eae93",
+        "rev": "39fdaf66c8a6bbe2a32d087c6decb2a737efd36e",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/Princemachiavelli/opendbc"
@@ -261,17 +261,17 @@
     "nixpilot-openpilot": {
       "flake": false,
       "locked": {
-        "lastModified": 1798576536,
-        "narHash": "sha256-AolbmYM/5rN8yCMQ3pPwrrM1R9BKzXNAr9qwnYacP/g=",
+        "lastModified": 1798588870,
+        "narHash": "sha256-ywephw1OvX5mNm5jaoZK9Bq6f7BV/PdH0/I3vQA8qGY=",
         "ref": "nixpilot-main",
-        "rev": "8cdc13367de74347a34f5e0a7e1fad7389e468dc",
+        "rev": "f7c1da9fdabcdd2a195b5272490c461f7468f838",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/Princemachiavelli/openpilot"
       },
       "original": {
         "ref": "nixpilot-main",
-        "rev": "8cdc13367de74347a34f5e0a7e1fad7389e468dc",
+        "rev": "f7c1da9fdabcdd2a195b5272490c461f7468f838",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/Princemachiavelli/openpilot"

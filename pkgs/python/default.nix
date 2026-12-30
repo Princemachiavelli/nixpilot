@@ -37,6 +37,50 @@ in
     doCheck = false;
   });
 
+  # comma's Cap'n Proto for C++ and Python, in place of capnproto and pycapnp (openpilot PR 39781). Built as its
+  # build.sh does, but with the suffix and the headers of the host Python (cross) and a shared libstdc++. SConstruct
+  # imports it: it must come from the build Python, thus it is not in commaDeps (openpilot/python-env.nix).
+  comma-deps-fastcapnp = pyFinal.buildPythonPackage {
+    pname = "comma-deps-fastcapnp";
+    version = "0.1.0.post124";
+    format = "other";
+    src = pkgs.fetchFromGitHub {
+      owner = "commaai";
+      repo = "dependencies";
+      rev = "e278f44c2bae5ce380fc153164f967e24bb57992";
+      hash = "sha256-eTKasvI7BlcqF8l6tEfo7qQ2vLNUi+usXwR0mSGVk10=";
+    };
+    sourceRoot = "source/fastcapnp";
+    buildPhase = ''
+      runHook preBuild
+      suffix=$(python3 -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
+      $CXX -std=c++17 -O3 -fPIC -fvisibility=hidden -fno-plt -Isrc \
+        -I${pyFinal.python}/include/${pyFinal.python.libPrefix} \
+        -shared -Wl,--gc-sections src/compiler.cpp src/core.cpp -o "fastcapnp/_core$suffix"
+      runHook postBuild
+    '';
+    # the tests compile C++ and compare with numpy
+    doCheck = !cross;
+    nativeCheckInputs = [ pyFinal.numpy ];
+    checkPhase = ''
+      runHook preCheck
+      python3 -W error -m unittest discover -s tests
+      runHook postCheck
+    '';
+    installPhase = ''
+      runHook preInstall
+      mkdir -p $out/${pyFinal.python.sitePackages}
+      cp -r fastcapnp $out/${pyFinal.python.sitePackages}/
+      runHook postInstall
+    '';
+    pythonImportsCheck = lib.optional (!cross) "fastcapnp";
+    meta = {
+      description = "Fast Cap'n Proto for C++ and Python: schema compiler, C++ runtime and CPython extension";
+      homepage = "https://github.com/commaai/dependencies";
+      license = lib.licenses.mit;
+    };
+  };
+
   # Cross: CMake 4 does not search a Python interpreter without an emulator (CMP0190); same fix as libdatachannel-py.
   pyzmq =
     if !cross then

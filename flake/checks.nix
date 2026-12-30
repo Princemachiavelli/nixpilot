@@ -442,7 +442,7 @@ in
             nativeBuildInputs = [
               (npPkgs.python312.withPackages (ps: [
                 ps.numpy
-                ps.pycapnp
+                ps.comma-deps-fastcapnp
                 ps.setproctitle
                 ps.zstandard
               ]))
@@ -461,7 +461,7 @@ in
             nativeBuildInputs = [
               (npPkgs.python312.withPackages (ps: [
                 ps.numpy
-                ps.pycapnp
+                ps.comma-deps-fastcapnp
                 ps.pytest
                 ps.requests
                 ps.setproctitle

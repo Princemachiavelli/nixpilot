@@ -86,11 +86,11 @@
 
     # The nixpilot openpilot fork and its forked submodules. Update them with scripts/sync-fork-pins.
     nixpilot-openpilot = {
-      url = "git+https://github.com/Princemachiavelli/openpilot?ref=nixpilot-main&rev=8cdc13367de74347a34f5e0a7e1fad7389e468dc&shallow=1";
+      url = "git+https://github.com/Princemachiavelli/openpilot?ref=nixpilot-main&rev=f7c1da9fdabcdd2a195b5272490c461f7468f838&shallow=1";
       flake = false;
     };
     nixpilot-opendbc = {
-      url = "git+https://github.com/Princemachiavelli/opendbc?ref=nixpilot-main&rev=7cb418e6c43ab6dedbfa6c7ce643dd0096f9ad8f&shallow=1";
+      url = "git+https://github.com/Princemachiavelli/opendbc?ref=nixpilot-main&rev=9eb4531bd244064aae90211ade68ba41c914ecf5&shallow=1";
       flake = false;
     };
     nixpilot-panda = {
@@ -99,7 +99,7 @@
     };
     # Test only: Subaru Gen2 longitudinal control in place of stop-and-go and MADS (flake/checks.nix)
     nixpilot-opendbc-gen2-long = {
-      url = "git+https://github.com/Princemachiavelli/opendbc?ref=nixpilot-gen2-long&rev=b4617b74b5cfd36fc55ef83cb5766ee2ac9eae93&shallow=1";
+      url = "git+https://github.com/Princemachiavelli/opendbc?ref=nixpilot-gen2-long&rev=39fdaf66c8a6bbe2a32d087c6decb2a737efd36e&shallow=1";
       flake = false;
     };
 
