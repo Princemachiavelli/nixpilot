@@ -818,6 +818,13 @@ def main() -> int:
         err(f"Via hole in a solder pad: {', '.join(in_pad)}")
     else:
         ok(f"No hole of the {len(vias)} vias touches a solder pad")
+    # USB-C: the plug body must not touch the board before the plug is fully in the socket. The front
+    # of the shell is 2.6 mm from the center of the front shell slots (supplier 3D model), and 3.65 mm
+    # from the footprint origin (KiCad footprint). J3 must be at the left edge with rotation 270.
+    front = comps["J3"].x - 3.65
+    msg = f"J3: the front is {-front:.2f} mm outside the board edge (permitted: 0 to 0.5 mm)"
+    good = comps["J3"].rot == 270 and 0 <= round(-front, 3) <= 0.5
+    (ok if good else err)(msg)
     # Screw holes: no solder pad below the screw head (DRC examines the tracks and the areas)
     for i, (x, y) in enumerate(gb.HOLES, 1):
         dist, ref = min(

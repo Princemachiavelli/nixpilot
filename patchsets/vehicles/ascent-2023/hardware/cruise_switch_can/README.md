@@ -60,7 +60,9 @@ smaller (50 × 40 mm, was 98 × 66 mm).
    of the buck converter are manual and locked
    (`critical_tracks`): the router cannot change them. `verify_design.py` stops the build if a
    critical net has a via, is too long, or has too much resistance, or if a via is in a pad.
-7. **Logo.** The top silkscreen has the DuckPilot logo. `make_logo.py` writes `logo.json`.
+7. **USB connector.** The front of `J3` is 0.2 mm outside the left board edge, so that the plug goes
+   fully in.
+8. **Logo.** The top silkscreen has the DuckPilot logo. `make_logo.py` writes `logo.json`.
 
 The changes from Rev 2.1 to Rev 2.2 are in the git history of this file. Do not build Rev 2.1:
 its `SET/-` output was on while the ROM bootloader ran.
@@ -251,6 +253,22 @@ nix shell nixpkgs#kicad-small nixpkgs#python3 nixpkgs#ngspice nixpkgs#librsvg ni
    the supply input pulse.
 6. Gerber, drill, PDF and picture export.
 7. `generate_harnesses.py`: harness schematics, ERC, PDF and PNG.
+
+### 3D model
+
+![Board with part labels](3d/cruise_interposer_3d.png)
+
+- **GitHub:** open [`3d/cruise_interposer_3d.stl`](3d/cruise_interposer_3d.stl). GitHub shows this file
+  in 3D, without colors.
+- **Browser:** download [`3d/cruise_interposer_3d.html`](3d/cruise_interposer_3d.html) and open it. It
+  has colors and part labels. Click a part to see the part number.
+- **KiCad:** open `cruise_switch_can.kicad_pcb` and start the 3D viewer. This needs the 3D model
+  library of KiCad.
+
+`3d/build_3d.sh [OUTDIR]` builds the HTML and STL files again, and writes STEP and GLB files to
+`OUTDIR`. The KiCad library has no models for `J1`, `J2`, `J3` and `L1`. `3d/make_models.py` makes
+simple models with the correct outline and height, but without small details. The relays use the
+model of the Omron G6K-2F-Y.
 
 ### JLCPCB part data
 

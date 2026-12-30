@@ -1,8 +1,16 @@
 ** Drc report for cruise_switch_can.kicad_pcb **
-** Created on 2026-12-30T13:26:19 **
+** Created on 2026-12-30T15:24:58 **
 ** Report includes: Errors, Warnings, Exclusions **
 
-** Found 98 DRC violations **
+** Found 100 DRC violations **
+[silk_edge_clearance]: Silkscreen clipped by board edge
+    Rule: board setup constraints silk; warning
+    @(0.0000 mm, 0.0000 mm): Rectangle on Edge.Cuts
+    @(1.4500 mm, 28.4500 mm): Segment of J3 on F.Silkscreen
+[silk_edge_clearance]: Silkscreen clipped by board edge
+    Rule: board setup constraints silk; warning
+    @(0.0000 mm, 0.0000 mm): Rectangle on Edge.Cuts
+    @(1.4500 mm, 37.8500 mm): Segment of J3 on F.Silkscreen
 [lib_footprint_issues]: The current configuration does not include the footprint library 'Capacitor_SMD'
     Local override; warning
     @(6.3000 mm, 3.7700 mm): Footprint C1
@@ -44,7 +52,7 @@
     @(24.1500 mm, 23.7000 mm): Footprint R3
 [lib_footprint_issues]: The current configuration does not include the footprint library 'Connector_USB'
     Local override; warning
-    @(4.2000 mm, 33.1500 mm): Footprint J3
+    @(3.4500 mm, 33.1500 mm): Footprint J3
 [lib_footprint_issues]: The current configuration does not include the footprint library 'Resistor_SMD'
     Local override; warning
     @(40.1000 mm, 32.0500 mm): Footprint R39
