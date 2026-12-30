@@ -55,7 +55,8 @@ smaller (50 × 40 mm, was 98 × 66 mm).
    heat-shrink tube.
 6. **Routing.** Freerouting makes the tracks. `layout.json` contains the placement and the
    tracks, and `generate_board.py` uses this file. After a change of the parts or the placement,
-   run `route_board.sh`, then `build.sh`. The crystal and +5V tracks are manual and locked
+   run `route_board.sh`, then `build.sh`. The crystal tracks, the +5V tracks and the ground vias
+   of the buck converter are manual and locked
    (`critical_tracks`): the router cannot change them. `verify_design.py` stops the build if a
    critical net has a via, is too long, or has too much resistance, or if a via is in a pad.
 7. **Logo.** The top silkscreen has the DuckPilot logo. `make_logo.py` writes `logo.json`.

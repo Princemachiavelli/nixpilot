@@ -818,6 +818,31 @@ def main() -> int:
         err(f"Via hole in a solder pad: {', '.join(in_pad)}")
     else:
         ok(f"No hole of the {len(vias)} vias touches a solder pad")
+    # Buck converter: each ground pad has its own vias to the GND plane (small switching loop)
+    gnd_pads = {
+        ref: next(
+            p
+            for p in gb.parse_footprint_pads(comps[ref])[1]
+            if comps[ref].pins.get(p.pad_num) == "GND"
+        )
+        for ref in ("C13", "D3", "U8", "C3", "C4")
+    }
+    n_gnd = dict.fromkeys(gnd_pads, 0)
+    for x, y, _, _, net in vias:
+        dist, ref = min(
+            (
+                math.hypot(
+                    max(abs(x - p.wx) - p.sx / 2, 0), max(abs(y - p.wy) - p.sy / 2, 0)
+                ),
+                ref,
+            )
+            for ref, p in gnd_pads.items()
+        )
+        if net == "GND" and dist <= 1.5:
+            n_gnd[ref] += 1
+    for ref, n in n_gnd.items():
+        msg = f"{ref} ground pad: {n} vias to the GND plane within 1.5 mm (minimum 2)"
+        (ok if n >= 2 else err)(msg)
     # +5V: the resistance to each load is important, not the total length
     for ref, r in sorted(net_resistance("+5V", "D4", tracks, vias, comps).items()):
         msg = (
