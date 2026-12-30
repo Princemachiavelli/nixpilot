@@ -219,9 +219,10 @@ def sim_power_and_leds() -> tuple[list[str], list[str]]:
 
     # Hot coil: 178 Ohm * 1.24 at 85 C; two coils in parallel. Cold coil: 178 Ohm each.
     for case, v_in, in_car in [
-        ("Car, TPS5430 nominal (5.29 V)", 5.291, True),
-        ("Car, TPS5430 -2 % (5.18 V)", 5.185, True),
-        ("Car, TPS5430 +2 % (5.40 V)", 5.397, True),
+        # LMR16006X: 0.765 V * 7; limits with VFB 0.747..0.782 V and 1 % resistors
+        ("Car, LMR16006X nominal (5.36 V)", 5.355, True),
+        ("Car, LMR16006X minimum (5.14 V)", 5.140, True),
+        ("Car, LMR16006X maximum (5.57 V)", 5.568, True),
         ("USB bench, VBUS 5.00 V", 5.000, False),
         ("USB bench, VBUS 4.75 V", 4.750, False),
     ]:
@@ -329,8 +330,9 @@ def sim_input_transients() -> tuple[list[str], list[str]]:
     # D2 SMBJ33A with the maximum VBR (40.6 V; 53.3 V at 11.3 A): the weakest clamp.
     # C1: 100 uF -20 %, ESR 0.34 ohm at 20 C; 10 times that as a low-temperature estimate.
     # C13: 10 uF 50 V X5R with DC bias: 2.5 uF.
-    u8_rec_max, u8_abs_max = 36.0, 40.0
-    for us, hard in ((50.0, True), (112.0, False)):
+    # U8 LMR16006X: 60 V recommended maximum, 65 V absolute maximum. C1 and C13: 50 V rated.
+    u8_rec_max, cap_rated = 60.0, 50.0
+    for us in (50.0, 112.0):
         for esr in (0.34, 3.4):
             for r_ptc in (0.15, 1.0):
                 cir = f"""* ISO 7637-2 pulse 2a
@@ -353,21 +355,19 @@ meas tran vpk MAX v(vin)
 """
                 vpk = run_ngspice(cir)["vpk"]
                 label = f"Us = +{us:.0f} V, C1 ESR {esr} ohm, F1 {r_ptc} ohm: U8 VIN peak {vpk:.1f} V"
-                if vpk <= u8_rec_max:
-                    print(f"  [PASS] {label} (36 V recommended maximum)")
-                elif vpk <= u8_abs_max:
+                if vpk <= cap_rated:
                     print(
-                        f"  [INFO] {label}: above 36 V recommended, below 40 V absolute maximum"
+                        f"  [PASS] {label} (C1 and C13 rating 50 V, U8 recommended maximum 60 V)"
                     )
-                elif hard:
+                elif vpk <= u8_rec_max:
+                    print(
+                        f"  [INFO] {label}: below the 60 V recommended maximum of U8, but above "
+                        "the 50 V rating of C1 and C13 for less than 50 us"
+                    )
+                else:
                     print(f"  [FAIL] {label}")
                     errors.append(
                         f"U8 VIN peak {vpk:.1f} V with pulse 2a (+{us:.0f} V)"
-                    )
-                else:
-                    print(
-                        f"  [INFO] {label}: above the 40 V absolute maximum. "
-                        "This pulse level is not a confirmed requirement."
                     )
     return errors, warns
 

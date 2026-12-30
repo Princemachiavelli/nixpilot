@@ -19,7 +19,7 @@ The fail-safe functions that follow depend on firmware that is not written yet. 
 | Button simulation | `U1`–`U6` GAQY212GS PhotoMOS + resistors | Connect a resistor in parallel with the 4.02 kΩ idle resistor |
 | Wheel button sense | `R11`, `R12` 1 kΩ to +3V3 | Ratiometric ADC measurement of the wheel ladder when the relays are on |
 | EyeSight monitors | 100 kΩ / 100 kΩ dividers | ADC measurement of `ES_CR+` and `ES_CRM` (read-back of each simulated press) |
-| Power | `F1` PTC, `D2` SMBJ33A, `D1` SS34, `U8` TPS5430 (5.29 V), `D4`/`D5` SS34 OR-ing, `U9` XC6206 (3.3 V) | 12 V ignition or USB-C 5 V |
+| Power | `F1` PTC, `D2` SMBJ33A, `D1` SS34, `U8` LMR16006X (5.36 V), `D4`/`D5` SS34 OR-ing, `U9` XC6206 (3.3 V) | 12 V ignition or USB-C 5 V |
 
 Resistance that EyeSight sees for each simulated button (idle resistor in parallel, PhotoMOS
 on-resistance included):
@@ -46,12 +46,13 @@ Rev 2.1 had defects that made it unsafe or not functional. Do not build Rev 2.1.
 2. **`LED1` on `PC13`.** `PC13` cannot supply LED current. `LED_STAT` is now on `PD6`.
 3. **MCU decoupling.** The 100 nF capacitor is now 2.5 mm from the VDD pin (was 10 mm or more).
    One 10 µF bulk capacitor replaces three capacitors.
-4. **Buck converter input.** A 10 µF 50 V ceramic capacitor (`C13`) is now at the VIN pin of
-   `U8`. The TPS5430 data sheet makes this mandatory.
+4. **Buck converter.** `U8` is the TI LMR16006X (was TPS5430): 4 V to 60 V input, 65 V
+   absolute maximum, 700 kHz, internal compensation. The TPS5430 has a 40 V absolute maximum
+   and needs an external compensation network for ceramic output capacitors. The catch diode
+   `D3` is SS210 (100 V). The output is 5.36 V (`R36` 12 kΩ, `R37` 2 kΩ). The bootstrap
+   capacitor `C20` is 100 nF. A 10 µF 50 V ceramic capacitor (`C13`) is at the VIN pin.
 5. **Buck converter output.** The 100 µF electrolytic capacitor (no ESR specification) is
-   replaced by 4 × 10 µF 50 V ceramic capacitors and the compensation network of TI SLVA237
-   (`C24`, `C25`, `C26`, `R42`). `L1` is 100 µH (was 47 µH): the TI inductor equation gives
-   94 µH for a 0.25 A load.
+   replaced by 2 × 10 µF 50 V ceramic capacitors. `L1` is 47 µH, 1.0 A.
 6. **Independent relay drivers.** `K1` and `K2` each have a MOSFET, a gate pull-down and a
    flyback diode. The firmware can keep `CRM` in bypass and operate only `CR+`.
 7. **Wheel sense.** The pull-ups go to +3V3 (the ADC reference), not to +5V. The measurement
@@ -184,18 +185,20 @@ The hardware is fail-safe only if the firmware obeys these rules:
   when hot, and the CAN transceiver supply is below its 4.5 V minimum in the worst case.
 - **Supply input limits.** The board does not survive an unsuppressed load dump (79 V to
   101 V). The PTC `F1` is rated 30 V. With an ISO 7637-2 pulse 2a of +50 V, the simulated
-  peak at `U8` is 35 V or less. With +112 V and a cold `C1` the simulation gives more than
-  the 40 V absolute maximum of `U8`. SMBJ33A survives a jump start, but its clamp for fast
-  pulses is weaker than that of a lower-voltage TVS. A buck converter with a 60 V rating
-  removes this conflict. With reverse battery, `D2` conducts until `F1` trips.
-- **Light load.** The buck converter is in discontinuous mode below approx. 25 mA to 45 mA.
-  Measure the output ripple on the prototype.
+  peak at `U8` is 35 V or less. With +112 V and a cold `C1` the simulation gives 48 V to
+  53 V for less than 50 µs. This is below the 60 V rating of `U8`, but above the 50 V rating
+  of `C1` and `C13`. The maximum clamp voltage of SMBJ33A is 53.3 V. With reverse battery,
+  `D2` conducts until `F1` trips.
+- **Light load.** The LMR16006X goes into ECO mode (pulse skipping) at light load. The data
+  sheet gives no ripple value for this mode. Measure the output ripple on the prototype.
+- **Low battery voltage.** At 6 V and 0.4 A the buck converter is in dropout and the output is
+  approx. 5.0 V. The relays then possibly release, which is the bypass (safe) state.
 - **Relay pick-up voltage when hot.** The HFD4/5 coil needs 3.75 V at 23 °C, which is
-  approx. 4.7 V at a coil temperature of 85 °C (estimate). The +5V rail is 4.92 V minimum from
+  approx. 4.7 V at a coil temperature of 85 °C (estimate). The +5V rail is 4.87 V minimum from
   the buck converter. Hongfa recommends the 4.5 V coil for a 5 V transistor drive; JLCPCB does
   not stock the HFD4/4.5-SR.
-- **`L1` is rated 0.85 A.** The TPS5430 limits at 4 A to 6 A. A short circuit on +5V can damage
-  `L1`. The PTC `F1` (0.5 A hold) limits the input current.
+- **`L1` is rated 1.0 A.** The LMR16006X limits at 1.2 A typical (1.7 A maximum). A continuous
+  short circuit on +5V can saturate `L1`. The PTC `F1` (0.5 A hold) limits the input current.
 - **Screw terminals in a vehicle** can become loose with vibration. Use ferrules and apply
   strain relief.
 - **The schematic file is generated** as a grid of symbols with net labels. It is correct for

@@ -110,7 +110,7 @@ def map_comp_to_official_sym(c: gb.Comp) -> tuple[str, str]:
     if ref == "U7":
         return ("Interface_CAN_LIN", "TJA1042T-3")
     if ref == "U8":
-        return ("Regulator_Switching", "TPS5430DDA")
+        return ("Regulator_Switching", "LMR16006YQ")
     if ref == "U9":
         return ("Regulator_Linear", "XC6206PxxxMR")
     if ref in ("U1", "U2", "U3", "U4", "U5", "U6"):
@@ -185,7 +185,7 @@ def build_real_erc_schematic(out_path: Path) -> None:
         '\t\t(date "2026-12-30")',
         '\t\t(rev "2.2")',
         '\t\t(company "openpilot-nix / nixpilot")',
-        '\t\t(comment 1 "MCU: STM32G0B1RBT6 + NXP TJA1042T/3/1J + PESD1CAN + TI TPS5430DDAR (5.29V) + XC6206-3.3")',
+        '\t\t(comment 1 "MCU: STM32G0B1RBT6 + NXP TJA1042T/3/1J + PESD1CAN + TI LMR16006XDDCR (5.36V) + XC6206-3.3")',
         '\t\t(comment 2 "Fail-Safe: 2x Hongfa HFD4/5-SR DPDT NC Pass-Through + 6x GAQY212GS PhotoMOS (-40..+85C)")',
         "\t)",
         "\t(lib_symbols",

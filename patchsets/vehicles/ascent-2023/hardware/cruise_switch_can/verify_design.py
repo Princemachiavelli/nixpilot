@@ -259,30 +259,30 @@ def main() -> int:
         "U9 (XC6206P332MR-G) matches KiCad Regulator_Linear:XC6206PxxxMR (1=GND, 2=+3V3, 3=+5V, 0.20V LDO)"
     )
 
-    # U8: TI TPS5430DDAR (KiCad Regulator_Switching:TPS5430DDA: 1=BOOT, 4=VSENSE, 5=EN(float), 6=GND, 7=VIN, 8=PH, 9=GNDPAD)
+    # U8: TI LMR16006XDDCR (KiCad Regulator_Switching:LMR16006YQ has the same DDC pinout:
+    # 1=CB, 2=GND, 3=FB, 4=SHDN (open), 5=VIN, 6=SW)
     buck_sym = parse_kicad_symbol_pins(
-        sym_root / "Regulator_Switching.kicad_sym", "TPS5430DDA"
+        sym_root / "Regulator_Switching.kicad_sym", "LMR16006YQ"
     )
     exp_u8 = {
-        "1": ("BOOT", "BUCK_BOOT"),
-        "4": ("VSENSE", "BUCK_FB"),
-        "6": ("GND", "GND"),
-        "7": ("VIN", "+12V_PROT"),
-        "8": ("PH", "BUCK_SW"),
-        "9": ("GNDPAD", "GND"),
+        "1": ("CB", "BUCK_BOOT"),
+        "2": ("GND", "GND"),
+        "3": ("FB", "BUCK_FB"),
+        "5": ("VIN", "+12V_PROT"),
+        "6": ("SW", "BUCK_SW"),
     }
     for p, (sym_pname, exp_net) in exp_u8.items():
         if buck_sym[p][0] != sym_pname or comps["U8"].pins.get(p) != exp_net:
             err(
                 f"U8 pin {p} mismatch: sym={buck_sym.get(p)}, net={comps['U8'].pins.get(p)}"
             )
-    if "5" in comps["U8"].pins:
+    if buck_sym["4"][0] not in ("SHDN", "~{SHDN}") or "4" in comps["U8"].pins:
         err(
-            "U8 (TPS5430DDAR) pin 5 (EN) must NOT be tied to +12V (7V abs max!) — leave floating per TI datasheet"
+            "U8 pin 4 (SHDN) must stay open (internal pull-up, data sheet section 8.3.4)"
         )
     else:
         ok(
-            "U8 (TPS5430DDAR) matches KiCad Regulator_Switching:TPS5430DDA (ENA floating, PowerPAD on GND)"
+            "U8 (LMR16006XDDCR) matches KiCad Regulator_Switching:LMR16006YQ (SHDN open = enabled)"
         )
 
     # F1: Automotive input PTC fuse upstream of D1/D2
@@ -512,16 +512,33 @@ def main() -> int:
         else:
             ok(f"{es_net}: no pull-up to a rail, monitor {mon[0]} -> {adc_net}")
 
-    # Buck feedback divider: Vout = 1.221 V * (1 + R36/R37)
+    # Buck feedback divider: Vout = 0.765 V * (1 + R36/R37) (LMR16006 data sheet section 8.3.3)
     def r_val(ref: str) -> float:
         m_v = re.match(r"([0-9.]+)(k|R)?", comps[ref].value)
         return float(m_v.group(1)) * (1000.0 if m_v.group(2) == "k" else 1.0)
 
-    v_buck = 1.221 * (1.0 + r_val("R36") / r_val("R37"))
-    if 5.20 <= v_buck <= 5.40:
-        ok(f"U8 feedback divider R36/R37 -> {v_buck:.2f} V (5.20..5.40 V window)")
+    BUCK_VFB_MIN, BUCK_VFB_TYP, BUCK_VFB_MAX = 0.747, 0.765, 0.782
+    fb_ratio = 1.0 + r_val("R36") / r_val("R37")
+    v_buck = BUCK_VFB_TYP * fb_ratio
+    # 1 % resistors change the ratio by a maximum of 2 % * (ratio - 1) / ratio
+    r_tol = 0.02 * (fb_ratio - 1.0) / fb_ratio
+    v_buck_lo = BUCK_VFB_MIN * fb_ratio * (1.0 - r_tol)
+    v_buck_hi = BUCK_VFB_MAX * fb_ratio * (1.0 + r_tol)
+    # Lower limit: the relay coils (verify_spice.py). Upper limit: +5V = buck - D4 must be
+    # 5.5 V or less for the TJA1042 and the 5 V relay coils.
+    if 5.10 <= v_buck_lo and v_buck_hi <= 5.60:
+        ok(
+            f"U8 feedback divider R36/R37 -> {v_buck:.2f} V "
+            f"({v_buck_lo:.2f}..{v_buck_hi:.2f} V with the VFB and resistor tolerances)"
+        )
     else:
-        err(f"U8 feedback divider gives {v_buck:.2f} V")
+        err(
+            f"U8 feedback divider gives {v_buck:.2f} V ({v_buck_lo:.2f}..{v_buck_hi:.2f} V)"
+        )
+    if 1000.0 <= r_val("R37") <= 100000.0:
+        ok(f"R37 = {comps['R37'].value} is in the data sheet range (1k..100k)")
+    else:
+        err(f"R37 = {comps['R37'].value} is not in the data sheet range (1k..100k)")
 
     # Input protection. Rule (Littelfuse, TI LM7480-Q1, ST AN2689): the TVS breakdown voltage is
     # above the jump start (24 V, ISO 16750-2:2012; 26 V, 2023 edition) and above the suppressed
@@ -559,20 +576,40 @@ def main() -> int:
         err(f"C1 ({comps['C1'].value}) must be rated 50 V or more")
     # D1 (SS34) forward voltage at the board load (approx. 0.1 A): 0.25 V minimum
     v_u8_dump = 35.0 - 0.25
-    if v_u8_dump <= 36.0:
+    if v_u8_dump <= 60.0:
         ok(
-            f"U8 input at a 35 V load dump is {v_u8_dump:.1f} V or less (36 V recommended maximum)"
+            f"U8 input at a 35 V load dump is {v_u8_dump:.1f} V or less (60 V recommended maximum)"
         )
     else:
         err(f"U8 input at a 35 V load dump is {v_u8_dump:.1f} V")
+    # SMBJ33A maximum clamp voltage (53.3 V at 11.3 A, 10/1000 us) against the parts on the
+    # switch node and the input.
+    d2_vc_max = 53.3
+    if d2_vc_max <= 65.0:
+        ok(
+            f"D2 maximum clamp voltage {d2_vc_max} V is below the 65 V absolute maximum of U8"
+        )
+    else:
+        err(f"D2 maximum clamp voltage {d2_vc_max} V is above the U8 absolute maximum")
+    m_d3 = re.search(r"(\d+)V", comps["D3"].comment)
+    if m_d3 and int(m_d3.group(1)) >= 1.25 * d2_vc_max:
+        ok(
+            f"D3 ({comps['D3'].value}, {m_d3.group(1)} V) has 25 % margin above the clamp voltage"
+        )
+    else:
+        err(f"D3 ({comps['D3'].value}) reverse voltage is too low for {d2_vc_max} V")
 
-    # Buck output filter: all-ceramic, with the external compensation of
-    # TI SLVA237 section 3 / SLVS632 Figure 7-11 (C12, R7, C11, C13 in TI's names).
-    import math
-
+    # Buck power stage (LMR16006X data sheet SNVSA24, section 9.2.2). The compensation is internal.
     def c_val(ref: str) -> float:
         m_c = re.match(r"([0-9.]+)(uF|nF|pF)", comps[ref].value)
         return float(m_c.group(1)) * {"uF": 1e-6, "nF": 1e-9, "pF": 1e-12}[m_c.group(2)]
+
+    BUCK_FSW_MIN, BUCK_FSW_TYP, BUCK_FSW_MAX = 595e3, 700e3, 805e3
+    BUCK_ILIM_TYP, BUCK_ILIM_MAX = 1.2, 1.7
+    BUCK_TON_MIN = 80e-9
+    BUCK_I_RATED = 0.6
+    I_LOAD_MAX = 0.4  # CAN transceiver dominant + two relay coils + MCU + PhotoMOS LEDs
+    VIN_MAX = 36.0
 
     out_caps = [
         r
@@ -581,108 +618,85 @@ def main() -> int:
     ]
     if any("Elec" in comps[r].comment for r in out_caps):
         err("Buck output has an electrolytic capacitor (ESR not specified)")
-    # 10 uF 50 V X5R 1206 at 5.3 V DC bias: use 70 % of nominal (conservative)
+    # 10 uF 50 V X5R 1206 at 5.4 V DC bias: use 70 % of nominal (conservative)
     c_eff = 0.70 * sum(c_val(r) for r in out_caps)
+    if 4.7e-6 <= c_eff <= 100e-6:
+        ok(
+            f"Buck output {sorted(out_caps)}: {c_eff * 1e6:.0f} uF effective "
+            "(data sheet range 4.7..100 uF)"
+        )
+    else:
+        err(f"Buck output capacitance {c_eff * 1e6:.1f} uF is not in 4.7..100 uF")
+    # Data sheet Equation 5: Cout > 2 * dI / (fsw * dV) for a load step
+    c_step = 2.0 * (I_LOAD_MAX - 0.03) / (BUCK_FSW_MIN * 0.03 * v_buck)
+    if c_eff >= c_step:
+        ok(
+            f"Buck output capacitance is above {c_step * 1e6:.1f} uF "
+            "(data sheet Equation 5: 0.03 A to 0.4 A step, 3 % deviation)"
+        )
+    else:
+        err(f"Buck output capacitance is below {c_step * 1e6:.1f} uF (Equation 5)")
+
     m_l = re.match(r"([0-9.]+)uH", comps["L1"].value)
     l_val = float(m_l.group(1)) * 1e-6
-    # TI SLVS632 Equation 4 with KIND = 0.3, 16 V input, 0.25 A load
-    l_min = v_buck * (16.0 - v_buck) / (16.0 * 0.3 * 0.25 * 500e3)
-    if l_val >= 0.9 * l_min:
+    # Data sheet Equation 1 with KIND = 0.4 and the rated device current
+    l_min = (
+        (VIN_MAX - v_buck) / (BUCK_I_RATED * 0.4) * v_buck / (VIN_MAX * BUCK_FSW_TYP)
+    )
+    if l_val * 0.8 >= l_min:
         ok(
-            f"L1 = {comps['L1'].value} (TI Equation 4 gives {l_min * 1e6:.0f} uH for 0.25 A)"
-        )
-    else:
-        err(f"L1 = {comps['L1'].value} is below the TI value of {l_min * 1e6:.0f} uH")
-    f_lc = 1.0 / (2 * math.pi * math.sqrt(l_val * c_eff))
-    if f_lc <= 6000.0:
-        ok(
-            f"Buck output {sorted(out_caps)}: {c_eff * 1e6:.0f} uF effective, "
-            f"fLC = {f_lc:.0f} Hz (TI limit 6 kHz for ceramic output)"
-        )
-    else:
-        err(f"Buck fLC = {f_lc:.0f} Hz is above the TI limit of 6 kHz")
-    for ref, nets in (
-        ("C24", {"+5V_BUCK", "BUCK_FB"}),
-        ("R42", {"BUCK_FB", "BUCK_COMP"}),
-        ("C25", {"BUCK_COMP", "GND"}),
-        ("C26", {"BUCK_FB", "GND"}),
-    ):
-        if set(comps[ref].pins.values()) != nets:
-            err(
-                f"{ref} buck compensation part is on {comps[ref].pins}, expected {nets}"
-            )
-    r_par = r_val("R36") * r_val("R37") / (r_val("R36") + r_val("R37"))
-    fp1 = 500000.0 * v_buck / f_lc
-    exp = {
-        "C25": 1.0 / (2 * math.pi * fp1 * r_par),
-        "C24": 1.0 / (2 * math.pi * 2.3 * f_lc * r_val("R36")),
-    }
-    # R7 from the calculated (not rounded) C12, as in the TI example
-    exp_r42 = 1.0 / (2 * math.pi * 0.7 * f_lc * exp["C25"])
-    for ref, want in exp.items():
-        ratio = c_val(ref) / want
-        if 0.8 <= ratio <= 1.6:
-            ok(f"{ref} = {comps[ref].value} (TI equation gives {want * 1e9:.2f} nF)")
-        else:
-            err(f"{ref} = {comps[ref].value}, TI equation gives {want * 1e9:.2f} nF")
-    if 0.7 <= r_val("R42") / exp_r42 <= 1.4:
-        ok(f"R42 = {comps['R42'].value} (TI equation gives {exp_r42:.0f} ohm)")
-    else:
-        err(f"R42 = {comps['R42'].value}, TI equation gives {exp_r42:.0f} ohm")
-    if c_val("C26") < c_val("C24") / 10.0:
-        ok(f"C26 = {comps['C26'].value} is less than C24 / 10")
-    else:
-        err("C26 must be less than C24 / 10")
-
-    # Small-signal loop estimate (continuous mode). Model: TPS5430 data sheet Equation 15
-    # (internal type-3 network), feed-forward gain 25, LC filter, external divider network.
-    # Approximation: the VSENSE pin is taken as high impedance. Not a replacement for a
-    # load-step measurement on the prototype.
-    import cmath
-
-    def loop_gain(freq: float, c_out: float, r_load: float) -> complex:
-        s = 2j * math.pi * freq
-
-        def pole(fx: float) -> complex:
-            return 1 + s / (2 * math.pi * fx)
-
-        h_int = (
-            pole(2170)
-            * pole(2590)
-            / ((s / (2 * math.pi * 2165)) * pole(24e3) * pole(54e3) * pole(440e3))
-        )
-        z_out = 1 / (s * c_out + 1 / r_load)
-        g_filter = z_out / (z_out + 0.5 + s * l_val)
-        z_top = 1 / (1 / r_val("R36") + s * c_val("C24"))
-        z_bot = 1 / (
-            1 / r_val("R37")
-            + 1 / (r_val("R42") + 1 / (s * c_val("C25")))
-            + s * c_val("C26")
-        )
-        return 25 * h_int * g_filter * z_bot / (z_top + z_bot)
-
-    worst_pm, fc_lo, fc_hi = 180.0, 1e9, 0.0
-    for c_out in (20e-6, 25e-6, 28e-6, 36e-6, 40e-6):
-        for i_load in (0.03, 0.25):
-            prev_mag = None
-            for k in range(2200):
-                freq = 10 ** (1 + k * 0.002)
-                t_loop = loop_gain(freq, c_out, v_buck / i_load)
-                if prev_mag is not None and prev_mag >= 1 > abs(t_loop):
-                    pm = 180 + math.degrees(cmath.phase(t_loop))
-                    pm = pm if pm <= 180 else pm - 360
-                    worst_pm = min(worst_pm, pm)
-                    fc_lo, fc_hi = min(fc_lo, freq), max(fc_hi, freq)
-                prev_mag = abs(t_loop)
-    if worst_pm >= 45 and 3000 <= fc_lo and fc_hi <= 30000:
-        ok(
-            f"Buck loop estimate for 20..40 uF: crossover {fc_lo / 1e3:.1f}..{fc_hi / 1e3:.1f} kHz "
-            f"(TI: 3..30 kHz), phase margin {worst_pm:.0f} deg minimum"
+            f"L1 = {comps['L1'].value} (-20 %) is above the data sheet minimum of "
+            f"{l_min * 1e6:.0f} uH (Equation 1)"
         )
     else:
         err(
-            f"Buck loop estimate: crossover {fc_lo:.0f}..{fc_hi:.0f} Hz, phase margin {worst_pm:.0f} deg"
+            f"L1 = {comps['L1'].value} is below the data sheet value of {l_min * 1e6:.0f} uH"
         )
+    # Peak inductor current at the maximum load, with L -20 % and the minimum frequency
+    ripple = (VIN_MAX - v_buck) * v_buck / (VIN_MAX * l_val * 0.8 * BUCK_FSW_MIN)
+    i_peak = I_LOAD_MAX + ripple / 2.0
+    m_il = re.search(r"([0-9.]+)A", comps["L1"].comment)
+    i_l_rated = float(m_il.group(1))
+    if i_peak <= 0.7 * i_l_rated:
+        ok(
+            f"L1 peak current {i_peak:.2f} A at {I_LOAD_MAX} A load is below 70 % of "
+            f"its {i_l_rated} A rating"
+        )
+    else:
+        err(f"L1 peak current {i_peak:.2f} A is too near its {i_l_rated} A rating")
+    if i_l_rated < BUCK_ILIM_MAX:
+        ok(
+            f"INFO: L1 rating {i_l_rated} A is below the U8 current limit "
+            f"({BUCK_ILIM_TYP} A typical, {BUCK_ILIM_MAX} A maximum): a continuous short circuit "
+            "on +5V can saturate L1 (the Rev 2.1 margin was worse: 0.85 A against 4 A)"
+        )
+    # Minimum on-time at the maximum input voltage and at the clamp voltage
+    for v_in in (VIN_MAX, d2_vc_max):
+        t_on = v_buck_lo / v_in / BUCK_FSW_MAX
+        if t_on >= 1.25 * BUCK_TON_MIN:
+            ok(
+                f"U8 on-time at {v_in:.1f} V input is {t_on * 1e9:.0f} ns "
+                f"(minimum {BUCK_TON_MIN * 1e9:.0f} ns)"
+            )
+        else:
+            err(f"U8 on-time at {v_in:.1f} V input is {t_on * 1e9:.0f} ns")
+    # Bootstrap capacitor: 0.1 uF, 10 V or more (data sheet section 9.2.2.5)
+    if abs(c_val("C20") - 100e-9) < 1e-12 and set(comps["C20"].pins.values()) == {
+        "BUCK_BOOT",
+        "BUCK_SW",
+    }:
+        ok("C20 = 100nF between CB and SW (data sheet: 0.1 uF)")
+    else:
+        err(
+            f"C20 = {comps['C20'].value}: the data sheet value is 0.1 uF between CB and SW"
+        )
+    # Low line: maximum duty cycle 96 %, switch 0.9 Ohm typical, L1 DCR, D1 drop
+    m_dcr = 0.266
+    v_low = 0.96 * (6.0 - 0.3 - I_LOAD_MAX * 0.9) - I_LOAD_MAX * m_dcr
+    ok(
+        f"INFO: at 6 V battery and {I_LOAD_MAX} A the buck output is approx. {v_low:.1f} V "
+        "(dropout); the relays then stay in bypass, which is the safe state"
+    )
 
     # Placement invariants (decoupling at the pin)
     def pad_xy(ref: str, pad: str) -> tuple[float, float]:
@@ -692,7 +706,7 @@ def main() -> int:
 
     for cap, cpad, ic, ipad, lim in (
         ("C7", "1", "U10", "8", 3.0),
-        ("C13", "1", "U8", "7", 3.5),
+        ("C13", "1", "U8", "5", 3.5),
         ("C14", "1", "U7", "3", 3.0),
         ("C19", "1", "U7", "5", 3.0),
     ):

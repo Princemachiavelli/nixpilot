@@ -8,8 +8,8 @@ Hardware summary (Rev 2.2). See README.md for the limits and the firmware requir
   - Clock: 16 MHz YXC X322516MLB4SI (C13738, CL = 9 pF) + 2x 12 pF C0G (C38523)
   - CAN: NXP TJA1042T/3/1J (C132227) + PESD1CAN-type ESD diode (C2687121) + optional 120R (JP1)
   - Power: +12V IGN -> 0.5 A PTC (C720075) -> SMBJ33A TVS (C19077586) -> SS34
-    -> TPS5430DDAR buck (C9864) set to 5.29 V, ceramic input and output capacitors with the
-       TI SLVA237 compensation network -> SS34 OR-ing with USB-C -> XC6206P332MR-G LDO (C5446)
+    -> LMR16006XDDCR buck (C87080, 60 V, internal compensation) set to 5.36 V, ceramic input
+       and output capacitors -> SS34 OR-ing with USB-C -> XC6206P332MR-G LDO (C5446)
   - Bypass relays: 2x Hongfa HFD4/5-SR DPDT (C64399) on the Omron G6K-2F-Y land pattern,
     one driver for each relay
   - Button simulation: 6x GAQY212GS PhotoMOS (C7435107) + 1 % resistors
@@ -209,7 +209,7 @@ COMPONENTS: list[Comp] = [
         comment="SWD 1x04 Header (DNP)",
         fp_short="PinHeader_1x04",
     ),
-    # --- Power Input Protection (PTC + Reverse-Pol + 18V TVS) + TI TPS5430DDAR 5.29V Buck + USB OR-ing + XC6206 3.3V LDO ---
+    # --- Power input protection (PTC + SMBJ33A TVS + reverse-polarity diode) + TI LMR16006X 5.36 V buck + USB OR-ing + XC6206 3.3 V LDO ---
     Comp(
         "F1",
         "500mA/30V",
@@ -273,119 +273,109 @@ COMPONENTS: list[Comp] = [
         comment="100nF 50V X7R",
         fp_short="0603",
     ),
-    # C13: ceramic VIN bypass at U8 pin 7 / pin 6 (TI: X5R/X7R ceramic is required, close to the pins)
+    # C13: ceramic VIN bypass at U8 pin 5 (TI: X5R/X7R ceramic is required, close to the pin)
     Comp(
         "C13",
         "10uF/50V",
         "Capacitor_SMD.pretty/C_1206_3216Metric.kicad_mod",
         40.9,
-        11.5,
+        13.0,
         270,
         {"1": "+12V_PROT", "2": "GND"},
         lcsc="C13585",
         comment="10uF 50V X5R",
         fp_short="1206",
     ),
-    # U8: TI TPS5430DDAR (Basic C9864, 500kHz, -40..+125C, 5.5-36V): Vout = 1.221*(1 + 10k/3.0k) = 5.29V
-    # Use non-ThermalVias footprint + explicit 0.60/0.30mm JLCPCB-compliant GND thermal vias inside EP!
+    # U8: TI LMR16006XDDCR (C87080, 4..60 V, 65 V absolute maximum, 700 kHz, internal compensation).
+    # Vout = 0.765 V * (1 + 12k / 2k) = 5.36 V. SHDN (pin 4) stays open: the data sheet permits this
+    # (internal pull-up, section 8.3.4).
     Comp(
         "U8",
-        "TPS5430DDAR",
-        "Package_SO.pretty/SOIC-8-1EP_3.9x4.9mm_P1.27mm_EP2.41x3.3mm.kicad_mod",
-        35.5,
-        11.0,
+        "LMR16006XDDCR",
+        "Package_TO_SOT_SMD.pretty/TSOT-23-6.kicad_mod",
+        37,
+        11,
         0,
         {
             "1": "BUCK_BOOT",
-            "4": "BUCK_FB",
-            "6": "GND",
-            "7": "+12V_PROT",
-            "8": "BUCK_SW",
-            "9": "GND",
+            "2": "GND",
+            "3": "BUCK_FB",
+            "5": "+12V_PROT",
+            "6": "BUCK_SW",
         },
-        lcsc="C9864",
-        jlc_rot_offset=0,
-        comment="TI TPS5430DDAR 36V 3A 500kHz Buck",
-        fp_short="SOIC-8-EP",
+        lcsc="C87080",
+        jlc_rot_offset=180,
+        comment="TI LMR16006XDDCR 60V 0.6A 700kHz Buck",
+        fp_short="TSOT-23-6",
     ),
     Comp(
         "C20",
-        "10nF",
+        "100nF",
         "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
-        35.5,
-        5.8,
+        35.2,
+        8,
         0,
         {"1": "BUCK_BOOT", "2": "BUCK_SW"},
-        lcsc="C57112",
-        comment="10nF 50V X7R (Buck Bootstrap)",
+        lcsc="C14663",
+        comment="100nF 50V X7R (Buck Bootstrap)",
         fp_short="0603",
     ),
     Comp(
         "R36",
-        "10k",
+        "12k",
         "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
         32.2,
         16.5,
         0,
         {"1": "+5V_BUCK", "2": "BUCK_FB"},
-        lcsc="C25804",
-        comment="10k 1% (Buck FB Top -> 5.29V)",
+        lcsc="C22790",
+        comment="12k 1% (Buck FB Top -> 5.36V)",
         fp_short="0603",
     ),
     Comp(
         "R37",
-        "3.0k",
+        "2k",
         "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
         32.2,
         19.5,
         0,
         {"1": "BUCK_FB", "2": "GND"},
-        lcsc="C4211",
-        comment="3.0k 1% (Buck FB Bot -> 5.29V)",
+        lcsc="C22975",
+        comment="2k 1% (Buck FB Bot -> 5.36V)",
         fp_short="0603",
     ),
+    # D3: 100 V Schottky. The data sheet asks for a reverse rating above the maximum input voltage;
+    # the input clamp D2 can reach 53.3 V.
     Comp(
         "D3",
-        "SS34",
+        "SS210",
         "Diode_SMD.pretty/D_SMA.kicad_mod",
-        39.5,
-        17.2,
+        40.6,
+        7.4,
         0,
         {"1": "BUCK_SW", "2": "GND"},
-        lcsc="C8678",
+        lcsc="C14996",
         jlc_rot_offset=0,
-        comment="SS34 40V 3A Schottky",
+        comment="SS210 100V 2A Schottky",
         fp_short="SMA",
     ),
     Comp(
         "L1",
-        "100uH",
+        "47uH",
         "Inductor_SMD.pretty/L_7.3x7.3_H4.5.kicad_mod",
-        46.5,
-        10.0,
+        49,
+        10,
         0,
         {"1": "BUCK_SW", "2": "+5V_BUCK"},
-        lcsc="C182195",
+        lcsc="C216198",
         jlc_rot_offset=0,
-        comment="100uH 0.85A SLH0704S101MTT",
+        comment="47uH 1.0A SLH0704S470MTT",
         fp_short="SMD_7.3x7.3",
     ),
-    # Output filter per TI SLVA237 section 3 / SLVS632 Fig. 7-11 (all-ceramic output, "30 uF" case):
-    # 4x 10 uF 50 V 1206 (C3, C4, C22, C23) + C25/R42 (VSENSE-GND), C24 (across R36), C26 (VSENSE-GND).
+    # Output capacitors: 2x 10 uF 50 V 1206 (approx. 14 uF at 5.4 V bias). Data sheet: 4.7..100 uF,
+    # 10 uF ceramic in the 5 V example.
     Comp(
         "C3",
-        "10uF/50V",
-        "Capacitor_SMD.pretty/C_1206_3216Metric.kicad_mod",
-        52.6,
-        10,
-        270,
-        {"1": "+5V_BUCK", "2": "GND"},
-        lcsc="C13585",
-        comment="10uF 50V X5R",
-        fp_short="1206",
-    ),
-    Comp(
-        "C4",
         "10uF/50V",
         "Capacitor_SMD.pretty/C_1206_3216Metric.kicad_mod",
         55.1,
@@ -397,7 +387,7 @@ COMPONENTS: list[Comp] = [
         fp_short="1206",
     ),
     Comp(
-        "C22",
+        "C4",
         "10uF/50V",
         "Capacitor_SMD.pretty/C_1206_3216Metric.kicad_mod",
         57.6,
@@ -408,67 +398,7 @@ COMPONENTS: list[Comp] = [
         comment="10uF 50V X5R",
         fp_short="1206",
     ),
-    Comp(
-        "C23",
-        "10uF/50V",
-        "Capacitor_SMD.pretty/C_1206_3216Metric.kicad_mod",
-        60.1,
-        10,
-        270,
-        {"1": "+5V_BUCK", "2": "GND"},
-        lcsc="C13585",
-        comment="10uF 50V X5R",
-        fp_short="1206",
-    ),
-    Comp(
-        "C24",
-        "2.2nF",
-        "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
-        29.1,
-        16.5,
-        0,
-        {"1": "+5V_BUCK", "2": "BUCK_FB"},
-        lcsc="C1604",
-        comment="2.2nF 50V X7R (Buck Feed-Forward, TI C11)",
-        fp_short="0603",
-    ),
-    Comp(
-        "R42",
-        "1k",
-        "Resistor_SMD.pretty/R_0603_1608Metric.kicad_mod",
-        29.1,
-        19.5,
-        0,
-        {"1": "BUCK_FB", "2": "BUCK_COMP"},
-        lcsc="C21190",
-        comment="1k 1% (Buck Comp, TI R7)",
-        fp_short="0603",
-    ),
-    Comp(
-        "C25",
-        "100nF",
-        "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
-        26,
-        19.5,
-        0,
-        {"1": "BUCK_COMP", "2": "GND"},
-        lcsc="C14663",
-        comment="100nF 50V X7R (Buck Comp, TI C12)",
-        fp_short="0603",
-    ),
-    Comp(
-        "C26",
-        "150pF",
-        "Capacitor_SMD.pretty/C_0603_1608Metric.kicad_mod",
-        34.5,
-        18,
-        90,
-        {"1": "BUCK_FB", "2": "GND"},
-        lcsc="C1594",
-        comment="150pF X7R (Buck Comp, TI C13)",
-        fp_short="0603",
-    ),
-    # Buck (5.29 V) / USB-C 5 V OR-ing diodes
+    # Buck (5.36 V) / USB-C 5 V OR-ing diodes
     Comp(
         "D4",
         "SS34",
@@ -2105,23 +2035,9 @@ def route_board(
         vias.append(Via(vx, vy, 0.55, 0.30, "GND"))
         mark_via_cells(vx, vy, "GND")
 
-    # Direct low-inductance GND vias for U8 EP+Pin6, Q1.2, U7.2, D7.3, C19.2 (placed before signal routing!)
-    u8_ep = next((p for p in all_pads if p.comp_ref == "U8" and p.pad_num == "9"), None)
-    if u8_ep:
-        # Two JLCPCB-compliant 0.60/0.30mm thermal/GND vias inside TPS5430 PowerPAD (2.41x3.30mm)
-        for dy_v in (-0.75, 0.75):
-            vx, vy = (
-                round(u8_ep.wx / GRID) * GRID,
-                round((u8_ep.wy + dy_v) / GRID) * GRID,
-            )
-            vias.append(Via(vx, vy, 0.60, 0.30, "GND"))
-            mark_via_cells(vx, vy, "GND")
+    # Direct low-inductance GND vias for Q1.2, U7.2, D7.3, C19.2 (placed before signal routing!)
     for p in all_pads:
-        if p.net == "GND" and p.comp_ref == "U8" and p.pad_num == "6" and u8_ep:
-            # Tie TPS5430 Pin 6 (GND) straight inward into PowerPAD (Pad 9 = GND)
-            segments.append(Segment(p.wx, p.wy, u8_ep.wx, p.wy, 0.30, "F.Cu", "GND"))
-            mark_segment_cells(p.wx, p.wy, u8_ep.wx, p.wy, 0, "GND")
-        elif p.net == "GND" and p.comp_ref == "Q1" and p.pad_num == "2":
+        if p.net == "GND" and p.comp_ref == "Q1" and p.pad_num == "2":
             vx, vy = round((p.wx - 1.25) / GRID) * GRID, round(p.wy / GRID) * GRID
             segments.append(Segment(p.wx, p.wy, vx, vy, 0.25, "F.Cu", "GND"))
             mark_segment_cells(p.wx, p.wy, vx, vy, 0, "GND")
@@ -2411,7 +2327,6 @@ def route_board(
         if (
             p.is_th
             or p.comp_ref in ("U10", "J3")
-            or (p.comp_ref == "U8" and p.pad_num in ("6", "9"))
             or (p.comp_ref == "Q1" and p.pad_num == "2")
             or (p.comp_ref == "U7" and p.pad_num == "2")
             or (p.comp_ref == "D7" and p.pad_num == "3")
@@ -2622,7 +2537,7 @@ def build_pcb(
         ("EM", 85.8, 28.3, 0.8, 0.13, "F.SilkS"),
         ("G", 86.1, 24.5, 0.8, 0.13, "F.SilkS"),
         (
-            "SUBARU GEN2 (STM32G0B1 + TJA1042 + TPS5430 + MITM)",
+            "SUBARU GEN2 (STM32G0B1 + TJA1042 + LMR16006 + MITM)",
             49.0,
             63.2,
             0.85,
