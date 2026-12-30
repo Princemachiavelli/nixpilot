@@ -41,7 +41,11 @@ HOLE_DRILL, HOLE_KEEPOUT = 3.2, 6.4  # diameters in mm
 LOGO = json.loads((OUT_DIR / "logo.json").read_text())
 # The JLCPCB order page shows a Chinese package name for these parts, and the catalog shows an
 # English one. Use the part number instead: JLCPCB accepted this for the Rev 2.2 terminal blocks.
-JLC_BOM_FOOTPRINT = {"C277721": "43045-0412", "C234188": "43045-0612"}
+JLC_BOM_FOOTPRINT = {
+    "C277721": "43045-0412",
+    "C234188": "43045-0612",
+    "C703015": "1.27-1*2P",
+}
 
 
 def critical_tracks() -> list[list]:
@@ -587,11 +591,13 @@ COMPONENTS: list[Comp] = [
     ),
     Comp(
         "JP1",
-        "CAN_120R",
-        "Jumper.pretty/SolderJumper-2_P1.3mm_Open_RoundedPad1.0x1.5mm.kicad_mod",
+        "1.27-1*2P",
+        "Connector_PinHeader_1.27mm.pretty/PinHeader_1x02_P1.27mm_Vertical.kicad_mod",
         {"1": "CAN_TERM", "2": "CAN_L"},
-        dnp=True,
-        comment="Optional CAN 120R Jumper (Open)",
+        lcsc="C703015",
+        jlc_rot_offset=270,
+        jlc_origin=(0, 0.635),
+        comment="1.27-1*2P (CAN 120R jumper pins)",
     ),
     # --- Fail-Safe Inline DPDT Relays (Hongfa HFD4/5-SR -40..+85°C; pin-compatible w/ Omron G6K-2F-Y) ---
     Comp(

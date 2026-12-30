@@ -150,7 +150,7 @@ def map_comp_to_official_sym(c: gb.Comp) -> tuple[str, str]:
     if ref == "J2":
         return ("Connector_Generic", "Conn_01x06")
     if ref == "JP1":
-        return ("Jumper", "SolderJumper_2_Open")
+        return ("Connector_Generic", "Conn_01x02")
     if ref == "NT1":
         return ("Device", "NetTie_2")
     if ref.startswith("H"):

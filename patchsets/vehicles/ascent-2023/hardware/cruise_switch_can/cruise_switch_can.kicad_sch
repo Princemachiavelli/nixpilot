@@ -5694,21 +5694,18 @@
 			)
 			(embedded_fonts no)
 		)
-		(symbol "Jumper:SolderJumper_2_Open"
-			(pin_numbers
-				(hide yes)
-			)
+		(symbol "Connector_Generic:Conn_01x02"
 			(pin_names
-				(offset 0)
+				(offset 1.016)
 				(hide yes)
 			)
 			(exclude_from_sim no)
-			(in_bom no)
+			(in_bom yes)
 			(on_board yes)
 			(in_pos_files yes)
 			(duplicate_pin_numbers_are_jumpers no)
-			(property "Reference" "JP"
-				(at 0 2.032 0)
+			(property "Reference" "J"
+				(at 0 2.54 0)
 				(show_name no)
 				(do_not_autoplace no)
 				(effects
@@ -5717,8 +5714,8 @@
 					)
 				)
 			)
-			(property "Value" "SolderJumper_2_Open"
-				(at 0 -2.54 0)
+			(property "Value" "Conn_01x02"
+				(at 0 -5.08 0)
 				(show_name no)
 				(do_not_autoplace no)
 				(effects
@@ -5739,28 +5736,6 @@
 				)
 			)
 			(property "Datasheet" ""
-				(at 0 -7.62 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(property "Description" "Solder Jumper, 2-pole, open"
-				(at 0 -5.08 0)
-				(show_name no)
-				(do_not_autoplace no)
-				(hide yes)
-				(effects
-					(font
-						(size 1.27 1.27)
-					)
-				)
-			)
-			(property "ki_keywords" "solder jumper SPST"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -5771,7 +5746,7 @@
 					)
 				)
 			)
-			(property "ki_fp_filters" "SolderJumper*Open*"
+			(property "Description" "Generic connector, single row, 01x02, script generated (kicad-library-utils/schlib/autogen/connector/)"
 				(at 0 0 0)
 				(show_name no)
 				(do_not_autoplace no)
@@ -5782,61 +5757,66 @@
 					)
 				)
 			)
-			(symbol "SolderJumper_2_Open_0_1"
-				(polyline
-					(pts
-						(xy -0.254 1.016) (xy -0.254 -1.016)
-					)
-					(stroke
-						(width 0.1524)
-						(type default)
-					)
-					(fill
-						(type none)
-					)
-				)
-				(arc
-					(start -0.254 -1.016)
-					(mid -1.2656 0)
-					(end -0.254 1.016)
-					(stroke
-						(width 0.1524)
-						(type default)
-					)
-					(fill
-						(type outline)
-					)
-				)
-				(arc
-					(start 0.254 1.016)
-					(mid 1.2656 0)
-					(end 0.254 -1.016)
-					(stroke
-						(width 0.1524)
-						(type default)
-					)
-					(fill
-						(type outline)
-					)
-				)
-				(polyline
-					(pts
-						(xy 0.254 1.016) (xy 0.254 -1.016)
-					)
-					(stroke
-						(width 0.1524)
-						(type default)
-					)
-					(fill
-						(type none)
+			(property "ki_keywords" "connector"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
 					)
 				)
 			)
-			(symbol "SolderJumper_2_Open_1_1"
+			(property "ki_fp_filters" "Connector*:*_1x??_*"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(symbol "Conn_01x02_1_1"
+				(rectangle
+					(start -1.27 1.27)
+					(end 1.27 -3.81)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type background)
+					)
+				)
+				(rectangle
+					(start -1.27 0.127)
+					(end 0 -0.127)
+					(stroke
+						(width 0.1524)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(rectangle
+					(start -1.27 -2.413)
+					(end 0 -2.667)
+					(stroke
+						(width 0.1524)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
 				(pin passive line
 					(at -5.08 0 0)
 					(length 3.81)
-					(name "A"
+					(name "Pin_1"
 						(effects
 							(font
 								(size 1.27 1.27)
@@ -5852,9 +5832,9 @@
 					)
 				)
 				(pin passive line
-					(at 5.08 0 180)
+					(at -5.08 -2.54 0)
 					(length 3.81)
-					(name "B"
+					(name "Pin_2"
 						(effects
 							(font
 								(size 1.27 1.27)
@@ -7976,17 +7956,17 @@
 	)
 	(global_label "CAN_H" (shape passive) (at 584.20 364.49 90) (effects (font (size 0.8 0.8))) (uuid "d4259d13-ad73-5be5-91f2-f9532f7c3485"))
 	(global_label "CAN_TERM" (shape passive) (at 584.20 372.11 270) (effects (font (size 0.8 0.8))) (uuid "3e1d2daa-6b20-5367-826f-4116556af881"))
-	(symbol (lib_id "Jumper:SolderJumper_2_Open") (at 660.40 368.30 0) (unit 1) (in_bom no) (on_board yes) (dnp yes)
+	(symbol (lib_id "Connector_Generic:Conn_01x02") (at 660.40 368.30 0) (unit 1) (in_bom yes) (on_board yes) (dnp no)
 		(uuid "36c891ba-ffea-52f5-9430-6c82fb3b897d")
 		(property "Reference" "JP1" (at 660.40 358.30 0) (effects (font (size 1.27 1.27))))
-		(property "Value" "CAN_120R" (at 660.40 378.30 0) (effects (font (size 1.27 1.27))))
-		(property "Footprint" "Jumper:SolderJumper-2_P1.3mm_Open_RoundedPad1.0x1.5mm" (at 660.40 368.30 0) (effects (font (size 1.0 1.0)) hide))
+		(property "Value" "1.27-1*2P" (at 660.40 378.30 0) (effects (font (size 1.27 1.27))))
+		(property "Footprint" "Connector_PinHeader_1.27mm:PinHeader_1x02_P1.27mm_Vertical" (at 660.40 368.30 0) (effects (font (size 1.0 1.0)) hide))
 		(property "Datasheet" "" (at 660.40 368.30 0) (effects (font (size 1.0 1.0)) hide))
 		(pin "1" (uuid "05148976-4299-5c85-9767-eff737f2e799"))
 		(pin "2" (uuid "163c130a-3873-57f6-9afb-e6176628cd34"))
 	)
 	(global_label "CAN_TERM" (shape passive) (at 655.32 368.30 180) (effects (font (size 0.8 0.8))) (uuid "58abd9a3-c25c-5dd3-96b2-8d0562c3208a"))
-	(global_label "CAN_L" (shape passive) (at 665.48 368.30 0) (effects (font (size 0.8 0.8))) (uuid "4f895504-fd32-5495-8fba-1b6cea3f588d"))
+	(global_label "CAN_L" (shape passive) (at 655.32 370.84 180) (effects (font (size 0.8 0.8))) (uuid "4f895504-fd32-5495-8fba-1b6cea3f588d"))
 	(symbol (lib_id "Relay:FINDER-30.22") (at 50.80 431.80 0) (unit 1) (in_bom yes) (on_board yes) (dnp no)
 		(uuid "a88d5b2d-50dc-5ee2-8054-447cf8f2ee76")
 		(property "Reference" "K1" (at 50.80 421.80 0) (effects (font (size 1.27 1.27))))

@@ -98,7 +98,8 @@ The signal names are on the bottom side of the board, adjacent to each pin.
 | 3 | `CANH` | `P/U1 CAN_H` (`Rf21` pin 14) |
 | 4 | `CANL` | `P/U1 CAN_L` (`Rf21` pin 2) |
 
-`JP1` connects a 120 Ω termination. Keep it open on the vehicle.
+`JP1` (2 pins, 1.27 mm pitch) connects a 120 Ω termination. Keep it open on the vehicle. For a
+bench test, put a 1.27 mm jumper cap on the pins. A 2.54 mm cap does not fit.
 
 ### `J2` — wheel and EyeSight switch lines (6 pins)
 

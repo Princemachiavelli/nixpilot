@@ -1,5 +1,5 @@
 ** Drc report for cruise_switch_can.kicad_pcb **
-** Created on 2026-12-30T13:20:45 **
+** Created on 2026-12-30T13:26:19 **
 ** Report includes: Errors, Warnings, Exclusions **
 
 ** Found 98 DRC violations **
@@ -30,9 +30,9 @@
 [lib_footprint_issues]: The current configuration does not include the footprint library 'Resistor_SMD'
     Local override; warning
     @(27.8000 mm, 19.6500 mm): Footprint R32
-[lib_footprint_issues]: The current configuration does not include the footprint library 'Jumper'
+[lib_footprint_issues]: The current configuration does not include the footprint library 'Connector_PinHeader_1.27mm'
     Local override; warning
-    @(13.0500 mm, 24.0000 mm): Footprint JP1
+    @(12.4650 mm, 24.2800 mm): Footprint JP1
 [lib_footprint_issues]: The current configuration does not include the footprint library 'Capacitor_SMD'
     Local override; warning
     @(19.1000 mm, 2.0500 mm): Footprint C3

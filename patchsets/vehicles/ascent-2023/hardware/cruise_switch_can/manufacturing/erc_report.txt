@@ -1,4 +1,4 @@
-ERC report (2026-12-30T13:20:47, Encoding UTF8)
+ERC report (2026-12-30T13:26:21, Encoding UTF8)
 Report includes: Errors, Warnings, Exclusions
 
 ***** Sheet /
@@ -557,12 +557,12 @@ Report includes: Errors, Warnings, Exclusions
 [lib_symbol_issues]: The current configuration does not include the symbol library 'Device'
     ; warning
     @(660.40 mm, 304.80 mm): Symbol R26 [R]
-[footprint_link_issues]: The current configuration does not include the footprint library 'Jumper'
+[footprint_link_issues]: The current configuration does not include the footprint library 'Connector_PinHeader_1.27mm'
     ; warning
-    @(660.40 mm, 368.30 mm): Symbol JP1 [SolderJumper_2_Open]
-[lib_symbol_issues]: The current configuration does not include the symbol library 'Jumper'
+    @(660.40 mm, 368.30 mm): Symbol JP1 [Conn_01x02]
+[lib_symbol_issues]: The current configuration does not include the symbol library 'Connector_Generic'
     ; warning
-    @(660.40 mm, 368.30 mm): Symbol JP1 [SolderJumper_2_Open]
+    @(660.40 mm, 368.30 mm): Symbol JP1 [Conn_01x02]
 [footprint_link_issues]: The current configuration does not include the footprint library 'Resistor_SMD'
     ; warning
     @(660.40 mm, 431.80 mm): Symbol R38 [R]
