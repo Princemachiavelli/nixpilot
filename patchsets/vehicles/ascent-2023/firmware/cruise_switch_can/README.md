@@ -1,0 +1,140 @@
+# Cruise switch interposer firmware (STM32G0B1RBT6, board Rev 2.2)
+
+Firmware for the board in [`../../hardware/cruise_switch_can`](../../hardware/cruise_switch_can/README.md).
+It receives press commands on CAN and simulates the steering-wheel cruise buttons of the
+2023 Subaru Ascent at the EyeSight switch inputs.
+
+**Status: simulated only.** No board exists at this time. The firmware was not run on hardware.
+
+## Function
+
+Each switch line (`CR+` and `CRM`) has two modes. The host selects the mode in the command frame.
+
+| Mode | Relay | Function |
+|---|---|---|
+| Tap (default) | Off | The wheel is connected directly to EyeSight. For a simulated press, one PhotoMOS channel puts a resistor in parallel with the 4.02 kΩ idle resistor of the wheel. |
+| In-line | On | The wheel is connected to the sense input of the board. EyeSight sees only the board. The firmware copies each wheel button to EyeSight (delay 13 ms to 16 ms in the simulation). |
+
+Safety rules of the firmware:
+
+1. The independent watchdog starts first (100 ms). The main loop feeds it one time for each
+   1 ms tick. A reset releases all outputs: the wheel is then connected directly to EyeSight.
+2. Without a valid command frame for 250 ms, all PhotoMOS channels and the two relays go off.
+3. A command frame is valid only with the correct ID, length, magic byte, CRC-8 and a rolling
+   counter that changed. The first frame of a new link cannot start a press.
+4. One simulated press at a time. Press time 40 ms to 1200 ms. 80 ms minimum between presses.
+5. The driver has priority. A wheel button stops a simulated press, and new presses are refused
+   for 1500 ms.
+6. The firmware reads back the EyeSight line voltage for each press. If the level is not the
+   expected level for 30 ms, or if the line is not idle when no channel is closed (50 ms), the
+   line gets a latched fault: channel off, relay off. The host must send the clear flag.
+7. The relay closes only when the line is idle, and opens immediately on a fault or a lost link.
+8. The default build only listens on CAN: no acknowledge bit, no error frame, no status frame.
+   Build with `CAN_TX_ENABLE=1` for the status frame.
+
+## CAN protocol
+
+Classic CAN, 500 kbit/s, standard identifiers. See [`src/protocol.h`](src/protocol.h) for the
+byte layout.
+
+| ID | Direction | Period | Content |
+|---|---|---|---|
+| `0x6E0` | Host → board | 100 ms or less (50 ms recommended) | Mode flags, button, press sequence number, press time, magic byte, counter, CRC-8 |
+| `0x6E1` | Board → host | 50 ms | Relay state, link, driver activity, faults, simulated button, EyeSight line voltages, wheel levels, result of the last press |
+
+The two IDs are not in the CAN logs of the 2023 Ascent (`../../CAN_FINDINGS.md`). The comma
+device cannot send `0x6E0` until the panda safety code permits this ID. That change is not
+part of this work.
+
+## Build
+
+```bash
+nix shell nixpkgs#gcc-arm-embedded nixpkgs#gnumake nixpkgs#gcc -c make all test
+```
+
+- `make`: `build/cruise_switch_can.elf` and `.bin` (approx. 4 KB), listen-only.
+- `make CAN_TX_ENABLE=1`: with the status frame.
+- `make PROGRAM_NBOOT_SEL=0`: do not program the option bit (see below).
+- `make test`: host tests of the control logic (`tests/test_logic.c`) with an ideal model of
+  the switch lines. The tests also calculate the CAN bit timing (500 kbit/s, sample point 87.5 %).
+
+Flash an empty board with USB DFU (the ROM bootloader starts automatically on an empty chip):
+`dfu-util -a 0 -s 0x08000000:leave -D build/cruise_switch_can.bin`. On its first start the
+firmware clears the option bit `nBOOT_SEL`, so that the `BOOT` button works for later updates.
+Do the update only when the board is not connected to the vehicle, or when the ignition is off.
+
+## Co-simulation (Renode + ngspice)
+
+```bash
+nix shell nixpkgs#gcc-arm-embedded nixpkgs#gnumake nixpkgs#ngspice nixpkgs#renode -c \
+  nix shell --impure --expr '(import <nixpkgs> {}).python3.withPackages (p: [ p.matplotlib ])' \
+  -c sim/run.sh
+```
+
+The same test is a flake check: `nix build .#checks.x86_64-linux.cruise-switch-can-firmware-test`.
+
+How it works:
+
+1. `sim/analog_model.py` reads the component list of the board generator
+   (`generate_board.py`) and makes an ngspice netlist: all resistors, the PhotoMOS outputs,
+   the relay contacts, the EyeSight input (2.915 V, 1075 Ω, fitted to the service manual) and
+   the wheel switch. ngspice solves 360 operating points (relay state × closed channels × wheel
+   resistance). The same script reads the MCU pin map from the board netlist and the KiCad
+   symbol; `tools/check_pins.py` compares it with `src/pins.h`.
+2. Renode runs the unmodified firmware ELF on a model of the STM32G0B1
+   (`sim/cruise_switch_can.repl`: Cortex-M0+, GPIO, ADC, FDCAN, independent watchdog).
+3. `sim/cosim.py` connects the two. Each simulated millisecond it reads the MCU output pins,
+   applies the component delays (PhotoMOS 1 ms; relay 3 ms with all contacts open during the
+   change-over), looks up the node voltages, applies the RC filters of the ADC inputs and sets
+   the ADC input voltages. A host model sends the CAN frames.
+4. `sim/report.py` writes `build/sim/measurements.md` and `build/sim/eyesight_pin_voltage.png`.
+
+The pass criteria are the voltage windows of the Subaru service manual and the rules above.
+They are not taken from the firmware source.
+
+Result of the last run (89 checks, 0 failed). The complete table is in
+[`sim/results/measurements.md`](sim/results/measurements.md).
+
+![Simulated voltage at the EyeSight pins](sim/results/eyesight_pin_voltage.png)
+
+The short 2.9 V pulses are the relay change-overs (the line is open for 2 ms).
+
+| Measurement | Simulated | Expected |
+|---|---|---|
+| Idle voltage at the EyeSight pin (bypass and in-line) | 2.290 V | 2.2 V to 2.4 V |
+| `RES/+` | 1.679 V | 1.6 V to 1.8 V |
+| `DIST+` and lane centering | 1.128 V | 1.1 V to 1.2 V |
+| `SET/-` | 0.550 V | 0.5 V to 0.6 V |
+| `DIST-` and `CRUISE` main | 0.001 V | 0 V to 0.1 V |
+| Length of a 120 ms press at the EyeSight pin | 119 ms | 116 ms to 124 ms |
+| In-line mode: delay from the wheel button to EyeSight | 13 ms to 16 ms | 25 ms maximum |
+| Driver override of a simulated press (in-line) | 14 ms | 25 ms maximum |
+| PhotoMOS that does not close: line released after | 50 ms | 70 ms maximum |
+| PhotoMOS that stays closed: relay off after | 55 ms | 90 ms maximum |
+| CAN link lost: all outputs off after | 250 ms | 255 ms maximum |
+| Firmware hang: all outputs off after (watchdog) | 99 ms | 105 ms maximum |
+| Relay change-over: EyeSight line open (2.90 V) for | 2 ms | information |
+| Default build: CAN frames sent | 0 | 0 |
+
+Fault injection that the tests use: a PhotoMOS that does not close, a PhotoMOS that stays
+closed, a host that stops, an endless loop in the firmware, a crystal that does not start, an
+open wheel connector (host test), a host that repeats one frame (host test).
+
+### What the simulation does not prove
+
+- **The Renode peripheral models are not the silicon.** The FDCAN model is the model of the
+  STM32L5 at the addresses of the G0 (same register layout). The RCC and flash interface are
+  small stubs. The clock setup, the ADC calibration and sample time, and the real CAN bit
+  timing are not tested. The bit timing is only calculated in the host test.
+- **The option byte write (`nBOOT_SEL`) is not simulated.** The code follows the sequence of
+  the reference manual, but it did not run on a chip. Do the first start on the bench.
+- **The watchdog reset flag** in the status frame is not simulated.
+- **USB DFU** is a function of the ROM bootloader and is not simulated.
+- **The analog model is DC** with fixed delays. It does not model contact bounce, the PhotoMOS
+  output capacitance, or the real EyeSight input (the model is a fit to four voltages).
+- **The reaction of EyeSight** is not modeled: the debounce time, the reaction to the 2 ms open
+  line at each relay change-over, and the fault detection time (DTC B28B8/B28B9).
+- A PhotoMOS that stays closed cannot be removed from the line by the firmware. The firmware
+  reports the fault and goes to bypass, but EyeSight continues to see that button.
+
+Measure these items on the first board before you connect it to the vehicle.

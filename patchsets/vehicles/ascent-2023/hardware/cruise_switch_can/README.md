@@ -152,6 +152,10 @@ Wheel button codes (12 bit, ratiometric, 1 kΩ pull-up): see the output of `veri
 
 ## Firmware requirements
 
+The firmware is in [`../../firmware/cruise_switch_can`](../../firmware/cruise_switch_can/README.md).
+It obeys the rules below. A co-simulation (the firmware in Renode with an ngspice model of this
+board) examines them. The firmware was not run on hardware.
+
 The hardware is fail-safe only if the firmware obeys these rules:
 
 1. Start the independent watchdog (IWDG) first. A reset releases all outputs: the PhotoMOS

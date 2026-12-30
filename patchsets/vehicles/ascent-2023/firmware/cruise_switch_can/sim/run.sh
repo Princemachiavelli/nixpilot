@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Build the firmware, solve the analog network with ngspice and run the co-simulation in Renode.
+# Usage: sim/run.sh [output directory]
+# Tools: arm-none-eabi-gcc, make, python3 (with matplotlib for the plot), ngspice, renode.
+#   nix shell nixpkgs#gcc-arm-embedded nixpkgs#gnumake nixpkgs#ngspice nixpkgs#renode -c \
+#     nix shell --impure --expr '(import <nixpkgs> {}).python3.withPackages (p: [ p.matplotlib ])' \
+#     -c sim/run.sh
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fw="$(dirname "$here")"
+out="$(mkdir -p "${1:-$fw/build/sim}" && cd "${1:-$fw/build/sim}" && pwd)"
+hw="${CRUISE_SWITCH_HARDWARE_DIR:-$fw/../../hardware/cruise_switch_can}"
+
+echo "== 1. Firmware (two builds: status frames on, and the default listen-only build)"
+make -s -C "$fw" BUILD="$out/fw_tx" CAN_TX_ENABLE=1
+make -s -C "$fw" BUILD="$out/fw_listen" CAN_TX_ENABLE=0
+
+echo "== 2. Analog network: ngspice operating points from the board netlist"
+python3 "$here/analog_model.py" --hardware-dir "$hw" --out "$out/analog_table.json"
+python3 "$fw/tools/check_pins.py" "$out/analog_table.json" "$fw/src/pins.h"
+
+run_renode() {
+  local mode="$1" elf="$2"
+  cat >"$out/run_$mode.resc" <<EOF
+mach create "interposer"
+machine LoadPlatformDescription @$here/cruise_switch_can.repl
+macro reset
+"""
+    sysbus LoadELF @$elf
+"""
+runMacro \$reset
+emulation SetGlobalQuantum "0.0001"
+logLevel 3
+python """
+COSIM_TABLE = r"$out/analog_table.json"
+COSIM_OUT_DIR = r"$out"
+COSIM_MODE = "$mode"
+"""
+include @$here/cosim.py
+quit
+EOF
+  rm -f "$out/results_$mode.json"
+  HOME="$out" renode --disable-gui --plain --console --config "$out/renode.cfg" \
+    "$out/run_$mode.resc" 2>&1 | tee "$out/renode_$mode.log" | grep -v -e '^$' -e 'WARNING' || true
+  test -s "$out/results_$mode.json" || {
+    echo "The co-simulation did not finish (see $out/renode_$mode.log)" >&2
+    exit 1
+  }
+}
+
+echo "== 3. Renode co-simulation: firmware with status frames"
+run_renode main "$out/fw_tx/cruise_switch_can.elf"
+echo "== 4. Renode co-simulation: default listen-only firmware"
+run_renode listen_only "$out/fw_listen/cruise_switch_can.elf"
+
+echo "== 5. Report"
+python3 "$here/report.py" "$out"

@@ -1,0 +1,103 @@
+// Renode platform for the cruise switch interposer (STM32G0B1RBT6, board Rev 2.2).
+// The Renode file platforms/cpus/stm32g0.repl does not fit the G0B1 (bxCAN model, 48 KB RAM,
+// 72 MHz SysTick, RCC without HSE), so this file defines only the parts that the firmware uses.
+
+flash: Memory.MappedMemory @ sysbus 0x08000000
+    size: 0x20000
+
+ram: Memory.MappedMemory @ sysbus 0x20000000
+    size: 0x24000
+
+nvic: IRQControllers.NVIC @ sysbus 0xE000E000
+    priorityMask: 0xC0
+    systickFrequency: 16000000
+    IRQ -> cpu@0
+
+cpu: CPU.CortexM @ sysbus
+    cpuType: "cortex-m0+"
+    nvic: nvic
+
+gpioPortA: GPIOPort.STM32_GPIOPort @ sysbus <0x50000000, +0x400>
+    modeResetValue: 0xEBFFFFFF
+    pullUpPullDownResetValue: 0x24000000
+    numberOfAFs: 8
+
+gpioPortB: GPIOPort.STM32_GPIOPort @ sysbus <0x50000400, +0x400>
+    modeResetValue: 0xFFFFFFFF
+    numberOfAFs: 8
+
+gpioPortC: GPIOPort.STM32_GPIOPort @ sysbus <0x50000800, +0x400>
+    modeResetValue: 0xFFFFFFFF
+    numberOfAFs: 8
+
+gpioPortD: GPIOPort.STM32_GPIOPort @ sysbus <0x50000C00, +0x400>
+    modeResetValue: 0xFFFFFFFF
+    numberOfAFs: 8
+
+adc: Analog.STM32G0_ADC @ sysbus 0x40012400
+    referenceVoltage: 3.3
+    externalEventFrequency: 1000
+
+iwdg: Timers.STM32_IndependentWatchdog @ sysbus 0x40003000
+    frequency: 32000
+
+// The FDCAN of the G0 has the same register map and message RAM layout as the L5 model
+// (RM0444 and RM0438: register offsets 0x00..0x100, RAM sections at 0x000/0x070/0x0B0/0x188/
+// 0x260/0x278). The model accepts only the L5 name.
+fdcanRAM: Memory.ArrayMemory @ sysbus 0x4000B400
+    size: 0x400
+
+fdcan1: CAN.STM32_FDCAN @ sysbus 0x40006400
+    series: .L5
+    messageRam: fdcanRAM
+
+// RCC: only the bits that the firmware reads. A write of 0 to offset 0x3FC (not a real register)
+// simulates a crystal that does not start; this setting stays through a reset.
+// The reset cause flags in RCC_CSR are not simulated.
+rcc: Python.PythonPeripheral @ sysbus 0x40021000
+    size: 0x400
+    initable: true
+    script: '''
+if request.IsInit:
+    regs = {}
+    try:
+        hse_ok
+    except NameError:
+        hse_ok = 1
+elif request.IsWrite:
+    if request.Offset == 0x3FC:
+        hse_ok = request.Value & 1
+    elif request.Offset == 0x60:
+        if request.Value & (1 << 23):
+            regs[0x60] = regs.get(0x60, 0) & 0x01FFFFFF
+        regs[0x60] = (regs.get(0x60, 0) & 0xFE000000) | (request.Value & 0x1)
+    else:
+        regs[request.Offset] = request.Value
+elif request.IsRead:
+    v = regs.get(request.Offset, 0)
+    if request.Offset == 0x00:
+        v |= (1 << 8) | (1 << 10)
+        if (v & (1 << 16)) and hse_ok:
+            v |= 1 << 17
+    elif request.Offset == 0x08:
+        sw = v & 7
+        if sw == 1 and not hse_ok:
+            sw = 0
+        v = (v & ~0x38) | (sw << 3)
+    elif request.Offset == 0x60:
+        v |= (v & 1) << 1
+    request.Value = v
+'''
+
+// FLASH interface: registers only. Option byte programming is not simulated.
+flash_ctrl: Python.PythonPeripheral @ sysbus 0x40022000
+    size: 0x400
+    initable: true
+    script: '''
+if request.IsInit:
+    regs = {0x14: 0xC0000000, 0x20: 0xFFFFFEAA}
+elif request.IsWrite:
+    regs[request.Offset] = request.Value
+elif request.IsRead:
+    request.Value = regs.get(request.Offset, 0)
+'''

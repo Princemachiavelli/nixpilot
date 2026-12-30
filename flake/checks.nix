@@ -428,6 +428,33 @@ in
             pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../patchsets/vehicles/ascent-2023/scripts}/test_panda_enum_control.py" 2>&1 | tee $out
           '';
 
+      # Cruise switch interposer firmware (STM32G0B1): host tests of the control logic, then the
+      # firmware in Renode together with the ngspice model of the board switch network.
+      cruiseSwitchCanFirmwareTest =
+        pkgs.runCommandCC "cruise-switch-can-firmware-test"
+          {
+            nativeBuildInputs = [
+              pkgs.gcc-arm-embedded
+              pkgs.gnumake
+              pkgs.ngspice
+              pkgs.renode
+              pkgs.python3
+            ];
+            # The board generator needs the footprint library when it is imported.
+            KICAD_FOOTPRINT_DIR = "${pkgs.kicad-small.libraries.footprints}/share/kicad/footprints";
+            KICAD_SYMBOL_DIR = "${pkgs.kicad-small.libraries.symbols}/share/kicad/symbols";
+            CRUISE_SWITCH_HARDWARE_DIR = "${../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can}";
+          }
+          ''
+            export HOME="$TMPDIR"
+            cp -r "${../patchsets/vehicles/ascent-2023/firmware/cruise_switch_can}" fw
+            chmod -R u+w fw
+            make -C fw test BUILD="$TMPDIR/host"
+            bash fw/sim/run.sh "$TMPDIR/sim"
+            mkdir -p $out
+            cp "$TMPDIR/sim/measurements.md" "$TMPDIR"/sim/trace_*.csv $out/
+          '';
+
       cruiseSwitchTest =
         pkgs.runCommand "cruise-switch-test" { nativeBuildInputs = [ purePytestPython ]; }
           ''
@@ -1452,6 +1479,7 @@ in
           dashcam-viewer-test = dashcamViewerTest;
           panda-enum-control-test = pandaEnumControlTest;
           cruise-switch-test = cruiseSwitchTest;
+          cruise-switch-can-firmware-test = cruiseSwitchCanFirmwareTest;
           blendful-test = blendfulTest;
           early-e2e-test = earlyE2ETest;
           lateral-maneuvers-test = lateralManeuversTest;
