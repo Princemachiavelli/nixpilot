@@ -15,6 +15,7 @@
     ./low-latency-controls.nix
     ./mapd.nix
     ./nav-bridge.nix
+    ./open-wifi.nix
     ./profiles.nix
     ./qcom-builder.nix
     ./r2-sync.nix

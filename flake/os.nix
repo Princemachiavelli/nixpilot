@@ -30,6 +30,7 @@ in
     low-latency-controls = ../os/modules/low-latency-controls.nix;
     mapd = ../os/modules/mapd.nix;
     nav-bridge = ../os/modules/nav-bridge.nix;
+    open-wifi = ../os/modules/open-wifi.nix;
     powersave = ../os/modules/powersave.nix;
     profiles = ../os/modules/profiles.nix;
     qcom-builder = qcomBuilderModule;

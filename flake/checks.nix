@@ -625,6 +625,12 @@ in
             pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../tests/host/test_drive_analyze.py}" 2>&1 | tee $out
           '';
 
+      # Host tests for the portal forms and the scan rules of nixpilot-open-wifi
+      openWifiTest = pkgs.runCommand "open-wifi-test" { nativeBuildInputs = [ purePytestPython ]; } ''
+        export NIXPILOT_OPEN_WIFI="${../os/modules/scripts/open-wifi.py}"
+        pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../tests/host/test_open_wifi.py}" 2>&1 | tee $out
+      '';
+
       # Host tests for controlsd MADS pause/resume/EPS-stall guards and card.py cold-boot POST wait
       controlsdMadsCardTest = mkHostPytestCheck {
         name = "controlsd-mads-card-test";
@@ -1499,6 +1505,7 @@ in
           sim-viewer-test = simViewerTest;
           drive-index-test = driveIndexTest;
           drive-analyze-test = driveAnalyzeTest;
+          open-wifi-test = openWifiTest;
           controlsd-mads-card-test = controlsdMadsCardTest;
           modeld-turn-blend-test = modeldTurnBlendTest;
           driving-stack-properties-test = drivingStackPropertiesTest;
