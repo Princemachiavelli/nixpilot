@@ -13,7 +13,7 @@ let
   np = config.nixpilot;
   inherit (import ./lib/sandbox.nix { inherit lib; }) mkMainlineSandbox;
   navBridgeScript = pkgs.writeScript "nixpilot-nav-bridge" ''
-    #!${np.python}/bin/python3
+    #!${np.openpilotPython}/bin/python3
     ${builtins.readFile ../../pkgs/nixpilot-nav-bridge/nav_bridge.py}
   '';
   bleDbusPolicy = pkgs.writeTextDir "share/dbus-1/system.d/nixpilot-nav-bridge.conf" ''
@@ -86,7 +86,6 @@ in
           after = [ "boot.service" ];
           environment = {
             PYTHONDONTWRITEBYTECODE = "1";
-            PYTHONPATH = np.openpilotPythonPath;
           };
           serviceConfig = {
             User = "comma";
@@ -207,7 +206,6 @@ in
           };
           environment = {
             PYTHONDONTWRITEBYTECODE = "1";
-            PYTHONPATH = np.openpilotPythonPath;
           };
           serviceConfig = {
             User = "comma";

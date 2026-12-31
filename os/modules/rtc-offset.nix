@@ -10,7 +10,7 @@ let
     builtins.readFile ./scripts/rtc-offset.sh
   );
   gnssTimesyncScript = pkgs.writeScript "nixpilot-gnss-timesync" ''
-    #!${config.nixpilot.python}/bin/python3
+    #!${config.nixpilot.openpilotPython}/bin/python3
     ${builtins.readFile ./scripts/gnss-timesync.py}
   '';
   isMainline = config.nixpilot.isMainline;
@@ -88,7 +88,6 @@ in
       };
       environment = {
         PYTHONDONTWRITEBYTECODE = "1";
-        PYTHONPATH = config.nixpilot.openpilotPythonPath;
       };
       serviceConfig = {
         Type = "oneshot";

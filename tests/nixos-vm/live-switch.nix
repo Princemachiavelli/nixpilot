@@ -80,7 +80,6 @@ pkgs.testers.runNixOSTest {
       systemd.services.comma = {
         environment = {
           PROFILE = "base";
-          PYTHONPATH = config.nixpilot.openpilotPythonPath;
           PYTHONDONTWRITEBYTECODE = "1";
         };
         serviceConfig = {
@@ -89,7 +88,7 @@ pkgs.testers.runNixOSTest {
           ExecStartPre = lib.mkForce [ "" ];
           ExecStart = lib.mkOverride 40 [
             ""
-            "${python}/bin/python3 ${fakeOpenpilot}"
+            "${config.nixpilot.openpilotPython}/bin/python3 ${fakeOpenpilot}"
           ];
           ExecStop = lib.mkForce [ "" ];
           KillMode = lib.mkForce "mixed";

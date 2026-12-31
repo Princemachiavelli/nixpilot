@@ -45,7 +45,7 @@ let
 
   # Synthetic camerad + deviceState/carState publisher inside the VM (as user `comma`)
   fakeCamerad = pkgs.writeScript "nixpilot-fake-camerad" ''
-    #!${python}/bin/python3
+    #!${stack.runPythonWith tree}/bin/python3
     import os
     from pathlib import Path
     import signal
@@ -105,10 +105,8 @@ let
       time.sleep(0.05)
   '';
 
-  openpilotPythonPath = "${tree}:${tree}/msgq_repo:${tree}/opendbc_repo:${tree}/rednose_repo:${tree}/teleoprtc_repo:${tree}/tinygrad_repo";
-
   cerealCheck = pkgs.writeScript "nixpilot-cereal-check" ''
-    #!${python}/bin/python3
+    #!${stack.runPythonWith tree}/bin/python3
     import time
     from openpilot.cereal import messaging
 
@@ -208,7 +206,6 @@ pkgs.testers.runNixOSTest {
         wantedBy = [ "multi-user.target" ];
         environment = {
           PYTHONDONTWRITEBYTECODE = "1";
-          PYTHONPATH = openpilotPythonPath;
         };
         serviceConfig = {
           User = "comma";
@@ -259,7 +256,7 @@ pkgs.testers.runNixOSTest {
 
     # 4. Verify live cereal wire messages (nixpilotVasmState + nixpilotVisionSigns) over msgq
     cereal_check = comma.succeed(
-        "su -s /bin/sh comma -c 'PYTHONPATH=${openpilotPythonPath} ${cerealCheck}'"
+        "su -s /bin/sh comma -c '${cerealCheck}'"
     )
     assert "CEREAL_OK" in cereal_check, cereal_check
 

@@ -19,9 +19,7 @@ let
 
   npPkgs = cfg.pkgs;
   inherit (import ./lib/sandbox.nix { inherit lib; }) mkMainlineSandbox;
-  qcomDcacheFlush = lib.optionalAttrs pkgs.stdenv.hostPlatform.isAarch64 {
-    pkg = npPkgs.qcom-dcache-flush;
-  };
+  pythonTree = import ../../openpilot/python-tree.nix { inherit lib; };
 
   netplanWifiLib = pkgs.writeTextDir "netplan_wifi.py" (builtins.readFile ./scripts/netplan_wifi.py);
   migrateNetplanWifi = pkgs.writeScript "migrate-netplan-wifi" ''
@@ -32,10 +30,9 @@ let
   '';
 
   nixpilotPython = pkgs.writeShellScriptBin "nixpilot-python" ''
-    export PATH="${cfg.python}/bin:$PATH"
+    export PATH="${cfg.openpilotPython}/bin:$PATH"
     export PYTHONDONTWRITEBYTECODE=1
-    export PYTHONPATH="${cfg.openpilotPythonPath}''${PYTHONPATH:+:$PYTHONPATH}"
-    exec "${cfg.python}/bin/python3" "$@"
+    exec "${cfg.openpilotPython}/bin/python3" "$@"
   '';
 
   # Pre-start setup for Native NixOS comma.service (ExecStartPre): cleans stale msgq buffers and
@@ -174,9 +171,10 @@ let
       fi
     ''}
 
-    export PATH="${cfg.python}/bin:/run/wrappers/bin:/run/current-system/sw/bin''${PATH:+:$PATH}"
+    export PATH="${cfg.openpilotPython}/bin:/run/wrappers/bin:/run/current-system/sw/bin''${PATH:+:$PATH}"
     export PYTHONDONTWRITEBYTECODE=1
-    export PYTHONPATH="${cfg.openpilotPythonPath}"
+    # the environment has the tree
+    unset PYTHONPATH
     ${lib.optionalString (cfg.rustUi.enable or false) ''
       export NIXPILOT_EXTERNAL_UI=1
     ''}
@@ -189,7 +187,9 @@ let
     ''}
 
     cd "$DIR/openpilot/system/manager"
-    exec "${cfg.python}/bin/python3" ./manager.py
+    # Nothing changes a source file in the Nix store, so do not read and hash each one to check its .pyc.
+    # manager.py forks the Python daemons: they have the same flag.
+    exec "${cfg.openpilotPython}/bin/python3" --check-hash-based-pycs never ./manager.py
   '';
 in
 {
@@ -225,17 +225,22 @@ in
     };
     python = lib.mkOption {
       type = lib.types.package;
-      description = "Python environment for openpilot (exposed in /run/current-system/sw/bin)";
+      description = "Python environment with the packages that openpilot uses, without openpilot (`python312.withPackages`)";
     };
     openpilot = lib.mkOption {
       type = lib.types.package;
       description = "openpilot built for this system";
     };
-    openpilotPythonPath = lib.mkOption {
-      type = lib.types.str;
+    openpilotPython = lib.mkOption {
+      type = lib.types.package;
       readOnly = true;
-      default = "${lib.optionalString pkgs.stdenv.hostPlatform.isAarch64 "${qcomDcacheFlush.pkg}:"}${cfg.openpilot}:${cfg.openpilot}/jetlink_repo:${cfg.openpilot}/msgq_repo:${cfg.openpilot}/opendbc_repo:${cfg.openpilot}/rednose_repo:${cfg.openpilot}/teleoprtc_repo:${cfg.openpilot}/tinygrad_repo";
-      description = "Canonical colon-separated PYTHONPATH for openpilot and its vendored sub-repos.";
+      default = pythonTree.withTree {
+        inherit (cfg) python;
+        tree = cfg.openpilot;
+        packages = lib.optional pkgs.stdenv.hostPlatform.isAarch64 npPkgs.qcom-dcache-flush;
+      };
+      defaultText = lib.literalMD "`nixpilot.python` with `nixpilot.openpilot` and its sub-repos";
+      description = "Python environment that can import openpilot and its sub-repos, without PYTHONPATH (exposed in /run/current-system/sw/bin).";
     };
     isMainline = lib.mkOption {
       type = lib.types.bool;
@@ -842,7 +847,7 @@ in
           mkdir -p "$out/share/terminfo"
           tic -x -o "$out/share/terminfo" ${./terminfo/xterm-rex.terminfo}
         '')
-        cfg.python
+        cfg.openpilotPython
         nixpilotPython
       ];
     # Zero-space symlink to the active read-only openpilot store path (used by VM checks and flash.sh fallback).

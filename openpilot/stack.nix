@@ -21,6 +21,7 @@ let
   shortRev = src: lib.substring 0 8 (src.rev or "dirty");
 
   lfsManifest = lib.importJSON ./lfs.json;
+  pythonTree = import ./python-tree.nix { inherit lib; };
 
   # Content-addressed GITVERSION & normalized __FILE__ patching for panda/SConscript
   patchPandaSConscript =
@@ -299,12 +300,11 @@ in
         }
       );
 
-      # Copy opendbc to a writable dir, tests write build products next to the sources. testPath: Python paths after
-      # this opendbc
+      # Copy opendbc to a writable dir, tests write build products next to the sources. PYTHONPATH: this opendbc
+      # comes before the one of testPython
       opendbcTestWith =
         {
           testPython ? python,
-          testPath ? "",
         }:
         name: script:
         pkgs.stdenv.mkDerivation {
@@ -323,7 +323,7 @@ in
           doCheck = true;
           checkPhase = ''
             runHook preCheck
-            export PYTHONPATH=$PWD${lib.optionalString (testPath != "") ":${testPath}"} HOME=$TMPDIR
+            export PYTHONPATH=$PWD HOME=$TMPDIR
             ${script}
             runHook postCheck
           '';
@@ -385,22 +385,19 @@ in
             inherit minimal;
           }
         );
-      # Environment for running openpilot from a host build tree on the PC: the Python paths of SConstruct
-      # and the libraries that tinygrad loads. runPython also has ffmpeg and ffprobe (comma-deps-ffmpeg).
+      # Environment for running openpilot from a host build tree on the PC: runPythonWith has the Python packages
+      # and the tree, hostEnvVars the libraries that tinygrad loads. runPython also has ffmpeg and ffprobe
+      # (comma-deps-ffmpeg).
       runPython = npPkgs.python312.withPackages (withExtra opPackages.all);
+      runPythonWith =
+        tree:
+        pythonTree.withTree {
+          python = runPython;
+          inherit tree;
+        };
       hostEnvVars = tree: {
         OPENPILOT_TREE = "${tree}";
         NIXPILOT_PATCHSET = psName;
-        # the submodule paths of SConstruct (submodule_python_paths)
-        PYTHONPATH = lib.concatMapStringsSep ":" (d: "${tree}${d}") [
-          ""
-          "/jetlink_repo"
-          "/msgq_repo"
-          "/opendbc_repo"
-          "/rednose_repo"
-          "/teleoprtc_repo"
-          "/tinygrad_repo"
-        ];
         # tinygrad loads its libraries with these paths
         LLVM_PATH = "${pkgs.llvmPackages.libllvm.lib}/lib/libLLVM.so";
         LIBC_PATH = "${pkgs.stdenv.cc.libc}/lib/libc.so.6";
@@ -416,14 +413,8 @@ in
         in
         ''
           ${lib.concatStrings (
-            lib.mapAttrsToList (k: x: "export ${k}=${x}\n") (
-              removeAttrs v [
-                "PYTHONPATH"
-                "CUDA_PATH"
-              ]
-            )
+            lib.mapAttrsToList (k: x: "export ${k}=${x}\n") (removeAttrs v [ "CUDA_PATH" ])
           )}
-          export PYTHONPATH=${v.PYTHONPATH}''${PYTHONPATH:+:$PYTHONPATH}
           export CUDA_PATH=''${CUDA_PATH:-${v.CUDA_PATH}}
         '';
       openpilot-host-full = openpilot-host { minimal = false; };
@@ -899,7 +890,12 @@ in
 
       inherit openpilot-host;
       # for tests/sim-container: the PC tree with the UI, its Python and environment
-      inherit runPython hostEnvVars openpilot-host-full;
+      inherit
+        runPython
+        runPythonWith
+        hostEnvVars
+        openpilot-host-full
+        ;
 
       inherit openpilot-device;
 
@@ -911,7 +907,7 @@ in
         # tinygrad compiles the CPU parts of the JIT with clang as freestanding ELF (--target ...-elf, no libc).
         # The same clang as the builds, unwrapped: the Nix wrapper adds flags for the host target.
         runtimeInputs = [
-          runPython
+          (runPythonWith (openpilot-host { }))
           pkgs.clangStdenv.cc.cc
         ];
         text = hostEnv (openpilot-host { }) + ''
@@ -929,7 +925,7 @@ in
         pkgs.writeShellApplication {
           name = "ui-replay-${psName}";
           runtimeInputs = [
-            runPython
+            (runPythonWith tree)
             pkgs.clangStdenv.cc.cc
           ]
           ++ (with pkgs; [
@@ -962,7 +958,6 @@ in
           env = removeAttrs (hostEnvVars (openpilot-host { })) [
             "OPENPILOT_TREE"
             "NIXPILOT_PATCHSET"
-            "PYTHONPATH"
           ];
         };
       };
@@ -990,10 +985,9 @@ in
       opendbc-safety-tests =
         opendbcTestWith
           {
-            testPython = runPython.override (o: {
+            testPython = (runPythonWith (openpilot-host { })).override (o: {
               extraLibs = o.extraLibs ++ [ npPkgs.python312.pkgs.pytest ];
             });
-            testPath = (hostEnvVars (openpilot-host { })).PYTHONPATH;
           }
           "safety-tests"
           ''

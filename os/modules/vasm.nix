@@ -21,11 +21,14 @@ let
   dsp = config.nixpilot.dsp;
   inherit (import ./lib/sandbox.nix { inherit lib; }) mkMainlineSandbox;
 
-  vasmPythonPath = lib.concatStringsSep ":" [
-    "${dsp.package}"
-    "${dsp.opencvPackage}/${pkgs.python312.sitePackages}"
-    np.openpilotPythonPath
-  ];
+  python = (import ../../openpilot/python-tree.nix { inherit lib; }).withPaths {
+    python = np.openpilotPython;
+    name = "nixpilot-dsp";
+    paths = [
+      "${dsp.package}"
+      "${dsp.opencvPackage}/${pkgs.python312.sitePackages}"
+    ];
+  };
 
   vasmConfigFile = pkgs.writeText "nixpilot-vasm-config.json" (
     builtins.toJSON (
@@ -49,7 +52,7 @@ let
   );
 
   vasmScript = pkgs.writeScript "nixpilot-vasm-daemon" ''
-    #!${np.python}/bin/python3
+    #!${python}/bin/python3
     ${builtins.readFile ../../pkgs/nixpilot-vasm/vasm_daemon.py}
   '';
 in
@@ -163,7 +166,6 @@ in
       wantedBy = [ "multi-user.target" ];
       environment = {
         PYTHONDONTWRITEBYTECODE = "1";
-        PYTHONPATH = vasmPythonPath;
         ADSP_LIBRARY_PATH = "${dsp.package}/starpilot/assets/vision_models/vasm;${dsp.package}/starpilot/assets/vision_models;/dsp/cdsp;/usr/lib/dsp";
         DSP_LIBRARY_PATH = "${dsp.package}/starpilot/assets/vision_models/vasm;${dsp.package}/starpilot/assets/vision_models;/dsp/cdsp;/usr/lib/dsp";
       };

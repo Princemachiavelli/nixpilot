@@ -30,12 +30,11 @@ let
     + ":/run/current-system/sw/bin";
 
   liveSwitch = command: {
-    environment.PYTHONPATH = cfg.openpilotPythonPath;
     environment.PYTHONDONTWRITEBYTECODE = "1";
     serviceConfig = {
       Type = "oneshot";
       User = "comma";
-      ExecStart = "${cfg.python}/bin/python3 ${./scripts/live-switch.py} ${command}";
+      ExecStart = "${cfg.openpilotPython}/bin/python3 ${./scripts/live-switch.py} ${command}";
       # live-switch.py has its own time limits
       TimeoutStartSec = "infinity";
     };

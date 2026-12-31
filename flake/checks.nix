@@ -2,6 +2,7 @@
 { inputs, lib, ... }:
 let
   compat = import ../os/modules/compat.nix;
+  pythonTree = import ../openpilot/python-tree.nix { inherit lib; };
 in
 {
   perSystem =
@@ -307,9 +308,16 @@ in
 
       # Host unit tests added by commaai/openpilot#39649 (pure Python + numpy, no GPU required)
       gpuIspMathTest =
-        pkgs.runCommand "gpu-isp-math-test-mainline-pix" { nativeBuildInputs = [ python ]; }
+        pkgs.runCommand "gpu-isp-math-test-mainline-pix"
+          {
+            nativeBuildInputs = [
+              (pythonTree.withTree {
+                inherit python;
+                tree = stacks.mainline-pix.openpilot-src;
+              })
+            ];
+          }
           ''
-            export PYTHONPATH=${stacks.mainline-pix.openpilot-src}
             python3 -m unittest discover \
               -s ${stacks.mainline-pix.openpilot-src}/openpilot/system/camerad/test \
               -p "test_gpu_isp_math.py" -v | tee $out
@@ -479,17 +487,19 @@ in
         pkgs.runCommand "blendful-test"
           {
             nativeBuildInputs = [
-              (npPkgs.python312.withPackages (ps: [
-                ps.numpy
-                ps.comma-deps-fastcapnp
-                ps.setproctitle
-                ps.zstandard
-              ]))
+              (pythonTree.withTree {
+                tree = stacks.nixpilot.openpilot-src;
+                python = npPkgs.python312.withPackages (ps: [
+                  ps.numpy
+                  ps.comma-deps-fastcapnp
+                  ps.setproctitle
+                  ps.zstandard
+                ]);
+              })
             ];
           }
           ''
             src="${stacks.nixpilot.openpilot-src}"
-            export PYTHONPATH="$src:$src/opendbc_repo"
             python3 -m unittest discover -s "$src/openpilot/selfdrive/modeld/tests" -p "test_blendful.py" -v 2>&1 | tee $out
           '';
 
@@ -498,19 +508,21 @@ in
         pkgs.runCommand "early-e2e-test"
           {
             nativeBuildInputs = [
-              (npPkgs.python312.withPackages (ps: [
-                ps.numpy
-                ps.comma-deps-fastcapnp
-                ps.pytest
-                ps.requests
-                ps.setproctitle
-                ps.zstandard
-              ]))
+              (pythonTree.withTree {
+                tree = stacks.nixpilot.openpilot-src;
+                python = npPkgs.python312.withPackages (ps: [
+                  ps.numpy
+                  ps.comma-deps-fastcapnp
+                  ps.pytest
+                  ps.requests
+                  ps.setproctitle
+                  ps.zstandard
+                ]);
+              })
             ];
           }
           ''
             src="${stacks.nixpilot.openpilot-src}"
-            export PYTHONPATH="$src:$src/opendbc_repo"
             pytest -v -o cache_dir="$TMPDIR/pytest-cache" "$src/openpilot/selfdrive/controls/tests/test_desire_helper.py" 2>&1 | tee $out
           '';
 
@@ -526,21 +538,27 @@ in
         ]
       );
 
+      # hostTestPython with the host build of a stack
+      hostTestPythonFor =
+        stack:
+        pythonTree.withTree {
+          python = hostTestPython;
+          tree = stack.openpilot-host { };
+        };
+
       mkHostPytestCheck =
         {
           name,
           testFile,
           stack ? stacks.nixpilot,
           extraEnv ? "",
-          extraPythonPath ? "",
         }:
         pkgs.runCommand name
           {
-            nativeBuildInputs = [ hostTestPython ];
+            nativeBuildInputs = [ (hostTestPythonFor stack) ];
           }
           ''
             host="${stack.openpilot-host { }}"
-            export PYTHONPATH="${extraPythonPath}$host:$host/opendbc_repo:$host/msgq_repo:$host/rednose_repo"
             export HOME="$TMPDIR"
             ${extraEnv}
             pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${testFile}" 2>&1 | tee $out
@@ -549,11 +567,10 @@ in
       lateralManeuversTest =
         pkgs.runCommand "lateral-maneuvers-test"
           {
-            nativeBuildInputs = [ hostTestPython ];
+            nativeBuildInputs = [ (hostTestPythonFor stacks.nixpilot) ];
           }
           ''
             host="${stacks.nixpilot.openpilot-host { }}"
-            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
             export HOME="$TMPDIR"
             mkdir -p "$out/trajectories"
             export NIXPILOT_PATH_DUMP_DIR="$out/trajectories"
@@ -671,7 +688,6 @@ in
       tinygradIoctlEintrTest = mkHostPytestCheck {
         name = "tinygrad-ioctl-eintr-test";
         testFile = ../tests/host/test_tinygrad_ioctl_eintr.py;
-        extraEnv = ''export PYTHONPATH="$host/tinygrad_repo:$PYTHONPATH"'';
       };
 
       # Post-model Python driving stack verification:
@@ -681,14 +697,14 @@ in
           {
             nativeBuildInputs = [
               pkgs.stdenv.cc
-              hostTestPython
+              (hostTestPythonFor stacks.nixpilot)
             ];
             hardeningDisable = [ "fortify" ];
           }
           ''
             host="${stacks.nixpilot.openpilot-host { }}"
             cp -r --no-preserve=mode "$host/opendbc_repo" "$TMPDIR/opendbc_repo"
-            export PYTHONPATH="$TMPDIR/opendbc_repo:$host:$host/msgq_repo"
+            export PYTHONPATH="$TMPDIR/opendbc_repo"
             export HOME="$TMPDIR"
             pytest -v -o cache_dir="$TMPDIR/pytest-cache" \
               "${../tests/host/test_driving_stack_properties.py}" 2>&1 | tee $out
@@ -718,14 +734,14 @@ in
           {
             nativeBuildInputs = [
               pkgs.stdenv.cc
-              hostTestPython
+              (hostTestPythonFor stacks.nixpilot)
             ];
             hardeningDisable = [ "fortify" ];
           }
           ''
             host="${stacks.nixpilot.openpilot-host { }}"
             cp -r --no-preserve=mode "$host/opendbc_repo" "$TMPDIR/opendbc_repo"
-            export PYTHONPATH="$TMPDIR/opendbc_repo:$host:$host/msgq_repo:$host/rednose_repo"
+            export PYTHONPATH="$TMPDIR/opendbc_repo"
             export HOME="$TMPDIR"
             python3 "${../tests/host/mutate_driving_stack.py}" \
               --host-root "$host" \
@@ -775,14 +791,14 @@ in
           {
             nativeBuildInputs = [
               pkgs.stdenv.cc
-              hostTestPython
+              (hostTestPythonFor stacks.nixpilot)
             ];
             hardeningDisable = [ "fortify" ];
           }
           ''
             host="${stacks.nixpilot.openpilot-host { }}"
             cp -r --no-preserve=mode "$host/opendbc_repo" "$TMPDIR/opendbc_repo"
-            export PYTHONPATH="$TMPDIR/opendbc_repo:$host:$host/msgq_repo"
+            export PYTHONPATH="$TMPDIR/opendbc_repo"
             export ASCENT_CI_RLOG="${ascent2023CiRlog}"
             export HOME="$TMPDIR"
             pytest -v -o cache_dir="$TMPDIR/pytest-cache" \
@@ -829,8 +845,8 @@ in
       dspVisionTest = mkHostPytestCheck {
         name = "dsp-vision-test";
         testFile = ../tests/host/test_dsp_vision.py;
-        extraPythonPath = "${npPkgs.nixpilot-dsp-vision-agnos}:";
         extraEnv = ''
+          export PYTHONPATH="${npPkgs.nixpilot-dsp-vision-agnos}"
           export VASM_DAEMON_PATH="${../pkgs/nixpilot-vasm/vasm_daemon.py}"
           export VISION_SIGNS_DAEMON_PATH="${../pkgs/nixpilot-vision-signs/vision_signs_daemon.py}"
         '';
@@ -940,7 +956,6 @@ in
           }
           ''
             host="${stacks.nixpilot.openpilot-host { }}"
-            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
             export NIXPILOT_UI_BIN="${nixpilotUiHost}/bin/nixpilot-ui"
             export NIXPILOT_UI_ASSETS="$host/openpilot/selfdrive/assets"
             export HOME="$TMPDIR"
@@ -957,13 +972,12 @@ in
         pkgs.runCommand "low-latency-controls-test"
           {
             nativeBuildInputs = [
-              hostTestPython
+              (hostTestPythonFor stacks.nixpilot)
               pkgs.git
             ];
           }
           ''
             host="${stacks.nixpilot.openpilot-host { }}"
-            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
             export NIXPILOT_CONTROLS_LIB="${npPkgs.nixpilot-controls}/lib/libnixpilot_controls.so"
             export HOME="$TMPDIR"
             pytest -v -s -o cache_dir=/tmp/pytest-cache \
@@ -976,12 +990,11 @@ in
           {
             nativeBuildInputs = [
               pkgs.bash
-              hostTestPython
+              (hostTestPythonFor stacks.nixpilot)
             ];
           }
           ''
             host="${stacks.nixpilot.openpilot-host { }}"
-            export PYTHONPATH="$host:$host/jetlink_repo:$host/opendbc_repo:$host/msgq_repo"
             export HOME="$TMPDIR"
             pytest -v -o cache_dir=/tmp/pytest-cache \
               "${../tests/host/test_jetlink.py}" 2>&1 | tee $out
@@ -1058,11 +1071,10 @@ in
       openpilotCoreTests =
         pkgs.runCommand "openpilot-core-tests"
           {
-            nativeBuildInputs = [ hostTestPython ];
+            nativeBuildInputs = [ (hostTestPythonFor stacks.upstream) ];
           }
           ''
             host="${stacks.upstream.openpilot-host { }}"
-            export PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo"
             export HOME="$TMPDIR"
             pytest -v -o cache_dir=/tmp/pytest-cache \
               "$host/openpilot/selfdrive/selfdrived/tests/test_state_machine.py" \
@@ -1075,7 +1087,7 @@ in
               "$host/openpilot/selfdrive/navigation/tests/test_navigation.py" 2>&1 | tee $out
             # with the vehicle patches (Early E2E: mapsd)
             host="${stacks.nixpilot.openpilot-host { }}"
-            PYTHONPATH="$host:$host/opendbc_repo:$host/msgq_repo" pytest -v -o cache_dir=/tmp/pytest-cache-ascent \
+            ${hostTestPythonFor stacks.nixpilot}/bin/pytest -v -o cache_dir=/tmp/pytest-cache-ascent \
               "$host/openpilot/selfdrive/navigation/tests/test_navigation.py" 2>&1 | tee -a $out
           '';
 

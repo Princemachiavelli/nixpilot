@@ -74,7 +74,7 @@ def compile_tinygrad(
         os.environ
         | {
             "DEV": dev,
-            "PYTHONPATH": f"{TREE / 'tinygrad_repo'}:{os.environ['PYTHONPATH']}",
+            "PYTHONPATH": str(TREE / "tinygrad_repo"),
         }
         | ({"FLOAT16": "1"} if float16 else {})
         | (env or {})
