@@ -16,6 +16,10 @@ al = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(al)
 
 
+MESSAGES: list[str] = []
+SENT = [True]  # result of notify
+
+
 def car(locks="LOCKED", **changes):
     status = {"VEHICLE_STATE_TYPE": "IGNITION_OFF", "TIMESTAMP": 1}
     for d in al.DOORS:
@@ -34,6 +38,9 @@ def paths(tmp_path, monkeypatch):
         pass
 
     monkeypatch.setattr(al.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(al, "notify", lambda m: MESSAGES.append(m) or SENT[0])
+    MESSAGES.clear()
+    SENT[0] = True
     al.OFFROAD.write_text("1")
     al.CONFIG.write_text("{}")
     return tmp_path
@@ -157,9 +164,12 @@ class Clock:
 
     def __init__(self, codes=()):
         self.t = 0.0
+        self.volts = 12.8
         self.codes = list(codes)
         self.checks = []
-        self.service = al.Service(self.check, lambda: self.t, lambda: 1e9 + self.t)
+        self.service = al.Service(
+            self.check, lambda: self.t, lambda: 1e9 + self.t, lambda: self.volts
+        )
 
     def check(self):
         self.checks.append(self.t)
@@ -206,7 +216,7 @@ def test_refusal_blocks_for_a_day_and_over_a_restart():
     c = Clock([al.REFUSED])
     c.run(7200)
     assert c.checks == [60]
-    c.service = al.Service(c.check, lambda: c.t, lambda: 1e9 + c.t)
+    c.service = al.Service(c.check, lambda: c.t, lambda: 1e9 + c.t, lambda: c.volts)
     c.run(7200)
     assert c.checks == [60]
     c.run(86400)
@@ -237,3 +247,90 @@ def test_drive_forgets_the_lock_command(paths):
     c.run(10, offroad=False)
     c.run(10)
     assert not (paths / "lock-sent").exists()
+
+
+def test_message_when_locked():
+    check(
+        Controller(car(LOCK_FRONT_LEFT_STATUS="UNLOCKED", LOCK_BOOT_STATUS="UNLOCKED"))
+    )
+    assert MESSAGES == ["Car: locked. It was unlocked: front left door, tailgate"]
+
+
+@pytest.mark.parametrize(
+    "ctrl",
+    [
+        Controller(car()),
+        Controller(car("UNKNOWN")),
+        Controller(car("UNLOCKED"), lock=False),
+    ],
+)
+def test_no_message(ctrl):
+    check(ctrl)
+    assert MESSAGES == []
+
+
+def test_open_parts_give_one_message():
+    ctrl = Controller(
+        car(WINDOW_REAR_LEFT_STATUS="VENTED", WINDOW_REAR_RIGHT_STATUS="UNKNOWN")
+    )
+    check(ctrl)
+    check(ctrl)
+    assert MESSAGES == ["Car: open: rear left window"]
+    ctrl.status["DOOR_BOOT_POSITION"] = "OPEN"
+    check(ctrl)
+    assert MESSAGES[1:] == ["Car: open: tailgate, rear left window"]
+    ctrl.status |= {"DOOR_BOOT_POSITION": "CLOSED", "WINDOW_REAR_LEFT_STATUS": "CLOSE"}
+    check(ctrl)
+    ctrl.status["WINDOW_REAR_LEFT_STATUS"] = "OPEN"
+    check(ctrl)
+    assert len(MESSAGES) == 3
+
+
+def test_open_window_does_not_stop_the_lock():
+    ctrl = Controller(car("UNLOCKED", WINDOW_FRONT_LEFT_STATUS="OPEN"))
+    check(ctrl)
+    assert ctrl.locks == 1
+    assert len(MESSAGES) == 2
+
+
+def test_unsent_message_is_sent_again():
+    ctrl = Controller(car(DOOR_ENGINE_HOOD_POSITION="OPEN"))
+    SENT[0] = False
+    check(ctrl)
+    SENT[0] = True
+    check(ctrl)
+    check(ctrl)
+    assert MESSAGES == ["Car: open: hood"] * 2
+
+
+def test_no_message_with_ignition_on_or_in_dry_run():
+    check(Controller(car(DOOR_BOOT_POSITION="OPEN", VEHICLE_STATE_TYPE="IGN-ON")))
+    check(Controller(car(DOOR_BOOT_POSITION="OPEN")), dry_run=True)
+    assert MESSAGES == []
+
+
+def test_low_battery_gives_one_message():
+    c = Clock()
+    c.run(100)
+    assert MESSAGES == []
+    for volts, count in (
+        (11.95, 1),
+        (11.9, 1),
+        (12.1, 1),
+        (11.9, 1),
+        (None, 1),
+        (12.5, 1),
+        (11.9, 2),
+    ):
+        c.volts = volts
+        c.run(1800)
+        assert len(MESSAGES) == count
+    assert MESSAGES[0] == "Car: 12 V battery is low: 11.95 V"
+
+
+def test_battery_message_without_config():
+    al.CONFIG.unlink()
+    c = Clock()
+    c.volts = 11.0
+    c.run(100)
+    assert len(MESSAGES) == 1

@@ -31,6 +31,17 @@ in
       default = 30;
       description = "Time between checks while offroad.";
     };
+    ntfyUrl = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "https://ntfy.sh/my-topic";
+      description = "Send a message here when an unlocked car was locked, when a door or window is open, and when the 12 V battery is low. Everyone who knows an ntfy.sh topic can read it.";
+    };
+    lowBatteryVolts = lib.mkOption {
+      type = lib.types.float;
+      default = 12.0;
+      description = "Send a message below this voltage of the 12 V battery (measured by the panda while offroad).";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -45,8 +56,10 @@ in
         AUTO_LOCK_CONFIG = cfg.configFile;
         AUTO_LOCK_DELAY_S = toString cfg.delaySeconds;
         AUTO_LOCK_CHECK_S = toString (cfg.checkMinutes * 60);
+        AUTO_LOCK_LOW_BATTERY_V = toString cfg.lowBatteryVolts;
         SSL_CERT_FILE = "/etc/ssl/certs/ca-certificates.crt";
-      };
+      }
+      // lib.optionalAttrs (cfg.ntfyUrl != null) { AUTO_LOCK_NTFY_URL = cfg.ntfyUrl; };
       serviceConfig = {
         ExecStart = "${subarulink.pythonEnv}/bin/python3 ${./scripts/subaru-auto-lock.py}";
         User = "comma";
