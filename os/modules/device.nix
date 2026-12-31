@@ -27,6 +27,7 @@
     ./vasm.nix
     ./vision-signs.nix
     ./wifi-ap.nix
+    ./wifi-fallback.nix
   ];
   system.stateVersion = "26.05";
 }

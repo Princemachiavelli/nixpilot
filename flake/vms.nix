@@ -184,6 +184,8 @@ in
             };
             # Type 2: x86_64 NixOS VM testing open Wi-Fi networks and captive portals (mac80211_hwsim)
             nixos-open-wifi = import ../tests/nixos-vm/open-wifi.nix { inherit pkgs; };
+            # Type 2: x86_64 NixOS VM testing the band choice and the LTE fallback of Wi-Fi (mac80211_hwsim)
+            nixos-wifi-fallback = import ../tests/nixos-vm/wifi-fallback.nix { inherit pkgs; };
             # Type 2: x86_64 NixOS VM testing standalone V-ASM (emulated dsp_runner + libvasm_prep)
             # and Vision Speed/STOP Signs (live VisionIPC + OpenCV ONNX + cereal)
             nixos-dsp-vision = import ../tests/nixos-vm/dsp-vision.nix {

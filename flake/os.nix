@@ -45,6 +45,7 @@ in
     vasm = ../os/modules/vasm.nix;
     vision-signs = ../os/modules/vision-signs.nix;
     wifi-ap = ../os/modules/wifi-ap.nix;
+    wifi-fallback = ../os/modules/wifi-fallback.nix;
   };
 
   perSystem =

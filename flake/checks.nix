@@ -631,6 +631,14 @@ in
         pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../tests/host/test_open_wifi.py}" 2>&1 | tee $out
       '';
 
+      # Host tests for the LTE fallback and the wpa_supplicant settings of Wi-Fi
+      wifiFallbackTest =
+        pkgs.runCommand "wifi-fallback-test" { nativeBuildInputs = [ purePytestPython ]; }
+          ''
+            export NIXPILOT_WIFI_SCRIPTS="${../os/modules/scripts}"
+            pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../tests/host/test_wifi_fallback.py}" 2>&1 | tee $out
+          '';
+
       # Host tests for the LTE data check, with the patched modem.py of the device
       modemDataCheckTest =
         pkgs.runCommand "modem-data-check-test" { nativeBuildInputs = [ purePytestPython ]; }
@@ -1531,6 +1539,7 @@ in
           open-wifi-test = openWifiTest;
           subaru-auto-lock-test = subaruAutoLockTest;
           modem-data-check-test = modemDataCheckTest;
+          wifi-fallback-test = wifiFallbackTest;
           controlsd-mads-card-test = controlsdMadsCardTest;
           modeld-turn-blend-test = modeldTurnBlendTest;
           tinygrad-ioctl-eintr-test = tinygradIoctlEintrTest;

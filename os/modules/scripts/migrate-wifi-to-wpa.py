@@ -27,6 +27,7 @@ HEADER = (
     "autoscan=exponential:3:30\n"
     "disable_scan_offload=1\n"
     "scan_res_valid_for_connect=15\n"
+    'bgscan="simple:30:-75:300"\n'
 )
 
 REQUIRED_GLOBALS = (
@@ -35,20 +36,23 @@ REQUIRED_GLOBALS = (
     ("autoscan", "autoscan=exponential:3:30"),
     ("disable_scan_offload", "disable_scan_offload=1"),
     ("scan_res_valid_for_connect", "scan_res_valid_for_connect=15"),
+    # Look for a better access point or band of the same network: each 30 s below -75 dBm, else each 5 minutes
+    ("bgscan", 'bgscan="simple:30:-75:300"'),
 )
 
 
 def ensure_globals(content: str) -> tuple[str, bool]:
     """Idempotently inject required global directives before the first network={} block."""
+    m = re.search(r"^\s*network\s*=", content, re.MULTILINE)
+    head = content[: m.start()] if m else content  # a network can have its own bgscan
     missing = [
         line
         for key, line in REQUIRED_GLOBALS
-        if not re.search(rf"^\s*{re.escape(key)}=", content, re.MULTILINE)
+        if not re.search(rf"^\s*{re.escape(key)}=", head, re.MULTILINE)
     ]
     if not missing:
         return content, False
     block = "\n".join(missing) + "\n"
-    m = re.search(r"^\s*network\s*=", content, re.MULTILINE)
     if m:
         idx = m.start()
         prefix = content[:idx]
