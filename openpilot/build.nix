@@ -40,6 +40,9 @@
   # Optional standalone pruned tinygrad_repo derivation (symlinked on device builds so tinygrad
   # stays out of openpilot-device deltas when editing openpilot Python/C++ sources).
   deviceTinygrad ? null,
+  # Python packages of the sub-repos (python-packages.nix), for the environment that runs the tree. A device tree
+  # links to them.
+  pythonPackages ? { },
   # LFS files: path in the tree -> fetched file. Replaces the pointer files.
   lfsFiles ? { },
 }:
@@ -81,6 +84,7 @@ let
 in
 stdenv.mkDerivation {
   inherit name src;
+  passthru.pythonPackages = lib.attrValues pythonPackages;
 
   strictDeps = true;
   # scons on the build Python, its setup hook gives the build phase
@@ -247,13 +251,23 @@ stdenv.mkDerivation {
         sed -i "1s|.*|$(head -1 "$src/''${f#$out/}" | sed 's/[|&\]/\\&/g')|" "$f"
       fi
     done
+    ${lib.optionalString device (
+      lib.concatStrings (
+        lib.mapAttrsToList (n: p: ''
+          rm -rf $out/${n}_repo
+          mkdir $out/${n}_repo
+          ln -s ${p}/${sitePackages}/${n} $out/${n}_repo/${n}
+        '') pythonPackages
+      )
+    )}
     # Pre-compile deterministic hash-checked Python 3.12 bytecode (.pyc) for fast cold boot on the
     # read-only /nix/store (checked-hash survives Nix's epoch-1 mtime reset and stays safe with overlays).
+    # python-bytecode-check (flake/checks.nix) finds a module without it.
     ${lib.optionalString (device && deviceTinygrad != null) ''
       rm -rf $out/tinygrad_repo
       ln -s ${deviceTinygrad} $out/tinygrad_repo
     ''}
-    for d in $out/openpilot $out/msgq_repo $out/opendbc_repo $out/rednose_repo $out/teleoprtc_repo $out/panda/python; do
+    for d in $out/openpilot $out/msgq_repo $out/opendbc_repo $out/rednose_repo $out/teleoprtc_repo $out/panda; do
       if [ -d "$d" ]; then
         python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' "$d"
       fi

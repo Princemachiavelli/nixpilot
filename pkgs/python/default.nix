@@ -73,6 +73,7 @@ in
       cp -r fastcapnp $out/${pyFinal.python.sitePackages}/
       runHook postInstall
     '';
+    postFixup = import ./compile-bytecode.nix pyFinal.python;
     pythonImportsCheck = lib.optional (!cross) "fastcapnp";
     meta = {
       description = "Fast Cap'n Proto for C++ and Python: schema compiler, C++ runtime and CPython extension";

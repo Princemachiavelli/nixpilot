@@ -330,6 +330,26 @@ in
           installPhase = "touch $out";
         };
       opendbcTest = opendbcTestWith { };
+      # The Python packages of the sub-repos (python-packages.nix)
+      pythonPackagesFor =
+        python:
+        import ./python-packages.nix {
+          inherit lib python;
+          sources =
+            lib.genAttrs
+              (lib.filter (n: comps ? ${n}) [
+                "opendbc"
+                "teleoprtc"
+              ])
+              (n: {
+                src = srcs.${n};
+                inherit ((lib.importTOML "${comps.${n}.src}/pyproject.toml").project) version;
+              })
+            // lib.optionalAttrs (ps.extraSubmodules ? jetlink) {
+              jetlink = { inherit (ps.extraSubmodules.jetlink) src version; };
+            };
+        };
+      devicePythonPackages = pythonPackagesFor npPkgsDevice.python312;
       openpilotArgs = {
         src = openpilot-src;
         inherit opPackages;
@@ -383,6 +403,7 @@ in
             name = "openpilot-host-${psName}${lib.optionalString minimal "-minimal"}";
             armGcc = npPkgs.gcc-arm-embedded;
             inherit minimal;
+            pythonPackages = pythonPackagesFor npPkgs.python312;
           }
         );
       # Environment for running openpilot from a host build tree on the PC: runPythonWith has the Python packages
@@ -529,7 +550,10 @@ in
         pkgs.runCommand name
           {
             nativeBuildInputs = [ pkgs.python312 ];
-            passthru.capnpSchemas = capnp-schemas;
+            passthru = {
+              capnpSchemas = capnp-schemas;
+              pythonPackages = if overrideCar then lib.attrValues devicePythonPackages else base.pythonPackages;
+            };
           }
           ''
             set -euo pipefail
@@ -590,10 +614,9 @@ in
               cmp -s ${base}/panda/board/can.h ${panda-src}/board/can.h \
                 || { echo "ERROR: panda/board/can.h differs from baseDevice; cannot share compiled openpilot-device"; exit 1; }
 
-              # Pure-Python opendbc source tree (~7.3 MB) with pre-compiled Python 3.12 bytecode
-              cp -r ${opendbc-src} $out/opendbc_repo
-              chmod -R u+w $out/opendbc_repo
-              python3 -m compileall -q -f -j "$NIX_BUILD_CORES" --invalidation-mode checked-hash -x '/tests?/' $out/opendbc_repo
+              # The Python package of this opendbc
+              mkdir $out/opendbc_repo
+              ln -s ${devicePythonPackages.opendbc}/${npPkgsDevice.python312.sitePackages}/opendbc $out/opendbc_repo/opendbc
 
               # Panda tree with variant's compiled STM32H7 firmware (~1.5 MB) and real constants.py
               link_dir ${panda-src} $out/panda board python
@@ -601,7 +624,9 @@ in
               ln -s ${panda-fw} $out/panda/board/obj
               link_dir ${panda-src}/python $out/panda/python __pycache__ constants.py
               cp ${panda-src}/python/constants.py $out/panda/python/constants.py
-              python3 -m compileall -q -f -r 0 --invalidation-mode checked-hash $out/panda/python
+              for d in $out/panda $out/panda/board $out/panda/python; do
+                python3 -m compileall -q -f -r 0 --invalidation-mode checked-hash "$d"
+              done
 
               # Refresh build.json channel metadata for this variant
               python3 ${./build_metadata.py} $out ${lib.escapeShellArg (builtins.toJSON openpilotArgs.buildMetadata)}
@@ -737,6 +762,7 @@ in
               agnosKernelHeaders = deviceKernelHeaders;
               mainlineKernel = ps.deviceKernel != "agnos";
               deviceTinygrad = tinygrad-device;
+              pythonPackages = devicePythonPackages;
             }
           )).overrideAttrs
             (

@@ -19,6 +19,7 @@ in
       stacks,
       osFor,
       nixosFor,
+      nixosWithModelsFor,
       pandaRenodeTest,
       flatten,
       ...
@@ -564,6 +565,31 @@ in
             pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${testFile}" 2>&1 | tee $out
           '';
 
+      # The environment of openpilot: imports without PYTHONPATH, from the tree and from the packages of the sub-repos
+      pythonTreeTest = mkHostPytestCheck {
+        name = "python-tree-test";
+        testFile = ../tests/host/test_python_tree.py;
+        extraEnv =
+          let
+            env = stacks.nixpilot.hostEnvVars (stacks.nixpilot.openpilot-host { });
+          in
+          ''
+            export OPENPILOT_TREE="$host"
+            export LIBC_PATH=${env.LIBC_PATH} M_PATH=${env.M_PATH} RT_PATH=${env.RT_PATH}
+            export NIXPILOT_TREE_PACKAGES="${
+              lib.concatMapStringsSep " " (p: "${p.pname}=${p}")
+                (stacks.nixpilot.openpilot-host { }).pythonPackages
+            }"
+          '';
+      };
+
+      # Each module of the device environment, with the models overlay, has a .pyc of its source
+      pythonBytecodeCheck =
+        pkgs.runCommand "python-bytecode-check" { nativeBuildInputs = [ pkgs.python312 ]; }
+          ''
+            python3 ${../tests/host/check_bytecode.py} ${(nixosWithModelsFor stacks.nixpilot).config.nixpilot.openpilotPython} | tee $out
+          '';
+
       lateralManeuversTest =
         pkgs.runCommand "lateral-maneuvers-test"
           {
@@ -947,11 +973,9 @@ in
         pkgs.runCommand "nixpilot-ui-test"
           {
             nativeBuildInputs = [
-              (pkgs.python312.withPackages (ps: [
-                ps.numpy
-                ps.pillow
-                ps.pytest
-              ]))
+              ((hostTestPythonFor stacks.nixpilot).override (o: {
+                extraLibs = o.extraLibs ++ [ npPkgs.python312.pkgs.pillow ];
+              }))
             ];
           }
           ''
@@ -1552,6 +1576,8 @@ in
           subaru-auto-lock-test = subaruAutoLockTest;
           modem-data-check-test = modemDataCheckTest;
           wifi-fallback-test = wifiFallbackTest;
+          python-tree-test = pythonTreeTest;
+          python-bytecode-check = pythonBytecodeCheck;
           controlsd-mads-card-test = controlsdMadsCardTest;
           modeld-turn-blend-test = modeldTurnBlendTest;
           tinygrad-ioctl-eintr-test = tinygradIoctlEintrTest;

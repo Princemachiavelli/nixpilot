@@ -60,5 +60,6 @@ python.pkgs.toPythonModule (
           "-DPython3_EXECUTABLE=${python.pythonOnBuildForHost.interpreter}"
           "-DPython3_INCLUDE_DIR=${python}/include/${python.libPrefix}"
         ];
+      postFixup = (o.postFixup or "") + import ./python/compile-bytecode.nix python;
     })
 )

@@ -210,6 +210,11 @@ let
     jetlink = {
       path = "jetlink_repo";
       src = jetlinkCommaSrc;
+      version = lib.head (
+        builtins.match ".*__version__ = ['\"]([^'\"]+)['\"].*" (
+          builtins.readFile "${inputs.jetlink}/jetlink/__init__.py"
+        )
+      );
       repo = "zoompilot/jetlink";
     };
   };

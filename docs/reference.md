@@ -102,6 +102,7 @@ nix flake check   # full check suite
 - `vehicle-invalid-*`, `vehicle-override-propagation`, `vehicle-multi-brand-eval`: typed multi-brand vehicle schema checks
 - `boot-img-check-<kernel>-<device>`: Android boot image header, signature, cmdline, format, and DTB checks
 - `camera-backend-<ps>`: verifies compiled `camerad` objects, VisionIPC backend, and required shared libraries
+- `python-tree-test`, `python-bytecode-check`: the Python environment of openpilot (`openpilot/python-tree.nix`, `openpilot/python-packages.nix`) imports the daemons without `PYTHONPATH`, and each module of the device environment has a valid `.pyc`
 - `openpilot-core-tests`: upstream openpilot unit tests (`selfdrived`, `controls`, `car`, `navigation`)
 - `gpu-isp-math-test-mainline-pix`, `nav-bridge-test`, `aa-sender-test`, `dsp-vision-test`, `dsp-vision-nixos-check`, `sim-viewer-test`, `drive-index-test`, `drive-analyze-test`, `mapd-preflight-starpilot`, `bundles-preflight-starpilot`
 - `deploy-method0-{upstream,starpilot,nixpilot}`: offline end-to-end Method (0) `deploy.sh` + `git clone --recurse-submodules` regression checks

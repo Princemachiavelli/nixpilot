@@ -59,6 +59,7 @@ let
         )}
         runHook postInstall
       '';
+      postFixup = import ./python/compile-bytecode.nix python.python;
       meta.description = "${name} from nixpkgs with the module of comma's comma-deps-${name} wheel";
     };
 in
