@@ -1,0 +1,38 @@
+--- a/modem.py
++++ b/modem.py
+@@ -25,6 +25,7 @@
+ 
+ from contextlib import contextmanager
+ from ipaddress import IPv4Address, AddressValueError
++from nixpilot_data_check import DataCheck
+ from nixpilot_sdnotify import sd_notify
+ 
+ from enum import Enum
+@@ -394,6 +395,7 @@
+   def __init__(self):
+     self._ecm = os.environ.get("MODEM_DATA_MODE") == "ecm"
+     self._ppp = ECMSession(self._at) if self._ecm else PPPSession()
++    self._data_check = DataCheck()
+     self._init_fails = 0
+     self._at_busy = False
+     self._apn = ""  # blank = network-provided via PCO
+@@ -770,8 +772,19 @@
+             self._publish_state(**s)
+       if self._ppp.has_exited():
+         return self._handle_pppd_exit()
++    if self._ecm and self.S["connected"] and self._data_check.needs_reset(self._get_data_iface()):
++      self._reset_stuck_modem()
+     return State.CONNECTED
+ 
++  def _reset_stuck_modem(self):
++    """The modem has a network but moves no data. _setup_changed() sees the reset and connects again."""
++    reg = self._parse_reg(self._atv("AT+CEREG?", "+CEREG:") or "")
++    if reg not in ("home", "roaming"):  # no network, or the port is busy (LPA)
++      return
++    logging.warning("no data through LTE, but the modem is registered: resetting the modem")
++    self._at("AT+CFUN=1,1")
++    self._data_check.reset_sent()
++
+   _FRAC_TZ = {
+     -14: "America/St_Johns",
+     -10: "America/St_Johns",

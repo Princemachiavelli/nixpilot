@@ -631,6 +631,14 @@ in
         pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../tests/host/test_open_wifi.py}" 2>&1 | tee $out
       '';
 
+      # Host tests for the LTE data check, with the patched modem.py of the device
+      modemDataCheckTest =
+        pkgs.runCommand "modem-data-check-test" { nativeBuildInputs = [ purePytestPython ]; }
+          ''
+            export NIXPILOT_MODEM_DIR="${(nixosFor stacks.nixpilot).config.nixpilot.commaUserspace}/comma"
+            pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../tests/host/test_modem_data_check.py}" 2>&1 | tee $out
+          '';
+
       # Host tests for the schedule and the lock decision of nixpilot-auto-lock
       subaruAutoLockTest =
         pkgs.runCommand "subaru-auto-lock-test" { nativeBuildInputs = [ purePytestPython ]; }
@@ -1522,6 +1530,7 @@ in
           drive-analyze-test = driveAnalyzeTest;
           open-wifi-test = openWifiTest;
           subaru-auto-lock-test = subaruAutoLockTest;
+          modem-data-check-test = modemDataCheckTest;
           controlsd-mads-card-test = controlsdMadsCardTest;
           modeld-turn-blend-test = modeldTurnBlendTest;
           tinygrad-ioctl-eintr-test = tinygradIoctlEintrTest;

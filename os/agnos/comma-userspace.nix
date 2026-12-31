@@ -71,6 +71,8 @@ stdenv.mkDerivation {
           install -Dm644 ${agnos-builder-mainline}/userspace/root/etc/asound.conf $out/etc/asound.conf
           # Shared zero-dependency systemd sd_notify(3) helper imported by magic/modem/brightnessd/power_monitor.
           install -Dm644 ${./nixpilot_sdnotify.py} $out/comma/nixpilot_sdnotify.py
+          # Finds an LTE link that is up but moves no data. Imported by modem.
+          install -Dm644 ${./nixpilot_data_check.py} $out/comma/nixpilot_data_check.py
           # Apply mainline upstream patches before path substitutions so patches match pristine upstream context.
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/magic-slot-label.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/magic-sd-notify.patch}
@@ -79,6 +81,7 @@ stdenv.mkDerivation {
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/modem-low-cpu.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/modem-ecm-healthcheck.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/modem-reset-urc-robustness.patch}
+          patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/modem-data-check.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/lte-fast-warm-boot.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/brightnessd-sd-notify.patch}
           patch --fuzz=0 -d "$out/comma" -p1 < ${./patches/power-monitor-sd-notify.patch}
