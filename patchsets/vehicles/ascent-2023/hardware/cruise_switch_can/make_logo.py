@@ -18,7 +18,7 @@ from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 
-X, Y, HEIGHT = 37.0, 0.5, 6.5  # mm on the board: upper left corner and height
+X, Y, HEIGHT = 7.0, 34.5, 5.1  # mm on the board: upper left corner and height
 MIN_LINE = 0.15  # mm
 TOP, BOTTOM, LEFT = -239, 1675, 35
 SCALE = HEIGHT / (BOTTOM - TOP)

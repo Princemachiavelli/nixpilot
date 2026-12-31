@@ -17,9 +17,9 @@ void hal_watchdog_feed(void);
 bool hal_reset_was_watchdog(void);
 bool hal_clock_is_hse(void);
 
-// outputs: bit mask of MOSFET channels (bit 0 = RES ... bit 5 = LKAS), relays, LEDs
+// outputs: bit mask of MOSFET channels (bit 0 = RES ... bit 5 = LKAS), relay and idle resistors, LEDs
 void hal_set_channels(uint8_t mask);
-void hal_set_relays(bool crp, bool crm);
+void hal_set_relay(bool relay, bool idle);
 void hal_set_leds(bool stat, bool can);
 
 // ADC: 12-bit code, or 0xFFFF after a conversion timeout

@@ -1,6 +1,6 @@
-# Subaru Ascent 2023 — EyeSight CAN and In-Line Cruise Switch Interposer PCB (Rev 2.3)
+# Subaru Ascent 2023 — EyeSight CAN and In-Line Cruise Switch Interposer PCB (Rev 2.4)
 
-A 4-layer, 50 × 40 mm board for JLCPCB assembly. The board connects to the `P/U1 CAN` bus and
+A 4-layer, 45 × 40 mm board for JLCPCB assembly. The board connects to the `P/U1 CAN` bus and
 goes in line with the steering-wheel cruise switch lines (`CR+`, `CRM`, `CRG`) of the EyeSight
 connector `Rf21`. It can read the steering-wheel buttons and can simulate button presses to
 EyeSight.
@@ -15,9 +15,10 @@ you order boards.
 | --- | --- | --- |
 | MCU | `U10` STM32G0B1RBT6 (LQFP-64) | FDCAN1 on `PB8`/`PB9`, USB full speed on `PA11`/`PA12`, 16 MHz crystal |
 | CAN | `U7` TJA1042T/3, `D7` PESD1CAN | 500 kbit/s `P/U1 CAN` (`Rf21` pins 14 and 2). `STB` has a pull-up: the transceiver is in standby until the firmware sets `CAN_STB` low |
-| Bypass relays | `K1`, `K2` HFD4/5-SR (DPDT) | Coil off: the wheel lines connect directly to the EyeSight lines through the NC contacts. Coil on: the board is between the wheel and EyeSight. `K1` = `CR+`, `K2` = `CRM`. Each relay has its own driver |
-| Button simulation | `Q3`–`Q8` AO3400A MOSFET + resistors | Connect a resistor in parallel with the 4.02 kΩ idle resistor |
-| Wheel button sense | `R11`, `R12` 1 kΩ to +3V3 | Ratiometric ADC measurement of the wheel ladder when the relays are on |
+| Bypass relay | `K1` HFD4/5-SR (DPDT), `Q1` | One relay for the two lines. Coil off: `CR+` and `CRM` of the wheel connect directly to EyeSight through the NC contacts. Coil on: the wheel connects to the sense inputs of the board, and the board is between the wheel and EyeSight |
+| Idle resistors | `R13`–`R16`, `Q2`, `Q9` | 4.02 kΩ on each EyeSight line when the relay is on. One MCU pin controls the two MOSFETs |
+| Button simulation | `Q3`–`Q8` AO3400A MOSFET + resistors | Connect a resistor in parallel with the 4.02 kΩ idle resistor (of the wheel or of the board) |
+| Wheel button sense | `R11`, `R12` 1 kΩ to +3V3 | Ratiometric ADC measurement of the wheel ladder when the relay is on |
 | EyeSight monitors | 100 kΩ / 100 kΩ dividers | ADC measurement of `ES_CR+` and `ES_CRM` (read-back of each simulated press) |
 | Power | `F1` PTC, `D2` SMBJ33A, `D1` DSS34, `U8` LMR16006X (5.36 V), `D4`/`D5` DSS34 OR-ing, `U9` XC6206 (3.3 V) | 12 V ignition or USB-C 5 V |
 
@@ -34,10 +35,27 @@ on-resistance included):
 | `MAIN` (CRUISE) | `CRM` | 0 Ω | < 1 Ω | < 1 Ω |
 | `LKAS` (lane centering) | `CRM` | 820 Ω | 681 Ω | approx. 680 Ω |
 
+## Changes from Rev 2.3 to Rev 2.4
+
+The board is 10 % smaller (45 × 40 mm, was 50 × 40 mm).
+
+1. **One relay.** `K2`, `D8` and `R38` are removed. Each contact of `K1` now switches one wheel line
+   between EyeSight (NC) and the sense input (NO). `Q2` and `Q9` connect the idle resistors. Each line
+   has its own MOSFET: a shared MOSFET would connect the lines through 8 kΩ when it is off.
+2. **One mode for the two lines.** Tap mode or in-line mode is the same for `CR+` and `CRM`. A fault on
+   one line sets the two lines to tap mode. The firmware of Rev 2.3 does not operate this board
+   correctly: pin `PC7` has a different function.
+3. **Four M3 holes** at the corners, 3.5 mm from the edges. They have no connection to `GND`, and no
+   copper within 3.2 mm of the center.
+4. **Placement.** `J1` and `J3` moved up to make space for the holes. `C1` is not in front of the latch
+   of `J2`. `verify_design.py` examines this.
+5. **Routing.** `route_board.sh --only NETS --no-vias` routes the USB and CAN tracks first and
+   locks them. The router then connects the other nets.
+
 ## Changes from Rev 2.2 to Rev 2.3
 
 The functions, the MCU pin map and the firmware interface are the same. The board is 69 %
-smaller (50 × 40 mm, was 98 × 66 mm).
+smaller than Rev 2.2 (50 × 40 mm, was 98 × 66 mm).
 
 1. **Four layers.** The inner layers are a full GND plane and a full +3V3 plane. All parts stay
    on the top side, so that JLCPCB Economic assembly is possible.
@@ -50,14 +68,12 @@ smaller (50 × 40 mm, was 98 × 66 mm).
    negative pulse.
 4. **Smaller parts.** Most resistors and 100 nF capacitors are 0402. `D1`, `D3`, `D4`, `D5`
    are SOD-123FL. `SW1` and `SW2` are smaller.
-5. **Removed.** Two of the four M3 holes and the SWD pin header `J4`. Five test pads on the bottom side
-   (`TP1`–`TP5`, 2.54 mm pitch) have the SWD signals. The two M3 holes `H1` and `H2` are at the
-   right corners, 3.5 mm from the edges. They have no connection to `GND`, and no copper within
-   3.2 mm of the center.
+5. **Removed.** Two of the four M3 holes (Rev 2.4 has four again) and the SWD pin header `J4`. Five
+   test pads on the bottom side (`TP1`–`TP5`, 2.54 mm pitch) have the SWD signals.
 6. **Routing.** Freerouting makes the tracks. `layout.json` contains the placement and the
    tracks, and `generate_board.py` uses this file. After a change of the parts or the placement,
-   run `route_board.sh`, then `build.sh`. The crystal tracks, the +5V tracks and the ground vias
-   of the buck converter are manual and locked
+   run `route_board.sh`, then `build.sh`. The tracks of the crystal, +5V, USB and CAN and the ground
+   vias of the buck converter are locked
    (`critical_tracks`): the router cannot change them. `verify_design.py` stops the build if a
    critical net has a via, is too long, or has too much resistance, or if a via is in a pad.
 7. **USB connector.** The front of `J3` is 0.2 mm outside the left board edge, so that the plug goes
@@ -71,7 +87,7 @@ its `SET/-` output was on while the ROM bootloader ran.
 
 All files are in [`manufacturing/`](manufacturing/).
 
-1. Upload [`manufacturing/gerbers.zip`](manufacturing/gerbers.zip): 50 × 40 mm, 4 layers, 1.6 mm FR-4, 1 oz outer copper.
+1. Upload [`manufacturing/gerbers.zip`](manufacturing/gerbers.zip): 45 × 40 mm, 4 layers, 1.6 mm FR-4, 1 oz outer copper.
 2. Select **PCB Assembly**, top side only. Upload
    [`manufacturing/bom_jlcpcb.csv`](manufacturing/bom_jlcpcb.csv) and
    [`manufacturing/cpl_jlcpcb.csv`](manufacturing/cpl_jlcpcb.csv).
@@ -80,7 +96,7 @@ All files are in [`manufacturing/`](manufacturing/).
    Do not order until this check passes.
 3. **Examine the position and rotation of each part in the JLCPCB placement viewer.** The CPL
    rotations and centroids were compared with the EasyEDA footprint of each LCSC part (all
-   rows agree), but the JLCPCB viewer is the final authority. Look carefully at `K1`, `K2`,
+   rows agree), but the JLCPCB viewer is the final authority. Look carefully at `K1`,
    `U7`, `D7`, `J1`–`J3`, `C1` and the diodes. For `C1` (polarity) and `J3`, an older public rotation table
    gives other values, so the viewer must decide for these two parts.
 4. Select through-hole assembly for `J1` and `J2`, or solder them yourself.
@@ -116,7 +132,7 @@ bench test, put a 1.27 mm jumper cap on the pins. A 2.54 mm cap does not fit.
 
 `NT1` connects `CRG` to board `GND`.
 
-In parallel-tap mode, keep the relays off and do not use the idle resistor: the board can
+In parallel-tap mode, keep the relay off. The idle resistors are then also off, and the board can
 only add a resistor in parallel with the wheel ladder.
 
 ## MCU pin map (STM32G0B1RBT6, LQFP-64)
@@ -134,8 +150,8 @@ only add a resistor in parallel with the wheel ladder.
 | 27 | `PB0` | Output | `CH_SET` | `Q4`, 267 Ω on `ES_CR+` |
 | 28 | `PB1` | Output | `CH_DIST_DN` | `Q6`, 0 Ω on `ES_CR+` |
 | 29 | `PB2` | Output | `CH_RES` | `Q3`, 2320 Ω on `ES_CR+` |
-| 38 | `PC6` | Output | `RELAY_EN_CRP` | `Q1` → `K1`. 10 kΩ gate pull-down |
-| 39 | `PC7` | Output | `RELAY_EN_CRM` | `Q2` → `K2`. 10 kΩ gate pull-down |
+| 38 | `PC6` | Output | `RELAY_EN` | `Q1` → `K1`. 10 kΩ gate pull-down |
+| 39 | `PC7` | Output | `CH_IDLE` | `Q2`, `Q9`: idle resistors. 10 kΩ gate pull-down |
 | 43, 44 | `PA11`, `PA12` | USB | `USB_DM`, `USB_DP` | USB-C, ROM DFU |
 | 45, 46 | `PA13`, `PA14` | SWD | `SWDIO`, `SWCLK_BOOT0` | `TP2`, `TP3`. `SW1` pulls `PA14` high through 1 kΩ |
 | 56 | `PD6` | Output | `LED_STAT` | White LED, active high |
@@ -174,25 +190,31 @@ board) examines them. The firmware was not run on hardware.
 The hardware is fail-safe only if the firmware obeys these rules:
 
 1. Start the independent watchdog (IWDG) first. A reset releases all outputs: the button
-   MOSFETs go off and the bypass relays connect the wheel directly to EyeSight.
+   MOSFETs go off and the bypass relay connects the wheel directly to EyeSight.
 2. Program the option byte `nBOOT_SEL = 0` on the first start. The factory value is 1, and
    then the `BOOT` button (`SW1`) has no effect. An empty chip starts the ROM DFU bootloader
    without the button.
-3. Release all buttons and the relays if no valid CAN command arrives for 250 ms.
+3. Release all buttons, the relay and the idle resistors if no valid CAN command arrives for 250 ms.
 4. Read back `ADC_ES_CR_P` and `ADC_ES_CRM` for each simulated press. If the value is not in
    the expected window, release all outputs.
 5. Limit the time of one simulated press.
-6. Do the DFU update only when the board is not connected to the vehicle, or when the
+6. Switch the idle resistors on approx. 2 ms after the relay, and off together with the relay. If
+   the wheel and the idle resistors are connected at the same time, EyeSight sees 2 kΩ (1.89 V),
+   which is near `RES/+`.
+7. Do the DFU update only when the board is not connected to the vehicle, or when the
    ignition is off.
 
 ## Limits and open items
 
-- **The button MOSFETs are on the EyeSight side of the bypass relays.** This permits the
+- **The button MOSFETs are on the EyeSight side of the bypass relay.** This permits the
   parallel-tap mode, but a MOSFET that stays on (part failure, or a firmware fault that the
-  watchdog does not catch) still simulates a button when the bypass relays are off.
-  `DIST-` and `MAIN` have no series resistor.
+  watchdog does not catch) still simulates a button when the bypass relay is off.
+  `DIST-` and `MAIN` have no series resistor. An idle MOSFET (`Q2`, `Q9`) that stays on gives 2 kΩ in
+  tap mode. The firmware then does not use in-line mode, and reports a fault after 30 s.
+- **`CR+` and `CRM` cannot have different modes.** If the `CRM` values of your vehicle are not as
+  expected, use only tap mode.
 - **Relay switching opens the EyeSight line for approx. 1 ms to 3 ms.** It is not known if
-  EyeSight sets a diagnostic code (B28B8) for this. Switch the relays only when cruise is off
+  EyeSight sets a diagnostic code (B28B8) for this. Switch the relay only when cruise is off
   until this is tested.
 - **The ladder values are from the 2023 Ascent service manual** (`CR+` and `CRM`). Other
   model years and models can be different (the 2020 Impreza is). Measure the vehicle first:
@@ -200,7 +222,7 @@ The hardware is fail-safe only if the firmware obeys these rules:
 - **`CRG` is connected to supply ground on the board (`NT1`).** The supply return current
   can add an offset to the EyeSight switch measurement if the `J1` ground wire has resistance.
   Use a short ground wire of sufficient cross section.
-- **USB-only supply (4.75 V or less) is for bench work.** The relays possibly do not close
+- **USB-only supply (4.75 V or less) is for bench work.** The relay possibly does not close
   when hot, and the CAN transceiver supply is below its 4.5 V minimum in the worst case.
 - **Supply input limits.** The board does not survive an unsuppressed load dump (79 V to
   101 V). The PTC `F1` is rated 30 V. With an ISO 7637-2 pulse 2a of +50 V, the simulated
@@ -211,7 +233,7 @@ The hardware is fail-safe only if the firmware obeys these rules:
 - **Light load.** The LMR16006X goes into ECO mode (pulse skipping) at light load. The data
   sheet gives no ripple value for this mode. Measure the output ripple on the prototype.
 - **Low battery voltage.** At 6 V and 0.4 A the buck converter is in dropout and the output is
-  approx. 5.0 V. The relays then possibly release, which is the bypass (safe) state.
+  approx. 5.0 V. The relay then possibly releases, which is the bypass (safe) state.
 - **Relay pick-up voltage when hot.** The HFD4/5 coil needs 3.75 V at 23 °C, which is
   approx. 4.7 V at a coil temperature of 85 °C (estimate). The +5V rail is 4.87 V minimum from
   the buck converter. Hongfa recommends the 4.5 V coil for a 5 V transistor drive; JLCPCB does
@@ -224,12 +246,11 @@ The hardware is fail-safe only if the firmware obeys these rules:
 - **A MOSFET that stays closed is a button that stays pushed.** The MOSFET bank is always
   on the EyeSight line (tap connection). The firmware detects this fault in in-line mode and
   goes to bypass, but it cannot remove the resistor from the line.
-- **Relay change-over.** The EyeSight line is open for approx. 2 ms (2.9 V) each time a relay
+- **Relay change-over.** The EyeSight line is open for 1 ms to 3 ms (2.9 V) each time the relay
   changes. The reaction of EyeSight to this pulse is not known. Change the mode only when
   parked until this is measured.
-- **The board has only two mounting holes, at the right side.** Support the left side (`J1` and
-  the USB connector) below the board, or it bends when you push in a plug. The wires must not
-  carry the weight of the board: apply strain relief.
+- **Use the four mounting holes.** The wires must not carry the weight of the board: apply strain
+  relief.
 - **The schematic file is generated** as a grid of symbols with net labels. It is correct for
   ERC and netlist comparison, but it is not easy to read.
 
@@ -267,7 +288,7 @@ nix shell nixpkgs#kicad-small nixpkgs#python3 nixpkgs#ngspice nixpkgs#librsvg ni
 
 `3d/build_3d.sh [OUTDIR]` builds the HTML and STL files again, and writes STEP and GLB files to
 `OUTDIR`. The KiCad library has no models for `J1`, `J2`, `J3` and `L1`. `3d/make_models.py` makes
-simple models with the correct outline and height, but without small details. The relays use the
+simple models with the correct outline and height, but without small details. The relay uses the
 model of the Omron G6K-2F-Y.
 
 ### JLCPCB part data

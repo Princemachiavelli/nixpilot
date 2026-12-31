@@ -355,21 +355,18 @@ def main() -> int:
 
     # Q1: AO3400A (KiCad Transistor_FET:AO3400A -> Q_NMOS_GSD: 1=G, 2=S, 3=D)
     q1_sym = parse_kicad_symbol_pins(sym_root / "Transistor_FET.kicad_sym", "AO3400A")
-    for qref, ch in (("Q1", "CRP"), ("Q2", "CRM")):
-        n_err = len(errors)
-        for p, (sym_pname, exp_net) in {
-            "1": ("G", f"RELAY_GATE_{ch}"),
-            "2": ("S", "GND"),
-            "3": ("D", f"RELAY_COIL_{ch}_N"),
-        }.items():
-            if q1_sym[p][0] != sym_pname or comps[qref].pins.get(p) != exp_net:
-                err(
-                    f"{qref} pin {p} mismatch: sym={q1_sym[p]}, net={comps[qref].pins.get(p)}"
-                )
-        if len(errors) == n_err:
-            ok(
-                f"{qref} (AO3400A) matches KiCad Transistor_FET:AO3400A (1=G, 2=S=GND, 3=D=RELAY_COIL_{ch}_N)"
-            )
+    n_err = len(errors)
+    for p, (sym_pname, exp_net) in {
+        "1": ("G", "RELAY_GATE"),
+        "2": ("S", "GND"),
+        "3": ("D", "RELAY_COIL_N"),
+    }.items():
+        if q1_sym[p][0] != sym_pname or comps["Q1"].pins.get(p) != exp_net:
+            err(f"Q1 pin {p} mismatch: sym={q1_sym[p]}, net={comps['Q1'].pins.get(p)}")
+    if len(errors) == n_err:
+        ok(
+            "Q1 (AO3400A) matches KiCad Transistor_FET:AO3400A (1=G, 2=S=GND, 3=D=RELAY_COIL_N)"
+        )
 
     # Diodes & LEDs (KiCad Device:D / D_Schottky / LED: 1=K, 2=A)
     d_sym = parse_kicad_symbol_pins(sym_root / "Device.kicad_sym", "D")
@@ -393,14 +390,8 @@ def main() -> int:
         (
             "D6",
             "+5V",
-            "RELAY_COIL_CRP_N",
-            "K1 coil flyback diode (K=+5V, A=RELAY_COIL_CRP_N)",
-        ),
-        (
-            "D8",
-            "+5V",
-            "RELAY_COIL_CRM_N",
-            "K2 coil flyback diode (K=+5V, A=RELAY_COIL_CRM_N)",
+            "RELAY_COIL_N",
+            "K1 coil flyback diode (K=+5V, A=RELAY_COIL_N)",
         ),
         ("LED1", "GND", "LED1_A", "STAT LED (K=GND, A=LED1_A)"),
         ("LED2", "GND", "LED2_A", "CAN/MITM LED (K=GND, A=LED2_A)"),
@@ -459,10 +450,14 @@ def main() -> int:
             "J3 (TYPE-C-31-M-12) all 15 connected pins match KiCad symbol, CC1/CC2 independent"
         )
 
-    # Button MOSFETs Q3-Q8 (AO3400A: 1=G, 2=S, 3=D). They switch to CRG. Each gate has a 10k
-    # pull-down, so that all channels are off while the MCU pins are high-impedance.
+    # Button MOSFETs Q3-Q8 and idle resistor MOSFETs Q2, Q9 (AO3400A: 1=G, 2=S, 3=D). They switch
+    # to CRG. Each gate net has a 10k pull-down, so that all channels are off while the MCU pins
+    # are high-impedance. Q2 and Q9 have one gate net, but separate drains: a shared MOSFET would
+    # connect CR+ and CRM through 8 kOhm when it is off.
     n_err = len(errors)
     for qref, r_ref, gate, drain in (
+        ("Q2", "R39", "CH_IDLE", "SW_IDLE_CRP"),
+        ("Q9", "R39", "CH_IDLE", "SW_IDLE_CRM"),
         ("Q3", "R1", "CH_RES", "SW_RES"),
         ("Q4", "R2", "CH_SET", "SW_SET"),
         ("Q5", "R3", "CH_DIST_UP", "SW_DIST_UP"),
@@ -472,7 +467,7 @@ def main() -> int:
     ):
         q = comps[qref]
         if q.value != "AO3400A" or q.pins != {"1": gate, "2": "CRG", "3": drain}:
-            err(f"{qref} button MOSFET mismatch: {q.value} {q.pins}")
+            err(f"{qref} MOSFET mismatch: {q.value} {q.pins}")
         r = comps[r_ref]
         if r.value != "10k" or set(r.pins.values()) != {gate, "GND"}:
             err(f"{r_ref} is not a 10k gate pull-down of {qref}: {r.value} {r.pins}")
@@ -481,36 +476,38 @@ def main() -> int:
     if set(comps["NT1"].pins.values()) != {"CRG", "GND"}:
         err("NT1 does not connect CRG to GND: the MOSFET gate voltage has no reference")
     if len(errors) == n_err:
-        ok("Q3–Q8 (AO3400A) 1=G=CH_x with a 10k pull-down, 2=S=CRG, 3=D=button line")
+        ok("Q2–Q9 (AO3400A) 1=G=CH_x with a 10k pull-down, 2=S=CRG, 3=D=button line")
+    # Idle resistors: 3.9k + 120R from each EyeSight line to its own MOSFET
+    for hi, lo, es_net, mid, drain in (
+        ("R13", "R14", "ES_CR_P", "IDLE_CRP_MID", "SW_IDLE_CRP"),
+        ("R15", "R16", "ES_CRM", "IDLE_CRM_MID", "SW_IDLE_CRM"),
+    ):
+        good = (
+            (comps[hi].value, comps[lo].value) == ("3.9k", "120R")
+            and set(comps[hi].pins.values()) == {es_net, mid}
+            and set(comps[lo].pins.values()) == {mid, drain}
+        )
+        msg = f"{hi} + {lo} = 4.02k idle resistor from {es_net} to {drain}"
+        (ok if good else err)(msg)
 
-    # Relays K1, K2 (Hongfa HFD4/5-SR / Omron G6K-2F-Y: A1=+, A2=-, 11=COM1, 12=NC1, 14=NO1, 21=COM2, 24=NO2)
-    for ref, es_net, whl_net, idle_net, sense_net, coil_net in [
-        (
-            "K1",
-            "ES_CR_P",
-            "WHL_CR_P",
-            "ES_CR_P_IDLE",
-            "SENSE_WHL_CR_P",
-            "RELAY_COIL_CRP_N",
-        ),
-        ("K2", "ES_CRM", "WHL_CRM", "ES_CRM_IDLE", "SENSE_WHL_CRM", "RELAY_COIL_CRM_N"),
-    ]:
-        c = comps[ref]
-        exp_k = {
-            "A1": "+5V",
-            "A2": coil_net,
-            "11": es_net,
-            "12": whl_net,
-            "14": idle_net,
-            "21": whl_net,
-            "24": sense_net,
-        }
-        if c.pins != exp_k:
-            err(f"{ref} relay wiring mismatch: {c.pins} != {exp_k}")
-        else:
-            ok(
-                f"{ref} fail-safe DPDT NC pass-through ({es_net} <-> {whl_net}), NO MITM ({idle_net}, {sense_net})"
-            )
+    # Relay K1 (Hongfa HFD4/5-SR / Omron G6K-2F-Y: A1=+, A2=-, 11=COM1, 12=NC1, 14=NO1, 21=COM2,
+    # 22=NC2, 24=NO2). Each pole switches one wheel line: NC = EyeSight, NO = sense input.
+    exp_k = {
+        "A1": "+5V",
+        "A2": "RELAY_COIL_N",
+        "11": "WHL_CR_P",
+        "12": "ES_CR_P",
+        "14": "SENSE_WHL_CR_P",
+        "21": "WHL_CRM",
+        "22": "ES_CRM",
+        "24": "SENSE_WHL_CRM",
+    }
+    if comps["K1"].pins != exp_k:
+        err(f"K1 relay wiring mismatch: {comps['K1'].pins} != {exp_k}")
+    else:
+        ok(
+            "K1 fail-safe DPDT: coil off = wheel to EyeSight (NC), coil on = wheel to the sense inputs (NO)"
+        )
 
     # ------------------------------------------------------------------
     # 3. Netlist Connectivity & Safety Invariants
@@ -537,23 +534,13 @@ def main() -> int:
     else:
         err(f"CAN_STB boot-safe pull-up missing: {stb_comps}")
 
-    # Verify the fail-safe gate pulldown of each relay driver, and that the two drivers are independent
-    for gate_net, r_ref in (("RELAY_GATE_CRP", "R21"), ("RELAY_GATE_CRM", "R39")):
-        if (
-            r_ref in {ref for ref, _ in net_pins.get(gate_net, [])}
-            and "GND" in comps[r_ref].pins.values()
-        ):
-            ok(
-                f"{gate_net} pulled LOW to GND via {r_ref} (10k) -> NC pass-through on reset/fault"
-            )
-        else:
-            err(f"{gate_net} fail-safe pulldown missing")
-    if comps["K1"].pins["A2"] != comps["K2"].pins["A2"]:
+    # Verify the fail-safe gate pulldown of the relay driver
+    if set(comps["R21"].pins.values()) == {"RELAY_GATE", "GND"}:
         ok(
-            "K1 (CR+) and K2 (CRM) have independent coil drivers (CRM can stay in bypass)"
+            "RELAY_GATE pulled LOW to GND via R21 (10k) -> NC pass-through on reset/fault"
         )
     else:
-        err("K1 and K2 share one coil driver")
+        err("RELAY_GATE fail-safe pulldown missing")
 
     # Wheel-sense pull-ups must use the ADC reference rail (ratiometric measurement)
     for r_ref, sense_net in (("R11", "SENSE_WHL_CR_P"), ("R12", "SENSE_WHL_CRM")):
@@ -676,7 +663,7 @@ def main() -> int:
     BUCK_ILIM_TYP, BUCK_ILIM_MAX = 1.2, 1.7
     BUCK_TON_MIN = 80e-9
     BUCK_I_RATED = 0.6
-    I_LOAD_MAX = 0.4  # CAN transceiver dominant + two relay coils + MCU
+    I_LOAD_MAX = 0.4  # CAN transceiver dominant + one relay coil (28 mA) + MCU, with margin
     VIN_MAX = 36.0
 
     out_caps = [
@@ -763,7 +750,7 @@ def main() -> int:
     v_low = 0.96 * (6.0 - 0.3 - I_LOAD_MAX * 0.9) - I_LOAD_MAX * m_dcr
     ok(
         f"INFO: at 6 V battery and {I_LOAD_MAX} A the buck output is approx. {v_low:.1f} V "
-        "(dropout); the relays then stay in bypass, which is the safe state"
+        "(dropout); the relay then stays in bypass, which is the safe state"
     )
 
     # Placement invariants (decoupling at the pin)
@@ -825,6 +812,13 @@ def main() -> int:
     msg = f"J3: the front is {-front:.2f} mm outside the board edge (permitted: 0 to 0.5 mm)"
     good = comps["J3"].rot == 270 and 0 <= round(-front, 3) <= 0.5
     (ok if good else err)(msg)
+    # J2: a finger must press the latch, which faces the inside of the board. C1 is the only part
+    # that is higher than the latch (10 mm): keep it out of the area in front of the latch.
+    j2, c1 = comps["J2"], comps["C1"]
+    dx = max(j2.x - 17 - (c1.x + 4), c1.x - 4 - (j2.x - 6.8), 0)
+    dy = max(abs(c1.y - (j2.y + 0.3)) - 3.6 - 4.5, 0)
+    msg = "C1 is not in front of the J2 latch"
+    (ok if j2.rot == 270 and (dx or dy) else err)(msg)
     # Screw holes: no solder pad below the screw head (DRC examines the tracks and the areas)
     for i, (x, y) in enumerate(gb.HOLES, 1):
         dist, ref = min(

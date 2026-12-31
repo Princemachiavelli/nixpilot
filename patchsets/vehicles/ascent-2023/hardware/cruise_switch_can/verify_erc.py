@@ -113,7 +113,7 @@ def map_comp_to_official_sym(c: gb.Comp) -> tuple[str, str]:
         return ("Regulator_Switching", "LMR16006YQ")
     if ref == "U9":
         return ("Regulator_Linear", "XC6206PxxxMR")
-    if ref in ("K1", "K2"):
+    if ref == "K1":
         return ("Relay", "FINDER-30.22")
     if ref.startswith("Q"):
         return ("Transistor_FET", "AO3400A")
@@ -125,7 +125,7 @@ def map_comp_to_official_sym(c: gb.Comp) -> tuple[str, str]:
         return ("Device", "D_Schottky")
     if ref == "D2":
         return ("Device", "D_TVS")
-    if ref in ("D6", "D8"):
+    if ref == "D6":
         return ("Device", "D")
     if ref in ("LED1", "LED2"):
         return ("Device", "LED")
@@ -186,7 +186,7 @@ def build_real_erc_schematic(out_path: Path) -> None:
         '\t\t(rev "2.3")',
         '\t\t(company "openpilot-nix / nixpilot")',
         '\t\t(comment 1 "MCU: STM32G0B1RBT6 + NXP TJA1042T/3/1J + PESD1CAN + TI LMR16006XDDCR (5.36V) + XC6206-3.3")',
-        '\t\t(comment 2 "Fail-Safe: 2x Hongfa HFD4/5-SR DPDT NC Pass-Through + 6x AO3400A button MOSFETs")',
+        '\t\t(comment 2 "Fail-Safe: Hongfa HFD4/5-SR DPDT NC Pass-Through + 6x AO3400A button MOSFETs")',
         "\t)",
         "\t(lib_symbols",
     ]

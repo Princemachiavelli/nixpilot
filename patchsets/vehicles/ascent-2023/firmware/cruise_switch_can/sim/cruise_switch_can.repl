@@ -1,4 +1,4 @@
-// Renode platform for the cruise switch interposer (STM32G0B1RBT6, board Rev 2.3).
+// Renode platform for the cruise switch interposer (STM32G0B1RBT6, board Rev 2.4).
 // The Renode file platforms/cpus/stm32g0.repl does not fit the G0B1 (bxCAN model, 48 KB RAM,
 // 72 MHz SysTick, RCC without HSE), so this file defines only the parts that the firmware uses.
 

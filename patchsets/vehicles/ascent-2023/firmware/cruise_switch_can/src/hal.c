@@ -109,7 +109,7 @@ static void gpio_init(void) {
   // Output data is 0 after reset. Write 0 again, then set the output mode: no pulse on a pin.
   static const struct pin outputs[] = {
       P_CH_RES,       P_CH_SET,       P_CH_DIST_UP, P_CH_DIST_DN, P_CH_MAIN, P_CH_LKAS,
-      P_RELAY_EN_CRP, P_RELAY_EN_CRM, P_LED_STAT,   P_LED_CAN,    P_CAN_STB,
+      P_RELAY_EN,     P_CH_IDLE,      P_LED_STAT,   P_LED_CAN,    P_CAN_STB,
   };
   for (uint32_t i = 0u; i < sizeof(outputs) / sizeof(outputs[0]); i++) {
     pin_write(outputs[i], false);
@@ -143,9 +143,9 @@ void hal_set_channels(uint8_t mask) {
   }
 }
 
-void hal_set_relays(bool crp, bool crm) {
-  pin_write(P_RELAY_EN_CRP, crp);
-  pin_write(P_RELAY_EN_CRM, crm);
+void hal_set_relay(bool relay, bool idle) {
+  pin_write(P_RELAY_EN, relay);
+  pin_write(P_CH_IDLE, idle);
 }
 
 void hal_set_leds(bool stat, bool can) {

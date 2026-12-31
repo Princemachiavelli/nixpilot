@@ -15,10 +15,10 @@
 	(lib_symbols
 		(symbol "subaru_harness:Interposer_PCB_v2_1" (in_bom yes) (on_board yes)
 			(property "Reference" "MOD" (at -24.13 19.68 0) (effects (font (size 1.27 1.27)) (justify left)))
-			(property "Value" "Cruise_CAN_Interposer_v2.3" (at -24.13 -19.68 0) (effects (font (size 1.27 1.27)) (justify left)))
+			(property "Value" "Cruise_CAN_Interposer_v2.4" (at -24.13 -19.68 0) (effects (font (size 1.27 1.27)) (justify left)))
 			(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
 			(property "Datasheet" "README.md" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-			(property "Description" "STM32G0B1RBT6 + TJA1042T/3 + 2x HFD4/5-SR Fail-Safe MITM Interposer PCB v2.3" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+			(property "Description" "STM32G0B1RBT6 + TJA1042T/3 + HFD4/5-SR Fail-Safe MITM Interposer PCB v2.4" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
 			(symbol "Interposer_PCB_v2_1_0_1"
 				(rectangle (start -24.13 17.78) (end 24.13 -17.78) (stroke (width 0.254) (type default)) (fill (type background)))
 			)
@@ -321,7 +321,7 @@
 	(symbol (lib_id "subaru_harness:Interposer_PCB_v2_1") (at 246.38 266.70 0) (unit 1) (in_bom yes) (on_board no) (dnp no)
 		(uuid "2250b0c0-8e77-5b18-83ec-10d8a515d7f2")
 		(property "Reference" "MOD_IP" (at 222.25 247.02 0) (effects (font (size 1.5 1.5)) (justify left)))
-		(property "Value" "Interposer_PCB_v2.3" (at 222.25 287.02 0) (effects (font (size 1.3 1.3)) (justify left)))
+		(property "Value" "Interposer_PCB_v2.4" (at 222.25 287.02 0) (effects (font (size 1.3 1.3)) (justify left)))
 		(property "Footprint" "" (at 246.38 266.70 0) (effects (font (size 1.0 1.0)) hide))
 		(property "Datasheet" "" (at 246.38 266.70 0) (effects (font (size 1.0 1.0)) hide))
 		(pin "1" (uuid "435822bf-e15a-5f0f-9c32-8793a9035752"))

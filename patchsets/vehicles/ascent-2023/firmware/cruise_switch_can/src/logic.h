@@ -1,11 +1,13 @@
 // Control logic of the cruise switch interposer. No hardware access: the caller gives the
 // time, the ADC codes and the received frames, and applies the outputs.
 //
-// Each switch line (CR+ and CRM) has two modes:
+// The two switch lines (CR+ and CRM) have one relay and thus one common mode:
 //   Tap mode (relay off): the wheel is connected directly to EyeSight. A MOSFET channel puts
 //     a resistor in parallel with the 4.02 kOhm idle resistor of the wheel.
-//   In-line mode (relay on): the wheel is connected to the sense input of the board and
-//     EyeSight sees only the board. The firmware copies each wheel button to EyeSight.
+//   In-line mode (relay on): the wheel is connected to the sense inputs of the board and
+//     EyeSight sees only the board: its idle resistors (output "idle") and the channels. The
+//     firmware copies each wheel button to EyeSight.
+// A fault on one line sets the two lines back to tap mode.
 #ifndef LOGIC_H
 #define LOGIC_H
 
@@ -22,6 +24,12 @@
 #define PRESS_GAP_MS 80u        // idle time between two presses on one line
 #define DRIVER_HOLDOFF_MS 1500u // no simulated press after the driver operated a button
 #define SETTLE_MS 20u           // measurements are not used after a relay or channel change
+// Relay on: the idle resistors come on after this time, when the wheel is disconnected. Relay off:
+// they go off immediately, before the wheel is connected again (the contacts need 1 to 3 ms).
+// If the wheel and the idle resistors are connected at the same time, EyeSight sees 2 kOhm, which
+// is near RES. A short open line is the better error.
+#define IDLE_DELAY_MS 2u
+#define IDLE_STUCK_FAIL_MS 30000u // tap mode: 2 kOhm or RES for this time: an idle MOSFET is stuck
 #define WHEEL_DEBOUNCE_MS 10u
 #define READBACK_FAIL_MS 30u
 #define STUCK_FAIL_MS 50u
@@ -54,7 +62,6 @@
 enum line_id { LINE_CRP = 0, LINE_CRM = 1, LINE_COUNT = 2 };
 
 struct line_state {
-  bool relay_on;
   uint32_t change_ms;       // last relay or channel change
   enum button drive;        // button that is simulated on this line, or BTN_NONE
   bool drive_is_driver;     // true: copy of a wheel button, false: host command
@@ -69,11 +76,16 @@ struct line_state {
   uint16_t es_code;
   bool mismatch;            // a read-back mismatch is in progress
   uint32_t mismatch_ms;
+  bool low;                 // tap mode: the line is at the level of RES or 2 kOhm
+  uint32_t low_ms;
   enum fault fault;
 };
 
 struct logic_state {
   struct line_state line[LINE_COUNT];
+  bool relay_on;
+  bool idle_on;             // idle resistors of the board
+  uint32_t relay_ms;        // last relay change
   bool link_seen;
   uint32_t link_ms;
   uint8_t flags;
@@ -96,7 +108,8 @@ struct logic_inputs {
 
 struct logic_outputs {
   uint8_t channel_mask; // bit (button - 1), same order as hal_set_channels
-  bool relay[LINE_COUNT];
+  bool relay;
+  bool idle; // idle resistors of the two lines
   bool led_stat;
   bool led_can;
   bool status_valid;

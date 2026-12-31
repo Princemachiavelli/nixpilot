@@ -1,4 +1,4 @@
-// Cruise switch interposer firmware (STM32G0B1RBT6, board Rev 2.3).
+// Cruise switch interposer firmware (STM32G0B1RBT6, board Rev 2.4).
 #include "hal.h"
 #include "logic.h"
 #include "pins.h"
@@ -34,7 +34,7 @@ int main(void) {
     };
     logic_step(&state, &in, &out);
     hal_set_channels(out.channel_mask);
-    hal_set_relays(out.relay[LINE_CRP], out.relay[LINE_CRM]);
+    hal_set_relay(out.relay, out.idle);
     hal_set_leds(out.led_stat, out.led_can);
     if (out.status_valid) {
       (void)hal_can_send(&out.status);

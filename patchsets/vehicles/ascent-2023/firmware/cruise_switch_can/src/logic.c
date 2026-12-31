@@ -115,13 +115,22 @@ static void set_drive(struct line_state *l, enum button b, bool is_driver, uint1
   l->mismatch = false;
 }
 
-static void set_relay(struct line_state *l, bool on, uint32_t now) {
-  l->relay_on = on;
-  l->change_ms = now;
-  l->mismatch = false;
-  l->wheel_level = LVL_UNKNOWN;
-  l->wheel_candidate = LVL_UNKNOWN;
-  l->wheel_candidate_ms = now;
+static void set_relay(struct logic_state *s, bool on, uint32_t now) {
+  s->relay_on = on;
+  s->relay_ms = now;
+  for (uint8_t i = 0u; i < LINE_COUNT; i++) {
+    struct line_state *l = &s->line[i];
+    if (!on && l->drive != BTN_NONE && l->drive_is_driver) {
+      // The wheel is connected directly again. A copy of a wheel button is not necessary.
+      set_drive(l, BTN_NONE, false, 0u, now);
+    }
+    l->change_ms = now;
+    l->mismatch = false;
+    l->low = false;
+    l->wheel_level = LVL_UNKNOWN;
+    l->wheel_candidate = LVL_UNKNOWN;
+    l->wheel_candidate_ms = now;
+  }
 }
 
 static bool settled(const struct line_state *l, uint32_t now) {
@@ -148,7 +157,7 @@ static enum press_result try_press(struct logic_state *s, enum button b, uint16_
   if ((uint32_t)(now - l->change_ms) < PRESS_GAP_MS) {
     return PRESS_COOLDOWN;
   }
-  if (l->es_level != LVL_IDLE || (l->relay_on && l->wheel_level != LVL_IDLE)) {
+  if (l->es_level != LVL_IDLE || (s->relay_on && l->wheel_level != LVL_IDLE)) {
     return PRESS_NOT_IDLE;
   }
   if (time_ms < PRESS_MIN_MS) {
@@ -203,38 +212,37 @@ void logic_command(struct logic_state *s, const struct can_frame *frame, uint32_
   s->seq_valid = true;
 }
 
-static void line_step(struct logic_state *s, enum line_id id, const struct logic_inputs *in,
-                      bool alive) {
-  struct line_state *l = &s->line[id];
-  uint32_t now = in->now_ms;
-  uint8_t inline_flag = id == LINE_CRP ? CMD_FLAG_INLINE_CRP : CMD_FLAG_INLINE_CRM;
-
-  l->es_code = in->adc_es[id];
-  l->es_level = logic_level_from_es_code(l->es_code);
-
-  // 1. Host press: stop it at the end of its time, or when the link is lost.
+// Measure the line and stop a host press at the end of its time, or when the link is lost.
+static void line_measure(struct line_state *l, uint16_t es_code, bool alive, uint32_t now) {
+  l->es_code = es_code;
+  l->es_level = logic_level_from_es_code(es_code);
   if (l->drive != BTN_NONE && !l->drive_is_driver) {
     if (!alive || (uint32_t)(now - l->drive_start_ms) >= l->drive_time_ms) {
       set_drive(l, BTN_NONE, false, 0u, now);
     }
   }
+}
 
-  // 2. Relay. On: only from a quiet line. Off: immediately.
-  bool want_relay = alive && (s->flags & inline_flag) != 0u && l->fault == FAULT_NONE;
-  if (want_relay && !l->relay_on) {
-    if (l->drive == BTN_NONE && settled(l, now) && l->es_level == LVL_IDLE) {
-      set_relay(l, true, now);
-    }
-  } else if (!want_relay && l->relay_on) {
-    // The wheel is connected directly again. A copy of a wheel button is not necessary.
-    if (l->drive != BTN_NONE && l->drive_is_driver) {
-      set_drive(l, BTN_NONE, false, 0u, now);
-    }
-    set_relay(l, false, now);
+// Relay. On: only when the two lines are quiet. Off: immediately.
+static void relay_step(struct logic_state *s, bool alive, uint32_t now) {
+  bool want = alive && (s->flags & CMD_FLAG_INLINE) != 0u;
+  bool quiet = true;
+  for (uint8_t i = 0u; i < LINE_COUNT; i++) {
+    const struct line_state *l = &s->line[i];
+    want = want && l->fault == FAULT_NONE;
+    quiet = quiet && l->drive == BTN_NONE && settled(l, now) && l->es_level == LVL_IDLE;
   }
+  if (want != s->relay_on && (quiet || !want)) {
+    set_relay(s, want, now);
+  }
+}
 
-  // 3. Wheel sense (only in in-line mode), with debounce.
-  if (l->relay_on && settled(l, now)) {
+static void line_step(struct logic_state *s, enum line_id id, const struct logic_inputs *in) {
+  struct line_state *l = &s->line[id];
+  uint32_t now = in->now_ms;
+
+  // 1. Wheel sense (only in in-line mode), with debounce.
+  if (s->relay_on && settled(l, now)) {
     enum level lvl = logic_level_from_wheel_code(in->adc_wheel[id]);
     if (lvl != l->wheel_candidate) {
       l->wheel_candidate = lvl;
@@ -246,12 +254,12 @@ static void line_step(struct logic_state *s, enum line_id id, const struct logic
       }
       l->wheel_level = lvl;
     }
-  } else if (!l->relay_on) {
+  } else if (!s->relay_on) {
     l->wheel_level = LVL_UNKNOWN;
   }
 
-  // 4. In-line mode: copy the wheel button to EyeSight. The driver has priority.
-  if (l->relay_on && l->wheel_level != LVL_UNKNOWN) {
+  // 2. In-line mode: copy the wheel button to EyeSight. The driver has priority.
+  if (s->relay_on && l->wheel_level != LVL_UNKNOWN) {
     if ((l->wheel_level == LVL_OPEN) &&
         (uint32_t)(now - l->wheel_candidate_ms) >= WHEEL_OPEN_FAIL_MS) {
       l->fault = FAULT_WHEEL_OPEN;
@@ -272,18 +280,27 @@ static void line_step(struct logic_state *s, enum line_id id, const struct logic
     }
   }
 
-  // 5. Tap mode: a level that is not idle while no channel is closed is a wheel button.
-  if (!l->relay_on && l->drive == BTN_NONE && settled(l, now) && l->es_level != LVL_IDLE) {
+  // 3. Tap mode: a level that is not idle while no channel is closed is a wheel button.
+  if (!s->relay_on && l->drive == BTN_NONE && settled(l, now) && l->es_level != LVL_IDLE) {
     driver_activity(l, now);
   }
+  // An idle MOSFET that stays closed gives 2 kOhm: approx. 1.9 V, the level of RES.
+  bool low = !s->relay_on && l->drive == BTN_NONE && l->es_level == LVL_1470;
+  if (low && !l->low) {
+    l->low_ms = now;
+  }
+  l->low = low;
+  if (low && (uint32_t)(now - l->low_ms) >= IDLE_STUCK_FAIL_MS) {
+    l->fault = FAULT_STUCK;
+  }
 
-  // 6. Read-back of the EyeSight line.
+  // 4. Read-back of the EyeSight line.
   bool bad = false;
   int compare = 0;
   if (l->drive != BTN_NONE) {
     compare = logic_readback_compare(l->es_code, (enum level)BUTTON_LEVEL[l->drive]);
     bad = settled(l, now) && compare != 0;
-  } else if (l->relay_on) {
+  } else if (s->relay_on) {
     bad = settled(l, now) && l->wheel_level == LVL_IDLE && l->es_level != LVL_IDLE;
   }
   if (!bad) {
@@ -293,7 +310,7 @@ static void line_step(struct logic_state *s, enum line_id id, const struct logic
     l->mismatch_ms = now;
   } else if (l->drive != BTN_NONE) {
     if ((uint32_t)(now - l->mismatch_ms) >= READBACK_FAIL_MS) {
-      if (!l->relay_on && !l->drive_is_driver && compare < 0) {
+      if (!s->relay_on && !l->drive_is_driver && compare < 0) {
         // Tap mode: the driver pushed a button at the same time. Stop the simulated press.
         s->last_result = PRESS_DRIVER;
         driver_activity(l, now);
@@ -306,17 +323,12 @@ static void line_step(struct logic_state *s, enum line_id id, const struct logic
     l->fault = FAULT_STUCK;
   }
 
-  // 7. A fault releases the line: no channel, relay off (the wheel connects directly).
-  if (l->fault != FAULT_NONE) {
-    if (l->drive != BTN_NONE) {
-      if (!l->drive_is_driver) {
-        s->last_result = PRESS_FAULT;
-      }
-      set_drive(l, BTN_NONE, false, 0u, now);
+  // 5. A fault releases the line. logic_step sets the relay off.
+  if (l->fault != FAULT_NONE && l->drive != BTN_NONE) {
+    if (!l->drive_is_driver) {
+      s->last_result = PRESS_FAULT;
     }
-    if (l->relay_on) {
-      set_relay(l, false, now);
-    }
+    set_drive(l, BTN_NONE, false, 0u, now);
   }
 }
 
@@ -333,13 +345,24 @@ void logic_step(struct logic_state *s, const struct logic_inputs *in, struct log
   bool driver = false;
   out->channel_mask = 0u;
   for (uint8_t i = 0u; i < LINE_COUNT; i++) {
-    line_step(s, (enum line_id)i, in, alive);
+    line_measure(&s->line[i], in->adc_es[i], alive, now);
+  }
+  relay_step(s, alive, now);
+  for (uint8_t i = 0u; i < LINE_COUNT; i++) {
+    line_step(s, (enum line_id)i, in);
+    fault = fault || s->line[i].fault != FAULT_NONE;
+  }
+  if (fault && s->relay_on) {
+    set_relay(s, false, now); // the wheel is connected directly, on the two lines
+  }
+  s->idle_on = s->relay_on && (uint32_t)(now - s->relay_ms) >= IDLE_DELAY_MS;
+  out->relay = s->relay_on;
+  out->idle = s->idle_on;
+  for (uint8_t i = 0u; i < LINE_COUNT; i++) {
     const struct line_state *l = &s->line[i];
-    out->relay[i] = l->relay_on;
     if (l->drive != BTN_NONE) {
       out->channel_mask |= (uint8_t)(1u << ((uint8_t)l->drive - 1u));
     }
-    fault = fault || l->fault != FAULT_NONE;
     driver = driver || holdoff_active(l, now);
   }
   out->led_can = alive;
@@ -353,7 +376,7 @@ void logic_step(struct logic_state *s, const struct logic_inputs *in, struct log
     struct can_frame *f = &out->status;
     f->id = CAN_ID_STATUS;
     f->dlc = 8u;
-    f->data[0] = (uint8_t)((p->relay_on ? 0x01u : 0u) | (m->relay_on ? 0x02u : 0u) |
+    f->data[0] = (uint8_t)((s->relay_on ? 0x01u : 0u) | (s->idle_on ? 0x02u : 0u) |
                            (alive ? 0x04u : 0u) | (driver ? 0x08u : 0u) | (fault ? 0x10u : 0u) |
                            (in->reset_was_watchdog ? 0x20u : 0u) | (in->clock_is_hse ? 0x40u : 0u));
     f->data[1] = (uint8_t)((uint8_t)p->drive | ((uint8_t)m->drive << 4));

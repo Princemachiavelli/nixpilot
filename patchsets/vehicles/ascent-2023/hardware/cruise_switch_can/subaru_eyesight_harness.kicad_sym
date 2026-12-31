@@ -159,10 +159,10 @@
 	)
 	(symbol "Interposer_PCB_v2_1" (in_bom yes) (on_board yes)
 		(property "Reference" "MOD" (at -24.13 19.68 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Value" "Cruise_CAN_Interposer_v2.3" (at -24.13 -19.68 0) (effects (font (size 1.27 1.27)) (justify left)))
+		(property "Value" "Cruise_CAN_Interposer_v2.4" (at -24.13 -19.68 0) (effects (font (size 1.27 1.27)) (justify left)))
 		(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
 		(property "Datasheet" "README.md" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Description" "STM32G0B1RBT6 + TJA1042T/3 + 2x HFD4/5-SR Fail-Safe MITM Interposer PCB v2.3" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+		(property "Description" "STM32G0B1RBT6 + TJA1042T/3 + HFD4/5-SR Fail-Safe MITM Interposer PCB v2.4" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
 		(symbol "Interposer_PCB_v2_1_0_1"
 			(rectangle (start -24.13 17.78) (end 24.13 -17.78) (stroke (width 0.254) (type default)) (fill (type background)))
 		)

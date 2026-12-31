@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ngspice DC analysis for cruise_switch_can Rev 2.3.
+"""ngspice DC analysis for cruise_switch_can Rev 2.4.
 
 Sections 1 to 3 are DC operating-point calculations. Sections 4 and 5 have transient parts.
 There is no model of the buck converter loop.
@@ -105,7 +105,7 @@ def sim_eyesight_ladder() -> tuple[list[str], list[str]]:
         ("DIST-", 0.0, 0.0, (0.00, 0.10)),
     ]
     # The FSM gives no CRM table. LKAS = 680R and idle = 4020R are assumptions: measure them on
-    # the vehicle (HARNESS_SOURCES.md section 5) before K2 is energized.
+    # the vehicle (HARNESS_SOURCES.md section 5) before in-line mode is used.
     crm_states = [
         ("IDLE", None, 4020.0, None),
         ("LKAS", 820.0, 680.0, None),
@@ -223,7 +223,7 @@ def sim_power() -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
 
-    # Hot coil: 178 Ohm * 1.24 at 85 C; two coils in parallel. Cold coil: 178 Ohm each.
+    # Hot coil: 178 Ohm * 1.24 at 85 C; one coil. The cold coil (178 Ohm) is the higher load.
     for case, v_in, in_car in [
         # LMR16006X: 0.765 V * 7; limits with VFB 0.747..0.782 V and 1 % resistors
         ("Car, LMR16006X nominal (5.36 V)", 5.355, True),
@@ -232,11 +232,11 @@ def sim_power() -> tuple[list[str], list[str]]:
         ("USB bench, VBUS 5.00 V", 5.000, False),
         ("USB bench, VBUS 4.75 V", 4.750, False),
     ]:
-        cir = f"""* OR-ing diode + two relay coils + 3V3 load + TJA1042 VCC
+        cir = f"""* OR-ing diode + relay coil + 3V3 load + TJA1042 VCC
 .model SS34 D(IS=2e-5 N=1.08 RS=0.05)
 Vin src 0 DC {v_in}
 D_or src v5 SS34
-Rcoil v5 drain 89.0
+Rcoil v5 drain 178.0
 Rq drain 0 0.048
 Ildo v5 0 DC 0.060
 Ican v5 0 DC 0.070
@@ -270,7 +270,7 @@ quit
             # USB power is for flashing and bench tests only
             status = "INFO"
             if vcoil < RELAY_MUST_OPERATE_V_HOT:
-                notes.append("relays can stay open when hot")
+                notes.append("the relay can stay open when hot")
             if v5 < TJA_VCC_MIN + 0.2:
                 notes.append("CAN transmit is not guaranteed")
             if vcoil < RELAY_MUST_OPERATE_V_COLD:
@@ -287,7 +287,7 @@ quit
             + (f" | {'; '.join(notes)}" if notes else "")
         )
 
-    # Light load (relays off, approx. 15 mA) with the maximum buck voltage and a hot D4
+    # Light load (relay off, approx. 15 mA) with the maximum buck voltage and a hot D4
     # (forward voltage 0.10 V minimum, estimate): +5V must not be above the TJA1042 maximum.
     v5_light = 5.568 - 0.10
     if v5_light <= TJA_VCC_MAX:
@@ -365,7 +365,7 @@ meas tran vpk MAX v(vin)
 
 
 def sim_button_mosfets() -> tuple[list[str], list[str]]:
-    print("\n=== 5. ngspice: button MOSFETs Q3-Q8 (AO3400A) ===")
+    print("\n=== 5. ngspice: button and idle MOSFETs Q2-Q9 (AO3400A) ===")
     errors: list[str] = []
 
     def check(good: bool, msg: str) -> None:
@@ -387,15 +387,15 @@ def sim_button_mosfets() -> tuple[list[str], list[str]]:
         f"High-impedance MCU pin: gate at {v_off * 1000:.0f} mV (threshold {FET_VTH_MIN} V minimum)",
     )
 
-    # Board without supply, relays in bypass, wheel idle. The ES monitor divider (100k) feeds the
-    # unpowered MCU pin (clamp diode to 0 V). Up to four MOSFETs leak on one line.
+    # Board without supply, relay in bypass, wheel idle. The ES monitor divider (100k) feeds the
+    # unpowered MCU pin (clamp diode to 0 V). Up to five MOSFETs leak on one line.
     v_line = {}
     for name, board in (("no board", 0), ("unpowered board", 1)):
         load = f"""Rmon es adc 100k
 Rmon2 adc 0 100k
 Dclamp adc v33 DC
 Rv33 v33 0 1
-Ileak es 0 DC {4 * FET_IDSS_HOT}
+Ileak es 0 DC {5 * FET_IDSS_HOT}
 """
         cir = f"""* Unpowered board on the EyeSight line
 .model DC D(IS=1e-14 N=1)

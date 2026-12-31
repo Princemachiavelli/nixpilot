@@ -83,37 +83,36 @@ def crc8(can_id, data):
 class Plant:
     def __init__(self):
         self.wheel = {"crp": WHEEL_IDLE, "crm": WHEEL_IDLE}
-        self.relay = {"crp": 0, "crm": 0}
-        self.relay_timer = {"crp": 0, "crm": 0}
+        self.relay = 0
+        self.relay_timer = 0
         self.closed = {}
-        self.stuck = set()
+        self.stuck = set()  # net, or "line:net" for one of the two idle MOSFETs
         self.broken = set()
         self.v_es = {"crp": 0.0, "crm": 0.0}
         self.v_adc = {}
         self.last_set = {}
 
     def step(self):
+        target = 2 if pin_is_high(TABLE["relay_net"]) else 0
+        if self.relay != target:
+            self.relay_timer += 1
+            if self.relay_timer >= RELAY_MAKE_MS:
+                self.relay = target
+                self.relay_timer = 0
+            elif self.relay_timer >= RELAY_BREAK_MS:
+                self.relay = 1
+        else:
+            self.relay_timer = 0
         for line in ("crp", "crm"):
-            target = 2 if pin_is_high(TABLE["relay_nets"][line]) else 0
-            if self.relay[line] != target:
-                self.relay_timer[line] += 1
-                if self.relay_timer[line] >= RELAY_MAKE_MS:
-                    self.relay[line] = target
-                    self.relay_timer[line] = 0
-                elif self.relay_timer[line] >= RELAY_BREAK_MS:
-                    self.relay[line] = 1
-            else:
-                self.relay_timer[line] = 0
             mask = 0
             for i, net in enumerate(TABLE["channels"][line]):
-                closed = (
-                    self.closed.get(net, False) and net not in self.broken
-                ) or net in self.stuck
-                if closed:
+                name = line + ":" + net
+                broken = net in self.broken or name in self.broken
+                stuck = net in self.stuck or name in self.stuck
+                if (self.closed.get(net, False) and not broken) or stuck:
                     mask |= 1 << i
-                self.closed[net] = pin_is_high(net)  # effective at the next step (1 ms)
             v_es, v_adc_es, v_adc_wheel = TABLE["lines"][line][
-                "%d|%d|%d" % (self.relay[line], mask, self.wheel[line])
+                "%d|%d|%d" % (self.relay, mask, self.wheel[line])
             ]
             self.v_es[line] = v_es
             es_net, wheel_net = TABLE["adc_nets"][line]
@@ -128,6 +127,8 @@ class Plant:
                 if abs(new - self.last_set.get(net, -1.0)) > 0.0005 or T[0] % 10 == 0:
                     set_adc_volts(net, new)
                     self.last_set[net] = new
+        for net in ALL_CHANNELS + ["CH_IDLE"]:
+            self.closed[net] = pin_is_high(net)  # effective at the next step (1 ms)
 
 
 class Host:
@@ -171,8 +172,8 @@ class Host:
 def decode_status(d):
     return {
         "crc_ok": crc8(0x6E1, d[:7]) == d[7],
-        "relay_crp": bool(d[0] & 1),
-        "relay_crm": bool(d[0] & 2),
+        "relay": bool(d[0] & 1),
+        "idle": bool(d[0] & 2),
         "link": bool(d[0] & 4),
         "driver": bool(d[0] & 8),
         "fault": bool(d[0] & 0x10),
@@ -192,8 +193,8 @@ def decode_status(d):
 
 
 T = [0]  # simulated time in ms
-# (t, v_es_crp, v_es_crm, relay_crp contacts, relay_crm contacts, channel pin mask, wheel_crp,
-#  wheel_crm, relay pin mask)
+# (t, v_es_crp, v_es_crm, relay contacts, idle pin, channel pin mask, wheel_crp, wheel_crm,
+#  relay and idle pin mask)
 TRACE = []
 MARKS = []  # (t, text)
 RESULTS = []
@@ -210,7 +211,13 @@ def on_frame_sent(frame):
 
 CAN.FrameSent += on_frame_sent
 
-ALL_CHANNELS = TABLE["channels"]["crp"] + TABLE["channels"]["crm"]
+# Button channels, without the idle resistors
+ALL_CHANNELS = [
+    net
+    for line in ("crp", "crm")
+    for net in TABLE["channels"][line]
+    if net != "CH_IDLE"
+]
 
 
 def channel_pin_mask():
@@ -232,13 +239,13 @@ def run(ms):
                 T[0],
                 plant.v_es["crp"],
                 plant.v_es["crm"],
-                plant.relay["crp"],
-                plant.relay["crm"],
+                plant.relay,
+                1 if pin_is_high("CH_IDLE") else 0,
                 channel_pin_mask(),
                 plant.wheel["crp"],
                 plant.wheel["crm"],
-                (1 if pin_is_high("RELAY_EN_CRP") else 0)
-                | (2 if pin_is_high("RELAY_EN_CRM") else 0),
+                (1 if pin_is_high("RELAY_EN") else 0)
+                | (2 if pin_is_high("CH_IDLE") else 0),
             )
         )
 
@@ -320,7 +327,7 @@ def first_time(predicate, t0):
 
 
 def outputs_off(row):
-    """All MOSFET pins and relay pins are low."""
+    """All MOSFET pins and the relay pin are low."""
     return row[5] == 0 and row[8] == 0
 
 
@@ -395,7 +402,7 @@ def scenario_main():
     )
 
     # ---------------------------------------------------------------- 2
-    mark("2. Tap mode (relays off): simulated presses, 120 ms each")
+    mark("2. Tap mode (relay off): simulated presses, 120 ms each")
     host.on = True
     run(300)
     for name in ("RES", "SET", "DIST_UP", "DIST_DN", "MAIN", "LKAS"):
@@ -403,7 +410,7 @@ def scenario_main():
         host.press(name, 120)
         run(400)
         check_press("Tap %s" % name, name, t0, 120)
-    check_true("Relays stayed off", all(r[3] == 0 and r[4] == 0 for r in TRACE))
+    check_true("Relay and idle resistors stayed off", all(r[3] == 0 and r[4] == 0 for r in TRACE))
 
     # ---------------------------------------------------------------- 3
     mark(
@@ -452,11 +459,11 @@ def scenario_main():
     run(1500)
 
     # ---------------------------------------------------------------- 4
-    mark("4. In-line mode: both relays on")
-    host.flags = 0x03
+    mark("4. In-line mode: relay on, idle resistors on")
+    host.flags = 0x01
     t0 = T[0]
     run(400)
-    check_true("Both relays on", plant.relay["crp"] == 2 and plant.relay["crm"] == 2)
+    check_true("Relay on, idle resistors on", plant.relay == 2 and TRACE[-1][4] == 1)
     for line in ("crp", "crm"):
         glitch = [
             r for r in TRACE if t0 < r[0] <= T[0] and r[column(line)] > WIN["IDLE"][1]
@@ -477,6 +484,14 @@ def scenario_main():
                 3.0,
                 "V",
             )
+        lo, hi = v_range(line, t0, T[0])
+        check(
+            "Relay change-over: lowest voltage, no false button (%s)" % line,
+            lo,
+            WIN["IDLE"][0],
+            WIN["IDLE"][1],
+            "V",
+        )
         lo, hi = v_range(line, T[0] - 200, T[0])
         check(
             "In-line idle voltage from the board resistor (%s)" % line,
@@ -487,9 +502,9 @@ def scenario_main():
         )
     s = host.last()
     check_true(
-        "Status: relays on, wheel idle on both lines",
-        s["relay_crp"]
-        and s["relay_crm"]
+        "Status: relay on, idle resistors on, wheel idle on both lines",
+        s["relay"]
+        and s["idle"]
         and s["wheel_crp"] == 4
         and s["wheel_crm"] == 4,
     )
@@ -592,7 +607,8 @@ def scenario_main():
     s = host.last()
     check("Status: CR+ fault code (2 = read-back)", s["fault_crp"], 2, 2, "", "%d")
     check_true(
-        "CRM stays in in-line mode", plant.relay["crm"] == 2 and s["fault_crm"] == 0
+        "The two lines are in tap mode, no fault on CRM",
+        plant.relay == 0 and TRACE[-1][4] == 0 and s["fault_crm"] == 0,
     )
     lo, hi = v_range("crp", T[0] - 100, T[0])
     check(
@@ -603,13 +619,13 @@ def scenario_main():
         "V",
     )
     plant.broken.clear()
-    host.flags = 0x83
+    host.flags = 0x81
     run(100)
-    host.flags = 0x03
+    host.flags = 0x01
     run(300)
     check_true(
         "After the clear command: no fault, relay on again",
-        plant.relay["crp"] == 2 and not host.last()["fault"],
+        plant.relay == 2 and not host.last()["fault"],
     )
 
     # ---------------------------------------------------------------- 8
@@ -628,13 +644,52 @@ def scenario_main():
         "%d",
     )
     plant.stuck.clear()
-    host.flags = 0x83
+    host.flags = 0x81
     run(100)
-    host.flags = 0x03
+    host.flags = 0x01
     run(400)
     check_true(
         "After the clear command: no fault, relay on again",
-        plant.relay["crp"] == 2 and not host.last()["fault"],
+        plant.relay == 2 and not host.last()["fault"],
+    )
+
+    # ---------------------------------------------------------------- 8b
+    mark("8b. Fault: the idle MOSFET of CRM does not close")
+    host.flags = 0x00
+    run(200)
+    lo, hi = v_range("crp", T[0] - 200, T[0])
+    check(
+        "Relay change-over to tap mode: lowest voltage, no false button (crp)",
+        lo,
+        WIN["IDLE"][0],
+        WIN["IDLE"][1],
+        "V",
+    )
+    n_open = len([r for r in TRACE if r[0] > T[0] - 200 and r[1] > WIN["IDLE"][1]])
+    check("Relay change-over to tap mode: open line (crp)", n_open, 0, 3, "ms", "%d")
+    plant.broken.add("crm:CH_IDLE")
+    host.flags = 0x01
+    t0 = T[0]
+    run(300)
+    t_on = first_time(lambda r: r[8] & 1, t0)
+    t_off = first_time(lambda r: not r[8] & 1, t0 + t_on) if t_on else None
+    check("Time until relay K1 is off", t_off, 0, 100, "ms", "%d")
+    check(
+        "Status: CRM fault code (3 = line not idle)",
+        host.last()["fault_crm"],
+        3,
+        3,
+        "",
+        "%d",
+    )
+    plant.broken.clear()
+    host.flags = 0x81
+    run(100)
+    host.flags = 0x01
+    run(400)
+    check_true(
+        "After the clear command: no fault, relay on again",
+        plant.relay == 2 and not host.last()["fault"],
     )
 
     # ---------------------------------------------------------------- 9
@@ -654,7 +709,7 @@ def scenario_main():
         "%d",
     )
     check_true(
-        "Relays released (bypass)", plant.relay["crp"] == 0 and plant.relay["crm"] == 0
+        "Relay released (bypass)", plant.relay == 0
     )
     lo, hi = v_range("crp", T[0] - 100, T[0])
     check("CR+ voltage in bypass", (lo + hi) / 2, WIN["IDLE"][0], WIN["IDLE"][1], "V")
@@ -667,8 +722,8 @@ def scenario_main():
     host.press("SET", 1200)
     run(100)
     check_true(
-        "Before the hang: relays on and SET closed",
-        plant.relay["crp"] == 2 and TRACE[-1][5] != 0,
+        "Before the hang: relay on and SET closed",
+        plant.relay == 2 and TRACE[-1][5] != 0,
     )
     count_before = len(host.status)
     monitor.Parse("sysbus WriteWord 0x20023F00 0xE7FE")  # "b ." : endless loop
@@ -721,7 +776,7 @@ else:
 failed = [r for r in RESULTS if not r["pass"]]
 with open(COSIM_OUT_DIR + "/trace_%s.csv" % COSIM_MODE, "w") as out:
     out.write(
-        "t_ms,v_es_crp,v_es_crm,relay_crp,relay_crm,channel_mask,wheel_crp,wheel_crm,relay_pins\n"
+        "t_ms,v_es_crp,v_es_crm,relay,idle,channel_mask,wheel_crp,wheel_crm,relay_pins\n"
     )
     out.writelines("%d,%.4f,%.4f,%d,%d,%d,%d,%d,%d\n" % row for row in TRACE)
 with open(COSIM_OUT_DIR + "/results_%s.json" % COSIM_MODE, "w") as out:

@@ -1,8 +1,8 @@
 // CAN protocol of the cruise switch interposer (classic CAN, 500 kbit/s, standard IDs).
 //
 // Command frame (host -> interposer), ID 0x6E0, 8 bytes, at intervals of 100 ms or less:
-//   byte 0  flags: bit 0 = in-line mode for CR+ (relay K1), bit 1 = in-line mode for CRM (K2),
-//           bit 7 = clear the latched faults
+//   byte 0  flags: bit 0 = in-line mode for the two lines (relay K1), bit 1 = not used
+//           (Rev 2.3: CRM), bit 7 = clear the latched faults
 //   byte 1  button: 0 none, 1 RES, 2 SET, 3 DIST_UP, 4 DIST_DN, 5 MAIN, 6 LKAS
 //   byte 2  press sequence number: a press starts when this value changes and byte 1 is not 0
 //   byte 3  press time in ms, low byte   (40..1200)
@@ -14,7 +14,7 @@
 //
 // Status frame (interposer -> host), ID 0x6E1, 8 bytes, each 50 ms. A firmware that is built
 // with CAN_TX_ENABLE=0 does not send it.
-//   byte 0  bit 0 relay K1 on, bit 1 relay K2 on, bit 2 command link alive, bit 3 driver press
+//   byte 0  bit 0 relay K1 on, bit 1 idle resistors on, bit 2 command link alive, bit 3 driver press
 //           or hold-off, bit 4 fault latched, bit 5 last reset was the watchdog, bit 6 crystal
 //           clock in use
 //   byte 1  low nibble: button that is simulated on CR+, high nibble: button on CRM
@@ -34,8 +34,7 @@
 #define CAN_ID_COMMAND 0x6E0u
 #define CAN_ID_STATUS 0x6E1u
 #define CMD_MAGIC 0xA5u
-#define CMD_FLAG_INLINE_CRP 0x01u
-#define CMD_FLAG_INLINE_CRM 0x02u
+#define CMD_FLAG_INLINE 0x01u
 #define CMD_FLAG_CLEAR_FAULT 0x80u
 
 enum button { BTN_NONE = 0, BTN_RES, BTN_SET, BTN_DIST_UP, BTN_DIST_DN, BTN_MAIN, BTN_LKAS, BTN_COUNT };

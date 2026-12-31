@@ -17,7 +17,7 @@ static int g_checks;
     }                                                                    \
   } while (0)
 
-// --- Ideal plant (values of board Rev 2.3 and of the Subaru service manual) ---
+// --- Ideal plant (values of board Rev 2.4 and of the Subaru service manual) ---
 #define R_OPEN 1e12
 static const double CHANNEL_OHM[BTN_COUNT] = {0, 2320.0, 267.0, 820.0, 0.3, 0.3, 820.0};
 
@@ -28,6 +28,9 @@ struct sim {
   double wheel_ohm[LINE_COUNT];
   bool stuck[BTN_COUNT];  // MOSFET channel that stays closed
   bool broken[BTN_COUNT]; // MOSFET channel that does not close
+  bool idle_stuck[LINE_COUNT];  // idle MOSFET that stays closed
+  bool idle_broken[LINE_COUNT]; // idle MOSFET that does not close
+  bool relay_stuck_off;         // relay that does not operate
   uint8_t counter;
   uint8_t seq;
   uint8_t flags;
@@ -44,9 +47,14 @@ static void sim_init(struct sim *m) {
 
 static void plant(struct sim *m, struct logic_inputs *in) {
   for (int line = 0; line < LINE_COUNT; line++) {
-    bool relay = m->out.relay[line];
+    bool relay = m->out.relay && !m->relay_stuck_off;
     double g = 1.0 / 200000.0;
-    g += 1.0 / (relay ? 4020.0 : m->wheel_ohm[line]);
+    if (!relay) {
+      g += 1.0 / m->wheel_ohm[line];
+    }
+    if ((m->out.idle && !m->idle_broken[line]) || m->idle_stuck[line]) {
+      g += 1.0 / 4020.0;
+    }
     for (int b = BTN_RES; b < BTN_COUNT; b++) {
       bool closed = (((unsigned)m->out.channel_mask >> (unsigned)(b - 1)) & 1u) != 0u;
       closed = (closed && !m->broken[b]) || m->stuck[b];
@@ -151,7 +159,7 @@ static void test_no_host_no_output(void) {
   struct sim m;
   sim_init(&m);
   run(&m, 1000);
-  CHECK(m.out.channel_mask == 0u && !m.out.relay[0] && !m.out.relay[1]);
+  CHECK(m.out.channel_mask == 0u && !m.out.relay && !m.out.idle);
   // A frame with a bad CRC, a bad magic value or a bad ID does not start the link
   struct can_frame f = command(&m, BTN_NONE, 0);
   f.data[7] ^= 1u;
@@ -259,14 +267,14 @@ static void test_first_frame_starts_no_press(void) {
 static void test_link_loss(void) {
   struct sim m;
   sim_init(&m);
-  start_host(&m, CMD_FLAG_INLINE_CRP | CMD_FLAG_INLINE_CRM);
-  CHECK(m.out.relay[0] && m.out.relay[1]);
+  start_host(&m, CMD_FLAG_INLINE);
+  CHECK(m.out.relay && m.out.idle);
   press(&m, BTN_RES, 1200);
   run(&m, 30);
   CHECK(m.out.channel_mask == mask_of(BTN_RES));
   m.host_on = false;
   uint32_t t0 = m.now;
-  while (m.now - t0 < 1000u && (m.out.channel_mask != 0u || m.out.relay[0] || m.out.relay[1])) {
+  while (m.now - t0 < 1000u && (m.out.channel_mask != 0u || m.out.relay)) {
     run(&m, 1);
   }
   CHECK(m.now - t0 >= 200u && m.now - t0 <= 251u); // README rule: 250 ms
@@ -274,7 +282,7 @@ static void test_link_loss(void) {
   // The link comes back: the relays close again, but no press starts
   m.host_on = true;
   run(&m, 300);
-  CHECK(m.out.relay[0] && m.out.relay[1] && m.out.channel_mask == 0u);
+  CHECK(m.out.relay && m.out.idle && m.out.channel_mask == 0u);
 }
 
 static void test_inline_copy(void) {
@@ -288,8 +296,8 @@ static void test_inline_copy(void) {
                {1, 0.5, BTN_MAIN, 0.0, 0.1},    {1, 680, BTN_LKAS, 1.1, 1.2}};
   struct sim m;
   sim_init(&m);
-  start_host(&m, CMD_FLAG_INLINE_CRP | CMD_FLAG_INLINE_CRM);
-  CHECK(m.out.relay[0] && m.out.relay[1]);
+  start_host(&m, CMD_FLAG_INLINE);
+  CHECK(m.out.relay && m.out.idle);
   CHECK(m.v_es[0] >= 2.2 && m.v_es[0] <= 2.4);
   for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
     m.wheel_ohm[cases[i].line] = cases[i].ohm;
@@ -313,7 +321,7 @@ static void test_driver_priority(void) {
   struct sim m;
   sim_init(&m);
   // In-line mode: the wheel button replaces a host press
-  start_host(&m, CMD_FLAG_INLINE_CRP);
+  start_host(&m, CMD_FLAG_INLINE);
   press(&m, BTN_RES, 1000);
   run(&m, 100);
   CHECK(m.out.channel_mask == mask_of(BTN_RES));
@@ -361,63 +369,139 @@ static void test_faults(void) {
   struct sim m;
   // A channel that does not close: read-back fault, the line is released
   sim_init(&m);
-  start_host(&m, CMD_FLAG_INLINE_CRP);
+  start_host(&m, CMD_FLAG_INLINE);
   m.broken[BTN_SET] = true;
   press(&m, BTN_SET, 500);
   run(&m, SETTLE_MS + READBACK_FAIL_MS + 3u);
   CHECK(m.st.line[0].fault == FAULT_READBACK);
-  CHECK(m.out.channel_mask == 0u && !m.out.relay[0]);
+  CHECK(m.out.channel_mask == 0u && !m.out.relay);
   CHECK(m.st.last_result == PRESS_FAULT);
   press(&m, BTN_RES, 100);
   CHECK(m.st.last_result == PRESS_FAULT);
-  // The other line is not affected
+  // The two lines are in tap mode now. The other line still accepts a press.
   run(&m, 100);
   press(&m, BTN_MAIN, 100);
   CHECK(m.st.last_result == PRESS_OK);
   run(&m, 300);
+  CHECK(!m.out.relay && !m.out.idle && m.st.line[1].fault == FAULT_NONE);
   // Clear the fault
   m.broken[BTN_SET] = false;
   m.flags |= CMD_FLAG_CLEAR_FAULT;
   run(&m, 100);
   m.flags &= (uint8_t)~CMD_FLAG_CLEAR_FAULT;
   run(&m, 200);
-  CHECK(m.st.line[0].fault == FAULT_NONE && m.out.relay[0]);
+  CHECK(m.st.line[0].fault == FAULT_NONE && m.out.relay);
 
   // A channel that stays closed in in-line mode
   sim_init(&m);
-  start_host(&m, CMD_FLAG_INLINE_CRP);
+  start_host(&m, CMD_FLAG_INLINE);
   m.stuck[BTN_RES] = true;
   run(&m, STUCK_FAIL_MS + 3u);
-  CHECK(m.st.line[0].fault == FAULT_STUCK && !m.out.relay[0]);
+  CHECK(m.st.line[0].fault == FAULT_STUCK && !m.out.relay);
 
   // In-line mode without a wheel: open-circuit fault, back to bypass
   sim_init(&m);
   m.wheel_ohm[1] = R_OPEN;
-  start_host(&m, CMD_FLAG_INLINE_CRP | CMD_FLAG_INLINE_CRM);
-  CHECK(m.out.relay[0]);
-  CHECK(!m.out.relay[1]); // EyeSight saw an open line in tap mode: the relay did not close
+  start_host(&m, CMD_FLAG_INLINE);
+  CHECK(!m.out.relay); // EyeSight saw an open line in tap mode: the relay did not close
   sim_init(&m);
-  start_host(&m, CMD_FLAG_INLINE_CRM);
+  start_host(&m, CMD_FLAG_INLINE);
   m.wheel_ohm[1] = R_OPEN; // the wheel connector comes off
   run(&m, WHEEL_DEBOUNCE_MS + WHEEL_OPEN_FAIL_MS + 3u);
-  CHECK(m.st.line[1].fault == FAULT_WHEEL_OPEN && !m.out.relay[1]);
+  CHECK(m.st.line[1].fault == FAULT_WHEEL_OPEN && !m.out.relay);
 
   // The relay does not close while the driver holds a button
   sim_init(&m);
   m.wheel_ohm[0] = 1470.0;
-  start_host(&m, CMD_FLAG_INLINE_CRP);
-  CHECK(!m.out.relay[0]);
+  start_host(&m, CMD_FLAG_INLINE);
+  CHECK(!m.out.relay);
   m.wheel_ohm[0] = 4020.0;
   run(&m, 50);
-  CHECK(m.out.relay[0]);
+  CHECK(m.out.relay);
+}
+
+static void test_relay_and_idle(void) {
+  // The idle resistors come on IDLE_DELAY_MS after the relay and go off together with it
+  struct sim m;
+  sim_init(&m);
+  m.flags = CMD_FLAG_INLINE;
+  m.host_on = true;
+  while (m.now < 1000u && !m.out.relay) {
+    CHECK(!m.out.idle);
+    run(&m, 1);
+  }
+  uint32_t t0 = m.now;
+  CHECK(!m.out.idle);
+  while (m.now - t0 < 100u && !m.out.idle) {
+    run(&m, 1);
+  }
+  CHECK(m.now - t0 == IDLE_DELAY_MS);
+  run(&m, 100);
+  m.flags = 0;
+  while (m.now - t0 < 1000u && m.out.relay) {
+    run(&m, 1);
+  }
+  CHECK(!m.out.relay && !m.out.idle);
+
+  // The relay needs a quiet line on both lines
+  sim_init(&m);
+  m.wheel_ohm[1] = 680.0;
+  start_host(&m, CMD_FLAG_INLINE);
+  CHECK(!m.out.relay && !m.out.idle);
+  m.wheel_ohm[1] = 4020.0;
+  run(&m, 50);
+  CHECK(m.out.relay && m.out.idle);
+
+  for (int line = 0; line < LINE_COUNT; line++) {
+    // An idle MOSFET that does not close: EyeSight sees an open line in in-line mode
+    sim_init(&m);
+    m.idle_broken[line] = true;
+    m.flags = CMD_FLAG_INLINE;
+    m.host_on = true;
+    run(&m, 300);
+    CHECK(m.st.line[line].fault == FAULT_STUCK && !m.out.relay && !m.out.idle);
+
+    // An idle MOSFET that stays closed: no in-line mode and no press, then a fault
+    sim_init(&m);
+    m.idle_stuck[line] = true;
+    start_host(&m, CMD_FLAG_INLINE);
+    CHECK(!m.out.relay && m.st.line[line].fault == FAULT_NONE);
+    press(&m, line == 0 ? BTN_RES : BTN_MAIN, 100);
+    CHECK(m.st.last_result == PRESS_DRIVER);
+    run(&m, IDLE_STUCK_FAIL_MS);
+    CHECK(m.st.line[line].fault == FAULT_STUCK);
+    CHECK(m.st.line[1 - line].fault == FAULT_NONE);
+  }
+
+  // The relay does not operate: back to tap mode with a fault
+  sim_init(&m);
+  m.relay_stuck_off = true;
+  m.flags = CMD_FLAG_INLINE;
+  m.host_on = true;
+  run(&m, 300);
+  CHECK(m.st.line[0].fault != FAULT_NONE && !m.out.relay && !m.out.idle);
+
+  // A driver who holds RES for 10 s does not cause a fault
+  sim_init(&m);
+  start_host(&m, 0);
+  m.wheel_ohm[0] = 1470.0;
+  run(&m, 10000);
+  m.wheel_ohm[0] = 4020.0;
+  run(&m, 100);
+  CHECK(m.st.line[0].fault == FAULT_NONE);
+
+  // Bit 1 of the flags (CRM relay of Rev 2.3) has no function
+  sim_init(&m);
+  start_host(&m, 0x02u);
+  CHECK(!m.out.relay && !m.out.idle);
 }
 
 static void test_adc_timeout(void) {
   // In-line mode and no ADC result for the wheel input: fault, back to bypass
   struct sim m;
   sim_init(&m);
-  start_host(&m, CMD_FLAG_INLINE_CRP);
-  CHECK(m.out.relay[0]);
+  start_host(&m, CMD_FLAG_INLINE);
+  CHECK(m.out.relay);
   for (uint32_t i = 0; i < 40u; i++) {
     m.now++;
     if (m.now % 50u == 0u) {
@@ -429,10 +513,10 @@ static void test_adc_timeout(void) {
     in.adc_wheel[0] = 0xFFFFu;
     logic_step(&m.st, &in, &m.out);
   }
-  CHECK(m.st.line[0].fault == FAULT_WHEEL_OPEN && !m.out.relay[0]);
+  CHECK(m.st.line[0].fault == FAULT_WHEEL_OPEN && !m.out.relay);
   // No ADC result for the EyeSight monitor: fault in in-line mode, no press in tap mode
   sim_init(&m);
-  start_host(&m, CMD_FLAG_INLINE_CRP);
+  start_host(&m, CMD_FLAG_INLINE);
   for (uint32_t i = 0; i < 100u; i++) {
     m.now++;
     if (m.now % 50u == 0u) {
@@ -444,7 +528,7 @@ static void test_adc_timeout(void) {
     in.adc_es[0] = 0xFFFFu;
     logic_step(&m.st, &in, &m.out);
   }
-  CHECK(m.st.line[0].fault != FAULT_NONE && !m.out.relay[0]);
+  CHECK(m.st.line[0].fault != FAULT_NONE && !m.out.relay);
   press(&m, BTN_RES, 100);
   CHECK(m.st.last_result != PRESS_OK);
 }
@@ -485,7 +569,7 @@ static void test_tap_driver_combinations(void) {
 static void test_status_frame(void) {
   struct sim m;
   sim_init(&m);
-  start_host(&m, CMD_FLAG_INLINE_CRP);
+  start_host(&m, CMD_FLAG_INLINE);
   int frames = 0;
   for (int i = 0; i < 200; i++) {
     run(&m, 1);
@@ -494,10 +578,10 @@ static void test_status_frame(void) {
       const struct can_frame *f = &m.out.status;
       CHECK(f->id == CAN_ID_STATUS && f->dlc == 8u);
       CHECK(protocol_crc8(f->id, f->data, 7) == f->data[7]);
-      CHECK((f->data[0] & 0x47u) == 0x45u); // K1 on, K2 off, link alive, crystal clock
+      CHECK((f->data[0] & 0x47u) == 0x47u); // K1 on, idle resistors on, link alive, crystal clock
       double v = f->data[2] * 16.0 * 2.0 * 3.3 / 4095.0;
       CHECK(v >= 2.2 && v <= 2.4);
-      CHECK((f->data[4] & 0xFu) == LVL_IDLE && (f->data[4] >> 4) == LVL_UNKNOWN);
+      CHECK((f->data[4] & 0xFu) == LVL_IDLE && (f->data[4] >> 4) == LVL_IDLE);
     }
   }
   CHECK(frames == 4);
@@ -514,6 +598,7 @@ int main(void) {
   test_inline_copy();
   test_driver_priority();
   test_faults();
+  test_relay_and_idle();
   test_adc_timeout();
   test_tap_driver_combinations();
   test_status_frame();

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate the KiCad project, the schematic, the 4-layer PCB and the JLCPCB BOM/CPL for the
-Subaru Ascent 2023 EyeSight CAN + in-line cruise switch interposer (Rev 2.3).
+Subaru Ascent 2023 EyeSight CAN + in-line cruise switch interposer (Rev 2.4).
 
-Hardware summary (Rev 2.3). See README.md for the limits and the firmware requirements.
+Hardware summary (Rev 2.4). See README.md for the limits and the firmware requirements.
   - MCU: STM32G0B1RBT6 (LQFP-64, C5143679), FDCAN1 on PB8/PB9, USB DFU on PA11/PA12.
     No button, relay or CAN function is on a pin that the ROM bootloader drives or pulls.
   - Clock: 16 MHz YXC X322516MLB4SI (C13738, CL = 9 pF) + 2x 12 pF C0G (C1547)
@@ -397,8 +397,8 @@ COMPONENTS: list[Comp] = [
             "27": "CH_SET",  # PB0 -> U2
             "28": "CH_DIST_DN",  # PB1 -> U4
             "29": "CH_RES",  # PB2 -> U1
-            "38": "RELAY_EN_CRP",  # PC6 -> Q1 -> K1 (CR+)
-            "39": "RELAY_EN_CRM",  # PC7 -> Q2 -> K2 (CRM)
+            "38": "RELAY_EN",  # PC6 -> Q1 -> K1
+            "39": "CH_IDLE",  # PC7 -> Q2, Q9 (idle resistors)
             "43": "USB_DM",  # PA11 (USB FS DM)
             "44": "USB_DP",  # PA12 (USB FS DP)
             "45": "SWDIO",  # PA13
@@ -610,28 +610,12 @@ COMPONENTS: list[Comp] = [
         "Relay_SMD.pretty/Relay_DPDT_Omron_G6K-2F-Y.kicad_mod",
         {
             "A1": "+5V",
-            "A2": "RELAY_COIL_CRP_N",
-            "11": "ES_CR_P",
-            "12": "WHL_CR_P",
-            "14": "ES_CR_P_IDLE",
-            "21": "WHL_CR_P",
-            "24": "SENSE_WHL_CR_P",
-        },
-        lcsc="C64399",
-        jlc_rot_offset=270,
-        comment="Hongfa HFD4/5-SR DC5 DPDT (-40..85C)",
-    ),
-    Comp(
-        "K2",
-        "HFD4/5-SR",
-        "Relay_SMD.pretty/Relay_DPDT_Omron_G6K-2F-Y.kicad_mod",
-        {
-            "A1": "+5V",
-            "A2": "RELAY_COIL_CRM_N",
-            "11": "ES_CRM",
-            "12": "WHL_CRM",
-            "14": "ES_CRM_IDLE",
+            "A2": "RELAY_COIL_N",
+            "11": "WHL_CR_P",
+            "12": "ES_CR_P",
+            "14": "SENSE_WHL_CR_P",
             "21": "WHL_CRM",
+            "22": "ES_CRM",
             "24": "SENSE_WHL_CRM",
         },
         lcsc="C64399",
@@ -642,7 +626,7 @@ COMPONENTS: list[Comp] = [
         "Q1",
         "AO3400A",
         "Package_TO_SOT_SMD.pretty/SOT-23.kicad_mod",
-        {"1": "RELAY_GATE_CRP", "2": "GND", "3": "RELAY_COIL_CRP_N"},
+        {"1": "RELAY_GATE", "2": "GND", "3": "RELAY_COIL_N"},
         lcsc="C20917",
         jlc_rot_offset=180,
         comment="AO3400A 30V NMOS",
@@ -651,7 +635,7 @@ COMPONENTS: list[Comp] = [
         "D6",
         "1N4148WS",
         "Diode_SMD.pretty/D_SOD-323_HandSoldering.kicad_mod",
-        {"1": "+5V", "2": "RELAY_COIL_CRP_N"},
+        {"1": "+5V", "2": "RELAY_COIL_N"},
         lcsc="C2128",
         jlc_rot_offset=0,
         comment="1N4148WS Flyback Diode",
@@ -660,7 +644,7 @@ COMPONENTS: list[Comp] = [
         "R20",
         "1k",
         "Resistor_SMD.pretty/R_0402_1005Metric.kicad_mod",
-        {"1": "RELAY_EN_CRP", "2": "RELAY_GATE_CRP"},
+        {"1": "RELAY_EN", "2": "RELAY_GATE"},
         lcsc="C11702",
         comment="1k 1%",
     ),
@@ -668,42 +652,35 @@ COMPONENTS: list[Comp] = [
         "R21",
         "10k",
         "Resistor_SMD.pretty/R_0402_1005Metric.kicad_mod",
-        {"1": "RELAY_GATE_CRP", "2": "GND"},
+        {"1": "RELAY_GATE", "2": "GND"},
         lcsc="C25744",
         comment="10k 1% (Fail-Safe Pulldown)",
     ),
-    # K2 (CRM) has its own driver: CRM can stay in copper bypass while CR+ is in MITM mode
+    # Idle resistors of the board: one MCU pin, but one MOSFET for each line. A shared MOSFET would
+    # connect the two lines through 8 kOhm when it is off.
     Comp(
         "Q2",
         "AO3400A",
         "Package_TO_SOT_SMD.pretty/SOT-23.kicad_mod",
-        {"1": "RELAY_GATE_CRM", "2": "GND", "3": "RELAY_COIL_CRM_N"},
+        {"1": "CH_IDLE", "2": "CRG", "3": "SW_IDLE_CRP"},
         lcsc="C20917",
         jlc_rot_offset=180,
-        comment="AO3400A 30V NMOS",
+        comment="AO3400A 30V NMOS (CR+ idle resistor)",
     ),
     Comp(
-        "D8",
-        "1N4148WS",
-        "Diode_SMD.pretty/D_SOD-323_HandSoldering.kicad_mod",
-        {"1": "+5V", "2": "RELAY_COIL_CRM_N"},
-        lcsc="C2128",
-        jlc_rot_offset=0,
-        comment="1N4148WS Flyback Diode",
-    ),
-    Comp(
-        "R38",
-        "1k",
-        "Resistor_SMD.pretty/R_0402_1005Metric.kicad_mod",
-        {"1": "RELAY_EN_CRM", "2": "RELAY_GATE_CRM"},
-        lcsc="C11702",
-        comment="1k 1%",
+        "Q9",
+        "AO3400A",
+        "Package_TO_SOT_SMD.pretty/SOT-23.kicad_mod",
+        {"1": "CH_IDLE", "2": "CRG", "3": "SW_IDLE_CRM"},
+        lcsc="C20917",
+        jlc_rot_offset=180,
+        comment="AO3400A 30V NMOS (CRM idle resistor)",
     ),
     Comp(
         "R39",
         "10k",
         "Resistor_SMD.pretty/R_0402_1005Metric.kicad_mod",
-        {"1": "RELAY_GATE_CRM", "2": "GND"},
+        {"1": "CH_IDLE", "2": "GND"},
         lcsc="C25744",
         comment="10k 1% (Fail-Safe Pulldown)",
     ),
@@ -721,7 +698,7 @@ COMPONENTS: list[Comp] = [
         "R13",
         "3.9k",
         "Resistor_SMD.pretty/R_0402_1005Metric.kicad_mod",
-        {"1": "ES_CR_P_IDLE", "2": "IDLE_CRP_MID"},
+        {"1": "ES_CR_P", "2": "IDLE_CRP_MID"},
         lcsc="C51721",
         comment="3.9k 1% (4.02k Idle)",
     ),
@@ -729,7 +706,7 @@ COMPONENTS: list[Comp] = [
         "R14",
         "120R",
         "Resistor_SMD.pretty/R_0402_1005Metric.kicad_mod",
-        {"1": "IDLE_CRP_MID", "2": "CRG"},
+        {"1": "IDLE_CRP_MID", "2": "SW_IDLE_CRP"},
         lcsc="C25079",
         comment="120R 1% (4.02k Idle)",
     ),
@@ -737,7 +714,7 @@ COMPONENTS: list[Comp] = [
         "R15",
         "3.9k",
         "Resistor_SMD.pretty/R_0402_1005Metric.kicad_mod",
-        {"1": "ES_CRM_IDLE", "2": "IDLE_CRM_MID"},
+        {"1": "ES_CRM", "2": "IDLE_CRM_MID"},
         lcsc="C51721",
         comment="3.9k 1% (4.02k Idle)",
     ),
@@ -745,7 +722,7 @@ COMPONENTS: list[Comp] = [
         "R16",
         "120R",
         "Resistor_SMD.pretty/R_0402_1005Metric.kicad_mod",
-        {"1": "IDLE_CRM_MID", "2": "CRG"},
+        {"1": "IDLE_CRM_MID", "2": "SW_IDLE_CRM"},
         lcsc="C25079",
         comment="120R 1% (4.02k Idle)",
     ),
@@ -1083,7 +1060,7 @@ def kicad_rot_point(lx: float, ly: float, deg: float) -> tuple[float, float]:
 def parse_footprint_pads(comp: Comp) -> tuple[str, list[PadInfo]]:
     fp_path = FP_ROOT / comp.fp_rel
     raw = fp_path.read_text()
-    if comp.ref in ("K1", "K2"):
+    if comp.ref == "K1":
         # Land pattern for the two sources: Omron G6K-2F-Y (pad 2.6..4.4 mm from the center line)
         # and Hongfa HFD4-S (recommended pad 2.1..4.25 mm). The pad is the union: 2.1..4.4 mm.
         assert raw.count("(size 1.8 0.8)") == 8, "unexpected G6K-2F-Y footprint"
