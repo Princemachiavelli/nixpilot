@@ -1,0 +1,16 @@
+diff --git a/tinygrad/runtime/support/system.py b/tinygrad/runtime/support/system.py
+--- a/tinygrad/runtime/support/system.py
++++ b/tinygrad/runtime/support/system.py
+@@ -20,7 +20,11 @@ class FileIOInterface:
+     self.fd:int = fd or os.open(path, flags)
+   def __del__(self):
+     if hasattr(self, 'fd'): os.close(self.fd)
+-  def ioctl(self, request, arg): return fcntl.ioctl(self.fd, request, arg)
++  def ioctl(self, request, arg):
++    # A signal can interrupt a driver ioctl (msgq wakes its readers with SIGUSR2). Python does not retry ioctls (PEP 475), libdrm does.
++    while True:
++      try: return fcntl.ioctl(self.fd, request, arg)
++      except InterruptedError: pass
+   def mmap(self, start, sz, prot, flags, offset): return FileIOInterface._mmap(start, sz, prot, flags, self.fd, offset)
+   def read(self, size=None, binary=False, offset=None):
+     if offset is not None: return os.pread(self.fd, size, offset)

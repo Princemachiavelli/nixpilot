@@ -651,6 +651,13 @@ in
         testFile = ../tests/host/test_modeld_turn_blend_and_blendful.py;
       };
 
+      # A signal during a GPU ioctl must not stop modeld
+      tinygradIoctlEintrTest = mkHostPytestCheck {
+        name = "tinygrad-ioctl-eintr-test";
+        testFile = ../tests/host/test_tinygrad_ioctl_eintr.py;
+        extraEnv = ''export PYTHONPATH="$host/tinygrad_repo:$PYTHONPATH"'';
+      };
+
       # Post-model Python driving stack verification:
       # 1) Hypothesis property-based & stateful tests + route 0000006e fid=39903 full-chain replay into C libsafety
       drivingStackPropertiesTest =
@@ -1517,6 +1524,7 @@ in
           subaru-auto-lock-test = subaruAutoLockTest;
           controlsd-mads-card-test = controlsdMadsCardTest;
           modeld-turn-blend-test = modeldTurnBlendTest;
+          tinygrad-ioctl-eintr-test = tinygradIoctlEintrTest;
           driving-stack-properties-test = drivingStackPropertiesTest;
           driving-stack-smt-test = drivingStackSmtTest;
           driving-stack-tier1-test = drivingStackTier1Test;
