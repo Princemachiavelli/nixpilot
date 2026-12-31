@@ -24,9 +24,11 @@ def test_interrupted_ioctl_is_sent_again(dev):
 
 
 def test_other_errors_are_not_retried(dev):
-    with mock.patch("fcntl.ioctl", side_effect=OSError(22, "EINVAL")) as ioctl:
-        with pytest.raises(OSError):
-            dev.ioctl(0x1234, "arg")
+    with (
+        mock.patch("fcntl.ioctl", side_effect=OSError(22, "EINVAL")) as ioctl,
+        pytest.raises(OSError),
+    ):
+        dev.ioctl(0x1234, "arg")
     assert ioctl.call_count == 1
 
 
