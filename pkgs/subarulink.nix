@@ -5,7 +5,7 @@
   writableTmpDirAsHomeHook,
 }:
 
-python312Packages.buildPythonApplication (_finalAttrs: {
+python312Packages.buildPythonApplication (finalAttrs: {
   pname = "subarulink";
   version = "0.7.21-unstable-2026-12-17";
   pyproject = true;
@@ -41,6 +41,11 @@ python312Packages.buildPythonApplication (_finalAttrs: {
     ++ [
       writableTmpDirAsHomeHook
     ];
+
+  # Python with the subarulink module, for os/modules/subaru-auto-lock.nix
+  passthru.pythonEnv = python312Packages.python.withPackages (_: [
+    (python312Packages.toPythonModule finalAttrs.finalPackage)
+  ]);
 
   meta = {
     description = "CLI and Python package for interacting with MySubaru STARLINK-enabled vehicles";

@@ -20,6 +20,7 @@
     ./qcom-builder.nix
     ./r2-sync.nix
     ./rust-ui.nix
+    ./subaru-auto-lock.nix
     ./systemd-legacy.nix
     ./uefi-boot.nix
     ./usb-gadget.nix

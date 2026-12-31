@@ -631,6 +631,14 @@ in
         pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../tests/host/test_open_wifi.py}" 2>&1 | tee $out
       '';
 
+      # Host tests for the schedule and the lock decision of nixpilot-auto-lock
+      subaruAutoLockTest =
+        pkgs.runCommand "subaru-auto-lock-test" { nativeBuildInputs = [ purePytestPython ]; }
+          ''
+            export NIXPILOT_AUTO_LOCK="${../os/modules/scripts/subaru-auto-lock.py}"
+            pytest -v -o cache_dir="$TMPDIR/pytest-cache" "${../tests/host/test_subaru_auto_lock.py}" 2>&1 | tee $out
+          '';
+
       # Host tests for controlsd MADS pause/resume/EPS-stall guards and card.py cold-boot POST wait
       controlsdMadsCardTest = mkHostPytestCheck {
         name = "controlsd-mads-card-test";
@@ -1506,6 +1514,7 @@ in
           drive-index-test = driveIndexTest;
           drive-analyze-test = driveAnalyzeTest;
           open-wifi-test = openWifiTest;
+          subaru-auto-lock-test = subaruAutoLockTest;
           controlsd-mads-card-test = controlsdMadsCardTest;
           modeld-turn-blend-test = modeldTurnBlendTest;
           driving-stack-properties-test = drivingStackPropertiesTest;

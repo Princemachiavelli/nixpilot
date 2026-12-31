@@ -37,6 +37,7 @@ in
     r2-sync = ../os/modules/r2-sync.nix;
     rtc-offset = ../os/modules/rtc-offset.nix;
     rust-ui = ../os/modules/rust-ui.nix;
+    subaru-auto-lock = ../os/modules/subaru-auto-lock.nix;
     systemd-legacy = ../os/modules/systemd-legacy.nix;
     tailscale = ../os/modules/tailscale.nix;
     uefi-boot = ../os/modules/uefi-boot.nix;

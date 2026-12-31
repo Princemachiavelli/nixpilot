@@ -40,6 +40,7 @@ Complete reference for flake outputs, NixOS modules, library functions, checks, 
 | `tailscale` | Opt-in persistent Tailscale VPN on `/data/tailscale` (`nixpilot.tailscale.enable`) |
 | `wifi-ap` | Local 5 GHz WCN3990 Wi-Fi AP for companion HUD/SSH links |
 | `open-wifi` | Opt-in use of open Wi-Fi networks while offroad (`nixpilot.openWifi.enable`): accepts simple captive portals, prefers saved networks, and allows incoming connections (SSH) only through Tailscale on each network without a password |
+| `subaru-auto-lock` | Opt-in lock of a parked Subaru through MySubaru remote services (`nixpilot.subaruAutoLock.enable`): 60 s after a drive and then each 30 min offroad it asks the car, and locks it when it is unlocked and all doors are closed |
 | `usb-gadget` | Dual-role PMI8998 Type-C OTG & ECM/NCM USB-Ethernet gadget |
 | `live-switch` | `nixpilot-switch`, `nixpilot-profile`, the UI socket, and the systemd targets of a live switch (`nixpilot-ready.target`, `nixpilot-updating.target`) |
 | `boot-health` | `nixpilot-healthy.service` (bad generations fall back with `uefiBoot`; marks the slot good with ABL), boot metrics, and the `last-working` GC root watcher |
