@@ -1,0 +1,321 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Fri, 1 Jan 2027 10:34:08 -0800
+Subject: [PATCH] feat: option --kicad-cli, for texts in the font of KiCad
+
+EasyEDA has other fonts than KiCad, so a text on a small board can get longer
+and touch pads or other texts. With --kicad-cli, kicad-text.js makes a board
+that has only the texts, lets kicad-cli write its Gerber files, and puts the
+lines and areas of these files on the EasyEDA board.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ README.md                        |  1 +
+ README.zh-CN.md                  |  1 +
+ scripts/browser/node-shims/fs.js |  6 ++-
+ scripts/lib/cli-project.js       |  4 +-
+ scripts/lib/convert-project.js   |  2 +-
+ scripts/lib/kicad-text.js        | 81 ++++++++++++++++++++++++++++++++
+ scripts/lib/pcb-convert.js       | 15 ++++++
+ test/bundle.test.js              |  7 +++
+ test/kicad-text.test.js          | 71 ++++++++++++++++++++++++++++
+ 9 files changed, 185 insertions(+), 3 deletions(-)
+ create mode 100644 scripts/lib/kicad-text.js
+ create mode 100644 test/kicad-text.test.js
+
+diff --git a/README.md b/README.md
+index e790e49..3b42b28 100644
+--- a/README.md
++++ b/README.md
+@@ -66,6 +66,7 @@ Options:
+ 
+ - `--bom <file>`: BOM for JLCPCB as CSV, with the columns `Designator` (`R1,R2`), `JLCPCB Part #` and, optionally, `Manufacturer Part`. Adds these numbers to the parts of the schematic and of the board. Parts that are not in the file are not in the BOM of EasyEDA.
+ - `--cpl <file>`: placement file for JLCPCB as CSV, with the columns `Designator`, `Mid X`, `Mid Y`, `Layer` and `Rotation`. The parts get these positions and rotations, and their footprints the opposite change, so nothing moves on the board and the placement file of EasyEDA is correct for JLCPCB (only parts on the top side).
++- `--kicad-cli <path>`: the `kicad-cli` program of KiCad 8 or later. Converts the texts of the board (`gr_text`) to lines as KiCad draws them, because the fonts of EasyEDA have other widths. Without it, the texts stay texts that can be changed.
+ 
+ ### 2) KiCad library directory → EasyEDA Pro library package (.elibz2)
+ 
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 41fc265..1b6b7a2 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -66,6 +66,7 @@ Created eprj3 project at D:/…/eprj3
+ 
+ - `--bom <文件>`：嘉立创 SMT 用的 BOM（CSV），列为 `Designator`（`R1,R2`）、`JLCPCB Part #`，以及可选的 `Manufacturer Part`。这些编号会写入原理图和 PCB 的器件；文件中没有的器件不加入 BOM。
+ - `--cpl <文件>`：嘉立创 SMT 用的坐标文件（CSV），列为 `Designator`、`Mid X`、`Mid Y`、`Layer`、`Rotation`。器件采用其中的坐标和角度，封装做相反的变换，因此板上图形不动，EasyEDA 导出的坐标文件可直接用于嘉立创（仅限顶层器件）。
++- `--kicad-cli <路径>`：KiCad 8 或更高版本的 `kicad-cli` 程序。把 PCB 文字（`gr_text`）转换为与 KiCad 绘制一致的线条，因为 EasyEDA 的字体宽度不同。不使用该选项时，文字仍为可编辑文字。
+ 
+ ### 2) KiCad 库目录 → 嘉立创EDA库包 .elibz2
+ 
+diff --git a/scripts/browser/node-shims/fs.js b/scripts/browser/node-shims/fs.js
+index 88494f5..80aa03d 100644
+--- a/scripts/browser/node-shims/fs.js
++++ b/scripts/browser/node-shims/fs.js
+@@ -19,5 +19,9 @@ module.exports = {
+   mkdirSync: (...a) => impl().mkdirSync(...a),
+   unlinkSync: (...a) => impl().unlinkSync(...a),
+   readdirSync: (...a) => impl().readdirSync(...a),
+-  statSync: (...a) => impl().statSync(...a)
++  statSync: (...a) => impl().statSync(...a),
++  // Only in Node: for the options that start other programs
++  mkdtempSync: (...a) => impl().mkdtempSync(...a),
++  copyFileSync: (...a) => impl().copyFileSync(...a),
++  rmSync: (...a) => impl().rmSync(...a)
+ };
+diff --git a/scripts/lib/cli-project.js b/scripts/lib/cli-project.js
+index 9137604..b71a1f1 100644
+--- a/scripts/lib/cli-project.js
++++ b/scripts/lib/cli-project.js
+@@ -10,7 +10,8 @@ const SCHEMA = [
+   { name: 'project-name', hasValue: true, desc: 'Override project name' },
+   { name: 'pour-fineness', hasValue: true, desc: 'Widest pen for copper pours in mil, 1-8 (default 8; always below the minimum width of the zone)' },
+   { name: 'bom', hasValue: true, desc: 'BOM for JLCPCB (CSV: Designator, JLCPCB Part #, Manufacturer Part): adds the part numbers' },
+-  { name: 'cpl', hasValue: true, desc: 'Placement file for JLCPCB (CSV: Designator, Mid X, Mid Y, Layer, Rotation): uses its positions and rotations' }
++  { name: 'cpl', hasValue: true, desc: 'Placement file for JLCPCB (CSV: Designator, Mid X, Mid Y, Layer, Rotation): uses its positions and rotations' },
++  { name: 'kicad-cli', hasValue: true, desc: 'The kicad-cli program: converts the texts of the board to lines, in the font of KiCad' }
+ ];
+ const ARGUMENTS = 'convert <KiCadProjectDir> <eprj3Dir> [options]';
+ 
+@@ -26,6 +27,7 @@ async function cliProject(script, argv) {
+     pourFineness: opts['pour-fineness'] === undefined ? 8 : Number(opts['pour-fineness']),
+     bom: opts.bom,
+     cpl: opts.cpl,
++    kicadCli: opts['kicad-cli'],
+     log: msg => console.log(msg)
+   });
+   if (result.warnings > 30) console.warn(`  warn: ... ${result.warnings} warnings total`);
+diff --git a/scripts/lib/convert-project.js b/scripts/lib/convert-project.js
+index 1a7051e..a173672 100644
+--- a/scripts/lib/convert-project.js
++++ b/scripts/lib/convert-project.js
+@@ -149,7 +149,7 @@ async function convertProject(srcArg, dstArg, opts = {}) {
+     const pcb = project.ensurePcb(`PCB${pcbIdx++}`);
+     const file = project.pcbFile(pcb);
+     try {
+-      convertPcb(path.join(src, pcbFile), file, pcb, { pourFineness });
++      convertPcb(path.join(src, pcbFile), file, pcb, { pourFineness, kicadCli: opts.kicadCli });
+       project.save();
+       pcbResults.push({ file: pcbFile, output: file, failed: false });
+       log(`  pcb: ${pcbFile} -> ${file}`);
+diff --git a/scripts/lib/kicad-text.js b/scripts/lib/kicad-text.js
+new file mode 100644
+index 0000000..8c16b03
+--- /dev/null
++++ b/scripts/lib/kicad-text.js
+@@ -0,0 +1,81 @@
++'use strict';
++/**
++ * kicad-text.js — the texts of a board as lines, as KiCad draws them.
++ *
++ * EasyEDA has other fonts than KiCad, so a text gets a different width and can
++ * touch pads or other texts. kicad-cli writes a Gerber file of a board that has
++ * only the texts, and the lines and areas of this file go into the EasyEDA board.
++ */
++const fs = require('fs');
++const path = require('path');
++const { execFileSync } = require('child_process');
++const { toMil } = require('./convert-util');
++
++// What a text needs: title_block and property have values for ${...} in a text
++const KEEP = new Set(['version', 'generator', 'generator_version', 'general', 'paper', 'title_block', 'layers', 'setup', 'property', 'gr_text']);
++
++const quote = s => '"' + s.replace(/[\\"]/g, '\\$&').replace(/\n/g, '\\n').replace(/\r/g, '\\r').replace(/\t/g, '\\t') + '"';
++const format = node => (Array.isArray(node) ? `(${node.map(format).join(' ')})` : node.t === 'str' ? quote(node.v) : node.v);
++
++// Gerber text of one layer → { lines: [{ width, points }], areas: [points] }, in mil.
++// Only what KiCad writes for texts; all other commands are an error.
++function readGerber(text) {
++  const lines = [], areas = [], apertures = new Map();
++  let scale = null, aperture = null, at = null, area = null, newLine = true;
++  const fail = word => { throw new Error(`Gerber file of the texts: "${word}" is not supported`); };
++  const point = (x, y) => [toMil(x * scale), toMil(y * scale)];
++  for (const raw of text.match(/%[^%]*%|[^%*]+\*/g) || []) {
++    const word = raw.replace(/[%*\s]/g, '');
++    let m;
++    if ((m = /^FSLAX\d(\d)Y\d\1$/.exec(word))) scale = 10 ** -m[1];
++    else if ((m = /^ADD(\d+)C,([\d.]+)$/.exec(word))) apertures.set(m[1], toMil(m[2]));
++    else if ((m = /^D(\d{2,})$/.exec(word))) { aperture = m[1]; newLine = true; }
++    else if (word === 'G36') area = [];
++    else if (word === 'G37') { areas.push(...area.filter(p => p.length > 2)); area = null; newLine = true; }
++    else if ((m = /^(?:G01)?X(-?\d+)Y(-?\d+)D0([12])$/.exec(word))) {
++      const to = point(Number(m[1]), Number(m[2]));
++      if (m[3] === '2') {
++        // A line can continue where the one before it ended
++        newLine = !(at && at[0] === to[0] && at[1] === to[1]) || newLine;
++        if (area) area.push([to]);
++      } else if (area) area[area.length - 1].push(to);
++      else {
++        if (!apertures.has(aperture)) fail(`D${aperture}`);
++        if (newLine) lines.push({ width: apertures.get(aperture), points: [at] });
++        lines[lines.length - 1].points.push(to);
++        newLine = false;
++      }
++      at = to;
++    } else if (!/^(G04.*|T[FAOD].*|MOMM|LPD|G01|G75|G90|M02)$/.test(word)) fail(word);
++  }
++  return { lines, areas };
++}
++
++// Layer name → readGerber() of all gr_text on this layer. `work` is an existing
++// directory for temporary files.
++function drawTexts(root, boardFile, kicadCli, work) {
++  const only = root.filter(n => !Array.isArray(n) || KEEP.has(n[0].v));
++  const layers = new Set(only.filter(n => Array.isArray(n) && n[0].v === 'gr_text')
++    .map(n => n.find(it => Array.isArray(it) && it[0].v === 'layer')[1].v));
++  const found = new Map();
++  if (!layers.size) return found;
++  const dir = fs.mkdtempSync(path.join(work, 'texts-'));
++  try {
++    const board = path.join(dir, 'texts.kicad_pcb');
++    fs.writeFileSync(board, format(only));
++    const project = boardFile.replace(/\.kicad_pcb$/i, '.kicad_pro');
++    if (fs.existsSync(project)) fs.copyFileSync(project, path.join(dir, 'texts.kicad_pro'));
++    for (const layer of layers) {
++      const out = fs.mkdtempSync(path.join(dir, 'layer-'));
++      execFileSync(kicadCli, ['pcb', 'export', 'gerbers', '--layers', layer, '-o', out + '/', board], { stdio: ['ignore', 'ignore', 'inherit'] });
++      const files = fs.readdirSync(out).filter(f => !f.endsWith('.gbrjob'));
++      if (files.length !== 1) throw new Error(`kicad-cli wrote ${files.length} Gerber files for the texts on ${layer}`);
++      found.set(layer, readGerber(fs.readFileSync(path.join(out, files[0]), 'utf8')));
++    }
++  } finally {
++    fs.rmSync(dir, { recursive: true, force: true });
++  }
++  return found;
++}
++
++module.exports = { drawTexts, readGerber };
+diff --git a/scripts/lib/pcb-convert.js b/scripts/lib/pcb-convert.js
+index 60dba1a..62d2c88 100644
+--- a/scripts/lib/pcb-convert.js
++++ b/scripts/lib/pcb-convert.js
+@@ -13,6 +13,7 @@ const {
+   buildFootprintRecords, flipY, arcSweep
+ } = require('./kicad-to-eprj3');
+ const { uuid, randId, writeRecords } = require('./eprj3');
++const { drawTexts } = require('./kicad-text');
+ const { findViolation } = require('./hostpath');
+ const { splitRing, inset, groupRings } = require('./polygon');
+ const { toMil, r2, docHead, metaRec, nextGge, warn } = require('./convert-util');
+@@ -468,6 +469,7 @@ function convertPcb(srcFile, dst, pcb, opts = {}) {
+         }
+       }
+     } else if (head === 'gr_text') {
++      if (opts.kicadCli) continue; // see below: the lines of all texts
+       const val = typeof node[1]?.v === 'string' ? node[1].v : '';
+       if (!val) continue;
+       push('STRING', pcbString(node, val));
+@@ -480,6 +482,19 @@ function convertPcb(srcFile, dst, pcb, opts = {}) {
+     }
+   }
+ 
++  if (opts.kicadCli) {
++    for (const [layer, { lines, areas }] of drawTexts(root, srcFile, opts.kicadCli, path.dirname(dst))) {
++      const common = { ...pcbLineCommon, netName: '', layerId: layerToId(layer) };
++      const pathOf = ([first, ...others]) => [...first, 'L', ...others.flat()];
++      for (const { width, points } of lines) push('POLY', { ...common, width, path: pathOf(points), polyType: 'NORMAL' });
++      for (const points of areas) {
++        push('FILL', {
++          ...common, width: 0.2, fillStyle: 'SOLID', path: [pathOf(points)], isBridgingCopper: false, networkList: [], refs: []
++        });
++      }
++    }
++  }
++
+   // Stitch Edge.Cuts line segments into (closed where possible) outline polylines
+   for (const chain of chainSegments(openSegments)) {
+     const closed = Math.hypot(chain[0] - chain[chain.length - 2], chain[1] - chain[chain.length - 1]) < 0.5;
+diff --git a/test/bundle.test.js b/test/bundle.test.js
+index e8ee36c..1159e8b 100644
+--- a/test/bundle.test.js
++++ b/test/bundle.test.js
+@@ -44,6 +44,13 @@ async function main() {
+     assert(typeof api.convertProject === 'function' && typeof api.convertProjectFiles === 'function'
+       && typeof api.zipStore === 'function', 'bundle exposes the conversion API');
+ 
++    // The bundle replaces fs by a facade, which needs all functions that lib uses.
++    const facade = require('../scripts/browser/node-shims/fs');
++    const lib = path.join(ROOT, 'scripts', 'lib');
++    const source = fs.readdirSync(lib).filter(f => f.endsWith('.js')).map(f => fs.readFileSync(path.join(lib, f), 'utf8')).join('\n');
++    const absent = [...new Set([...source.matchAll(/\bfs\.([a-zA-Z]+)/g)].map(m => m[1]))].filter(f => !(f in facade));
++    assert(absent.length === 0, 'the fs facade has every function that the converter uses', absent.join(', '));
++
+     // ---- Node CLI ----
+     const outDir = path.join(tmp, 'cli-out');
+     const cli = run([BUNDLE, 'convert', EXAMPLE, outDir, '--project-name', 'kicad-project']);
+diff --git a/test/kicad-text.test.js b/test/kicad-text.test.js
+new file mode 100644
+index 0000000..b5bf7c9
+--- /dev/null
++++ b/test/kicad-text.test.js
+@@ -0,0 +1,71 @@
++'use strict';
++// --kicad-cli: the texts of a board as the lines that KiCad draws. The test has its own small "kicad-cli".
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const fs = require('fs');
++const os = require('os');
++const path = require('path');
++const { board, convert, MIL, near } = require('./helper');
++const { readGerber } = require('../scripts/lib/kicad-text');
++
++const HEAD = '%TF.GenerationSoftware,KiCad,Pcbnew,10.0.0*%\n%FSLAX46Y46*%\nG04 Gerber Fmt 4.6*\n%MOMM*%\n%LPD*%\nG01*\nG04 APERTURE LIST*\n'
++  + '%ADD10C,0.150000*%\n%ADD11C,0.200000*%\nG04 APERTURE END LIST*\n';
++const LINES = HEAD + 'D10*\nX1000000Y-2000000D02*\nX2000000Y-2000000D01*\nX2000000Y-3000000D01*\n'
++  + 'X2000000Y-3000000D02*\nX4000000Y-3000000D01*\nX5000000Y-5000000D02*\nX5500000Y-5000000D01*\n'
++  + 'D11*\nX5500000Y-5000000D02*\nX6000000Y-5000000D01*\nM02*\n';
++const AREA = HEAD + 'G36*\nX0Y0D02*\nX1000000Y0D01*\nX1000000Y-1000000D01*\nX0Y0D01*\nG37*\nM02*\n';
++
++test('a Gerber file becomes lines: joined where they continue with one width', () => {
++  const { lines, areas } = readGerber(LINES);
++  const mm = lines.map(l => [l.width / MIL, l.points.flat().map(v => Number((v / MIL).toFixed(4)))]);
++  assert.deepEqual(mm.map(([, p]) => p), [[1, -2, 2, -2, 2, -3, 4, -3], [5, -5, 5.5, -5], [5.5, -5, 6, -5]]);
++  assert.ok(near(mm[0][0], 0.15, 1e-4) && near(mm[2][0], 0.2, 1e-4));
++  assert.deepEqual(areas, []);
++});
++test('a filled letter becomes an area', () => {
++  const { lines, areas } = readGerber(AREA);
++  assert.equal(lines.length, 0);
++  assert.equal(areas.length, 1);
++  assert.equal(areas[0].length, 4);
++});
++test('an unknown command is an error', () => {
++  assert.throws(() => readGerber(HEAD + '%LPC*%\n'), /"LPC" is not supported/);
++  assert.throws(() => readGerber(HEAD + 'D10*\nX0Y0D03*\n'), /"X0Y0D03" is not supported/);
++  assert.throws(() => readGerber(HEAD + 'D12*\nX0Y0D02*\nX1Y0D01*\n'), /"D12" is not supported/);
++});
++
++test('the board has the lines in place of its texts', { skip: process.platform === 'win32' }, () => {
++  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'k2e-cli-'));
++  try {
++    const cli = path.join(tmp, 'kicad-cli'), seen = path.join(tmp, 'seen.json');
++    fs.writeFileSync(cli, `#!${process.execPath}
++const fs = require('fs'), args = process.argv.slice(2), layer = args[args.indexOf('--layers') + 1];
++const board = args[args.length - 1];
++fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify({ args, board: fs.readFileSync(board, 'utf8'),
++  project: fs.existsSync(board.replace('_pcb', '_pro')) }) + '\\n');
++const out = args[args.indexOf('-o') + 1];
++fs.writeFileSync(out + 'texts.gbr', layer === 'F.SilkS' ? ${JSON.stringify(LINES)} : ${JSON.stringify(AREA)});
++fs.writeFileSync(out + 'texts-job.gbrjob', '{}');
++`, { mode: 0o755 });
++    const { docs, of } = convert({
++      'demo.kicad_pro': '{}',
++      'demo.kicad_pcb': board(String.raw`(title_block (rev "2"))
++        (gr_text "A \"${'$'}{REVISION}\"\nB" (at 1 2) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
++        (gr_text "C" (at 1 2) (layer "B.SilkS") (effects (font (face "Arial") (size 1 1)) (justify mirror)))
++        (segment (start 0 0) (end 5 0) (width 0.2) (layer "F.Cu") (net 1))`)
++    }, ['--kicad-cli', cli]);
++    const calls = fs.readFileSync(seen, 'utf8').trim().split('\n').map(l => JSON.parse(l));
++    assert.equal(calls.length, 2);
++    assert.ok(calls[0].project);
++    assert.ok(calls[0].board.includes(String.raw`(gr_text "A \"${'$'}{REVISION}\"\nB" (at 1 2)`), calls[0].board);
++    assert.ok(calls[0].board.includes('(title_block (rev "2"))'));
++    assert.ok(!calls[0].board.includes('segment'));
++    const pcb = of('PCB')[0];
++    assert.equal(pcb.of('STRING').length, 0);
++    assert.deepEqual(pcb.of('POLY').filter(r => r.body.layerId === 3).map(r => r.body.path.length), [9, 5, 5]);
++    assert.deepEqual(pcb.of('FILL').map(r => r.body.layerId), [4]);
++    assert.ok(docs.length > 0);
++  } finally {
++    fs.rmSync(tmp, { recursive: true, force: true });
++  }
++});

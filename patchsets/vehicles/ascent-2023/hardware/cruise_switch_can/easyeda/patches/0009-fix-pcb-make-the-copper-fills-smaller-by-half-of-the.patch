@@ -1,0 +1,550 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Fri, 1 Jan 2027 10:24:11 -0800
+Subject: [PATCH] fix(pcb): make the copper fills smaller by half of the pen
+
+EasyEDA draws the edge of a poured area with a round pen of `fineness` mil.
+The converter stored the fill of KiCad without a change and used a pen of
+8 mil, so all copper areas grew by 0.1 mm: a clearance of 0.18 mm became
+0.08 mm. A fill with holes also kept the lines that KiCad uses to connect
+the holes with the edge, and the pen drew copper along them.
+
+polygon.js separates the holes and moves each ring by half of the pen to the
+copper side. The pen is thinner than the minimum width of the zone, so no
+connection is lost; the converter gives a warning if one is. Fills of KiCad 5
+are for a pen already and do not change.
+
+test/polygon.test.js compares random shapes with the distance to the edge.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ README.md                  |   2 +-
+ scripts/browser/entry.js   |   2 +-
+ scripts/convert-kicad.js   |   2 +-
+ scripts/lib/pcb-convert.js |  39 +++++--
+ scripts/lib/polygon.js     | 224 +++++++++++++++++++++++++++++++++++++
+ test/polygon.test.js       |  73 ++++++++++++
+ test/pour.test.js          |  52 +++++++++
+ test/smoke.js              |   4 +-
+ 8 files changed, 384 insertions(+), 14 deletions(-)
+ create mode 100644 scripts/lib/polygon.js
+ create mode 100644 test/polygon.test.js
+ create mode 100644 test/pour.test.js
+
+diff --git a/README.md b/README.md
+index 44c14b6..65bb699 100644
+--- a/README.md
++++ b/README.md
+@@ -157,7 +157,7 @@ Output strictly follows the official format documentation from [easyeda-format-s
+ | pad nets / oval drills | `PAD_NET` (component-pad binding) + `NET` index records / `holeType ROUND` width×height |
+ | `segment` / `arc` (PCB traces) | `FILL` on the corresponding layer (straight tracks as closed thin polygons; track arcs as closed polygons with `ARC` segments) |
+ | `via` | `VIA` (net, hole and pad diameters) |
+-| `zone` | `POUR` (`pourType`/`keepIsland`) + one `POURED` per zone/layer (`pourFill`, head id linked to the `POUR`); keepouts → `REGION` (`regionType PROHIBIT` + `prohibitType`) |
++| `zone` | `POUR` (`pourType`/`keepIsland`) + one `POURED` per zone/layer (`pourFill`, head id linked to the `POUR`; smaller by half of the pen that EasyEDA draws it with); keepouts → `REGION` (`regionType PROHIBIT` + `prohibitType`) |
+ | `dimension` (aligned/orthogonal/radial/leader) | `DIMENSION` (`dimensionType LENGTH-CONSTRAINT` + `controlDot`) |
+ | `gr_line` / `gr_arc` / `gr_rect` / `gr_poly` / `gr_circle` / `bezier` | `LINE` / `ARC` / closed `POLY` (circles as `["CIRCLE",…]` paths, beziers as `"C"`-segment paths) |
+ | `gr_text` | `STRING` (alignment origin, mirroring, knockout→reverse) |
+diff --git a/scripts/browser/entry.js b/scripts/browser/entry.js
+index 33ce6eb..b44b4c5 100644
+--- a/scripts/browser/entry.js
++++ b/scripts/browser/entry.js
+@@ -27,7 +27,7 @@ if (env.isNode) {
+ 
+ const PROJECT_SCHEMA = [
+   { name: 'project-name', hasValue: true, desc: 'Override project name' },
+-  { name: 'pour-fineness', hasValue: true, desc: 'Copper pour fill fineness 1-8 (default 8)' }
++  { name: 'pour-fineness', hasValue: true, desc: 'Widest pen for copper pours in mil, 1-8 (default 8; always below the minimum width of the zone)' }
+ ];
+ 
+ /**
+diff --git a/scripts/convert-kicad.js b/scripts/convert-kicad.js
+index 28aa17e..3ceabfd 100644
+--- a/scripts/convert-kicad.js
++++ b/scripts/convert-kicad.js
+@@ -42,7 +42,7 @@ const { convertProject } = require('./lib/convert-project');
+ 
+ const schema = [
+   { name: 'project-name', hasValue: true, desc: 'Override project name' },
+-  { name: 'pour-fineness', hasValue: true, desc: 'Copper pour fill fineness 1-8 (default 8; lower is faster/coarser)' }
++  { name: 'pour-fineness', hasValue: true, desc: 'Widest pen for copper pours in mil, 1-8 (default 8; always below the minimum width of the zone)' }
+ ];
+ 
+ async function main() {
+diff --git a/scripts/lib/pcb-convert.js b/scripts/lib/pcb-convert.js
+index 7da399a..f00c607 100644
+--- a/scripts/lib/pcb-convert.js
++++ b/scripts/lib/pcb-convert.js
+@@ -14,6 +14,7 @@ const {
+ } = require('./kicad-to-eprj3');
+ const { uuid, randId, writeRecords } = require('./eprj3');
+ const { findViolation } = require('./hostpath');
++const { splitRing, inset, groupRings } = require('./polygon');
+ const { toMil, r2, docHead, metaRec, nextGge, warn } = require('./convert-util');
+ const PCB_CONFIG = require('./pcb-config.json');
+ 
+@@ -65,6 +66,7 @@ const MIL_PER_MM = 39.37007874015748;
+ function convertPcb(srcFile, dst, pcb, opts = {}) {
+   const pourFineness = opts.pourFineness || 8;
+   const root = parseSex(fs.readFileSync(srcFile, 'utf8'));
++  const version = parseInt((findSub(root, 'version') || [])[0], 10) || 0;
+ 
+   // (net <num> "<name>") table at board level
+   const netNames = {};
+@@ -413,7 +415,7 @@ function convertPcb(srcFile, dst, pcb, opts = {}) {
+     } else if (head === 'dimension') {
+       convertDimension(node, push);
+     } else if (head === 'zone') {
+-      convertZone(node, { netNames, usedNets, push, pourFineness, copperLayerNames });
++      convertZone(node, { netNames, usedNets, push, pourFineness, copperLayerNames, version });
+     } else if (!['kicad_pcb', 'version', 'generator', 'generator_version', 'general', 'paper', 'layers', 'setup', 'net', 'property', 'images', 'group', 'embedded_fonts'].includes(head)) {
+       warn(`pcb: unhandled "${head}" skipped`);
+     }
+@@ -638,11 +640,23 @@ function convertDimension(node, push) {
+ }
+ 
+ // zone → POUR (+POURED per filled_polygon) or REGION for keepouts
+-function convertZone(node, { netNames, usedNets, push, pourFineness, copperLayerNames = [] }) {
++//
++// EasyEDA draws the edge of a fill with a round pen of `fineness` mil, which
++// makes the copper larger by half of the pen. The stored fill is smaller by the
++// same distance. The pen must be thinner than the minimum width of the zone. One
++// mil less, because the areas of KiCad are some micrometers too narrow at round
++// corners.
++const PEN_GAP = 2000; // nm; else the pen touches the edge of a keep-out area
++
++function convertZone(node, { netNames, usedNets, push, pourFineness, copperLayerNames = [], version = 0 }) {
+   // POUR.width is stored in mm in eprj3 files (real exports: 0.2) even though
+   // every other PCB coordinate is mil.
+   const minThick = findSub(node, 'min_thickness');
+   const width = minThick ? parseFloat(minThick[0]) || 0.2 : 0.2;
++  // KiCad 5 has the same pen: its fills are already smaller.
++  const isKicad5 = version > 0 && version < 20200000 && !findSub(node, 'filled_areas_thickness');
++  const widest = Math.floor(toMil(width) + 1e-6) - (isKicad5 ? 0 : 1);
++  const pen = Math.max(1, Math.min(pourFineness || 8, widest));
+   const nameArr = findSub(node, 'name');
+   const prioArr = findSub(node, 'priority');
+   const keepout = findSubNode(node, 'keepout');
+@@ -728,7 +742,7 @@ function convertZone(node, { netNames, usedNets, push, pourFineness, copperLayer
+       partitionId: '', groupId: 0, locked: false, zIndex: -1,
+       netName, layerId: layerToId(lname), width,
+       name: (nameArr && nameArr[0]) || `POUR${order + 1}`, order,
+-      path: polys, pourType: { pourType: 'SOLID', fineness: pourFineness || 8 }, keepIsland: false
++      path: polys, pourType: { pourType: 'SOLID', fineness: pen }, keepIsland: false
+     }, pourId);
+     // poured fill results: one POURED per zone+layer, head id = ["POURED", pourId].
+     // POURED.pourFill paths use the 0.254 mm unit (10 mil, like schematic data),
+@@ -742,9 +756,14 @@ function convertZone(node, { netNames, usedNets, push, pourFineness, copperLayer
+       if (fpLayer && fpLayer[0] !== lname) continue;
+       const pts = extractPts(it);
+       if (!pts || pts.length < 3) continue;
+-      const flat = [];
+-      for (const p of pts) flat.push(r2(toFillUnit(p.x)), r2(-toFillUnit(p.y)));
+-      pourFill.push({ id: randId(), strokeWidth: 0, fill: true, path: [[flat[0], flat[1], 'L', ...flat.slice(2), flat[0], flat[1]]] });
++      const rings = splitRing(pts.map(p => [Math.round(p.x * 1e6), Math.round(-p.y * 1e6)]));
++      const fill = isKicad5 ? rings : inset(rings, pen * 25400 / 2 + PEN_GAP);
++      if (!fill || fill.length !== rings.length) {
++        warn(`zone on ${lname}: the copper has a part that is narrower than the pen of ${pen} mil`);
++      }
++      for (const area of groupRings(fill || rings)) {
++        pourFill.push({ id: randId(), strokeWidth: 0, fill: true, path: area.map(fillPath) });
++      }
+     }
+     if (pourFill.length) {
+       push('POURED', { pourFill }, JSON.stringify(['POURED', pourId]));
+@@ -770,9 +789,11 @@ function rectDescriptor(poly) {
+   return ['R', minX, maxY, r2(maxX - minX), r2(maxY - minY), 0, 0];
+ }
+ 
+-// KiCad mm → 0.254 mm canvas unit (10 mil) — the POURED fill coordinate unit.
+-function toFillUnit(mm) {
+-  return mm / 0.254;
++// Ring in nanometers → closed path in 0.254 mm canvas units (10 mil), the
++// coordinate unit of POURED.
++function fillPath(ring) {
++  const [first, ...others] = ring.map(p => p.map(v => Math.round(v / 254) / 1000));
++  return [...first, 'L', ...others.flat(), ...first];
+ }
+ 
+ // Mirror a footprint-local geometry primitive across the X axis (y → -y) for
+diff --git a/scripts/lib/polygon.js b/scripts/lib/polygon.js
+new file mode 100644
+index 0000000..943521f
+--- /dev/null
++++ b/scripts/lib/polygon.js
+@@ -0,0 +1,224 @@
++'use strict';
++/**
++ * polygon.js — the copper areas of KiCad, smaller by a distance.
++ *
++ * EasyEDA draws the edge of a poured area with a round pen, which makes the area
++ * larger by half of the pen on all sides. The stored area must be smaller by the
++ * same distance. KiCad's zone filler leaves no part that is narrower than the
++ * minimum width of the zone, so a pen below that width loses no connection.
++ *
++ * Coordinates are nanometers. Points are [x, y]; a ring is a list of points that
++ * does not repeat the first one. The copper is on the left side of each ring: an
++ * outer ring is counterclockwise (Y up), a hole is clockwise.
++ */
++
++const ARC_STEP = Math.PI / 32;
++
++function area(ring) {
++  let twice = 0;
++  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
++    twice += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
++  }
++  return twice / 2;
++}
++
++// KiCad writes an area with holes as one ring: a line that goes to the hole and
++// comes back connects each hole with the edge. Remove these lines.
++// Returns the outer ring(s) and the holes.
++function splitRing(points) {
++  const pts = points.filter((p, i) => {
++    const q = points[(i + points.length - 1) % points.length];
++    return p[0] !== q[0] || p[1] !== q[1];
++  });
++  const n = pts.length;
++  const next = pts.map((_, i) => (i + 1) % n);
++  const prev = pts.map((_, i) => (i + n - 1) % n);
++  const alive = pts.map(() => true);
++  const waiting = new Map(); // "from>to" → edges (edge i goes from point i to point i + 1)
++  for (let i = 0; i < n; i++) {
++    const from = pts[i].join(), to = pts[(i + 1) % n].join();
++    const back = waiting.get(to + '>' + from);
++    if (!back || !back.length) {
++      const key = from + '>' + to;
++      if (waiting.has(key)) waiting.get(key).push(i); else waiting.set(key, [i]);
++      continue;
++    }
++    const j = back.pop();
++    const [a, b, c, d] = [prev[j], next[j], prev[i], next[i]];
++    if (a !== i) { next[a] = d; prev[d] = a; }
++    if (b !== i) { next[c] = b; prev[b] = c; }
++    alive[i] = alive[j] = false;
++  }
++  const rings = [];
++  for (let i = 0; i < n; i++) {
++    if (!alive[i]) continue;
++    const ring = [];
++    for (let e = i; alive[e]; e = next[e]) { ring.push(pts[e]); alive[e] = false; }
++    if (ring.length > 2 && area(ring) !== 0) rings.push(ring);
++  }
++  const largest = rings.reduce((m, r) => (Math.abs(area(r)) > Math.abs(m) ? area(r) : m), 0);
++  if (largest < 0) for (const r of rings) r.reverse();
++  return rings;
++}
++
++// Points that are on the line between their neighbors have no direction change.
++function withoutStraightPoints(ring) {
++  const out = ring.slice();
++  for (let i = 0; i < out.length && out.length > 3;) {
++    const a = out[(i + out.length - 1) % out.length], p = out[i], b = out[(i + 1) % out.length];
++    const ux = p[0] - a[0], uy = p[1] - a[1], vx = b[0] - p[0], vy = b[1] - p[1];
++    const off = Math.abs(ux * vy - uy * vx) / (Math.hypot(b[0] - a[0], b[1] - a[1]) || 1);
++    if (off < 0.5 && ux * vx + uy * vy > 0) out.splice(i, 1);
++    else i++;
++  }
++  return out;
++}
++
++// The ring moved by d to the copper side. At an inner corner of the copper it
++// follows an arc. At an outer corner the two lines are cut at their crossing. If
++// an edge is too short for that, the lines go on and cross other lines: trace()
++// leaves out what is behind a crossing.
++// Returns the points, and for each point whether a moved edge starts there.
++function moveRing(ring, d) {
++  const n = ring.length;
++  const edges = ring.map((p, i) => {
++    const q = ring[(i + 1) % n];
++    const length = Math.hypot(q[0] - p[0], q[1] - p[1]);
++    return { length, ux: (q[0] - p[0]) / length, uy: (q[1] - p[1]) / length };
++  });
++  const corners = ring.map((_, i) => {
++    const e = edges[(i + n - 1) % n], f = edges[i];
++    const cross = e.ux * f.uy - e.uy * f.ux, dot = e.ux * f.ux + e.uy * f.uy;
++    return { cross, dot, cut: cross >= 0 ? d * cross / Math.max(1 + dot, 1e-12) : 0 };
++  });
++  const short = edges.map((e, i) => corners[i].cut + corners[(i + 1) % n].cut >= e.length);
++  const out = [];
++  ring.forEach(([x, y], i) => {
++    const e = edges[(i + n - 1) % n], f = edges[i], { cross, dot, cut } = corners[i];
++    const from = [x - e.uy * d, y + e.ux * d], to = [x - f.uy * d, y + f.ux * d];
++    if (cross < 0) {
++      const start = Math.atan2(e.ux, -e.uy), turn = Math.atan2(cross, dot);
++      const steps = Math.max(1, Math.ceil(-turn / ARC_STEP));
++      out.push({ p: from });
++      for (let k = 1; k < steps; k++) {
++        const a = start + turn * k / steps;
++        out.push({ p: [x + d * Math.cos(a), y + d * Math.sin(a)] });
++      }
++      out.push({ p: to, edge: true });
++    } else if (cut < 1 || (!short[(i + n - 1) % n] && !short[i])) {
++      out.push({ p: [from[0] - e.ux * cut, from[1] - e.uy * cut], edge: true });
++    } else {
++      out.push({ p: from }, { p: [x, y] }, { p: to, edge: true });
++    }
++  });
++  return out;
++}
++
++function distanceToSegment([x, y], [x1, y1], [x2, y2]) {
++  const dx = x2 - x1, dy = y2 - y1;
++  const t = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy || 1)));
++  return Math.hypot(x - x1 - t * dx, y - y1 - t * dy);
++}
++
++// Segments of the moved rings, each with its crossings { t, other, s } in order
++function crossings(rings) {
++  const segments = [];
++  for (const ring of rings) {
++    const first = segments.length;
++    ring.forEach(({ p, edge }, i) => {
++      const q = ring[(i + 1) % ring.length].p;
++      segments.push({
++        p, q, edge, cuts: [], seen: new Set(),
++        next: i + 1 < ring.length ? first + i + 1 : first,
++        minX: Math.min(p[0], q[0]), maxX: Math.max(p[0], q[0]),
++        minY: Math.min(p[1], q[1]), maxY: Math.max(p[1], q[1])
++      });
++    });
++  }
++  let active = [];
++  for (const i of segments.map((_, k) => k).sort((a, b) => segments[a].minX - segments[b].minX)) {
++    const a = segments[i];
++    active = active.filter(j => segments[j].maxX >= a.minX);
++    for (const j of active) {
++      const b = segments[j];
++      if (b.minY > a.maxY || b.maxY < a.minY || a.next === j || b.next === i) continue;
++      const rx = a.q[0] - a.p[0], ry = a.q[1] - a.p[1], sx = b.q[0] - b.p[0], sy = b.q[1] - b.p[1];
++      const cross = rx * sy - ry * sx;
++      if (cross === 0) continue;
++      const wx = b.p[0] - a.p[0], wy = b.p[1] - a.p[1];
++      const t = (wx * sy - wy * sx) / cross, s = (wx * ry - wy * rx) / cross;
++      if (t < 0 || t >= 1 || s < 0 || s >= 1) continue;
++      a.cuts.push({ t, other: j, s });
++      b.cuts.push({ t: s, other: i, s: t });
++    }
++    active.push(i);
++  }
++  for (const s of segments) s.cuts.sort((a, b) => a.t - b.t);
++  return segments;
++}
++
++// Follow the edge of the smaller area from a point that is on it. At a crossing
++// the edge always goes on with the other line. Returns the ring, or null.
++function trace(segments, start, startT) {
++  const pointAt = (s, t) => [s.p[0] + (s.q[0] - s.p[0]) * t, s.p[1] + (s.q[1] - s.p[1]) * t];
++  const ring = [];
++  let i = start, t = startT, limit = segments.length * 4 + 100;
++  for (;;) {
++    const s = segments[i];
++    const k = s.cuts.findIndex(c => c.t > t);
++    const end = k < 0 ? 1 : s.cuts[k].t;
++    s.seen.add(k < 0 ? s.cuts.length : k);
++    if (i === start && ring.length && t < startT && end >= startT) return ring;
++    if (--limit < 0) return null;
++    ring.push(pointAt(s, end));
++    if (k < 0) { i = s.next; t = -1; } else { i = s.cuts[k].other; t = s.cuts[k].s; }
++  }
++}
++
++// Make the area smaller by d. Returns the rings, or null if that is not possible.
++// A part that is narrower than 2 d is lost. It changes the number of rings when
++// it was a connection between other parts.
++function inset(rings, d) {
++  const source = rings.map(withoutStraightPoints);
++  const segments = crossings(source.map(r => moveRing(r, d)));
++  const clear = p => source.every(ring => ring.every((a, i) =>
++    distanceToSegment(p, a, ring[(i + 1) % ring.length]) >= d - 1));
++  const out = [];
++  for (let i = 0; i < segments.length; i++) {
++    const s = segments[i];
++    if (!s.edge) continue;
++    const length = Math.hypot(s.q[0] - s.p[0], s.q[1] - s.p[1]);
++    for (let k = 0; k <= s.cuts.length; k++) {
++      const from = k ? s.cuts[k - 1].t : 0, to = k < s.cuts.length ? s.cuts[k].t : 1;
++      if (s.seen.has(k) || (to - from) * length < 2000) continue;
++      const t = (from + to) / 2;
++      if (!clear([s.p[0] + (s.q[0] - s.p[0]) * t, s.p[1] + (s.q[1] - s.p[1]) * t])) continue;
++      const ring = trace(segments, i, t);
++      if (!ring) return null;
++      if (ring.length > 2) out.push(ring);
++    }
++  }
++  return out;
++}
++
++function contains(ring, [x, y]) {
++  let inside = false;
++  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
++    const [xi, yi] = ring[i], [xj, yj] = ring[j];
++    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
++  }
++  return inside;
++}
++
++// Rings → one list [outer, ...holes] for each separate area
++function groupRings(rings) {
++  const areas = rings.filter(r => area(r) > 0).map(r => [r]);
++  for (const hole of rings.filter(r => area(r) < 0)) {
++    const around = areas.filter(([outer]) => contains(outer, hole[0]))
++      .sort((a, b) => area(a[0]) - area(b[0]))[0];
++    if (around) around.push(hole);
++  }
++  return areas;
++}
++
++module.exports = { area, splitRing, inset, groupRings, distanceToSegment };
+diff --git a/test/polygon.test.js b/test/polygon.test.js
+new file mode 100644
+index 0000000..c3f7c79
+--- /dev/null
++++ b/test/polygon.test.js
+@@ -0,0 +1,73 @@
++'use strict';
++// scripts/lib/polygon.js: copper areas with holes, made smaller by a distance.
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const { area, splitRing, inset, groupRings, distanceToSegment } = require('../scripts/lib/polygon');
++
++const near = (a, b, tolerance) => assert.ok(Math.abs(a - b) <= tolerance, `${a} is not ${b}`);
++const square = (x, y, size) => [[x, y], [x + size, y], [x + size, y + size], [x, y + size]];
++const inside = (rings, [x, y]) => {
++  let count = 0;
++  for (const ring of rings) ring.forEach(([x1, y1], i) => {
++    const [x2, y2] = ring[(i + 1) % ring.length];
++    if ((y1 > y) !== (y2 > y) && x < (x2 - x1) * (y - y1) / (y2 - y1) + x1) count++;
++  });
++  return count % 2 === 1;
++};
++const edgeDistance = (rings, p) => Math.min(...rings.flatMap(ring =>
++  ring.map((a, i) => distanceToSegment(p, a, ring[(i + 1) % ring.length]))));
++
++// 10 mm square with a 2 mm hole, as KiCad writes it: a line goes to the hole and back
++const withHole = [[0, 0], [1e7, 0], [1e7, 1e7], [0, 1e7], [0, 5e6],
++  [4e6, 5e6], [4e6, 6e6], [6e6, 6e6], [6e6, 4e6], [4e6, 4e6], [4e6, 5e6], [0, 5e6]];
++
++test('splitRing separates a hole from the edge', () => {
++  const rings = splitRing(withHole);
++  assert.deepEqual(rings.map(area).sort((a, b) => a - b), [-4e12, 1e14]);
++});
++test('splitRing gives the same result for a clockwise ring', () => {
++  const rings = splitRing(withHole.slice().reverse());
++  assert.deepEqual(rings.map(area).sort((a, b) => a - b), [-4e12, 1e14]);
++});
++test('the edge moves in, and the hole grows with round corners', () => {
++  const d = 1e5;
++  const [outer, hole] = inset(splitRing(withHole), d).sort((a, b) => area(b) - area(a));
++  near(area(outer), (1e7 - 2 * d) ** 2, 1);
++  near(-area(hole), 4e12 + 4 * 2e6 * d + Math.PI * d * d, 0.01 * d * d);
++});
++test('a part that is narrower than the distance is lost, the remainder stays', () => {
++  // Two squares with a bar of 0.1 mm between them
++  const dumbbell = [[0, 0], [1e6, 0], [1e6, 45e4], [2e6, 45e4], [2e6, 0], [3e6, 0], [3e6, 1e6], [2e6, 1e6],
++    [2e6, 55e4], [1e6, 55e4], [1e6, 1e6], [0, 1e6]];
++  assert.equal(inset([dumbbell], 4e4).length, 1);
++  const parts = inset([dumbbell], 1e5);
++  assert.equal(parts.length, 2);
++  for (const p of parts) near(area(p), 8e5 ** 2, 1e9);
++  assert.deepEqual(inset([square(0, 0, 1e5)], 6e4), []);
++});
++test('groupRings puts each hole in its area', () => {
++  const hole = (x, y) => square(x, y, 1e6).reverse();
++  const areas = groupRings([hole(2e6, 2e6), square(0, 0, 5e6), square(6e6, 0, 5e6), hole(7e6, 1e6), hole(9e6, 1e6)]);
++  assert.deepEqual(areas.map(a => a.length), [2, 3]);
++});
++test('random shapes: the result has all points that are farther from the edge than the distance', () => {
++  let seed = 1;
++  const random = () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; };
++  for (let shape = 0; shape < (Number(process.env.SHAPES) || 200); shape++) {
++    const star = (r0, r1, n) => Array.from({ length: n }, (_, i) => {
++      const r = r0 + (r1 - r0) * random(), a = 2 * Math.PI * (i + random() * 0.9) / n;
++      return [Math.round(r * Math.cos(a)), Math.round(r * Math.sin(a))];
++    });
++    const rings = [star(3e6, 1e7, 8 + Math.floor(random() * 60))];
++    if (random() < 0.5) rings.push(star(5e5, 2e6, 5 + Math.floor(random() * 20)).reverse());
++    const d = 2e4 + random() * 8e5;
++    const result = inset(rings, d);
++    assert.ok(result, `shape ${shape} has no result`);
++    for (let k = 0; k < 300; k++) {
++      const p = [(random() * 2 - 1) * 1e7, (random() * 2 - 1) * 1e7];
++      const distance = edgeDistance(rings, p);
++      if (Math.abs(distance - d) < 0.01 * d + 3000) continue; // arcs are polylines
++      assert.equal(inside(result, p), inside(rings, p) && distance > d, `shape ${shape}, point ${p}`);
++    }
++  }
++});
+diff --git a/test/pour.test.js b/test/pour.test.js
+new file mode 100644
+index 0000000..7840494
+--- /dev/null
++++ b/test/pour.test.js
+@@ -0,0 +1,52 @@
++'use strict';
++// The fill of a zone plus the pen of EasyEDA is the copper of KiCad.
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const { board, convert, near } = require('./helper');
++
++const zone = (layer, minThickness, pts) => `(zone (net 1) (net_name "A") (layer "${layer}") (min_thickness ${minThickness})
++  (polygon (pts (xy 0 0) (xy 30 0) (xy 30 20) (xy 0 20)))
++  (filled_polygon (layer "${layer}") (pts ${pts})))`;
++const square = '(xy 1 1) (xy 11 1) (xy 11 11) (xy 1 11)';
++// A 2 mm hole, which KiCad connects with the edge: (1 5) to (5 5) and back
++const withHole = '(xy 1 5) (xy 5 5) (xy 7 5) (xy 7 7) (xy 5 7) (xy 5 5) (xy 1 5) (xy 1 11) (xy 11 11) (xy 11 1) (xy 1 1)';
++const box = path => {
++  const v = path.filter(n => typeof n === 'number').map(n => n * 0.254);
++  const xs = v.filter((_, i) => i % 2 === 0), ys = v.filter((_, i) => i % 2);
++  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
++};
++const same = (got, want) => assert.ok(got.every((v, i) => near(v, want[i])), JSON.stringify({ got, want }));
++const pours = (text, args) => {
++  const { of, output } = convert({ 'demo.kicad_pcb': text }, args);
++  return { output, pour: of('PCB')[0].of('POUR').map(r => r.body), fill: of('PCB')[0].of('POURED').map(r => r.body.pourFill) };
++};
++
++test('the pen is thinner than the minimum width of the zone', () => {
++  const { pour } = pours(board(zone('F.Cu', 0.2, square) + zone('B.Cu', 0.5, square)));
++  assert.deepEqual(pour.map(p => p.pourType.fineness), [6, 8]); // 0.2 mm = 7.9 mil
++  const thin = pours(board(zone('F.Cu', 0.5, square)), ['--pour-fineness', '3']);
++  assert.equal(thin.pour[0].pourType.fineness, 3);
++});
++test('the fill is smaller by half of the pen and 2 um', () => {
++  const { fill, output } = pours(board(zone('F.Cu', 0.2, square)));
++  const d = 3 * 0.0254 + 0.002;
++  assert.equal(fill[0].length, 1);
++  same(box(fill[0][0].path[0]), [1 + d, -11 + d, 11 - d, -1 - d]);
++  assert.ok(!output.includes('warn:'), output);
++});
++test('a hole becomes a path of its own, and is larger', () => {
++  const { fill } = pours(board(zone('F.Cu', 0.2, withHole)));
++  const d = 3 * 0.0254 + 0.002;
++  assert.equal(fill[0].length, 1);
++  assert.equal(fill[0][0].path.length, 2);
++  same(box(fill[0][0].path[1]), [5 - d, -7 - d, 7 + d, -5 + d]);
++});
++test('a part that is narrower than the pen gives a warning', () => {
++  const bar = '(xy 1 1) (xy 5 1) (xy 5 2.95) (xy 9 2.95) (xy 9 1) (xy 13 1) (xy 13 5) (xy 9 5) (xy 9 3.05) (xy 5 3.05) (xy 5 5) (xy 1 5)';
++  assert.match(pours(board(zone('F.Cu', 0.2, bar))).output, /narrower than the pen of 6 mil/);
++});
++test('the fills of KiCad 5 are already smaller', () => {
++  const { pour, fill } = pours(board(zone('F.Cu', 0.2, square)).replace('20241229', '20171130'));
++  assert.equal(pour[0].pourType.fineness, 7);
++  same(box(fill[0][0].path[0]), [1, -11, 11, -1]);
++});
+diff --git a/test/smoke.js b/test/smoke.js
+index 5b6b63d..38fcaa9 100644
+--- a/test/smoke.js
++++ b/test/smoke.js
+@@ -423,8 +423,8 @@ function main() {
+     const pour = pours.find(r => r.body.name === 'zone1');
+     const pour2 = pours.find(r => r.body.name === 'zone2');
+     const poured = pcbDoc.records.find(r => r.type === 'POURED');
+-    assert(pour && pour.body.netName === 'VCC' && pour.body.layerId === 1 && pour.body.pourType.fineness === 8,
+-      'zone becomes a POUR on F.Cu with its net (default fineness 8)');
++    assert(pour && pour.body.netName === 'VCC' && pour.body.layerId === 1 && pour.body.pourType.fineness === 6,
++      'zone becomes a POUR on F.Cu with its net (pen below the 0.2 mm minimum width)');
+     assert(pour2 && pour2.body.netName === 'GND', 'zone (net "GND") keeps the name-string net');
+     assert(poured && pour && poured.head.id === JSON.stringify(['POURED', pour.head.id]) && poured.body.pourFill.length >= 1,
+       'filled_polygon becomes a POURED linked to the POUR');

@@ -1,0 +1,173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Fri, 1 Jan 2027 10:24:44 -0800
+Subject: [PATCH] feat(pcb): convert clearances and thermal reliefs to design
+ rules
+
+The board had the clearances and thermal reliefs of the JLCPCB template. The
+DRC then checked values that the board was not made for, and "Rebuild
+copper" made different copper areas.
+
+Use the clearance of the net class, of the board edge and of the holes from
+the .kicad_pro, and the clearance, thermal gap, spoke width and connection
+of the zones. EasyEDA has one rule for all copper areas: with different
+zones the smallest values apply, and the converter gives a warning.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ scripts/lib/pcb-convert.js | 57 +++++++++++++++++++++++++++++++++++++-
+ test/rules.test.js         | 57 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 113 insertions(+), 1 deletion(-)
+ create mode 100644 test/rules.test.js
+
+diff --git a/scripts/lib/pcb-convert.js b/scripts/lib/pcb-convert.js
+index f3134d1..25b1aef 100644
+--- a/scripts/lib/pcb-convert.js
++++ b/scripts/lib/pcb-convert.js
+@@ -55,13 +55,38 @@ function readProjectDesign(pcbFile) {
+       netclass: cls,
+       minTrackWidth: rules.min_track_width,
+       minViaDiameter: rules.min_via_diameter,
+-      minHoleDiameter: rules.min_through_hole_diameter
++      minHoleDiameter: rules.min_through_hole_diameter,
++      clearance: Math.max(cls.clearance || 0, rules.min_clearance || 0),
++      edgeClearance: rules.min_copper_edge_clearance,
++      holeClearance: rules.min_hole_clearance
+     };
+   } catch (e) {
+     return { netclass: {} };
+   }
+ }
+ 
++// Clearance and thermal relief of the zones in mm. EasyEDA has one rule for all
++// copper areas: the smallest values are used when the zones are different.
++function readZoneRules(root) {
++  const zones = root.slice(1).filter(n => Array.isArray(n) && n[0].v === 'zone' && !findSubNode(n, 'keepout'));
++  const smallest = (parent, name) => {
++    const values = new Set(zones.map(z => findSub(findSubNode(z, parent) || [], name)).filter(Boolean).map(v => parseFloat(v[0])));
++    if (values.size > 1) warn(`zones with different ${name}: the design rule has the smallest (${Math.min(...values)} mm)`);
++    return values.size ? Math.min(...values) : null;
++  };
++  // (connect_pads (clearance X)): thermal relief; with "yes": solid, "no": none,
++  // "thru_hole_only": solid for SMD pads
++  const modes = new Set(zones.map(z => (findSubNode(z, 'connect_pads') || [])[1]?.v || ''));
++  const mode = modes.size === 1 ? [...modes][0] : '';
++  return {
++    clearance: smallest('connect_pads', 'clearance'),
++    gap: smallest('fill', 'thermal_gap'),
++    spoke: smallest('fill', 'thermal_bridge_width'),
++    smd: { yes: 'DIRECT', thru_hole_only: 'DIRECT', no: 'NON_CONNECT' }[mode] || 'DIVERGENCE',
++    thru: { yes: 'DIRECT', no: 'NON_CONNECT' }[mode] || 'DIVERGENCE'
++  };
++}
++
+ const MIL_PER_MM = 39.37007874015748;
+ 
+ function convertPcb(srcFile, dst, pcb, opts = {}) {
+@@ -143,6 +168,24 @@ function convertPcb(srcFile, dst, pcb, opts = {}) {
+   const minViaDia = Number.isFinite(design.minViaDiameter) ? mil4(design.minViaDiameter) : null;
+   const minHole = Number.isFinite(design.minHoleDiameter) ? mil4(design.minHoleDiameter) : null;
+ 
++  // Clearance table. Rows and columns: track, SMD pad, through hole pad, two kinds
++  // of test point, via, filled area (6), copper area (7), slot region, line, text,
++  // board outline (11), hole (12). Each row ends at its own column.
++  const zoneRules = readZoneRules(root);
++  const clearanceTable = table => table.map((row, n) => row.map((old, column) => {
++    const special = { 11: design.edgeClearance, 12: design.holeClearance }[n];
++    if (special > 0) return mil4(special);
++    if (n === 7 || column === 7) {
++      return zoneRules.clearance == null ? old : mil4(Math.max(zoneRules.clearance, design.clearance || 0));
++    }
++    return n < 7 && design.clearance > 0 ? mil4(design.clearance) : old;
++  }));
++  const thermalRelief = (layer, connType) => ({
++    ...layer, connType,
++    spoSpac: zoneRules.gap == null ? layer.spoSpac : mil4(zoneRules.gap),
++    spoWidth: zoneRules.spoke == null ? layer.spoWidth : mil4(zoneRules.spoke)
++  });
++
+   const configRecords = PCB_CONFIG.map((r, i) => {
+     const rec = { head: { type: r.type, ticket: 2 + i, id: r.id }, body: r.body };
+     if (r.type === 'LAYER' && r.body.layerType === 'SIGNAL') {
+@@ -167,6 +210,18 @@ function convertPcb(srcFile, dst, pcb, opts = {}) {
+       };
+       rec.body = { ...r.body, ruleContext: ctx };
+     }
++    if (r.type === 'RULE' && r.id === '["RULE","SAFE","copperThickness1oz"]') {
++      const ruleContext = JSON.parse(JSON.stringify(r.body.ruleContext));
++      for (const layer of ruleContext.safeSpacing) layer.content = clearanceTable(layer.content);
++      rec.body = { ...r.body, ruleContext };
++    }
++    if (r.type === 'RULE' && r.id === '["RULE","COPPER","copperRegion"]') {
++      const ruleContext = JSON.parse(JSON.stringify(r.body.ruleContext));
++      const { sglPad, mulPad } = ruleContext; // SMD pads, through hole pads
++      sglPad.content = sglPad.content.map(l => thermalRelief(l, zoneRules.smd));
++      mulPad.content = mulPad.content.map(l => thermalRelief(l, zoneRules.thru));
++      rec.body = { ...r.body, ruleContext };
++    }
+     // Via defaults: EDA stores radii in mil; KiCad gives diameters in mm.
+     if (r.type === 'RULE' && r.id === '["RULE","RADIUS","viaSize"]'
+       && r.body.ruleState === 'DEFAULT'
+diff --git a/test/rules.test.js b/test/rules.test.js
+new file mode 100644
+index 0000000..37b26f5
+--- /dev/null
++++ b/test/rules.test.js
+@@ -0,0 +1,57 @@
++'use strict';
++// Clearances and thermal reliefs of KiCad are the design rules in EasyEDA.
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const { board, convert, MIL, near } = require('./helper');
++
++const zone = (clearance, mode = '', gap = 0.2) => `(zone (net 1) (net_name "A") (layer "F.Cu") (min_thickness 0.2)
++  (connect_pads ${mode} (clearance ${clearance})) (fill yes (thermal_gap ${gap}) (thermal_bridge_width 0.3))
++  (polygon (pts (xy 0 0) (xy 30 0) (xy 30 20))))`;
++const keepout = '(zone (layer "F.Cu") (connect_pads (clearance 0)) (keepout (tracks not_allowed)) (polygon (pts (xy 0 0) (xy 3 0) (xy 3 2))))';
++const rules = (items, rules = { min_clearance: 0.1, min_copper_edge_clearance: 0.3, min_hole_clearance: 0.25 }) => {
++  const { of, output } = convert({
++    'demo.kicad_pcb': board(items),
++    'demo.kicad_pro': JSON.stringify({
++      board: { design_settings: { rules } }, net_settings: { classes: { Default: { clearance: 0.15 } } }
++    })
++  });
++  const rule = id => of('PCB')[0].of('RULE').find(r => r.id.includes(id)).body.ruleContext;
++  return { output, table: rule('"SAFE","copperThickness1oz"').safeSpacing[0].content, copper: rule('copperRegion') };
++};
++const same = (values, mm) => assert.ok(values.every(v => near(v, mm * MIL)), JSON.stringify({ values, mm }));
++
++test('the clearance table has the clearances of the net class, the zones, the edge and the holes', () => {
++  const { table, output } = rules(zone(0.18) + keepout);
++  same(table.slice(0, 7).flat(), 0.15);
++  same(table[7], 0.18);
++  same(table.slice(8, 11).map(row => row[7]), 0.18);
++  same(table[11], 0.3);
++  same(table[12], 0.25);
++  assert.deepEqual(table.map(row => row.length), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 11, 12]);
++  assert.ok(!output.includes('warn:'), output);
++});
++test('a zone never has a smaller clearance than its net class', () => same(rules(zone(0.05)).table[7], 0.15));
++test('without zones and limits the values of the template stay', () => {
++  const { table } = rules('', {});
++  assert.equal(table[7][0], 10);
++  assert.equal(table[12][0], 6.929);
++});
++test('the thermal relief is that of the zones', () => {
++  const { copper } = rules(zone(0.18));
++  for (const pad of [copper.sglPad, copper.mulPad]) {
++    assert.equal(pad.content[0].connType, 'DIVERGENCE');
++    same([pad.content[0].spoSpac], 0.2);
++    same([pad.content[0].spoWidth], 0.3);
++  }
++});
++test('solid connections stay solid', () => {
++  const kinds = mode => { const { copper } = rules(zone(0.18, mode)); return [copper.sglPad, copper.mulPad].map(p => p.content[0].connType); };
++  assert.deepEqual(kinds('yes'), ['DIRECT', 'DIRECT']);
++  assert.deepEqual(kinds('thru_hole_only'), ['DIRECT', 'DIVERGENCE']);
++  assert.deepEqual(kinds('no'), ['NON_CONNECT', 'NON_CONNECT']);
++});
++test('zones with different values give a warning', () => {
++  const { table, output } = rules(zone(0.18) + zone(0.3));
++  same(table[7], 0.18);
++  assert.match(output, /zones with different clearance/);
++});

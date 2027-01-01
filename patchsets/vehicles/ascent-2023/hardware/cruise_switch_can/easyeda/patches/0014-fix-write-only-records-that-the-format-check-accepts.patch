@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Fri, 1 Jan 2027 10:27:22 -0800
+Subject: [PATCH] fix: write only records that the format check accepts
+
+easyeda-format-skill refused these records (issue #5):
+- CANVAS of a footprint: only the origin, without unit and grid. It now has
+  the values of the board.
+- PART in a footprint: this record belongs to a symbol.
+- RULE_SELECTOR for the empty net, without a rule.
+- PREFERENCE without preferenceConfig.
+- ARC without arcType.
+DIMENSION stays as the client writes it, see test/validate-format.js.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ scripts/lib/elibz2.js         |  2 +-
+ scripts/lib/kicad-to-eprj3.js | 49 ++---------------------------------
+ scripts/lib/pcb-config.json   |  3 ++-
+ scripts/lib/pcb-convert.js    | 10 +++----
+ test/format.test.js           | 24 +++++++++++++++++
+ 5 files changed, 34 insertions(+), 54 deletions(-)
+ create mode 100644 test/format.test.js
+
+diff --git a/scripts/lib/elibz2.js b/scripts/lib/elibz2.js
+index b33460d..b3a0824 100644
+--- a/scripts/lib/elibz2.js
++++ b/scripts/lib/elibz2.js
+@@ -120,7 +120,7 @@ function buildElibz2({ name, symbols = [], footprints = [] }) {
+   for (const fp of footprints) {
+     const docUuid = uuid(16);
+     fpUuidByName[(fp.name || '').toLowerCase()] = docUuid;
+-    const { records } = buildFootprintRecords(fp, { includePart: false, canvasBody: FOOTPRINT_CANVAS });
++    const { records } = buildFootprintRecords(fp, { canvasBody: FOOTPRINT_CANVAS });
+     elibu.push(
+       docHead('FOOTPRINT', docUuid),
+       metaRec(fp.name || ''),
+diff --git a/scripts/lib/kicad-to-eprj3.js b/scripts/lib/kicad-to-eprj3.js
+index 68836f6..78edd30 100644
+--- a/scripts/lib/kicad-to-eprj3.js
++++ b/scripts/lib/kicad-to-eprj3.js
+@@ -506,7 +506,6 @@ function collectCustomPadShapes(pads, isBack = false) {
+ }
+ 
+ function buildFootprintRecords(kicadFp, opts = {}) {
+-  const partId = 'pid' + randId();
+   const records = [];
+   const padIds = [];
+   let ticket = 1;
+@@ -520,54 +519,10 @@ function buildFootprintRecords(kicadFp, opts = {}) {
+   };
+   const customShapes = collectCustomPadShapes(kicadFp.pads, isBack);
+ 
+-  // BBOX from pads and silk shapes (mil, Y-up)
+-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+-  const add = (x, y) => {
+-    if (!isFinite(x) || !isFinite(y)) return;
+-    if (x < minX) minX = x; if (x > maxX) maxX = x;
+-    if (y < minY) minY = y; if (y > maxY) maxY = y;
+-  };
+-  for (const pad of kicadFp.pads) {
+-    const [px, py] = pad.at && pad.at.length >= 2 ? pad.at : [0, 0];
+-    const [w, h] = pad.size && pad.size.length >= 2 ? pad.size : [1, 1];
+-    add(kicadToEprj3(parseFloat(px)) - kicadToEprj3(parseFloat(w)), flipY(parseFloat(py)) - kicadToEprj3(parseFloat(h)));
+-    add(kicadToEprj3(parseFloat(px)) + kicadToEprj3(parseFloat(w)), flipY(parseFloat(py)) + kicadToEprj3(parseFloat(h)));
+-  }
+-  for (const sh of kicadFp.shapes) {
+-    if (sh.kind === 'fp_circle' && sh.r != null) {
+-      add(kicadToEprj3(sh.cx) - kicadToEprj3(sh.r), flipY(sh.cy) - kicadToEprj3(sh.r));
+-      add(kicadToEprj3(sh.cx) + kicadToEprj3(sh.r), flipY(sh.cy) + kicadToEprj3(sh.r));
+-    } else if (sh.kind === 'fp_arc' && sh.mx != null) {
+-      add(kicadToEprj3(sh.x1), flipY(sh.y1)); add(kicadToEprj3(sh.x2), flipY(sh.y2)); add(kicadToEprj3(sh.mx), flipY(sh.my));
+-    } else if (sh.pts) {
+-      for (const p of sh.pts) add(kicadToEprj3(p.x), flipY(p.y));
+-    } else {
+-      add(kicadToEprj3(sh.x1), flipY(sh.y1));
+-      add(kicadToEprj3(sh.x2), flipY(sh.y2));
+-    }
+-  }
+-  for (const sh of customShapes) {
+-    if (sh.kind === 'line' || sh.kind === 'arc') {
+-      add(sh.x1, sh.y1); add(sh.x2, sh.y2);
+-      if (sh.mx != null) add(sh.mx, sh.my);
+-    } else if (sh.kind === 'circle') {
+-      add(sh.cx - sh.r, sh.cy - sh.r); add(sh.cx + sh.r, sh.cy + sh.r);
+-    } else if (sh.kind === 'poly') {
+-      for (const p of sh.pts) add(p.x, p.y);
+-    }
+-  }
+-  if (!isFinite(minX)) { minX = -100; minY = -100; maxX = 100; maxY = 100; }
+-
+   records.push({
+     head: { type: 'CANVAS', ticket: ++ticket, id: 'CANVAS' },
+-    body: opts.canvasBody || { originX: 0, originY: 0 }
++    body: opts.canvasBody
+   });
+-  if (opts.includePart !== false) {
+-    records.push({
+-      head: { type: 'PART', ticket: ++ticket, id: partId },
+-      body: { BBOX: [minX, minY, maxX, maxY], title: '' }
+-    });
+-  }
+ 
+   for (const sh of kicadFp.shapes) {
+     ticket++;
+@@ -718,7 +673,7 @@ function buildFootprintRecords(kicadFp, opts = {}) {
+   fpAttr('Designator', 'U?');
+   if (kicadFp.value) fpAttr('Value', kicadFp.value);
+ 
+-  return { records, partId, pads: padIds };
++  return { records, pads: padIds };
+ }
+ 
+ // ---- hierarchical block symbol (SYMBOL docType 17) ----
+diff --git a/scripts/lib/pcb-config.json b/scripts/lib/pcb-config.json
+index 0dd2903..440f1cd 100644
+--- a/scripts/lib/pcb-config.json
++++ b/scripts/lib/pcb-config.json
+@@ -2009,7 +2009,8 @@
+    "pathOptimization4BePushed": "SINGLE",
+    "currentPathOptimization4BePushed": "OPTIMIZA_WEAK",
+    "removeCircuitsContainingVias": true,
+-   "removeAntenna": true
++   "removeAntenna": true,
++   "preferenceConfig": ""
+   }
+  },
+  {
+diff --git a/scripts/lib/pcb-convert.js b/scripts/lib/pcb-convert.js
+index 25b1aef..06c1c32 100644
+--- a/scripts/lib/pcb-convert.js
++++ b/scripts/lib/pcb-convert.js
+@@ -17,6 +17,7 @@ const { findViolation } = require('./hostpath');
+ const { splitRing, inset, groupRings } = require('./polygon');
+ const { toMil, r2, docHead, metaRec, nextGge, warn } = require('./convert-util');
+ const PCB_CONFIG = require('./pcb-config.json');
++const CANVAS = PCB_CONFIG.find(r => r.type === 'CANVAS').body;
+ 
+ // ---------------------------------------------------------------------- pcb
+ 
+@@ -125,7 +126,7 @@ function convertPcb(srcFile, dst, pcb, opts = {}) {
+     const docUuid = uuid(16);
+     const devUuid = uuid(16);
+     // Library docs carry no instance nets — nets are wired per placement via PAD_NET.
+-    const { records: fpRecs, pads } = buildFootprintRecords({ name, pads: anonymized.pads, shapes: anonymized.shapes, value: fpData.value, isBack }, { maskMargin, pasteMargin });
++    const { records: fpRecs, pads } = buildFootprintRecords({ name, pads: anonymized.pads, shapes: anonymized.shapes, value: fpData.value, isBack }, { maskMargin, pasteMargin, canvasBody: CANVAS });
+     libDocs.push(docHead('FOOTPRINT', docUuid), metaRec(name), ...fpRecs);
+     libDocs.push(docHead('DEVICE', devUuid), metaRec(name, { images: [], attributes: { Symbol: '', Footprint: docUuid } }));
+     usedFps[key] = { docUuid, devUuid, pads };
+@@ -345,7 +346,7 @@ function convertPcb(srcFile, dst, pcb, opts = {}) {
+       push('ARC', {
+         ...pcbLineCommon, netName, layerId,
+         startX: x1, startY: y1, endX: x2, endY: y2,
+-        angle: r2(sweep), width: toMil(width)
++        angle: r2(sweep), width: toMil(width), arcType: 'DOT'
+       });
+     } else if (head === 'via') {
+       const at = findSub(node, 'at');
+@@ -414,7 +415,7 @@ function convertPcb(srcFile, dst, pcb, opts = {}) {
+           push('ARC', {
+             ...pcbLineCommon, netName: '', layerId: layerToId(lname),
+             startX: x1, startY: y1, endX: x2, endY: y2,
+-            angle: r2(sweep), width: toMil(width)
++            angle: r2(sweep), width: toMil(width), arcType: 'DOT'
+           });
+         }
+       } else if (head === 'gr_rect') {
+@@ -505,12 +506,11 @@ function convertPcb(srcFile, dst, pcb, opts = {}) {
+   }
+ 
+   // File order mirrors real exports: config → NETs → components(+PAD_NET/ATTR) →
+-  // default RULE_SELECTOR → drawing items. Tickets are renumbered to match.
++  // drawing items. Tickets are renumbered to match.
+   const ordered = [
+     ...docRecords,
+     ...netRecords,
+     ...compBody,
+-    { head: { type: 'RULE_SELECTOR', ticket: 0, id: JSON.stringify(['RULE_SELECTOR', ['NET', '']]) }, body: {} },
+     ...body
+   ];
+   let t = 1;
+diff --git a/test/format.test.js b/test/format.test.js
+new file mode 100644
+index 0000000..e4bef8d
+--- /dev/null
++++ b/test/format.test.js
+@@ -0,0 +1,24 @@
++'use strict';
++// Records that the format check of easyeda-format-skill refuses (issue #5)
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const { board, convert } = require('./helper');
++
++const { of } = convert({
++  'demo.kicad_pcb': board(`(arc (start 0 0) (mid 1 1) (end 2 0) (width 0.2) (layer "F.Cu") (net 1))
++    (gr_arc (start 0 5) (mid 1 6) (end 2 5) (stroke (width 0.1) (type solid)) (layer "F.SilkS"))
++    (footprint "R" (layer "F.Cu") (at 10 10) (property "Reference" "R1" (at 0 0) (layer "F.SilkS"))
++      (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask" "F.Paste") (net 1 "A")))`)
++});
++const pcb = of('PCB')[0], footprint = of('FOOTPRINT')[0];
++
++test('a footprint has the canvas fields of a board', () => {
++  const [canvas] = footprint.of('CANVAS');
++  for (const field of ['unit', 'gridXSize', 'gridYSize', 'snapXSize', 'snapYSize', 'gridType', 'multiGridType',
++    'highlightValue', 'layerBrightness']) assert.ok(field in canvas.body, field);
++  assert.equal(canvas.body.unit, 'mil');
++});
++test('a footprint has no PART, which belongs to a symbol', () => assert.equal(footprint.of('PART').length, 0));
++test('there is no rule selector without a rule', () => assert.equal(pcb.of('RULE_SELECTOR').length, 0));
++test('the preferences are complete', () => assert.equal(pcb.of('PREFERENCE')[0].body.preferenceConfig, ''));
++test('an arc has its type', () => assert.deepEqual(pcb.of('ARC').map(r => r.body.arcType), ['DOT', 'DOT']));

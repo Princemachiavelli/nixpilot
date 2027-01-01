@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Fri, 1 Jan 2027 10:14:08 -0800
+Subject: [PATCH] fix(pcb): keep the corner radius of roundrect pads
+
+Each roundrect pad became a RECT with radius 0, so the copper, the mask and
+the paste got sharp corners.
+
+KiCad gives the radius as a part of the short side (roundrect_rratio), and
+EasyEDA as percent of half of the short side: radius = ratio x 200.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ scripts/lib/kicad-to-eprj3.js |  5 ++++-
+ scripts/lib/kicad.js          |  3 ++-
+ test/roundrect.test.js        | 19 +++++++++++++++++++
+ 3 files changed, 25 insertions(+), 2 deletions(-)
+ create mode 100644 test/roundrect.test.js
+
+diff --git a/scripts/lib/kicad-to-eprj3.js b/scripts/lib/kicad-to-eprj3.js
+index 9a6f342..fda0ccf 100644
+--- a/scripts/lib/kicad-to-eprj3.js
++++ b/scripts/lib/kicad-to-eprj3.js
+@@ -405,13 +405,16 @@ function footprintPadRecord(pad, opts = {}) {
+   const shape = pad.shape === 'custom'
+     ? (pad.anchor === 'circle' ? 'ELLIPSE' : 'RECT')
+     : (PAD_SHAPE_MAP[pad.shape] || 'RECT');
++  // KiCad gives the corner radius as a part of the short side (0 to 0.5),
++  // EasyEDA as percent of half of the short side (0 to 100).
++  const radius = pad.shape === 'roundrect' ? Math.round((pad.roundrectRatio || 0) * 200 * 1000) / 1000 : 0;
+   return {
+     head: { type: 'PAD', ticket: opts.ticket, id: opts.id },
+     body: {
+       groupId: 0, netName: pad.netName || '', layerId: footprintPadLayerId(pad, opts.isBack), num: pad.number || '',
+       centerX: kicadToEprj3(parseFloat(x)), centerY: flipY(parseFloat(y)),
+       padAngle: ((parseFloat(pad.angle) || 0) % 360 + 360) % 360, hole: footprintPadHole(pad),
+-      defaultPad: { padType: shape, width: kicadToEprj3(parseFloat(w)), height: kicadToEprj3(parseFloat(h)), radius: 0 },
++      defaultPad: { padType: shape, width: kicadToEprj3(parseFloat(w)), height: kicadToEprj3(parseFloat(h)), radius },
+       specialPad: [],
+       padOffsetX: 0, padOffsetY: 0,
+       relativeAngle: parseFloat(pad.drillOval) > parseFloat(pad.drill) ? 90 : 0,
+diff --git a/scripts/lib/kicad.js b/scripts/lib/kicad.js
+index 11cbd9c..a24c381 100644
+--- a/scripts/lib/kicad.js
++++ b/scripts/lib/kicad.js
+@@ -307,13 +307,14 @@ function extractPadPrimitive(prim) {
+ function extractPads(node) {
+   const pads = [];
+   for (const it of node.slice(1)) if (Array.isArray(it) && it[0].v === 'pad') {
+-    const pad = { number: it[1]?.v || '', type: it[2]?.v || 'smd', shape: it[3]?.v || 'rect', at: [], size: [], layers: [], angle: 0, netName: '', drill: null, drillOval: null };
++    const pad = { number: it[1]?.v || '', type: it[2]?.v || 'smd', shape: it[3]?.v || 'rect', at: [], size: [], layers: [], angle: 0, netName: '', drill: null, drillOval: null, roundrectRatio: 0 };
+     for (const sub of it.slice(1)) {
+       if (!Array.isArray(sub)) continue;
+       const sh = sub[0].v;
+       if (sh === 'at') { pad.at = sub.slice(1).map(x => x.v); if (pad.at.length > 2) pad.angle = parseFloat(pad.at[2]) || 0; }
+       else if (sh === 'size') pad.size = sub.slice(1).map(x => x.v);
+       else if (sh === 'layers') pad.layers = sub.slice(1).map(x => x.v);
++      else if (sh === 'roundrect_rratio') pad.roundrectRatio = parseFloat(sub[1]?.v) || 0;
+       else if (sh === 'drill') {
+         const nums = sub.slice(1).filter(x => typeof x.v === 'string' && /^[\d.]+$/.test(x.v)).map(x => x.v);
+         const isOval = sub.slice(1).some(x => x.v === 'oval');
+diff --git a/test/roundrect.test.js b/test/roundrect.test.js
+new file mode 100644
+index 0000000..32757a4
+--- /dev/null
++++ b/test/roundrect.test.js
+@@ -0,0 +1,19 @@
++'use strict';
++// A roundrect pad keeps its corner radius.
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const { board, convert } = require('./helper');
++
++const pad = (number, shape, extra = '') =>
++  `(pad "${number}" smd ${shape} (at ${number} 0) (size 1 2) (layers "F.Cu" "F.Mask" "F.Paste") ${extra})`;
++const { of } = convert({
++  'demo.kicad_pcb': board(`(footprint "R" (layer "F.Cu") (at 10 10)
++    (property "Reference" "R1" (at 0 0) (layer "F.SilkS"))
++    ${pad(1, 'roundrect', '(roundrect_rratio 0.25)')} ${pad(2, 'roundrect', '(roundrect_rratio 0.5)')}
++    ${pad(3, 'rect')})`)
++});
++const radius = Object.fromEntries(of('FOOTPRINT')[0].of('PAD').map(r => [r.body.num, r.body.defaultPad.radius]));
++
++test('the radius is percent of half of the short side', () => assert.equal(radius[1], 50));
++test('a ratio of 0.5 is a full round end', () => assert.equal(radius[2], 100));
++test('a rect pad has no radius', () => assert.equal(radius[3], 0));

@@ -1,0 +1,521 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Fri, 1 Jan 2027 10:35:29 -0800
+Subject: [PATCH] feat: reproducible output with SOURCE_DATE_EPOCH
+
+Each conversion had new random IDs and the time of the conversion, so it was not
+possible to see in a diff what changed, or to check a file that is in Git.
+clock.js is now the only source of times and IDs. With SOURCE_DATE_EPOCH, the
+standard variable for this, it uses this time in UTC and makes the IDs from the
+content of the input files. The files of a directory are read in sorted order.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ README.md                        |  1 +
+ README.zh-CN.md                  |  1 +
+ scripts/lib/clock.js             | 50 ++++++++++++++++++++++
+ scripts/lib/convert-lib.js       | 17 +++++---
+ scripts/lib/convert-project.js   |  7 ++-
+ scripts/lib/convert-util.js      |  3 +-
+ scripts/lib/elibz2.js            |  7 ++-
+ scripts/lib/eprj3.js             | 35 +++++++--------
+ scripts/lib/schematic-convert.js |  8 ++--
+ scripts/lib/zip.js               | 11 +++--
+ test/reproducible.test.js        | 73 ++++++++++++++++++++++++++++++++
+ 11 files changed, 173 insertions(+), 40 deletions(-)
+ create mode 100644 scripts/lib/clock.js
+ create mode 100644 test/reproducible.test.js
+
+diff --git a/README.md b/README.md
+index 3b42b28..5ceda5a 100644
+--- a/README.md
++++ b/README.md
+@@ -67,6 +67,7 @@ Options:
+ - `--bom <file>`: BOM for JLCPCB as CSV, with the columns `Designator` (`R1,R2`), `JLCPCB Part #` and, optionally, `Manufacturer Part`. Adds these numbers to the parts of the schematic and of the board. Parts that are not in the file are not in the BOM of EasyEDA.
+ - `--cpl <file>`: placement file for JLCPCB as CSV, with the columns `Designator`, `Mid X`, `Mid Y`, `Layer` and `Rotation`. The parts get these positions and rotations, and their footprints the opposite change, so nothing moves on the board and the placement file of EasyEDA is correct for JLCPCB (only parts on the top side).
+ - `--kicad-cli <path>`: the `kicad-cli` program of KiCad 8 or later. Converts the texts of the board (`gr_text`) to lines as KiCad draws them, because the fonts of EasyEDA have other widths. Without it, the texts stay texts that can be changed.
++- `SOURCE_DATE_EPOCH=<seconds>` (environment variable, also for libraries): reproducible output, see [the specification](https://reproducible-builds.org/specs/source-date-epoch/). All times are this time, and the IDs come from the content of the input, so the same input gives the same files.
+ 
+ ### 2) KiCad library directory → EasyEDA Pro library package (.elibz2)
+ 
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index 1b6b7a2..586ab49 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -67,6 +67,7 @@ Created eprj3 project at D:/…/eprj3
+ - `--bom <文件>`：嘉立创 SMT 用的 BOM（CSV），列为 `Designator`（`R1,R2`）、`JLCPCB Part #`，以及可选的 `Manufacturer Part`。这些编号会写入原理图和 PCB 的器件；文件中没有的器件不加入 BOM。
+ - `--cpl <文件>`：嘉立创 SMT 用的坐标文件（CSV），列为 `Designator`、`Mid X`、`Mid Y`、`Layer`、`Rotation`。器件采用其中的坐标和角度，封装做相反的变换，因此板上图形不动，EasyEDA 导出的坐标文件可直接用于嘉立创（仅限顶层器件）。
+ - `--kicad-cli <路径>`：KiCad 8 或更高版本的 `kicad-cli` 程序。把 PCB 文字（`gr_text`）转换为与 KiCad 绘制一致的线条，因为 EasyEDA 的字体宽度不同。不使用该选项时，文字仍为可编辑文字。
++- `SOURCE_DATE_EPOCH=<秒>`（环境变量，库转换同样适用）：可复现输出，见[规范](https://reproducible-builds.org/specs/source-date-epoch/)。所有时间均为该时间，ID 由输入内容生成，因此相同输入得到相同文件。
+ 
+ ### 2) KiCad 库目录 → 嘉立创EDA库包 .elibz2
+ 
+diff --git a/scripts/lib/clock.js b/scripts/lib/clock.js
+new file mode 100644
+index 0000000..70bafb5
+--- /dev/null
++++ b/scripts/lib/clock.js
+@@ -0,0 +1,50 @@
++'use strict';
++/**
++ * clock.js — the time and the random IDs of a conversion.
++ *
++ * With the environment variable SOURCE_DATE_EPOCH (seconds since 1970, see
++ * https://reproducible-builds.org/specs/source-date-epoch/) the same input files
++ * give the same output files: all times are this time in UTC, and the IDs come
++ * from the content of the input files.
++ */
++const crypto = require('crypto');
++
++const epoch = typeof process === 'object' && process.env ? process.env.SOURCE_DATE_EPOCH : undefined;
++const fixed = epoch !== undefined && epoch !== '';
++if (fixed && !/^\d+$/.test(epoch)) throw new Error(`SOURCE_DATE_EPOCH is not a number of seconds: "${epoch}"`);
++
++let seed = '', count = 0;
++
++// contents: of all input files
++function seedIds(contents) {
++  if (!fixed) return;
++  const hash = crypto.createHash('sha256');
++  for (const c of contents) hash.update(crypto.createHash('sha256').update(c).digest());
++  seed = hash.digest('hex');
++  count = 0;
++}
++
++// `length` hexadecimal digits, at most 64
++function randomHex(length) {
++  if (!fixed) return crypto.randomBytes(length).toString('hex').slice(0, length);
++  return crypto.createHash('sha256').update(`${seed} ${count++}`).digest('hex').slice(0, length);
++}
++
++// Milliseconds since 1970
++const now = () => (fixed ? Number(epoch) * 1000 : Date.now());
++
++// [year, month, day, hours, minutes, seconds]: local time, or UTC for a fixed time
++function timeParts(ms = now()) {
++  const d = new Date(ms);
++  return fixed
++    ? [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()]
++    : [d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()];
++}
++
++// ['2026-01-31', '23:59:59']
++function dateAndTime(ms) {
++  const parts = timeParts(ms).map(n => String(n).padStart(2, '0'));
++  return [parts.slice(0, 3).join('-'), parts.slice(3).join(':')];
++}
++
++module.exports = { seedIds, randomHex, now, timeParts, dateAndTime };
+diff --git a/scripts/lib/convert-lib.js b/scripts/lib/convert-lib.js
+index df6c2f1..8d23e95 100644
+--- a/scripts/lib/convert-lib.js
++++ b/scripts/lib/convert-lib.js
+@@ -11,6 +11,7 @@ const fs = require('fs');
+ const path = require('path');
+ const { parse, nodeSymbol, extractFootprintNode } = require('./kicad');
+ const { buildElibz2 } = require('./elibz2');
++const { seedIds } = require('./clock');
+ 
+ // KiCad 7+ marks power symbols with (symbol_type "power"); they use a
+ // dedicated device class in EasyEDA (META docType 18).
+@@ -30,9 +31,12 @@ function convertLibrary(srcArg, dstArg, opts = {}) {
+   if (!fs.existsSync(src)) throw new Error(`Source not found: ${src}`);
+   const name = opts.name || path.basename(dstArg).replace(/\.elibz2$/i, '') || path.basename(src);
+ 
++  const contents = [];
+   const symbols = [];
+-  for (const f of fs.readdirSync(src).filter(f => f.endsWith('.kicad_sym'))) {
+-    const root = parse(fs.readFileSync(path.join(src, f), 'utf8'));
++  for (const f of fs.readdirSync(src).filter(f => f.endsWith('.kicad_sym')).sort()) {
++    const text = fs.readFileSync(path.join(src, f), 'utf8');
++    contents.push(text);
++    const root = parse(text);
+     let count = 0;
+     for (const node of root.slice(1)) {
+       if (!Array.isArray(node) || node[0].v !== 'symbol') continue;
+@@ -46,11 +50,13 @@ function convertLibrary(srcArg, dstArg, opts = {}) {
+   }
+ 
+   const footprints = [];
+-  for (const d of fs.readdirSync(src).filter(d => d.endsWith('.pretty'))) {
+-    const files = fs.readdirSync(path.join(src, d)).filter(f => f.endsWith('.kicad_mod'));
++  for (const d of fs.readdirSync(src).filter(d => d.endsWith('.pretty')).sort()) {
++    const files = fs.readdirSync(path.join(src, d)).filter(f => f.endsWith('.kicad_mod')).sort();
+     for (const f of files) {
+       try {
+-        const root = parse(fs.readFileSync(path.join(src, d, f), 'utf8'));
++        const text = fs.readFileSync(path.join(src, d, f), 'utf8');
++        contents.push(text);
++        const root = parse(text);
+         if (!Array.isArray(root) || root[0].v !== 'footprint') continue;
+         footprints.push(extractFootprintNode(root));
+       } catch (e) {
+@@ -64,6 +70,7 @@ function convertLibrary(srcArg, dstArg, opts = {}) {
+     throw new Error(`No .kicad_sym or .pretty libraries found in ${src}`);
+   }
+ 
++  seedIds(contents);
+   const zip = buildElibz2({ name, symbols, footprints });
+   fs.mkdirSync(path.dirname(dst), { recursive: true });
+   fs.writeFileSync(dst, zip);
+diff --git a/scripts/lib/convert-project.js b/scripts/lib/convert-project.js
+index a173672..ee9ab94 100644
+--- a/scripts/lib/convert-project.js
++++ b/scripts/lib/convert-project.js
+@@ -18,6 +18,7 @@ const { linkParts } = require('./link-parts');
+ const { applyPlacements } = require('./placement');
+ const { readBom, readPlacements } = require('./part-tables');
+ const { getWarnCount } = require('./convert-util');
++const { seedIds } = require('./clock');
+ 
+ async function convertProject(srcArg, dstArg, opts = {}) {
+   const log = typeof opts.log === 'function' ? opts.log : () => {};
+@@ -29,6 +30,8 @@ async function convertProject(srcArg, dstArg, opts = {}) {
+   if (!Number.isInteger(pourFineness) || pourFineness < 1 || pourFineness > 8) {
+     throw new Error('pourFineness must be an integer between 1 and 8');
+   }
++  const sources = fs.readdirSync(src).filter(f => /\.kicad_(sch|pcb|pro)$/.test(f)).sort();
++  seedIds([projectName, ...[...sources.map(f => path.join(src, f)), opts.bom, opts.cpl].filter(Boolean).map(f => fs.readFileSync(f))]);
+   const project = await Project.create(dst, projectName);
+   log(`Created eprj3 project at ${dst}`);
+ 
+@@ -38,7 +41,7 @@ async function convertProject(srcArg, dstArg, opts = {}) {
+   // docType 17) placed on the parent page, linked by *name* to a child
+   // schematic. So each KiCad sheet file becomes its own schematic under the
+   // same board, and every sheet rectangle becomes a block symbol.
+-  const schFiles = fs.readdirSync(src).filter(f => f.endsWith('.kicad_sch'));
++  const schFiles = sources.filter(f => f.endsWith('.kicad_sch'));
+   const schAbs = schFiles.map(f => path.resolve(src, f));
+   const present = new Set(schAbs);
+ 
+@@ -141,7 +144,7 @@ async function convertProject(srcArg, dstArg, opts = {}) {
+   }
+ 
+   // Walk PCBs
+-  const pcbs = fs.readdirSync(src).filter(f => f.endsWith('.kicad_pcb'));
++  const pcbs = sources.filter(f => f.endsWith('.kicad_pcb'));
+   let pcbIdx = 1;
+   const failures = [];
+   const pcbResults = [];
+diff --git a/scripts/lib/convert-util.js b/scripts/lib/convert-util.js
+index a3f3b9d..6582ff1 100644
+--- a/scripts/lib/convert-util.js
++++ b/scripts/lib/convert-util.js
+@@ -3,6 +3,7 @@
+ // these here lets schematic-convert.js / pcb-convert.js / convert-kicad.js
+ // stay focused on their own transformation logic.
+ const { uuid } = require('./eprj3');
++const { now } = require('./clock');
+ const { kicadToEprj3, kicadToSchUnit } = require('./kicad-to-eprj3');
+ 
+ // PCB positions are mil; schematic positions are 0.254 mm units.
+@@ -28,7 +29,7 @@ function docHead(docType, docUuid) {
+     head: { type: 'DOCHEAD' },
+     body: {
+       docType, client: uuid(16), uuid: docUuid,
+-      updateTime: Date.now(), version: String(Date.now()), editVersion: '4.1.36', user: {}
++      updateTime: now(), version: String(now()), editVersion: '4.1.36', user: {}
+     }
+   };
+ }
+diff --git a/scripts/lib/elibz2.js b/scripts/lib/elibz2.js
+index b3a0824..8841340 100644
+--- a/scripts/lib/elibz2.js
++++ b/scripts/lib/elibz2.js
+@@ -7,6 +7,7 @@
+ // (see example/easyeda/easyeda-pro-libs.elibz2).
+ 
+ const { createZip } = require('./zip');
++const { now } = require('./clock');
+ const { uuid, formatRecord } = require('./eprj3');
+ const { buildSymbolRecords, buildFootprintRecords, kicadToEprj3, flipY } = require('./kicad-to-eprj3');
+ 
+@@ -43,12 +44,11 @@ const FOOTPRINT_CANVAS = {
+ };
+ 
+ function docHead(docType, docUuid) {
+-  const now = Date.now();
+   return {
+     head: { type: 'DOCHEAD' },
+     body: {
+       docType, client: uuid(16), uuid: docUuid,
+-      updateTime: now, version: String(now), editVersion: EDIT_VERSION, user: {}
++      updateTime: now(), version: String(now()), editVersion: EDIT_VERSION, user: {}
+     }
+   };
+ }
+@@ -65,10 +65,9 @@ function person(ownerUuid) {
+ }
+ 
+ function libIndexEntry(uuidStr, name, ownerUuid, docType, extra = {}) {
+-  const now = Date.now();
+   return {
+     uuid: uuidStr, path: ownerUuid, ticket: 1,
+-    updateTime: now, createTime: now,
++    updateTime: now(), createTime: now(),
+     title: name.toLowerCase(), description: extra.description || '',
+     display_title: name,
+     creator: person(ownerUuid), modifier: person(ownerUuid), owner: person(ownerUuid),
+diff --git a/scripts/lib/eprj3.js b/scripts/lib/eprj3.js
+index 683833d..d24451b 100644
+--- a/scripts/lib/eprj3.js
++++ b/scripts/lib/eprj3.js
+@@ -5,17 +5,17 @@
+ 
+ const fs = require('fs');
+ const path = require('path');
+-const crypto = require('crypto');
++const { randomHex, now, dateAndTime } = require('./clock');
+ 
+ // ---- id generation ----
+ function uuid(len = 16) {
+-  return crypto.randomBytes(len).toString('hex').slice(0, len);
++  return randomHex(len);
+ }
+ // The client takes an ID of letters and then only digits for a short ID of older
+ // files ("gge3") and uses its letters in the Channel ID of the part.
+ function randId() {
+   let id;
+-  do id = crypto.randomBytes(8).toString('hex'); while (/^[a-z]+\d+$/.test(id));
++  do id = randomHex(16); while (/^[a-z]+\d+$/.test(id));
+   return id;
+ }
+ 
+@@ -109,14 +109,13 @@ class Project {
+     const p = new Project(rootDir);
+     p.name = finalName;
+     p.indexFile = path.join(rootDir, `${finalName}.eprj3`);
+-    const now = Date.now();
+     const owner = uuid(32);
+     p.profile = {
+       name: finalName,
+       owner_uuid: owner,
+       creator_uuid: owner,
+-      created_at: formatDate(now),
+-      updated_at: formatDate(now),
++      created_at: formatDate(now()),
++      updated_at: formatDate(now()),
+       modifier_uuid: owner,
+       content: '',
+       archive: false,
+@@ -150,7 +149,7 @@ class Project {
+   }
+ 
+   save() {
+-    this.profile.updated_at = formatDate(Date.now());
++    this.profile.updated_at = formatDate(now());
+     fs.writeFileSync(this.indexFile, JSON.stringify(this.profile, null, 2));
+   }
+ 
+@@ -162,8 +161,8 @@ class Project {
+       name,
+       board: Object.keys(this.profile.profile.boards)[0] || '',
+       source: '',
+-      version: String(Date.now()),
+-      updateTime: Date.now()
++      version: String(now()),
++      updateTime: now()
+     };
+     this.profile.profile.schematics[sch.uuid] = sch;
+     if (!Object.keys(this.profile.profile.boards).length) {
+@@ -178,7 +177,7 @@ class Project {
+     const ecfgFile = path.join(dir, `${name}.ecfg`);
+     if (!fs.existsSync(ecfgFile)) {
+       writeRecords(ecfgFile, [
+-        { head: { type: 'DOCHEAD' }, body: { docType: 'SCH', client: '6b69636164326570', uuid: sch.uuid, updateTime: Date.now(), version: String(Date.now()), editVersion: '4.1.36', user: {} } },
++        { head: { type: 'DOCHEAD' }, body: { docType: 'SCH', client: '6b69636164326570', uuid: sch.uuid, updateTime: now(), version: String(now()), editVersion: '4.1.36', user: {} } },
+         { head: { type: 'META', ticket: 1, id: 'META' }, body: { title: name, source: '', board: sch.board, zIndex: null } }
+       ]);
+     }
+@@ -197,8 +196,8 @@ class Project {
+       schematic_uuid: sch.uuid,
+       zIndex: Object.values(this.profile.profile.sheets).filter(s => s.schematic_uuid === sch.uuid).length + 1,
+       source: '',
+-      version: String(Date.now()),
+-      updateTime: Date.now()
++      version: String(now()),
++      updateTime: now()
+     };
+     this.profile.profile.sheets[sheet.uuid] = sheet;
+     this.save();
+@@ -219,8 +218,8 @@ class Project {
+       board: Object.keys(this.profile.profile.boards)[0] || '',
+       parent_uuid: '',
+       source: '',
+-      version: String(Date.now()),
+-      updateTime: Date.now()
++      version: String(now()),
++      updateTime: now()
+     };
+     this.profile.profile.pcbs[pcb.uuid] = pcb;
+     this.profile.pcb_count = Object.keys(this.profile.profile.pcbs).length;
+@@ -283,7 +282,7 @@ class Project {
+ //   .ecfg      DOCHEAD uuid == profile.schematics uuid
+ function sheetDocRecords(sch, sheet) {
+   return [
+-    { head: { type: 'DOCHEAD' }, body: { docType: 'SCH_PAGE', client: '6b69636164326570', uuid: sheet.uuid, updateTime: Date.now(), version: String(Date.now()), editVersion: '4.1.36', user: {} } },
++    { head: { type: 'DOCHEAD' }, body: { docType: 'SCH_PAGE', client: '6b69636164326570', uuid: sheet.uuid, updateTime: now(), version: String(now()), editVersion: '4.1.36', user: {} } },
+     { head: { type: 'META', ticket: 1, id: 'META' }, body: { title: sheet.title, schematic: sch.uuid, source: '', zIndex: sheet.zIndex } },
+     { head: { type: 'CANVAS', ticket: 2, id: 'CANVAS' }, body: { originX: 0, originY: 0 } }
+   ];
+@@ -345,7 +344,7 @@ function pcbDocRecords(pcb) {
+   const layerRecords = pcbLayerRecords();
+   const nextTicket = 3 + layerRecords.length;
+   return [
+-    { head: { type: 'DOCHEAD' }, body: { docType: 'PCB', client: '6b69636164326570', uuid: pcb.uuid, updateTime: Date.now(), version: String(Date.now()), editVersion: '4.1.36', user: {} } },
++    { head: { type: 'DOCHEAD' }, body: { docType: 'PCB', client: '6b69636164326570', uuid: pcb.uuid, updateTime: now(), version: String(now()), editVersion: '4.1.36', user: {} } },
+     { head: { type: 'META', ticket: 1, id: 'META' }, body: { title: pcb.title, parent: '', source: '', board: pcb.board, zIndex: null } },
+     { head: { type: 'CANVAS', ticket: 2, id: 'CANVAS' }, body: { originX: 0, originY: 0, unit: 'mil', gridXSize: 5, gridYSize: 5, snapXSize: 5, snapYSize: 5, altSnapXSize: 1, altSnapYSize: 1, gridType: 'GRID', multiGridType: 'NONE', multiGridRatio: 5, highlightValue: 0.5, layerBrightness: 'NORMAL' } },
+     ...layerRecords,
+@@ -391,9 +390,7 @@ function removeRecord(filePath, predicate) {
+ }
+ 
+ function formatDate(ts) {
+-  const d = new Date(ts);
+-  const pad = n => String(n).padStart(2, '0');
+-  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
++  return dateAndTime(ts).join(' ');
+ }
+ 
+ module.exports = {
+diff --git a/scripts/lib/schematic-convert.js b/scripts/lib/schematic-convert.js
+index edb173f..83b88c7 100644
+--- a/scripts/lib/schematic-convert.js
++++ b/scripts/lib/schematic-convert.js
+@@ -14,6 +14,7 @@ const {
+   NETPORT_LIBRARY, EPRJ_LIBRARY_ID, kicadToSchUnit, flipYSch, mapStroke, mapFill
+ } = require('./kicad-to-eprj3');
+ const { uuid, randId, writeRecords, sheetDocRecords } = require('./eprj3');
++const { now, dateAndTime } = require('./clock');
+ const {
+   toSch, PAGE_HEIGHT_UNITS, PAPER_SIZE_MM, MAGIC_PART_ID,
+   docHead, metaRec, nextGge, warn
+@@ -231,7 +232,7 @@ function convertSchematic(srcFile, dst, sch, sheet, opts = {}) {
+       project.profile.profile.blockSymbols = project.profile.profile.blockSymbols || {};
+       project.profile.profile.blockSymbols[blockUuid] = {
+         uuid: blockUuid, title: childName, docType: 17, source: '',
+-        version: String(Date.now()), updateTime: Date.now()
++        version: String(now()), updateTime: now()
+       };
+       const EPS = 0.01;
+       const pins = (info.pins || []).map((p, i) => {
+@@ -1094,10 +1095,7 @@ function convertSchematic(srcFile, dst, sch, sheet, opts = {}) {
+   const frameCompId = randId();
+   const frameDeviceUuid = frame.deviceUuid;
+   const frameSymbolUuid = frame.symbolUuid;
+-  const now = new Date();
+-  const pad2 = n => String(n).padStart(2, '0');
+-  const dateStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+-  const timeStr = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
++  const [dateStr, timeStr] = dateAndTime();
+   const frameValueOverrides = {
+     '@Project Name': opts.projectName || 'KiCad Project',
+     '@Schematic Name': sch.title || 'Schematic1',
+diff --git a/scripts/lib/zip.js b/scripts/lib/zip.js
+index d43c888..088ad13 100644
+--- a/scripts/lib/zip.js
++++ b/scripts/lib/zip.js
+@@ -4,6 +4,7 @@
+ // enough for .elibz2 packages without any npm dependency.
+ 
+ const zlib = require('zlib');
++const { timeParts } = require('./clock');
+ 
+ const CRC_TABLE = (() => {
+   const t = new Uint32Array(256);
+@@ -21,10 +22,12 @@ function crc32(buf) {
+   return (c ^ 0xFFFFFFFF) >>> 0;
+ }
+ 
+-function dosDateTime(d = new Date()) {
+-  const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+-  const date = (((d.getFullYear() - 1980) & 0x7f) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+-  return { time, date };
++function dosDateTime() {
++  const [year, month, day, hours, minutes, seconds] = timeParts();
++  return {
++    time: (hours << 11) | (minutes << 5) | (seconds >> 1),
++    date: (((year - 1980) & 0x7f) << 9) | (month << 5) | day
++  };
+ }
+ 
+ // files: [{ name, data (string|Buffer) }] → ZIP Buffer
+diff --git a/test/reproducible.test.js b/test/reproducible.test.js
+new file mode 100644
+index 0000000..5a28ff8
+--- /dev/null
++++ b/test/reproducible.test.js
+@@ -0,0 +1,73 @@
++'use strict';
++// SOURCE_DATE_EPOCH: the same input gives the same output
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const fs = require('fs');
++const os = require('os');
++const path = require('path');
++const { spawnSync } = require('child_process');
++
++const SCRIPTS = path.join(__dirname, '..', 'scripts');
++const EXAMPLE = path.join(__dirname, '..', 'example', 'kicad', 'kicad-project');
++const EPOCH = Date.UTC(2026, 0, 31, 23, 59, 58) / 1000;
++
++// A converted project or library: file name → content
++function run(script, source, target, env) {
++  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'k2e-'));
++  try {
++    const dst = path.join(tmp, target);
++    const r = spawnSync(process.execPath, [path.join(SCRIPTS, script), 'convert', source, dst], { encoding: 'utf8', env: { ...process.env, ...env } });
++    if (r.status !== 0) throw new Error(r.stdout + r.stderr);
++    return Object.fromEntries(fs.readdirSync(tmp, { recursive: true }).map(String).sort()
++      .filter(f => fs.statSync(path.join(tmp, f)).isFile())
++      .map(f => [f, fs.readFileSync(path.join(tmp, f)).toString('latin1')]));
++  } finally {
++    fs.rmSync(tmp, { recursive: true, force: true });
++  }
++}
++const project = env => run('convert-kicad.js', EXAMPLE, 'out', env);
++const fixed = { SOURCE_DATE_EPOCH: String(EPOCH), TZ: 'Asia/Shanghai' };
++const first = project(fixed);
++
++test('two conversions of a project are equal, in each time zone', () => {
++  assert.ok(Object.keys(first).length >= 5);
++  assert.deepEqual(project({ ...fixed, TZ: 'America/New_York' }), first);
++});
++test('all times are the given time', () => {
++  const index = JSON.parse(Object.entries(first).find(([name]) => name.endsWith('.eprj3'))[1]);
++  assert.equal(index.created_at, '2026-01-31 23:59:58');
++  const sheet = Object.entries(first).find(([name]) => name.endsWith('.esch2'))[1];
++  assert.ok(sheet.includes('"value":"2026-01-31"') && sheet.includes('"value":"23:59:58"'));
++  const heads = Object.values(first).flatMap(text => text.match(/.*"docType":"(SCH|SCH_PAGE|PCB|FOOTPRINT)".*/g) || []);
++  assert.ok(heads.length >= 4);
++  for (const head of heads) assert.ok(head.includes(`"updateTime":${EPOCH * 1000},`), head);
++});
++test('other input has other IDs', () => {
++  const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'k2e-'));
++  try {
++    for (const f of fs.readdirSync(EXAMPLE)) fs.copyFileSync(path.join(EXAMPLE, f), path.join(copy, f));
++    const pcb = fs.readdirSync(copy).find(f => f.endsWith('.kicad_pcb'));
++    fs.appendFileSync(path.join(copy, pcb), '\n');
++    const other = run('convert-kicad.js', copy, 'out', fixed);
++    const owner = files => JSON.parse(Object.entries(files).find(([name]) => name.endsWith('.eprj3'))[1]).owner_uuid;
++    assert.notEqual(owner(other), owner(first));
++  } finally {
++    fs.rmSync(copy, { recursive: true, force: true });
++  }
++});
++test('without the variable, the IDs are random', () => {
++  const env = { SOURCE_DATE_EPOCH: '' };
++  assert.notDeepEqual(project(env), project(env));
++});
++test('a library is equal too', () => {
++  const source = fs.mkdtempSync(path.join(os.tmpdir(), 'k2e-'));
++  try {
++    fs.writeFileSync(path.join(source, 'a.kicad_sym'), `(kicad_symbol_lib (version 20231120) (generator "x") (symbol "R" (property "Reference" "R" (at 0 0 0))
++      (property "Value" "R" (at 0 0 0)) (symbol "R_1_1" (pin passive line (at 0 0 0) (length 1) (name "A") (number "1")))))`);
++    const library = () => run('convert-kicad-lib.js', source, 'out.elibz2', fixed);
++    assert.deepEqual(library(), library());
++  } finally {
++    fs.rmSync(source, { recursive: true, force: true });
++  }
++});
++test('a wrong value is an error', () => assert.throws(() => project({ SOURCE_DATE_EPOCH: 'today' }), /not a number of seconds/));

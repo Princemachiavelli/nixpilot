@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Fri, 1 Jan 2027 10:14:06 -0800
+Subject: [PATCH] fix(pcb): convert an oval drill to a slot
+
+An oval drill became a ROUND hole with the long side as its width and the
+short side as its height. EasyEDA drills that as a round hole: the pads of
+a USB connector got a 1.7 mm hole in place of a 0.6 x 1.7 mm slot.
+
+Write holeType SLOT. The long side is the width, and relativeAngle turns
+the slot inside the pad when the slot is taller than wide.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ scripts/lib/kicad-to-eprj3.js | 13 ++++++++-----
+ test/slot.test.js             | 32 ++++++++++++++++++++++++++++++++
+ 2 files changed, 40 insertions(+), 5 deletions(-)
+ create mode 100644 test/slot.test.js
+
+diff --git a/scripts/lib/kicad-to-eprj3.js b/scripts/lib/kicad-to-eprj3.js
+index 5d308f6..9a6f342 100644
+--- a/scripts/lib/kicad-to-eprj3.js
++++ b/scripts/lib/kicad-to-eprj3.js
+@@ -388,10 +388,13 @@ function footprintPadHole(pad) {
+   if (!(pad.type || '').includes('thru_hole')) return null;
+   const d = parseFloat(pad.drill);
+   if (!isFinite(d) || d <= 0) return null;
+-  // oval drills store their second diameter in drillOval
+-  const w = pad.drillOval ? Math.max(d, parseFloat(pad.drillOval) || d) : d;
+-  const h = pad.drillOval ? Math.min(d, parseFloat(pad.drillOval) || d) : d;
+-  return { holeType: 'ROUND', width: kicadToEprj3(w), height: kicadToEprj3(h), cornerRadius: 0 };
++  // (drill oval X Y): a slot. EasyEDA wants the long side as the width and turns
++  // the slot inside the pad with relativeAngle, see footprintPadRecord.
++  const d2 = parseFloat(pad.drillOval) || d;
++  if (d2 !== d) {
++    return { holeType: 'SLOT', width: kicadToEprj3(Math.max(d, d2)), height: kicadToEprj3(Math.min(d, d2)) };
++  }
++  return { holeType: 'ROUND', width: kicadToEprj3(d), height: kicadToEprj3(d), cornerRadius: 0 };
+ }
+ 
+ function footprintPadRecord(pad, opts = {}) {
+@@ -411,7 +414,7 @@ function footprintPadRecord(pad, opts = {}) {
+       defaultPad: { padType: shape, width: kicadToEprj3(parseFloat(w)), height: kicadToEprj3(parseFloat(h)), radius: 0 },
+       specialPad: [],
+       padOffsetX: 0, padOffsetY: 0,
+-      relativeAngle: 0,
++      relativeAngle: parseFloat(pad.drillOval) > parseFloat(pad.drill) ? 90 : 0,
+       plated: (pad.type || 'smd') !== 'np_thru_hole',
+       padType: 'NORMAL',
+       topSolderExpansion: 2, bottomSolderExpansion: 2,
+diff --git a/test/slot.test.js b/test/slot.test.js
+new file mode 100644
+index 0000000..e5e61af
+--- /dev/null
++++ b/test/slot.test.js
+@@ -0,0 +1,32 @@
++'use strict';
++// An oval drill is a slot, not a round hole with the long side as diameter.
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const { board, convert, MIL, near } = require('./helper');
++
++const pad = (number, drill, angle = 0) =>
++  `(pad "${number}" thru_hole oval (at 0 ${number} ${angle}) (size 1 2) (drill ${drill}) (layers "*.Cu" "*.Mask"))`;
++const { of } = convert({
++  'demo.kicad_pcb': board(`(footprint "USB" (layer "F.Cu") (at 10 10)
++    (property "Reference" "J1" (at 0 0) (layer "F.SilkS"))
++    ${pad(1, 'oval 0.6 1.7')} ${pad(2, 'oval 1.7 0.6')} ${pad(3, '0.8')} ${pad(4, 'oval 0.9')})`)
++});
++const pads = Object.fromEntries(of('FOOTPRINT')[0].of('PAD').map(r => [r.body.num, r.body]));
++
++test('a tall slot has the long side as the width and is turned by 90 degrees', () => {
++  assert.equal(pads[1].hole.holeType, 'SLOT');
++  assert.ok(near(pads[1].hole.width, 1.7 * MIL) && near(pads[1].hole.height, 0.6 * MIL));
++  assert.equal(pads[1].relativeAngle, 90);
++});
++test('a wide slot is not turned', () => {
++  assert.equal(pads[2].hole.holeType, 'SLOT');
++  assert.ok(near(pads[2].hole.width, 1.7 * MIL) && near(pads[2].hole.height, 0.6 * MIL));
++  assert.equal(pads[2].relativeAngle, 0);
++});
++test('a round drill stays round', () => {
++  for (const [n, d] of [[3, 0.8], [4, 0.9]]) {
++    assert.equal(pads[n].hole.holeType, 'ROUND');
++    assert.ok(near(pads[n].hole.width, d * MIL) && near(pads[n].hole.height, d * MIL));
++    assert.equal(pads[n].relativeAngle, 0);
++  }
++});

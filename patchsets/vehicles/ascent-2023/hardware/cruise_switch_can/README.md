@@ -391,7 +391,7 @@ nix build .#checks.x86_64-linux.cruise-switch-can-board-test                    
 6. Gerber and drill export. Then `verify_gerber.py`, a bare-board test: it reads only `gerbers.zip`, the
    CPL and the BOM, finds the connected copper, and compares it with the design. It also measures the
    gaps, holes, mask and paste, and puts each part on the board at its CPL position.
-   Then the EasyEDA Pro project: `easyeda/convert.py` makes it and `easyeda/check.py` examines it (see below).
+   Then the EasyEDA Pro project: `kicad-to-easyeda` makes it and `easyeda/check.py` examines it (see below).
 7. PDF and picture export.
 8. `generate_harnesses.py`: harness schematics, ERC, PDF and PNG.
 
@@ -483,23 +483,45 @@ library, and `curl` for `--update` and `--live`.
 
 ### EasyEDA Pro conversion
 
-`easyeda/convert.py` uses the KiCad converter of EasyEDA
-([kicad-to-easyeda-eprj3](https://github.com/easyeda/kicad-to-easyeda-eprj3), version 1.0.9, fixed by a hash in
-`easyeda/package.nix`). The same KiCad files always give the same project: `easyeda/deterministic.js` replaces the
-random numbers and the clock.
+`kicad-to-easyeda` is our fork of the KiCad converter of EasyEDA
+([kicad-to-easyeda-eprj3](https://github.com/easyeda/kicad-to-easyeda-eprj3), version 1.0.9, Apache-2.0). The original
+is not sufficient for this board. For example, it opens `NT1`, makes round holes from the slots of `J3`, and puts the
+copper areas 0.1 mm too near to other copper. It also has random IDs and the time of the conversion in its output. In
+the fork, the same KiCad files always give the same project.
 
-The converter alone is not sufficient for this board. For example, it opens `NT1`, makes round holes from the slots of
-`J3`, and puts the copper areas 0.1 mm too near to other copper. The start of `convert.py` has the full list and the
-script corrects each fault. If you change the version, read the list again.
+The fork is the directory [`easyeda/patches`](easyeda/patches): one patch for each commit, and each commit has one
+correction or one option with its tests. `easyeda/package.nix` applies the patches to the original and runs all tests.
+The patches are made for the original project: they contain nothing about this board.
 
-`easyeda/check.py` does not use `convert.py`. It draws each layer from the EasyEDA records and compares it with
+- **To change the fork:** make a Git checkout of the original at the version in `package.nix`, run
+  `git am easyeda/patches/*.patch`, change or add commits, and write the patches again with
+  `git format-patch --binary --no-signature --zero-commit -N`.
+- **To use a new version of the original:** do the same with `git rebase` on the new version, and change `package.nix`.
+  Delete the patches that the original has accepted.
+- **To send a correction to the original:** use `git cherry-pick` on its `main` branch. Patch 0001 (the test helper) is
+  necessary for all others. These patches also need the patches in the second column:
+
+  | Patch | Needs |
+  | --- | --- |
+  | 0005 mask and paste | 0004 |
+  | 0012 no-connect, 0013 sheet size, 0016 linked parts | 0002 |
+  | 0014 format check | 0004, 0005 |
+  | 0015 title block, 0017 command line | 0009 |
+  | 0019 `--bom` | 0002, 0009, 0016, 0017 |
+  | 0021 `--cpl`, 0022 `--kicad-cli`, 0023 reproducible output, 0024 `.epro2` | in this sequence, after 0018, 0019 and 0020 |
+  | 0025 circles | 0007 |
+
+  The others need only patch 0001.
+
+`easyeda/check.py` does not use code of the converter. It draws each layer from the EasyEDA records and compares it with
 `gerbers.zip`. It compares the objects and nets with the KiCad files
 ([EasyEDA_conv](https://github.com/fireostendere/EasyEDA_conv), a reader by a different author), and the part data with
-the BOM and the CPL. It also runs the format check of EasyEDA.
+the BOM and the CPL. It also runs the format check of EasyEDA, and looks for two faults that only the editor shows: a net
+symbol without a wire, and a wrong part number (`Channel ID`).
 
 The build cannot run the EasyEDA editor. On 2027-01-01 the project was examined with EasyEDA Pro 4.1.148 for Linux: DRC
 without errors, no open connection, also after "Rebuild copper". The Gerber files, the netlist and the BOM from the editor
-were equal to ours. Do this again after a change of the converter version. The schematic check of the editor
+were equal to ours. Do this again after a change of the converter. The schematic check of the editor
 gives the warning "object outside sheet" for parts that are in the frame. It has no effect on the board.
 
 ### Data sheets

@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Fri, 1 Jan 2027 10:25:27 -0800
+Subject: [PATCH] style(sch): write the NUL separator as an escape
+
+One string in schematic-convert.js had a literal NUL character. Git and
+other tools handle the file as binary because of it and show no diff.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ scripts/lib/schematic-convert.js | Bin 64634 -> 64639 bytes
+ 1 file changed, 0 insertions(+), 0 deletions(-)
+
+diff --git a/scripts/lib/schematic-convert.js b/scripts/lib/schematic-convert.js
+index 52768ce2c42ae9f9acbd0eb2c5eb04a0fb0195de..e39d305d38619a2b38fd449fa33eac1271016dc0 100644
+GIT binary patch
+delta 21
+dcmezMgZcjt<_!mg*<wl!3=9l59~9pC0swds3Nioy
+
+delta 16
+YcmezWgZbAF<_!mg85uSo6W;j(08Wkwp#T5?
+

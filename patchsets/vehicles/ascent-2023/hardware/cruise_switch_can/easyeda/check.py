@@ -3,16 +3,16 @@
 
 Use: check.py PROJECT.epro2
 
-This script does not use convert.py:
+This script does not use code of the converter (kicad-to-easyeda):
 
   1. The format check of EasyEDA (easyeda-validate) finds no problem.
   2. Each layer, drawn from the EasyEDA records, is the same as in gerbers.zip: copper, solder mask,
      paste, silkscreen, outline and holes. EasyEDA draws the copper areas with a pen.
   3. EasyEDA_conv, a reader of EasyEDA files by a different author, finds the same pads, tracks,
      vias, keep-out areas and nets as in cruise_switch_can.kicad_pcb, and the same net on each pin of
-     the schematic.
+     the schematic. Each net symbol has a wire.
   4. The part data give the same BOM and CPL as bom_jlcpcb.csv and cpl_jlcpcb.csv, and the schematic
-     and the board have the same device for each part.
+     and the board have the same device and the same number for each part.
 
 The EasyEDA editor is not a part of this check. README.md tells how to do the test with the editor.
 """
@@ -22,6 +22,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import re
 import subprocess
 import sys
 import tempfile
@@ -407,6 +408,29 @@ def main() -> int:
     check([f"{ref}: {k}" for ref in sheet.keys() | board.keys() for k in sorted(keys)
            if (sheet.get(ref, {}).get(k) != board.get(ref, {}).get(k) if ref in sheet else k == "Convert to PCB" and board[ref][k] != "no")],
           f"The schematic and the board have the same data for {len(sheet)} parts")  # fmt: skip
+
+    # Two faults that EasyEDA_conv does not find, but the DRC of the editor does
+    drawn = project.one("SCH_PAGE")
+    symbols = [
+        (head["id"], body) for head, body in drawn if head["type"] == "COMPONENT"
+    ]
+    flags = {body["parentId"]: body["value"] for head, body in drawn
+             if head["type"] == "ATTR" and body["key"] == "Global Net Name"}  # fmt: skip
+    ends = {(round(body[x], 2), round(body[y], 2)) for head, body in drawn if head["type"] == "LINE"
+            for x, y in (("startX", "startY"), ("endX", "endY"))}  # fmt: skip
+    check([f"{flags[i]} at {at}" for i, body in symbols
+           if i in flags and (at := (round(body["x"], 2), round(body["y"], 2))) not in ends],
+          f"{len(flags)} net symbols of the schematic have a wire")  # fmt: skip
+    # The editor gives this number to each part of the schematic: $1I<number>, or the letters of an ID such as "gge3"
+    numbers = {}
+    for n, (i, _) in enumerate(symbols, 1):
+        short = re.fullmatch(r"([a-zA-Z]+)\d+", i)
+        numbers[i] = f"$1{short[1] if short else 'I'}{n}"
+    names = {body["value"]: body["parentId"] for head, body in drawn
+             if head["type"] == "ATTR" and body["key"] == "Designator"}  # fmt: skip
+    check([f"{ref}: {mine}, in the editor {numbers[names[ref]]}" for ref in sorted(sheet)
+           if (mine := places[ref]["attrs"]["Channel ID"]) != numbers[names[ref]]],
+          "The parts of the board have the numbers of the parts in the schematic")  # fmt: skip
     return 1 if errors else 0
 
 

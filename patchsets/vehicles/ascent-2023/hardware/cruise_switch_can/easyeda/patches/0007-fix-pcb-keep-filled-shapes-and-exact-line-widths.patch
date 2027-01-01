@@ -1,0 +1,334 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Fri, 1 Jan 2027 10:15:51 -0800
+Subject: [PATCH] fix(pcb): keep filled shapes and exact line widths
+
+A filled rectangle, circle or polygon became its outline only, so arrows,
+pin 1 marks and logos on the silkscreen were empty. Line widths in a
+footprint were rounded to a whole mil: 0.12 mm became 0.127 mm.
+
+Write a FILL for a filled shape, and its outline when it has a line width.
+pcb-convert.js now uses extractFpShapes of kicad.js in place of its copy.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ scripts/lib/kicad-to-eprj3.js | 61 ++++++++++++++---------------------
+ scripts/lib/kicad.js          | 19 ++++++++---
+ scripts/lib/pcb-convert.js    | 59 +++++++++++----------------------
+ test/fill.test.js             | 46 ++++++++++++++++++++++++++
+ 4 files changed, 103 insertions(+), 82 deletions(-)
+ create mode 100644 test/fill.test.js
+
+diff --git a/scripts/lib/kicad-to-eprj3.js b/scripts/lib/kicad-to-eprj3.js
+index a4c416b..a7594e0 100644
+--- a/scripts/lib/kicad-to-eprj3.js
++++ b/scripts/lib/kicad-to-eprj3.js
+@@ -569,46 +569,20 @@ function buildFootprintRecords(kicadFp, opts = {}) {
+     const lname = sh.layer || 'F.SilkS';
+     // Fab/Courtyard/annotation graphics land on the Document layer (13)
+     const layerId = /SilkS$/.test(lname) ? silkLayerId(lname) : 13;
+-    const width = Math.max(1, Math.round(kicadToEprj3(parseFloat(sh.width) || 0.15)));
++    // A filled shape can have a line width of 0; any other line needs one.
++    const width = kicadToEprj3(parseFloat(sh.width) || (sh.fill ? 0 : 0.15));
++    let path;
+     if (sh.kind === 'fp_line') {
+-      records.push({
+-        head: { type: 'POLY', ticket, id: 'e' + randId() },
+-        body: {
+-          groupId: 0, netName: '', layerId, width,
+-          path: [kicadToEprj3(sh.x1), flipY(sh.y1), 'L', kicadToEprj3(sh.x2), flipY(sh.y2)],
+-          locked: false, zIndex: ticket, polyType: 'NORMAL'
+-        }
+-      });
++      path = [kicadToEprj3(sh.x1), flipY(sh.y1), 'L', kicadToEprj3(sh.x2), flipY(sh.y2)];
+     } else if (sh.kind === 'fp_rect') {
+       const x1 = kicadToEprj3(sh.x1), y1 = flipY(sh.y1), x2 = kicadToEprj3(sh.x2), y2 = flipY(sh.y2);
+-      records.push({
+-        head: { type: 'POLY', ticket, id: 'e' + randId() },
+-        body: {
+-          groupId: 0, netName: '', layerId, width,
+-          path: [x1, y1, 'L', x2, y1, x2, y2, x1, y2, x1, y1],
+-          locked: false, zIndex: ticket, polyType: 'NORMAL'
+-        }
+-      });
++      path = [x1, y1, 'L', x2, y1, x2, y2, x1, y2, x1, y1];
+     } else if (sh.kind === 'fp_poly' && sh.pts && sh.pts.length > 2) {
+       const flat = [];
+       for (const p of sh.pts) flat.push(kicadToEprj3(p.x), flipY(p.y));
+-      records.push({
+-        head: { type: 'POLY', ticket, id: 'e' + randId() },
+-        body: {
+-          groupId: 0, netName: '', layerId, width,
+-          path: [flat[0], flat[1], 'L', ...flat.slice(2), flat[0], flat[1]],
+-          locked: false, zIndex: ticket, polyType: 'NORMAL'
+-        }
+-      });
++      path = [flat[0], flat[1], 'L', ...flat.slice(2), flat[0], flat[1]];
+     } else if (sh.kind === 'fp_circle' && sh.r != null) {
+-      records.push({
+-        head: { type: 'POLY', ticket, id: 'e' + randId() },
+-        body: {
+-          groupId: 0, netName: '', layerId, width,
+-          path: [['CIRCLE', kicadToEprj3(sh.cx), flipY(sh.cy), kicadToEprj3(sh.r), 1]],
+-          locked: false, zIndex: ticket, polyType: 'NORMAL'
+-        }
+-      });
++      path = [['CIRCLE', kicadToEprj3(sh.cx), flipY(sh.cy), kicadToEprj3(sh.r), 1]];
+     } else if (sh.kind === 'fp_arc' && sh.mx != null) {
+       // The desktop client rejects a standalone ARC record inside a FOOTPRINT
+       // document: the library doc fails to decode and the client silently drops
+@@ -620,7 +594,6 @@ function buildFootprintRecords(kicadFp, opts = {}) {
+       const x2 = kicadToEprj3(sh.x2), y2 = flipY(sh.y2);
+       const { cx, cy, sweep } = arcSweep(x1, y1, mx, my, x2, y2);
+       const angle = Math.round(sweep * 100) / 100;
+-      let path;
+       if (Math.abs(angle) === 360) {
+         // TPCbArc.angle 0/±360 is rejected by the client's arcCheck. A closed
+         // arc with a usable circumcenter becomes a CIRCLE sub-path; a degenerate
+@@ -633,14 +606,28 @@ function buildFootprintRecords(kicadFp, opts = {}) {
+       } else {
+         path = [x1, y1, 'ARC', angle, x2, y2];
+       }
++    }
++    if (!path) continue;
++    // An area has no line width: a filled shape with a line width needs the two.
++    if (sh.fill) {
+       records.push({
+-        head: { type: 'POLY', ticket, id: 'e' + randId() },
++        head: { type: 'FILL', ticket, id: 'e' + randId() },
+         body: {
+-          groupId: 0, netName: '', layerId, width, path,
+-          locked: false, zIndex: ticket, polyType: 'NORMAL'
++          groupId: 0, netName: '', layerId, width: 0.2, fillStyle: 'SOLID',
++          path: Array.isArray(path[0]) ? path : [path],
++          locked: false, zIndex: ticket, isBridgingCopper: false, networkList: [], refs: []
+         }
+       });
++      if (!width) continue;
++      ticket++;
+     }
++    records.push({
++      head: { type: 'POLY', ticket, id: 'e' + randId() },
++      body: {
++        groupId: 0, netName: '', layerId, width, path,
++        locked: false, zIndex: ticket, polyType: 'NORMAL'
++      }
++    });
+   }
+ 
+   // Custom-pad copper: KiCad custom pads are a union of primitives. Render them
+diff --git a/scripts/lib/kicad.js b/scripts/lib/kicad.js
+index ea5cd52..b6bc79d 100644
+--- a/scripts/lib/kicad.js
++++ b/scripts/lib/kicad.js
+@@ -264,6 +264,17 @@ function strokeWidthOf(node, fallback) {
+   return fallback;
+ }
+ 
++// Does KiCad fill this fp_/gr_ shape? Files from before KiCad 6 have no (fill ...):
++// there, each polygon is filled, and a rectangle or circle with a line width of 0.
++function isFilled(node) {
++  const fill = findSubNode(node, 'fill');
++  if (!fill) {
++    return /_poly$/.test(node[0].v) || (/_(rect|circle)$/.test(node[0].v) && strokeWidthOf(node, 1) === 0);
++  }
++  const value = Array.isArray(fill[1]) ? fillType(fill) : fill[1]?.v;
++  return value === 'yes' || value === 'solid';
++}
++
+ // (pad "<num>" <smd|thru_hole|np_thru_hole> <rect|circle|oval|roundrect|custom|trapezoid> ...)
+ // Custom-pad primitive (inside (primitives ...)): keep the local mm geometry,
+ // stroke width and fill; buildFootprintRecords converts it to copper FILL/POLY.
+@@ -366,7 +377,7 @@ function extractFpShapes(node) {
+         x1: xy ? +xy[0] : 0, y1: xy ? +xy[1] : 0,
+         x2: xy2 ? +xy2[0] : 0, y2: xy2 ? +xy2[1] : 0,
+         layer: layerArr ? layerArr[0] : 'F.SilkS',
+-        width: strokeWidthOf(it, 0.15)
++        width: strokeWidthOf(it, 0.15), fill: h === 'fp_rect' && isFilled(it)
+       });
+     } else if (h === 'fp_circle') {
+       const c = findSub(it, 'center');
+@@ -374,7 +385,7 @@ function extractFpShapes(node) {
+       const layerArr = findSub(it, 'layer');
+       if (!c || !e) continue;
+       const r = Math.hypot(+e[0] - +c[0], +e[1] - +c[1]);
+-      out.push({ kind: h, cx: +c[0], cy: +c[1], r, layer: layerArr ? layerArr[0] : 'F.SilkS', width: strokeWidthOf(it, 0.15) });
++      out.push({ kind: h, cx: +c[0], cy: +c[1], r, layer: layerArr ? layerArr[0] : 'F.SilkS', width: strokeWidthOf(it, 0.15), fill: isFilled(it) });
+     } else if (h === 'fp_arc') {
+       const a = extractArc(it);
+       const layerArr = findSub(it, 'layer');
+@@ -382,7 +393,7 @@ function extractFpShapes(node) {
+       out.push({ kind: h, ...a, layer: layerArr ? layerArr[0] : 'F.SilkS', width: strokeWidthOf(it, 0.15) });
+     } else if (h === 'fp_poly') {
+       const layerArr = findSub(it, 'layer');
+-      out.push({ kind: h, pts: extractPts(it), layer: layerArr ? layerArr[0] : 'F.SilkS', width: strokeWidthOf(it, 0.15) });
++      out.push({ kind: h, pts: extractPts(it), layer: layerArr ? layerArr[0] : 'F.SilkS', width: strokeWidthOf(it, 0.15), fill: isFilled(it) });
+     }
+   }
+   return out;
+@@ -480,5 +491,5 @@ module.exports = {
+   extractPts, extractArc, extractXY, strokeInfo, fillType,
+   findSub, findSubNode, findChildValue, findFlags, collectProperties,
+   findAtXY, findValue,
+-  strokeWidthOf, extractPads, extractFpShapes, extractFpTexts, extractFootprintNode
++  strokeWidthOf, isFilled, extractPads, extractFpShapes, extractFpTexts, extractFootprintNode
+ };
+\ No newline at end of file
+diff --git a/scripts/lib/pcb-convert.js b/scripts/lib/pcb-convert.js
+index eef1296..2d8b73f 100644
+--- a/scripts/lib/pcb-convert.js
++++ b/scripts/lib/pcb-convert.js
+@@ -5,9 +5,9 @@
+ const fs = require('fs');
+ const path = require('path');
+ const {
+-  parse: parseSex, extractPts, extractPads, extractArc,
++  parse: parseSex, extractPts, extractPads, extractFpShapes, extractArc,
+   findSub, findSubNode, findFlags, collectProperties,
+-  findAtXY, findValue, strokeWidthOf
++  findAtXY, findValue, strokeWidthOf, isFilled
+ } = require('./kicad');
+ const {
+   buildFootprintRecords, flipY, arcSweep
+@@ -234,6 +234,19 @@ function convertPcb(srcFile, dst, pcb, opts = {}) {
+     return ticket;
+   };
+   const pcbLineCommon = { partitionId: '', groupId: 0, locked: false, zIndex: -1 };
++  // Closed gr_ shape: its outline, and an area where KiCad fills it. An area
++  // has no line width, so a filled shape with a line width needs the two.
++  const pushShape = (node, layerId, path) => {
++    const filled = isFilled(node);
++    const width = toMil(strokeWidthOf(node, 0.15));
++    if (filled) {
++      push('FILL', {
++        ...pcbLineCommon, netName: '', layerId, width: 0.2, fillStyle: 'SOLID',
++        path: Array.isArray(path[0]) ? path : [path], isBridgingCopper: false, networkList: [], refs: []
++      });
++    }
++    if (!filled || width > 0) push('POLY', { ...pcbLineCommon, netName: '', layerId, width, path, polyType: 'NORMAL' });
++  };
+ 
+   for (const node of root.slice(1)) {
+     if (!Array.isArray(node)) continue;
+@@ -353,7 +366,7 @@ function convertPcb(srcFile, dst, pcb, opts = {}) {
+         const x1 = toMil(s[0]), y1 = flipY(s[1]), x2 = toMil(e[0]), y2 = flipY(e[1]);
+         const path = [x1, y1, 'L', x2, y1, x2, y2, x1, y2, x1, y1];
+         if (isEdge) outlinePaths.push(path);
+-        else push('POLY', { ...pcbLineCommon, netName: '', layerId: layerToId(lname), width: toMil(strokeWidthOf(node, 0.15)), path, polyType: 'NORMAL' });
++        else pushShape(node, layerToId(lname), path);
+       } else if (head === 'gr_circle') {
+         const c = findSub(node, 'center');
+         const e = findSub(node, 'end');
+@@ -363,7 +376,7 @@ function convertPcb(srcFile, dst, pcb, opts = {}) {
+         if (isEdge) {
+           outlinePaths.push([['CIRCLE', cx, cy, r, 1]]);
+         } else {
+-          push('POLY', { ...pcbLineCommon, netName: '', layerId: layerToId(lname), width: toMil(strokeWidthOf(node, 0.15)), path: [['CIRCLE', cx, cy, r, 1]], polyType: 'NORMAL' });
++          pushShape(node, layerToId(lname), [['CIRCLE', cx, cy, r, 1]]);
+         }
+       } else if (head === 'gr_poly') {
+         const pts = extractPts(node);
+@@ -372,7 +385,7 @@ function convertPcb(srcFile, dst, pcb, opts = {}) {
+         for (const p of pts) flat.push(toMil(p.x), flipY(p.y));
+         const path = [flat[0], flat[1], 'L', ...flat.slice(2), flat[0], flat[1]];
+         if (isEdge) outlinePaths.push(path);
+-        else push('POLY', { ...pcbLineCommon, netName: '', layerId: layerToId(lname), width: toMil(strokeWidthOf(node, 0.15)), path, polyType: 'NORMAL' });
++        else pushShape(node, layerToId(lname), path);
+       } else if (head === 'bezier' || head === 'gr_curve') {
+         // The host's POLY outline decoder only understands L/ARC/CARC and
+         // throws on 'C', so sample the cubic Bezier into line segments instead
+@@ -891,42 +904,6 @@ function chainSegments(segments) {
+   return chains;
+ }
+ 
+-function extractFpShapes(node) {
+-  const out = [];
+-  for (const it of node.slice(1)) {
+-    if (!Array.isArray(it)) continue;
+-    const h = it[0].v;
+-    if (h === 'fp_line' || h === 'fp_rect') {
+-      const xy = findSub(it, 'start');
+-      const xy2 = findSub(it, 'end');
+-      const layerArr = findSub(it, 'layer');
+-      out.push({
+-        kind: h,
+-        x1: xy ? +xy[0] : 0, y1: xy ? +xy[1] : 0,
+-        x2: xy2 ? +xy2[0] : 0, y2: xy2 ? +xy2[1] : 0,
+-        layer: layerArr ? layerArr[0] : 'F.SilkS',
+-        width: strokeWidthOf(it, 0.15)
+-      });
+-    } else if (h === 'fp_circle') {
+-      const c = findSub(it, 'center');
+-      const e = findSub(it, 'end');
+-      const layerArr = findSub(it, 'layer');
+-      if (!c || !e) continue;
+-      const r = Math.hypot(+e[0] - +c[0], +e[1] - +c[1]);
+-      out.push({ kind: h, cx: +c[0], cy: +c[1], r, layer: layerArr ? layerArr[0] : 'F.SilkS', width: strokeWidthOf(it, 0.15) });
+-    } else if (h === 'fp_arc') {
+-      const a = require('./kicad').extractArc(it);
+-      const layerArr = findSub(it, 'layer');
+-      if (a.mx == null) continue;
+-      out.push({ kind: h, ...a, layer: layerArr ? layerArr[0] : 'F.SilkS', width: strokeWidthOf(it, 0.15) });
+-    } else if (h === 'fp_poly') {
+-      const layerArr = findSub(it, 'layer');
+-      out.push({ kind: h, pts: extractPts(it), layer: layerArr ? layerArr[0] : 'F.SilkS', width: strokeWidthOf(it, 0.15) });
+-    }
+-  }
+-  return out;
+-}
+-
+ function extractFpTexts(node) {
+   const out = {};
+   for (const it of node.slice(1)) {
+diff --git a/test/fill.test.js b/test/fill.test.js
+new file mode 100644
+index 0000000..693dbc5
+--- /dev/null
++++ b/test/fill.test.js
+@@ -0,0 +1,46 @@
++'use strict';
++// Filled shapes stay areas, and lines keep their exact width.
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const { board, convert, MIL, near } = require('./helper');
++
++const style = (width, fill) => `(stroke (width ${width}) (type solid)) ${fill} (layer "F.SilkS")`;
++const shapes = prefix => [
++  ['rect', '(start 0 0) (end 2 1)'], ['circle', '(center 5 0) (end 6 0)'],
++  ['poly', '(pts (xy 8 0) (xy 9 0) (xy 9 1))']
++].map(([kind, geometry]) => fill => `(${prefix}_${kind} ${geometry} ${fill})`);
++const convertShapes = (width, fill) => {
++  const text = prefix => shapes(prefix).map(make => make(style(width, fill))).join(' ');
++  const { of } = convert({
++    'demo.kicad_pcb': board(`${text('gr')} (footprint "F" (layer "F.Cu") (at 10 10)
++      (property "Reference" "U1" (at 0 0) (layer "F.SilkS")) ${text('fp')})`)
++  });
++  return [of('PCB')[0], of('FOOTPRINT')[0]];
++};
++
++test('a filled shape without line width is an area only', () => {
++  for (const doc of convertShapes(0, '(fill yes)')) {
++    assert.equal(doc.of('FILL').length, 3);
++    assert.equal(doc.of('POLY').length, 0);
++    for (const { body } of doc.of('FILL')) {
++      assert.equal(body.layerId, 3);
++      assert.ok(Array.isArray(body.path[0]));
++    }
++  }
++});
++test('a filled shape with a line width is an area and a line', () => {
++  for (const doc of convertShapes(0.12, '(fill solid)')) {
++    assert.equal(doc.of('FILL').length, 3);
++    assert.equal(doc.of('POLY').length, 3);
++  }
++});
++test('a shape that is not filled is a line with the exact width', () => {
++  for (const doc of convertShapes(0.12, '(fill no)')) {
++    assert.equal(doc.of('FILL').length, 0);
++    assert.equal(doc.of('POLY').length, 3);
++    for (const { body } of doc.of('POLY')) assert.ok(near(body.width, 0.12 * MIL), String(body.width));
++  }
++});
++test('before KiCad 6 there is no fill: a polygon is filled', () => {
++  for (const doc of convertShapes(0.12, '')) assert.equal(doc.of('FILL').length, 1);
++});

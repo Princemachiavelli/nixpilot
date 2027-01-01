@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Fri, 1 Jan 2027 10:15:01 -0800
+Subject: [PATCH] fix(pcb): keep the copper of a net tie
+
+A net tie connects two nets with copper that is drawn in its footprint. The
+converter put this copper on the Document layer, so the connection was open
+on the finished board.
+
+Write it on the board as a FILL with isBridgingCopper and the names of the
+nets, which is how EasyEDA stores a connection between nets.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ scripts/lib/pcb-convert.js | 48 ++++++++++++++++++++++++++++++++++++--
+ test/net-tie.test.js       | 41 ++++++++++++++++++++++++++++++++
+ 2 files changed, 87 insertions(+), 2 deletions(-)
+ create mode 100644 test/net-tie.test.js
+
+diff --git a/scripts/lib/pcb-convert.js b/scripts/lib/pcb-convert.js
+index 2dcc0fd..eef1296 100644
+--- a/scripts/lib/pcb-convert.js
++++ b/scripts/lib/pcb-convert.js
+@@ -297,7 +297,7 @@ function convertPcb(srcFile, dst, pcb, opts = {}) {
+         return ticket;
+       };
+       convertFootprint(node, {
+-        netNames, usedNets, usedFps, ensureFootprintDoc, nextTicket, push: pushComp, body: compBody
++        netNames, usedNets, usedFps, ensureFootprintDoc, nextTicket, push: pushComp, body: compBody, pushBoard: push
+       });
+     } else if (head === 'gr_line' || head === 'gr_arc' || head === 'gr_rect' || head === 'gr_circle' || head === 'gr_poly' || head === 'bezier' || head === 'gr_curve') {
+       const layerArr = findSub(node, 'layer');
+@@ -740,8 +740,46 @@ function mirrorPrimitiveY(q) {
+   if (Array.isArray(q.pts)) for (const p of q.pts) p.y = -p.y;
+ }
+ 
++// Net tie: KiCad connects the nets of some pads with copper that is drawn in the
++// footprint. EasyEDA has this copper on the board, as a FILL that names the
++// nets it may connect. Takes that copper out of `shapes` and returns the FILLs.
++function takeNetTies(node, pads, shapes) {
++  const groups = (findSub(node, 'net_tie_pad_groups') || [])
++    .map(g => g.split(',').map(s => s.trim()))
++    .map(numbers => pads.filter(p => numbers.includes(p.number)));
++  if (!groups.length) return [];
++  const at = findSub(node, 'at') || [];
++  const angle = (parseFloat(at[2]) || 0) * Math.PI / 180;
++  const place = p => [
++    toMil((parseFloat(at[0]) || 0) + p.x * Math.cos(angle) + p.y * Math.sin(angle)),
++    flipY((parseFloat(at[1]) || 0) - p.x * Math.sin(angle) + p.y * Math.cos(angle))
++  ];
++  const ties = [];
++  for (let i = shapes.length - 1; i >= 0; i--) {
++    const sh = shapes[i];
++    if (!/\.Cu$/.test(sh.layer)) continue;
++    const pts = sh.kind === 'fp_poly' ? sh.pts
++      : sh.kind === 'fp_rect' ? [[sh.x1, sh.y1], [sh.x2, sh.y1], [sh.x2, sh.y2], [sh.x1, sh.y2]].map(([x, y]) => ({ x, y }))
++        : null;
++    if (!pts || pts.length < 3) { warn(`net tie: ${sh.kind} on ${sh.layer} is not copper in EasyEDA`); continue; }
++    shapes.splice(i, 1);
++    // With more than one group, use the one that has a pad under this shape.
++    const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
++    const under = p => p.at[0] >= Math.min(...xs) && p.at[0] <= Math.max(...xs)
++      && p.at[1] >= Math.min(...ys) && p.at[1] <= Math.max(...ys);
++    const group = groups.find(g => g.some(under)) || groups[0];
++    const [first, ...others] = [...pts, pts[0]].map(place);
++    ties.unshift({
++      layerId: layerToId(sh.layer),
++      networkList: [...new Set(group.map(p => normNet(p.netName)).filter(Boolean))].sort(),
++      path: [[...first, 'L', ...others.flat()]]
++    });
++  }
++  return ties;
++}
++
+ function convertFootprint(node, ctx) {
+-  const { netNames, usedNets, ensureFootprintDoc, nextTicket, push, body } = ctx;
++  const { netNames, usedNets, ensureFootprintDoc, nextTicket, push, body, pushBoard } = ctx;
+   const fpName = node[1]?.v || 'FP';
+   const at = findSub(node, 'at');
+   const layerArr = findSub(node, 'layer');
+@@ -755,6 +793,12 @@ function convertFootprint(node, ctx) {
+   const fpAngle = parseFloat(at && at[2]) || 0;
+   for (const p of pads) p.angle = ((((isBack ? -1 : 1) * (p.angle - fpAngle)) % 360) + 360) % 360;
+   const shapes = extractFpShapes(node);
++  for (const tie of takeNetTies(node, pads, shapes)) {
++    pushBoard('FILL', {
++      partitionId: '', groupId: 0, locked: false, zIndex: -1, netName: '', width: 0.2, fillStyle: 'SOLID',
++      isBridgingCopper: true, refs: [], ...tie
++    });
++  }
+   // FOOTPRINT docs are top-canonical, so a source instance on B.Cu is mirrored
+   // across the local Y axis here; the client mirrors it back when placing the
+   // bottom-side COMPONENT. Without this the pad positions inside an asymmetric
+diff --git a/test/net-tie.test.js b/test/net-tie.test.js
+new file mode 100644
+index 0000000..98dda50
+--- /dev/null
++++ b/test/net-tie.test.js
+@@ -0,0 +1,41 @@
++'use strict';
++// The copper of a net tie is a bridge between its nets, on the board.
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const { board, convert, MIL, near } = require('./helper');
++
++const tie = (ref, side, angle, shape) => `(footprint "NetTie" (layer "${side}.Cu") (at 10 20 ${angle})
++  (property "Reference" "${ref}" (at 0 0) (layer "${side}.SilkS"))
++  (net_tie_pad_groups "1, 2")
++  ${shape}
++  (fp_line (start -1 1) (end 1 1) (stroke (width 0.1) (type solid)) (layer "${side}.SilkS"))
++  (pad "1" smd circle (at -0.5 0 ${angle}) (size 0.5 0.5) (layers "${side}.Cu") (net 1 "A"))
++  (pad "2" smd circle (at 0.5 0 ${angle}) (size 0.5 0.5) (layers "${side}.Cu") (net 2 "B")))`;
++const poly = side => `(fp_poly (pts (xy -0.5 -0.1) (xy 0.5 -0.1) (xy 0.5 0.1) (xy -0.5 0.1))
++  (stroke (width 0) (type solid)) (fill yes) (layer "${side}.Cu"))`;
++const { of } = convert({
++  'demo.kicad_pcb': board(tie('NT1', 'F', 0, poly('F')) + tie('NT2', 'B', 90, poly('B')))
++});
++const fills = of('PCB')[0].of('FILL').map(r => r.body);
++const box = path => {
++  const v = path[0].filter(n => typeof n === 'number');
++  const xs = v.filter((_, i) => i % 2 === 0), ys = v.filter((_, i) => i % 2);
++  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)].map(n => n / MIL);
++};
++const same = (got, want) => assert.ok(got.every((v, i) => near(v, want[i])), JSON.stringify({ got, want }));
++
++test('there is one bridge for each net tie, with both nets', () => {
++  assert.equal(fills.length, 2);
++  for (const f of fills) {
++    assert.equal(f.isBridgingCopper, true);
++    assert.deepEqual(f.networkList, ['A', 'B']);
++  }
++  assert.deepEqual(fills.map(f => f.layerId), [1, 2]);
++});
++test('the copper is where KiCad has it, also when the footprint is turned', () => {
++  same(box(fills[0].path), [9.5, -20.1, 10.5, -19.9]);
++  same(box(fills[1].path), [9.9, -20.5, 10.1, -19.5]);
++});
++test('the copper is no longer a drawing in the footprint', () => {
++  for (const doc of of('FOOTPRINT')) assert.equal(doc.of('POLY', 'FILL').length, 1);
++});

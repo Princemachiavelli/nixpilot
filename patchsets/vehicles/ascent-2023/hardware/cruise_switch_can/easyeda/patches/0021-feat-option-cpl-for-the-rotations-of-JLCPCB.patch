@@ -1,0 +1,328 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Josh Hoffer <jhoffer@sansorgan.es>
+Date: Fri, 1 Jan 2027 10:32:43 -0800
+Subject: [PATCH] feat: option --cpl, for the rotations of JLCPCB
+
+A footprint can have a different zero position in KiCad and in the library of
+LCSC, so the JLCPCB plugins for KiCad correct the values in the placement file.
+With --cpl, the parts have these values in EasyEDA, and placement.js gives their
+footprints the opposite change. Parts on the bottom side stay as they are, with
+a warning: the two programs count their rotation in different ways.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ README.md                      |   1 +
+ README.zh-CN.md                |   1 +
+ scripts/lib/cli-project.js     |   4 +-
+ scripts/lib/convert-project.js |   6 +-
+ scripts/lib/part-tables.js     |  23 ++++++-
+ scripts/lib/placement.js       | 109 +++++++++++++++++++++++++++++++++
+ test/cpl.test.js               |  75 +++++++++++++++++++++++
+ 7 files changed, 215 insertions(+), 4 deletions(-)
+ create mode 100644 scripts/lib/placement.js
+ create mode 100644 test/cpl.test.js
+
+diff --git a/README.md b/README.md
+index 661c514..e790e49 100644
+--- a/README.md
++++ b/README.md
+@@ -65,6 +65,7 @@ The generated project (`<output directory>/kicad-project.eprj3`, containing `sch
+ Options:
+ 
+ - `--bom <file>`: BOM for JLCPCB as CSV, with the columns `Designator` (`R1,R2`), `JLCPCB Part #` and, optionally, `Manufacturer Part`. Adds these numbers to the parts of the schematic and of the board. Parts that are not in the file are not in the BOM of EasyEDA.
++- `--cpl <file>`: placement file for JLCPCB as CSV, with the columns `Designator`, `Mid X`, `Mid Y`, `Layer` and `Rotation`. The parts get these positions and rotations, and their footprints the opposite change, so nothing moves on the board and the placement file of EasyEDA is correct for JLCPCB (only parts on the top side).
+ 
+ ### 2) KiCad library directory → EasyEDA Pro library package (.elibz2)
+ 
+diff --git a/README.zh-CN.md b/README.zh-CN.md
+index c165bee..41fc265 100644
+--- a/README.zh-CN.md
++++ b/README.zh-CN.md
+@@ -65,6 +65,7 @@ Created eprj3 project at D:/…/eprj3
+ 选项：
+ 
+ - `--bom <文件>`：嘉立创 SMT 用的 BOM（CSV），列为 `Designator`（`R1,R2`）、`JLCPCB Part #`，以及可选的 `Manufacturer Part`。这些编号会写入原理图和 PCB 的器件；文件中没有的器件不加入 BOM。
++- `--cpl <文件>`：嘉立创 SMT 用的坐标文件（CSV），列为 `Designator`、`Mid X`、`Mid Y`、`Layer`、`Rotation`。器件采用其中的坐标和角度，封装做相反的变换，因此板上图形不动，EasyEDA 导出的坐标文件可直接用于嘉立创（仅限顶层器件）。
+ 
+ ### 2) KiCad 库目录 → 嘉立创EDA库包 .elibz2
+ 
+diff --git a/scripts/lib/cli-project.js b/scripts/lib/cli-project.js
+index 435b069..9137604 100644
+--- a/scripts/lib/cli-project.js
++++ b/scripts/lib/cli-project.js
+@@ -9,7 +9,8 @@ const { convertProject } = require('./convert-project');
+ const SCHEMA = [
+   { name: 'project-name', hasValue: true, desc: 'Override project name' },
+   { name: 'pour-fineness', hasValue: true, desc: 'Widest pen for copper pours in mil, 1-8 (default 8; always below the minimum width of the zone)' },
+-  { name: 'bom', hasValue: true, desc: 'BOM for JLCPCB (CSV: Designator, JLCPCB Part #, Manufacturer Part): adds the part numbers' }
++  { name: 'bom', hasValue: true, desc: 'BOM for JLCPCB (CSV: Designator, JLCPCB Part #, Manufacturer Part): adds the part numbers' },
++  { name: 'cpl', hasValue: true, desc: 'Placement file for JLCPCB (CSV: Designator, Mid X, Mid Y, Layer, Rotation): uses its positions and rotations' }
+ ];
+ const ARGUMENTS = 'convert <KiCadProjectDir> <eprj3Dir> [options]';
+ 
+@@ -24,6 +25,7 @@ async function cliProject(script, argv) {
+     projectName: opts['project-name'] ? String(opts['project-name']) : undefined,
+     pourFineness: opts['pour-fineness'] === undefined ? 8 : Number(opts['pour-fineness']),
+     bom: opts.bom,
++    cpl: opts.cpl,
+     log: msg => console.log(msg)
+   });
+   if (result.warnings > 30) console.warn(`  warn: ... ${result.warnings} warnings total`);
+diff --git a/scripts/lib/convert-project.js b/scripts/lib/convert-project.js
+index 40f9fc4..1a7051e 100644
+--- a/scripts/lib/convert-project.js
++++ b/scripts/lib/convert-project.js
+@@ -15,7 +15,8 @@ const { Project, uuid } = require('./eprj3');
+ const { convertSchematic, readSheetNodes, readLegacySymbolInstances } = require('./schematic-convert');
+ const { convertPcb } = require('./pcb-convert');
+ const { linkParts } = require('./link-parts');
+-const { readBom } = require('./part-tables');
++const { applyPlacements } = require('./placement');
++const { readBom, readPlacements } = require('./part-tables');
+ const { getWarnCount } = require('./convert-util');
+ 
+ async function convertProject(srcArg, dstArg, opts = {}) {
+@@ -166,7 +167,8 @@ async function convertProject(srcArg, dstArg, opts = {}) {
+ 
+   // EasyEDA pairs a schematic with one board.
+   const board = pcbResults.find(p => !p.failed);
+-  if (board && (schematics.length || opts.bom)) {
++  if (board && opts.cpl) applyPlacements(board.output, readPlacements(opts.cpl));
++  if (board && (schematics.length || opts.bom || opts.cpl)) {
+     linkParts(pages.map((p, i) => ({ file: schematics[i].output, isChild: p.isChild })), board.output,
+       opts.bom && readBom(opts.bom));
+   }
+diff --git a/scripts/lib/part-tables.js b/scripts/lib/part-tables.js
+index 88eb43d..086924b 100644
+--- a/scripts/lib/part-tables.js
++++ b/scripts/lib/part-tables.js
+@@ -4,6 +4,7 @@
+  * tools for KiCad write.
+  */
+ const fs = require('fs');
++const { toMil } = require('./convert-util');
+ 
+ // CSV text → rows of fields (RFC 4180: quotes, line breaks in quotes)
+ function parseCsv(text) {
+@@ -59,4 +60,24 @@ function readBom(file) {
+   return parts;
+ }
+ 
+-module.exports = { parseCsv, readTable, readBom };
++// Designator → { x, y, angle, bottom }: mil, degrees, Y up as in EasyEDA
++function readPlacements(file) {
++  const places = new Map();
++  const rows = readTable(file, {
++    ref: ['Designator', 'Ref'],
++    x: ['Mid X', 'PosX'], y: ['Mid Y', 'PosY'],
++    layer: ['Layer', 'Side'], angle: ['Rotation', 'Rot']
++  });
++  for (const row of rows) {
++    const [x, y, angle] = ['x', 'y', 'angle'].map(key => {
++      const value = Number(row[key].replace(/mm$/, ''));
++      if (!row[key] || !Number.isFinite(value)) throw new Error(`${file}: ${row.ref} has "${row[key]}" as ${key}`);
++      return value;
++    });
++    if (places.has(row.ref)) throw new Error(`${file}: ${row.ref} is there two times`);
++    places.set(row.ref, { x: toMil(x), y: toMil(y), angle: ((angle % 360) + 360) % 360, bottom: /^b/i.test(row.layer) });
++  }
++  return places;
++}
++
++module.exports = { parseCsv, readTable, readBom, readPlacements };
+diff --git a/scripts/lib/placement.js b/scripts/lib/placement.js
+new file mode 100644
+index 0000000..409c855
+--- /dev/null
++++ b/scripts/lib/placement.js
+@@ -0,0 +1,109 @@
++'use strict';
++/**
++ * placement.js — the position and the rotation of each part as in a placement
++ * file (CPL) for JLCPCB.
++ *
++ * The zero position of a footprint is different in KiCad and in the library of
++ * LCSC, so the placement file for JLCPCB has corrected values. The COMPONENT gets
++ * these values, and its footprint the opposite change: nothing moves on the board.
++ */
++const { uuid, readRecords, writeRecords } = require('./eprj3');
++const { warn } = require('./convert-util');
++
++const round = (v, digits) => Number(v.toFixed(digits));
++const full = angle => round(((angle % 360) + 360) % 360, 4);
++
++// The change of a part in the coordinates of its footprint
++function changeOf(body, place) {
++  const a = body.angle * Math.PI / 180;
++  const dx = place.x - body.x, dy = place.y - body.y;
++  return {
++    x: round(dx * Math.cos(a) + dy * Math.sin(a), 2),
++    y: round(dy * Math.cos(a) - dx * Math.sin(a), 2),
++    turn: full(place.angle - body.angle)
++  };
++}
++
++function movePath(path, move) {
++  if (Array.isArray(path[0])) return path.map(p => movePath(p, move));
++  if (path[0] === 'CIRCLE') return ['CIRCLE', ...move(path[1], path[2]), ...path.slice(3)];
++  const out = [];
++  for (let i = 0; i < path.length;) {
++    if (path[i] === 'ARC') { out.push(path[i], path[i + 1]); i += 2; }
++    else if (path[i] === 'L') out.push(path[i++]);
++    else if (typeof path[i] === 'string') throw new Error(`"${path[i]}" in the path of a footprint`);
++    else { out.push(...move(path[i], path[i + 1])); i += 2; }
++  }
++  return out;
++}
++
++function moveFootprint(records, { x: x0, y: y0, turn }) {
++  const a = turn * Math.PI / 180, cos = Math.cos(a), sin = Math.sin(a);
++  const move = (x, y) => [
++    round((x - x0) * cos + (y - y0) * sin, 5),
++    round((y - y0) * cos - (x - x0) * sin, 5)
++  ];
++  return records.map(r => {
++    const body = { ...r.body };
++    if (Array.isArray(body.path)) body.path = movePath(body.path, move);
++    if (r.type === 'PAD') {
++      [body.centerX, body.centerY] = move(body.centerX, body.centerY);
++      body.padAngle = full(body.padAngle - turn);
++    }
++    return { ...r, body };
++  });
++}
++
++// places: readPlacements() of part-tables.js
++function applyPlacements(boardFile, places) {
++  const docs = [];
++  for (const r of readRecords(boardFile)) {
++    if (r.type === 'DOCHEAD') docs.push([]);
++    docs[docs.length - 1].push(r);
++  }
++  const board = docs[docs.length - 1];
++  const attrs = new Map();
++  for (const r of board) {
++    if (r.type === 'ATTR') attrs.set(r.body.parentId + ' ' + r.body.key, r.body);
++  }
++  const open = new Map(places);
++  const users = new Map(); // footprint → change → { change, parts }
++  for (const { id, type, body } of board) {
++    if (type !== 'COMPONENT') continue;
++    const ref = attrs.get(id + ' Designator'), footprint = attrs.get(id + ' Footprint');
++    if (!ref || !footprint) continue;
++    let place = open.get(ref.value);
++    open.delete(ref.value);
++    // KiCad and JLCPCB count the rotation of the bottom side in different ways
++    if (place && (place.bottom || body.layerId === 2)) {
++      warn(`cpl: ${ref.value} is on the bottom side and keeps its KiCad position`);
++      place = null;
++    }
++    const change = place ? changeOf(body, place) : { x: 0, y: 0, turn: 0 };
++    if (!users.has(footprint.value)) users.set(footprint.value, new Map());
++    const changes = users.get(footprint.value), key = JSON.stringify(change);
++    if (!changes.has(key)) changes.set(key, { change, parts: [] });
++    changes.get(key).parts.push(footprint);
++    if (place) Object.assign(body, { x: place.x, y: place.y, angle: place.angle });
++  }
++  if (open.size) throw new Error(`In the placement file, but not on the board: ${[...open.keys()].join(', ')}`);
++
++  const out = docs.flatMap(doc => {
++    const changes = users.get(doc[0].body.uuid);
++    if (!changes) return [doc];
++    // Parts with one KiCad footprint can need different changes: one copy for each
++    return [...changes.values()].map(({ change, parts }, i) => {
++      const moved = moveFootprint(doc, change);
++      if (i) {
++        const id = uuid(16);
++        moved[0].head = { ...moved[0].head };
++        moved[0].body.uuid = id;
++        for (const footprint of parts) footprint.value = id;
++      }
++      return moved;
++    });
++  });
++  writeRecords(boardFile, out.flat());
++}
++
++module.exports = { applyPlacements };
+diff --git a/test/cpl.test.js b/test/cpl.test.js
+new file mode 100644
+index 0000000..4fde988
+--- /dev/null
++++ b/test/cpl.test.js
+@@ -0,0 +1,75 @@
++'use strict';
++// --cpl: the parts have the position and the rotation of the placement file, and nothing moves on the board.
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const { board, convert, MIL, near } = require('./helper');
++
++const part = (ref, x, angle, layer = 'F') => `(footprint "L:U" (layer "${layer}.Cu") (at ${x} 10 ${angle})
++  (property "Reference" "${ref}" (at 0 0) (layer "${layer}.SilkS")) (property "Value" "U" (at 0 0) (layer "${layer}.Fab"))
++  (fp_line (start -2 -1) (end 2 -1) (stroke (width 0.1) (type solid)) (layer "${layer}.SilkS"))
++  (fp_arc (start -1 2) (mid 0 1) (end 1 2) (stroke (width 0.1) (type solid)) (layer "${layer}.SilkS"))
++  (fp_circle (center 1 0.5) (end 1.5 0.5) (stroke (width 0.1) (type solid)) (fill no) (layer "${layer}.SilkS"))
++  (pad "1" smd rect (at -1 0.5 ${angle}) (size 1 0.5) (layers "${layer}.Cu" "${layer}.Mask" "${layer}.Paste") (net 1 "A"))
++  (pad "2" smd rect (at 2 0 ${angle + 90}) (size 1 0.5) (layers "${layer}.Cu" "${layer}.Mask" "${layer}.Paste") (net 2 "B")))`;
++const files = { 'demo.kicad_pcb': board(part('U1', 10, 0) + part('U2', 20, 90) + part('U3', 30, 30) + part('U4', 40, 0, 'B')) };
++const cpl = `Designator,Mid X,Mid Y,Layer,Rotation
++U1,10.5mm,-10.2mm,Top,270
++U2,20,-10,Top,90
++U4,41,-10,Bottom,90
++`;
++
++// Each part: its component, and its pads and paths in the coordinates of the board
++function parts({ of }) {
++  const pcb = of('PCB')[0], found = {};
++  for (const { id, body } of pcb.of('COMPONENT')) {
++    const attrs = pcb.attrs(id), footprint = of('FOOTPRINT').find(d => d.uuid === attrs.Footprint);
++    const a = body.angle * Math.PI / 180;
++    const place = (x, y) => [body.x + x * Math.cos(a) - y * Math.sin(a), body.y + x * Math.sin(a) + y * Math.cos(a)];
++    const numbers = path => {
++      if (path[0] === 'CIRCLE') return [...place(path[1], path[2]), path[3]];
++      if (Array.isArray(path[0])) return path.flatMap(numbers);
++      if (path[2] === 'ARC') return [...place(path[0], path[1]), path[3], ...place(path[4], path[5])];
++      const points = path.filter(v => v !== 'L');
++      return points.flatMap((v, i) => (i % 2 ? [] : place(v, points[i + 1])));
++    };
++    found[attrs.Designator] = {
++      body, attrs, device: of('DEVICE').find(d => d.uuid === attrs.Device).of('META')[0].body.attributes,
++      geometry: [
++        ...footprint.of('PAD').flatMap(({ body: p }) => [...place(p.centerX, p.centerY), Math.cos((p.padAngle + body.angle) * Math.PI / 90)]),
++        ...footprint.of('POLY').flatMap(({ body: p }) => numbers(p.path))
++      ]
++    };
++  }
++  return found;
++}
++const before = parts(convert(files));
++const result = convert({ ...files, 'cpl.csv': cpl }, ['--cpl', '{src}/cpl.csv']);
++const after = parts(result);
++
++test('the component has the values of the placement file', () => {
++  const { x, y, angle } = after.U1.body;
++  assert.ok(near(x, 10.5 * MIL) && near(y, -10.2 * MIL));
++  assert.equal(angle, 270);
++});
++test('nothing moves on the board', () => {
++  for (const ref of Object.keys(before)) {
++    assert.ok(before[ref].geometry.length > 10);
++    after[ref].geometry.forEach((v, i) => assert.ok(near(v, before[ref].geometry[i], 0.02), `${ref} ${i}: ${v}`));
++  }
++});
++test('parts with one footprint that need different changes get different copies', () => {
++  assert.notEqual(after.U1.attrs.Footprint, after.U2.attrs.Footprint);
++  assert.equal(after.U2.attrs.Footprint, after.U3.attrs.Footprint);
++  for (const p of Object.values(after)) assert.equal(p.device.Footprint, p.attrs.Footprint);
++});
++test('a part on the bottom side is not changed, with a warning', () => {
++  assert.deepEqual([after.U4.body.x, after.U4.body.angle], [before.U4.body.x, before.U4.body.angle]);
++  assert.match(result.output, /warn: cpl: U4 is on the bottom side/);
++});
++test('a wrong placement file is an error', () => {
++  const head = 'Designator,Mid X,Mid Y,Layer,Rotation\n';
++  const convertWith = rows => () => convert({ ...files, 'cpl.csv': head + rows }, ['--cpl', '{src}/cpl.csv']);
++  assert.throws(convertWith('U9,1,1,Top,0\n'), /not on the board: U9/);
++  assert.throws(convertWith('U1,1,,Top,0\n'), /U1 has "" as y/);
++  assert.throws(convertWith('U1,1,1,Top,0\nU1,1,1,Top,0\n'), /U1 is there two times/);
++});
