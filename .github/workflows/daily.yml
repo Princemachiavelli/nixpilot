@@ -37,16 +37,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  oci-hub-secrets:
+    name: examine the oci-hub secrets
+    if: github.repository == 'Princemachiavelli/nixpilot'
+    runs-on: ubuntu-latest
+    outputs:
+      configured: ${{ steps.secrets.outputs.configured }}
+    steps:
+      - id: secrets
+        env:
+          # `secrets` is not available in `if:`
+          CONFIGURED: ${{ secrets.TS_OAUTH_CLIENT_ID != '' && secrets.TS_OAUTH_SECRET != '' && secrets.OCI_HUB_SSH_KEY != '' }}
+        run: |
+          echo "configured=$CONFIGURED" >> "$GITHUB_OUTPUT"
+          if [ "$CONFIGURED" != true ]; then
+            echo "::warning::No build: TS_OAUTH_CLIENT_ID, TS_OAUTH_SECRET or OCI_HUB_SSH_KEY is not in the repository secrets"
+          fi
+
   daily-bump-and-build:
     name: bump & build ascent-2023 (mainline-pix + specialisations)
-    if: github.repository == 'Princemachiavelli/nixpilot'
+    needs: oci-hub-secrets
+    if: needs.oci-hub-secrets.outputs.configured == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     env:
       # `secrets` is not available in `if:`
       HAS_NIKS3_TOKEN: ${{ secrets.NIKS3_AUTH_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -56,7 +74,7 @@ jobs:
           df -h /
 
       - name: Join Tailscale (tag:ci-client)
-        uses: tailscale/github-action@v3
+        uses: tailscale/github-action@v4
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}

@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Free runner disk space
         run: |
@@ -39,7 +39,8 @@ jobs:
       - name: Run public sandboxed Nix checks
         run: |
           set -euo pipefail
-          nix build --no-link -L \
+          # --keep-going: one run shows all failures
+          nix build --no-link --keep-going -L \
             .#checks.x86_64-linux.treefmt \
             .#checks.x86_64-linux.compat-invalid-agnos-mainline-spectra \
             .#checks.x86_64-linux.compat-invalid-agnos-mainline-tizi \
