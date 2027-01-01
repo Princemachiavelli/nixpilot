@@ -8,7 +8,7 @@ Subcommands:
   timeseries  Sample dotted cereal fields over an optional time window (table, CSV, or JSONL).
   can         Analyze raw `can` / `sendcan` traffic by bus & hex address, rate, gaps, and payloads.
   compare     Side-by-side comparison of two routes, segments, or saved JSON summaries.
-  pull        Moving-vehicle-safe segment/log puller from a comma device over SSH (or list routes).
+  pull        Segment/log puller from a comma device over SSH, at any time (or list routes).
 """
 
 from __future__ import annotations
@@ -20,9 +20,11 @@ import csv
 import json
 import math
 import os
+import shlex
 import statistics
 import subprocess
 import sys
+import time
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from pathlib import Path
@@ -1825,55 +1827,31 @@ def _ssh_base_cmd(host: str, ssh_key: str | None) -> list[str]:
     return cmd
 
 
-def _check_device_motion_state(host: str, ssh_key: str | None) -> dict[str, Any]:
-    """Read-only cereal check for moving-vehicle safety before pulling large logs."""
-    probe = r"""
-if command -v nixpilot-python >/dev/null 2>&1; then
-  PY=nixpilot-python
-elif [ -x /usr/local/venv/bin/python3 ]; then
-  export PYTHONPATH="/data/openpilot${PYTHONPATH:+:$PYTHONPATH}"
-  PY=/usr/local/venv/bin/python3
-else
-  export PYTHONPATH="/data/openpilot${PYTHONPATH:+:$PYTHONPATH}"
-  PY=python3
-fi
-"$PY" - <<'PY'
-import json, time
-try:
-  from openpilot.cereal import messaging
-except ImportError:
-  from cereal import messaging
+# Each file is read at low priority and below this rate, so that a pull does not disturb openpilot while it drives.
+PULL_BYTES_PER_S = 4_000_000
 
-sm = messaging.SubMaster(["deviceState", "carState"])
-t0 = time.monotonic()
-while time.monotonic() - t0 < 1.2:
-  sm.update(100)
-  if sm.seen["deviceState"] and (not sm["deviceState"].started or sm.seen["carState"]):
-    break
-started = bool(sm["deviceState"].started) if sm.seen["deviceState"] else False
-v_ego = float(sm["carState"].vEgo) if sm.seen["carState"] else 0.0
-print(json.dumps({"started": started, "v_ego": round(v_ego, 3), "moving": started and v_ego >= 0.1}))
-PY
-"""
-    proc = subprocess.run(
-        [*_ssh_base_cmd(host, ssh_key), "bash -s"],
-        input=probe,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+
+def _pull_file(host: str, ssh_key: str | None, remote: str, dst: Path) -> bool:
+    """Copy one file as it is (no decompression on the device). dst exists only when the copy is complete."""
+    part = dst.with_name(dst.name + ".part")
+    with (
+        part.open("wb") as out,
+        subprocess.Popen(
+            [*_ssh_base_cmd(host, ssh_key), f"nice -n 19 cat {shlex.quote(remote)}"],
+            stdout=subprocess.PIPE,
+        ) as proc,
+    ):
+        start = time.monotonic()
+        size = 0
+        while chunk := proc.stdout.read(1 << 18):
+            out.write(chunk)
+            size += len(chunk)
+            time.sleep(max(0.0, start + size / PULL_BYTES_PER_S - time.monotonic()))
     if proc.returncode != 0:
-        return {
-            "started": None,
-            "v_ego": None,
-            "moving": None,
-            "error": proc.stderr.strip(),
-        }
-    for line in reversed(proc.stdout.splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
-            return json.loads(line)
-    return {"started": None, "v_ego": None, "moving": None, "error": "no telemetry"}
+        part.unlink()
+        return False
+    part.replace(dst)
+    return True
 
 
 def cmd_pull(args: argparse.Namespace) -> int:
@@ -1904,22 +1882,6 @@ done
 
     if not args.out:
         raise SystemExit("error: pull requires --out <local-dir> (or pass --list)")
-
-    # Enforce AGENTS.md Live Moving-Vehicle Safety gate
-    motion = _check_device_motion_state(host, ssh_key)
-    is_moving = bool(motion.get("moving"))
-    if is_moving and not args.qlog_only:
-        raise SystemExit(
-            f"REFUSED (Live Moving-Vehicle Safety): device {host} is currently moving "
-            f"(vEgo={motion.get('v_ego')} m/s). Pulling large rlog.zst / HEVC files while moving "
-            "can trigger memory pressure and CAN stalls on a 3.6 GB SDM845. "
-            "Wait until parked, or re-run with `--qlog-only` to pull only tiny qlog.zst (~1 MB)."
-        )
-    if motion.get("error"):
-        print(
-            f"warning: could not confirm vehicle motion state ({motion['error']}); proceeding carefully",
-            file=sys.stderr,
-        )
 
     wanted = ["qlog.zst"] if args.qlog_only else ["qlog.zst", "rlog.zst"]
     if args.include_video and not args.qlog_only:
@@ -1959,12 +1921,7 @@ ls -1dt *--* 2>/dev/null | grep -E '^{prefix}' | head -n {int(args.limit)}
             dst = local_seg / fname
             if dst.exists() and not args.force:
                 continue
-            scp_cmd = ["scp", "-q", "-o", "ConnectTimeout=10", "-o", "ControlPath=none"]
-            if ssh_key:
-                scp_cmd.extend(["-i", ssh_key])
-            scp_cmd.extend([f"{host}:{remote_dir}/{seg}/{fname}", str(dst)])
-            rc = subprocess.run(scp_cmd, check=False).returncode
-            if rc == 0 and dst.exists():
+            if _pull_file(host, ssh_key, f"{remote_dir}/{seg}/{fname}", dst):
                 pulled += 1
                 print(
                     f"pulled {seg}/{fname} ({dst.stat().st_size:,} bytes)", flush=True
@@ -2117,7 +2074,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp_pull = sub.add_parser(
         "pull",
-        help="Safely list or pull compressed drive segments from a comma device over SSH (blocks rlog pull while moving).",
+        help="List or pull compressed drive segments from a comma device over SSH, also while it drives.",
     )
     sp_pull.add_argument(
         "--host", required=True, help="SSH host (e.g. comma@<ip> or <ip>)."
@@ -2143,17 +2100,17 @@ def build_parser() -> argparse.ArgumentParser:
     sp_pull.add_argument(
         "--qlog-only",
         action="store_true",
-        help="Pull only tiny qlog.zst (~1 MB); safe even while the vehicle is moving.",
+        help="Pull only tiny qlog.zst (~1 MB).",
     )
     sp_pull.add_argument(
         "--include-video",
         action="store_true",
-        help="Also pull qcamera.ts preview video (when parked).",
+        help="Also pull qcamera.ts preview video.",
     )
     sp_pull.add_argument(
         "--include-hevc",
         action="store_true",
-        help="Also pull fcamera.hevc & ecamera.hevc (when parked).",
+        help="Also pull fcamera.hevc & ecamera.hevc.",
     )
     sp_pull.add_argument(
         "--force", action="store_true", help="Re-download existing local files."

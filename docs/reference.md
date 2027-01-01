@@ -127,7 +127,7 @@ nix flake check   # full check suite
 | `nix run .#ui-replay-<ps> -- [--web] [--live]` | Replay a route in the openpilot UI |
 | `nix run .#sim-viewer -- serve\|render-turn-gif\|render-hil-gif` | Interactive browser viewer and GIF exporter for closed-loop trajectory JSONs and QEMU/Renode HIL logs |
 | `nix run .#drive-index -- scan\|scan-ssh\|sync-r2\|query\|sql\|stats\|serve` | Deterministic telemetry segment classifier, Cloudflare R2 + DuckDB Parquet catalog, SQL CLI, and Drive Explorer web UI |
-| `nix run .#drive-analyze -- summary\|events\|topics\|timeseries\|can\|compare\|pull` | Deep offline `rlog`/`qlog` drive telemetry, timing, CAN, event timeline, route comparison, and moving-vehicle-safe SSH pull |
+| `nix run .#drive-analyze -- summary\|events\|topics\|timeseries\|can\|compare\|pull` | Deep offline `rlog`/`qlog` drive telemetry, timing, CAN, event timeline, route comparison, and SSH pull (also while driving) |
 | `nix run .#sim-test-<ps> -- OUT_DIR` | Run `systemd-nspawn` drive simulation with host CUDA |
 | `nix run .#sim-test-relaxed-<ps>` / `sim-test-springbok-upstream` | Container simulation with relaxed personality or Springbok 1.0 model |
 | `nix run .#flash-<ps> -- comma@<ip> [--reboot]` | Flash Native NixOS image to the inactive A/B slot over SSH (use `flash-with-models-<ps>` for QCOM models) |

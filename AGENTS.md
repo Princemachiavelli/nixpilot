@@ -17,7 +17,7 @@ Before deploying any change to a live comma device — especially kernel, boot, 
 
 ## Live Moving-Vehicle Safety (Mandatory)
 
-1. **Never decompress `rlog.zst` or run heavy Python/capnp log readers on a live moving comma device.** Decompressing a 300+ MB `rlog` on a 3.6 GB no-swap SDM845 triggers direct memory reclaim, Low Memory Alerts, and CAN TX stalls (Subaru EyeSight LKAS Fault). Always wait until parked or pull only tiny `qlog.zst` (~1 MB) to the desktop host for analysis.
+1. **Never decompress `rlog.zst` or run heavy Python/capnp log readers on a live moving comma device.** Decompressing a 300+ MB `rlog` on a 3.6 GB no-swap SDM845 triggers direct memory reclaim, Low Memory Alerts, and CAN TX stalls (Subaru EyeSight LKAS Fault). Copy the compressed files to the desktop host and analyze them there: `nix run .#drive-analyze -- pull` works at any time, also while driving (low priority, limited rate).
 2. **Never stop/restart `comma.service` directly while driving.** Use `nixpilot-switch` (or `scripts/deploy-device`, `nixos-rebuild switch`): `nixpilot-disengaged.service` waits until Main CC is off, openpilot is off, and `controlsAllowed == False`, and `nixpilot-updating.target` keeps openpilot stopped. This is permitted while driving. `NIXOS_NO_CHECK=1` skips the wait: only in Park.
    - After a change to `os/modules/live-switch.nix` or `os/modules/scripts/live-switch.py`, run `nix build --no-link .#legacyPackages.x86_64-linux.vms.os-matrix.nixos-live-switch`. After a change to `os/modules/boot-health.nix` or `uefi-boot.nix`, run `...vms.os-matrix.uefi-boot`.
 3. **Never flash new panda STM32H7 firmware while moving** — wait until parked (ignition off or parked with Main CC off).

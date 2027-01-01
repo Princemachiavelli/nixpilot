@@ -678,7 +678,6 @@ try:
   report["safety_gate"] = {
     "moving": moving,
     "engaged_or_armed": engaged,
-    "safe_rlog_pull": not moving,
     "safe_service_restart": (not moving) or (not engaged),
     "safe_panda_flash": not moving and not engaged,
   }
@@ -920,7 +919,6 @@ else:
   print(
     f"\n=== LIVE MOVING-VEHICLE SAFETY ===\n"
     f"status: {motion_lbl} | {eng_lbl} | "
-    f"rlog_pull={'OK' if sg['safe_rlog_pull'] else 'BLOCKED (qlog only)'} | "
     f"restart={'OK' if sg['safe_service_restart'] else 'BLOCKED'} | "
     f"panda_flash={'OK' if sg['safe_panda_flash'] else 'BLOCKED'}"
   )

@@ -50,7 +50,7 @@ Every health check ends with a deterministic verdict (`PASS`, `WARN`, or `FAIL`)
 
 `scripts/device-health-check` prints a `LIVE MOVING-VEHICLE SAFETY` line derived from `deviceState.started`, `carState.vEgo`, `carState.cruiseState`, `carControl.enabled`, and `pandaStates[0].controlsAllowed`:
 
-- **`MOVING` (`vEgo >= 0.1 m/s`)**: Do **not** pull or decompress `rlog.zst` on the device (`--qlog-only` only) and do **not** flash Panda STM32H7 firmware.
+- **`MOVING` (`vEgo >= 0.1 m/s`)**: Do **not** decompress `rlog.zst` on the device (`drive-analyze pull` is permitted) and do **not** flash Panda STM32H7 firmware.
 - **`MOVING | ENGAGED/ARMED`**: Do **not** stop or restart `comma.service`; use `scripts/deploy-device --wait-disengaged` for any switch.
 
 ### 2. Comma Device Health Thresholds

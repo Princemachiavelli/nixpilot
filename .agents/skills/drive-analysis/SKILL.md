@@ -16,23 +16,23 @@ Runbook for safely acquiring and analyzing openpilot drive data (`rlog.zst`, `ql
 Before touching a live comma device over SSH:
 
 1. **Never decompress `rlog.zst` or run heavy Python/capnp readers on a moving comma device.** Decompressing a 300+ MB `rlog` on a 3.6 GB no-swap SDM845 triggers direct memory reclaim, Low Memory Alerts, and CAN TX stalls.
-2. **Pull compressed logs to the host workstation for analysis.** Use `nix run .#drive-analyze -- pull`, which automatically checks live `carState.vEgo` and refuses to pull `rlog.zst` / video while moving unless `--qlog-only` (~1 MB) is passed.
-3. **If the vehicle is moving**, only list segments (`--list`) or pull tiny `qlog.zst` (`--qlog-only`) to the host; wait until parked/offroad before pulling full `rlog.zst` or `.hevc` files.
+2. **Pull compressed logs to the host workstation for analysis.** Use `nix run .#drive-analyze -- pull`, which works at any time, also while driving: it copies the compressed files at low priority and at a limited rate.
+3. **For a fast first look**, pull only `qlog.zst` (`--qlog-only`, ~1 MB per segment).
 
 ## Workflow
 
 ### 1. Discover & Acquire Drive Data
 
-- **From a comma device over SSH (moving-vehicle-safe):**
+- **From a comma device over SSH:**
 
   ```bash
   # List recent segments and sizes without downloading
   nix run .#drive-analyze -- pull --host comma@<ip> --list --limit 15
 
-  # Pull a specific route (refuses rlog.zst if vehicle is moving)
+  # Pull a specific route (also while driving)
   nix run .#drive-analyze -- pull --host comma@<ip> --route <route-prefix> --out /tmp/drives
 
-  # Safe while moving: pull only tiny qlog.zst (~400 KB-1 MB per segment)
+  # Pull only tiny qlog.zst (~400 KB-1 MB per segment)
   nix run .#drive-analyze -- pull --host comma@<ip> --route <route-prefix> --qlog-only --out /tmp/drives
   ```
 

@@ -246,18 +246,24 @@ def test_compare_two_routes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     assert by_metric["modelV2 avg ms"]["delta"] == pytest.approx(-8.0, abs=0.1)
 
 
-def test_pull_blocks_rlog_while_moving(tmp_path: Path) -> None:
-    with (
-        mock.patch.object(
-            analyze_drive,
-            "_check_device_motion_state",
-            return_value={"started": True, "v_ego": 18.5, "moving": True},
-        ),
-        pytest.raises(SystemExit, match="Live Moving-Vehicle Safety"),
+def test_pull_copies_files_and_leaves_no_partial_file(tmp_path: Path) -> None:
+    remote = tmp_path / "realdata"
+    seg = remote / "000000a1--abc--9"
+    seg.mkdir(parents=True)
+    (seg / "rlog.zst").write_bytes(b"r" * 700_000)
+    # the "device" is a local shell; the segment has no qlog.zst
+    with mock.patch.object(
+        analyze_drive, "_ssh_base_cmd", return_value=["bash", "-c", 'eval "$0"']
     ):
-        analyze_drive.main(
-            ["pull", "--host", "comma@100.64.0.1", "--out", str(tmp_path)]
+        assert analyze_drive._pull_file(
+            "h", None, str(seg / "rlog.zst"), tmp_path / "rlog.zst"
         )
+        assert not analyze_drive._pull_file(
+            "h", None, str(seg / "qlog.zst"), tmp_path / "qlog.zst"
+        )
+    assert (tmp_path / "rlog.zst").read_bytes() == b"r" * 700_000
+    assert not (tmp_path / "qlog.zst").exists()
+    assert not list(tmp_path.glob("*.part"))
 
 
 def test_health_and_wrapper_scripts_syntax_and_help() -> None:
