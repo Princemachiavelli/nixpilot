@@ -33,10 +33,12 @@ from typing import Any
 
 import shapely
 from easyeda_conv import easyeda_pro, kicad_easyeda
+from shapely import Geometry as Shape
 from shapely import affinity
 
 BOARD = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BOARD))
+from checks import Report
 from verify_gerber import COPPER, DRILLS, NAME, OTHER, gerber_shapes, holes
 
 MIL = 0.0254
@@ -55,7 +57,6 @@ OPENINGS = {
 # What kicad_easyeda compares and this script draws: texts are lines in the EasyEDA file
 DRAWN = {"figures on silkscreen, mask and stencil"}
 
-Shape = shapely.Geometry
 Attributes = dict[str, dict[str, str]]
 
 
@@ -206,10 +207,12 @@ def draw(project: Project) -> dict[str, Shape]:
     if min(setup["SOLDER"][f"via{side}Expan"] for side in ("Top", "Bot")) > -100:
         raise ValueError("The solder mask is open on the vias")
     places, values = parts_of(board)
-    records = [(body, head["type"], None) for head, body in board]
-    for ref, place in places.items():
+    records: list[tuple[dict[str, Any], str, dict[str, Any] | None]] = [
+        (body, head["type"], None) for head, body in board
+    ]
+    for ref, part in places.items():
         records += [
-            (body, head["type"], place)
+            (body, head["type"], part)
             for head, body in footprints[values[ref]["Footprint"]]
         ]
     pens = {head["id"]: body for head, body in board if head["type"] == "POUR"}
@@ -239,7 +242,7 @@ def draw(project: Project) -> dict[str, Shape]:
                     None,
                 )
     for body, kind, place in records:
-        layer = names.get(body.get("layerId", 0))
+        layer = names.get(body.get("layerId", 0), "")
         if kind == "LINE" and layer:
             put(
                 layer,
@@ -325,79 +328,68 @@ def rows(name: str) -> list[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
-def main() -> int:
-    if len(sys.argv) != 2:
-        print(__doc__, file=sys.stderr)
-        return 2
-    path = Path(sys.argv[1])
-    errors = 0
+def check_format(rep: Report, project: Project, work: Path) -> None:
+    (work / f"{NAME}.epru").write_text(project.text, encoding="utf-8")
+    out = subprocess.run(
+        ["easyeda-validate", str(work / f"{NAME}.epru"), "--json"],
+        check=False,  # the result has the problems
+        capture_output=True,
+        text=True,
+    ).stdout
+    result = json.loads(out)
+    rep.no_problems(
+        [json.dumps(p) for p in result["problems"]]
+        + ([] if result["ok"] else ["not accepted"]),
+        "EasyEDA accepts the format",
+    )
 
-    def check(problems: list[str], text: str) -> None:
-        nonlocal errors
-        errors += len(problems)
-        print(f"  [{'FAIL' if problems else 'PASS'}] {text}")
-        for problem in problems[:10]:
-            print(f"         {problem[:300]}")
 
-    project = Project(path)
-    with tempfile.TemporaryDirectory() as tmp:
-        work = Path(tmp)
-        (work / f"{NAME}.epru").write_text(project.text, encoding="utf-8")
-        out = subprocess.run(
-            ["easyeda-validate", str(work / f"{NAME}.epru"), "--json"],
-            check=False,  # the result has the problems
-            capture_output=True,
-            text=True,
-        ).stdout
-        result = json.loads(out)
-        check(
-            [json.dumps(p) for p in result["problems"]]
-            + ([] if result["ok"] else ["not accepted"]),
-            "EasyEDA accepts the format",
-        )
+def check_layers(rep: Report, project: Project, work: Path) -> None:
+    ours, theirs = ordered(work / "gerbers"), draw(project)
+    nothing = shapely.Polygon()
+    bad = []
+    for name in sorted(ours.keys() | theirs.keys()):
+        a, b = (layers.get(name, nothing) for layers in (ours, theirs))
+        if name == "Edge.Cuts":
+            a, b = center(a), center(b)
+        if name in COPPER:  # the drill removes this copper
+            a, b = (s.difference(theirs["NPTH"].buffer(TOLERANCE)) for s in (a, b))
+        if a.is_empty != b.is_empty or unlike(a, b) > 1e-3:
+            bad.append(
+                f"{name}: {a.area:.3f} mm2 in gerbers.zip, {b.area:.3f} mm2 in EasyEDA, {unlike(a, b):.3f} mm2 different"
+            )
+    rep.no_problems(
+        bad,
+        f"{len(ours)} layers and drill files are the same as in gerbers.zip ({TOLERANCE} mm)",
+    )
 
-        ours, theirs = ordered(work / "gerbers"), draw(project)
-        nothing = shapely.Polygon()
-        bad = []
-        for name in sorted(ours.keys() | theirs.keys()):
-            a, b = (layers.get(name, nothing) for layers in (ours, theirs))
-            if name == "Edge.Cuts":
-                a, b = center(a), center(b)
-            if name in COPPER:  # the drill removes this copper
-                a, b = (s.difference(theirs["NPTH"].buffer(TOLERANCE)) for s in (a, b))
-            if a.is_empty != b.is_empty or unlike(a, b) > 1e-3:
-                bad.append(
-                    f"{name}: {a.area:.3f} mm2 in gerbers.zip, {b.area:.3f} mm2 in EasyEDA, {unlike(a, b):.3f} mm2 different"
-                )
-        check(
-            bad,
-            f"{len(ours)} layers and drill files are the same as in gerbers.zip ({TOLERANCE} mm)",
-        )
 
-        source = kicad_easyeda.read_source(
-            BOARD / f"{NAME}.kicad_pcb", "kicad-cli", work
-        )
-        differences = kicad_easyeda.board_off(source.sent, easyeda_pro.read_board(path))
-        check([x for what, lines in differences.items() if what not in DRAWN for x in lines],
-              f"The objects and nets of the board are the same as in KiCad ({len(source.sent.pads)} pads, {len(source.sent.segments)} tracks)")  # fmt: skip
-        pins = {
-            p: n
-            for p, n in kicad_easyeda._pins(easyeda_pro.read_schematic(path)).items()
-            if not p[0].startswith("#")
-        }
-        check([f"{p}: {source.pins.get(p)} in KiCad, {pins.get(p)} in EasyEDA" for p in sorted({*pins, *source.pins})
-               if p not in pins or p not in source.pins or (pins[p] or None) != (source.pins[p] or None)],
-              f"The {len(source.pins)} pins of the schematic have the same nets as in KiCad")  # fmt: skip
+def check_nets(rep: Report, path: Path, work: Path) -> None:
+    source = kicad_easyeda.read_source(BOARD / f"{NAME}.kicad_pcb", "kicad-cli", work)
+    differences = kicad_easyeda.board_off(source.sent, easyeda_pro.read_board(path))
+    rep.no_problems([x for what, lines in differences.items() if what not in DRAWN for x in lines],
+          f"The objects and nets of the board are the same as in KiCad ({len(source.sent.pads)} pads, {len(source.sent.segments)} tracks)")  # fmt: skip
+    pins = {
+        p: n
+        for p, n in kicad_easyeda._pins(easyeda_pro.read_schematic(path)).items()
+        if not p[0].startswith("#")
+    }
+    rep.no_problems([f"{p}: {source.pins.get(p)} in KiCad, {pins.get(p)} in EasyEDA" for p in sorted({*pins, *source.pins})
+           if p not in pins or p not in source.pins or (pins[p] or None) != (source.pins[p] or None)],
+          f"The {len(source.pins)} pins of the schematic have the same nets as in KiCad")  # fmt: skip
 
+
+def check_parts(rep: Report, project: Project) -> None:
+    """LCSC numbers, positions and properties of the parts."""
     places, board = parts_of(project.one("PCB"))
     _, sheet = parts_of(project.one("SCH_PAGE"))
     bom = {ref: r for r in rows("bom_jlcpcb.csv") for ref in r["Designator"].split(",")}
-    check([f"{ref}: {a.get('Supplier Part')}, {a['Add into BOM']}" for ref, a in sorted(board.items())
+    rep.no_problems([f"{ref}: {a.get('Supplier Part')}, {a['Add into BOM']}" for ref, a in sorted(board.items())
            if (a.get("Supplier Part"), a["Add into BOM"]) != ((bom[ref]["JLCPCB Part #"], "yes") if ref in bom else (None, "no"))]
           + [f"{ref}: not in EasyEDA" for ref in bom.keys() - board.keys()],
           f"{len(bom)} parts have the LCSC number of bom_jlcpcb.csv, the other parts are not in the BOM")  # fmt: skip
     cpl = rows("cpl_jlcpcb.csv")
-    check([f"{r['Designator']}: {r}, EasyEDA {where}" for r in cpl
+    rep.no_problems([f"{r['Designator']}: {r}, EasyEDA {where}" for r in cpl
            if (where := tuple(places[r["Designator"]][k] for k in ("x", "y", "angle", "layerId")))
            and (math.dist([v * MIL for v in where[:2]], [float(r[k].removesuffix("mm")) for k in ("Mid X", "Mid Y")]) > 1e-3
                 or where[2] % 360 != float(r["Rotation"]) % 360 or where[3] != {"Top": 1, "Bottom": 2}[r["Layer"]])],
@@ -405,11 +397,15 @@ def main() -> int:
     keys = {k for a in sheet.values() for k in a} & {
         k for a in board.values() for k in a
     }
-    check([f"{ref}: {k}" for ref in sheet.keys() | board.keys() for k in sorted(keys)
+    rep.no_problems([f"{ref}: {k}" for ref in sheet.keys() | board.keys() for k in sorted(keys)
            if (sheet.get(ref, {}).get(k) != board.get(ref, {}).get(k) if ref in sheet else k == "Convert to PCB" and board[ref][k] != "no")],
           f"The schematic and the board have the same data for {len(sheet)} parts")  # fmt: skip
 
-    # Two faults that EasyEDA_conv does not find, but the DRC of the editor does
+
+def check_symbols(rep: Report, project: Project) -> None:
+    """Two faults that EasyEDA_conv does not find, but the DRC of the editor does."""
+    places, _ = parts_of(project.one("PCB"))
+    _, sheet = parts_of(project.one("SCH_PAGE"))
     drawn = project.one("SCH_PAGE")
     symbols = [
         (head["id"], body) for head, body in drawn if head["type"] == "COMPONENT"
@@ -418,7 +414,7 @@ def main() -> int:
              if head["type"] == "ATTR" and body["key"] == "Global Net Name"}  # fmt: skip
     ends = {(round(body[x], 2), round(body[y], 2)) for head, body in drawn if head["type"] == "LINE"
             for x, y in (("startX", "startY"), ("endX", "endY"))}  # fmt: skip
-    check([f"{flags[i]} at {at}" for i, body in symbols
+    rep.no_problems([f"{flags[i]} at {at}" for i, body in symbols
            if i in flags and (at := (round(body["x"], 2), round(body["y"], 2))) not in ends],
           f"{len(flags)} net symbols of the schematic have a wire")  # fmt: skip
     # The editor gives this number to each part of the schematic: $1I<number>, or the letters of an ID such as "gge3"
@@ -428,10 +424,25 @@ def main() -> int:
         numbers[i] = f"$1{short[1] if short else 'I'}{n}"
     names = {body["value"]: body["parentId"] for head, body in drawn
              if head["type"] == "ATTR" and body["key"] == "Designator"}  # fmt: skip
-    check([f"{ref}: {mine}, in the editor {numbers[names[ref]]}" for ref in sorted(sheet)
+    rep.no_problems([f"{ref}: {mine}, in the editor {numbers[names[ref]]}" for ref in sorted(sheet)
            if (mine := places[ref]["attrs"]["Channel ID"]) != numbers[names[ref]]],
           "The parts of the board have the numbers of the parts in the schematic")  # fmt: skip
-    return 1 if errors else 0
+
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    path = Path(sys.argv[1])
+    project = Project(path)
+    rep = Report()
+    with tempfile.TemporaryDirectory() as tmp:
+        check_format(rep, project, Path(tmp))
+        check_layers(rep, project, Path(tmp))
+        check_nets(rep, path, Path(tmp))
+    check_parts(rep, project)
+    check_symbols(rep, project)
+    return 1 if rep.errors else 0
 
 
 if __name__ == "__main__":

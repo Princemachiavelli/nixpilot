@@ -5,6 +5,9 @@ pkgs: [
   (pkgs.python3.withPackages (ps: [
     ps.gerbonara
     ps.matplotlib
+    ps.pytest
+    ps.pytest-xdist
+    ps.scipy
     ps.shapely
   ]))
   pkgs.ngspice

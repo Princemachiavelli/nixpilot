@@ -512,10 +512,10 @@ def main() -> int:
         all_w.extend(w)
 
     print(f"\n=== NGSPICE SUMMARY: {len(all_e)} ERRORS, {len(all_w)} WARNINGS ===")
-    for w in all_w:
-        print(f"  WARN: {w}")
-    for e in all_e:
-        print(f"  ERR : {e}")
+    for text in all_w:
+        print(f"  WARN: {text}")
+    for text in all_e:
+        print(f"  ERR : {text}")
     return 1 if all_e else 0
 
 

@@ -456,38 +456,46 @@ in
             cp "$TMPDIR/sim/measurements.md" "$TMPDIR"/sim/trace_*.csv $out/
           '';
 
-      # Cruise switch interposer board: make all outputs again with build.sh, which runs all checks
-      # (DRC, ERC, data sheets, JLCPCB data, ngspice, bare-board test of the Gerber files). Then
-      # compare the design and order files with the files in the repository: an old file is an error.
+      # Cruise switch interposer board, with the other documents that have the board revision (see
+      # verify_design.py)
+      cruiseSwitchCanSource = lib.fileset.toSource {
+        root = ../patchsets/vehicles/ascent-2023;
+        fileset = lib.fileset.unions [
+          ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can
+          ../patchsets/vehicles/ascent-2023/firmware/cruise_switch_can/README.md
+          ../patchsets/vehicles/ascent-2023/firmware/cruise_switch_can/src/hal.c
+          ../patchsets/vehicles/ascent-2023/CRUISE_SWITCH_TODO.md
+        ];
+      };
+      cruiseSwitchCanTools =
+        import ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/tools.nix pkgs
+        ++ [
+          (import ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/atopile/package.nix pkgs)
+          (import ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/easyeda/package.nix pkgs)
+        ];
+
+      # Make all outputs again with build.sh, which runs all checks (DRC, ERC, data sheets, JLCPCB
+      # data, ngspice, bare-board test of the Gerber files). Then compare the design and order files
+      # with the files in the repository: an old file is an error.
       cruiseSwitchCanBoardTest =
-        pkgs.runCommand "cruise-switch-can-board-test"
-          {
-            nativeBuildInputs =
-              import ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/tools.nix pkgs
-              ++ [
-                (import ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/atopile/package.nix pkgs)
-                (import ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/easyeda/package.nix pkgs)
-              ];
-          }
+        pkgs.runCommand "cruise-switch-can-board-test" { nativeBuildInputs = cruiseSwitchCanTools; }
           ''
             export HOME="$TMPDIR"
-            # The board, and the other documents with the board revision (see verify_design.py)
-            src="${
-              lib.fileset.toSource {
-                root = ../patchsets/vehicles/ascent-2023;
-                fileset = lib.fileset.unions [
-                  ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can
-                  ../patchsets/vehicles/ascent-2023/firmware/cruise_switch_can/README.md
-                  ../patchsets/vehicles/ascent-2023/firmware/cruise_switch_can/src/hal.c
-                  ../patchsets/vehicles/ascent-2023/CRUISE_SWITCH_TODO.md
-                ];
-              }
-            }"
+            src=${cruiseSwitchCanSource}
             cp -r "$src" vehicle
             chmod -R u+w vehicle
             board=hardware/cruise_switch_can
             bash "vehicle/$board/build.sh" | tee $out
             python3 "vehicle/$board/kicad_libs.py" compare "$src/$board" | tee -a $out
+          '';
+
+      # Put errors into copies of the board: the checks of build.sh must find each of them
+      cruiseSwitchCanChecksTest =
+        pkgs.runCommand "cruise-switch-can-checks-test" { nativeBuildInputs = cruiseSwitchCanTools; }
+          ''
+            export HOME="$TMPDIR"
+            tests=${cruiseSwitchCanSource}/hardware/cruise_switch_can/tests
+            python3 -m pytest -n "$NIX_BUILD_CORES" "$tests" | tee $out
           '';
 
       cruiseSwitchTest =
@@ -1580,6 +1588,7 @@ in
           cruise-switch-test = cruiseSwitchTest;
           cruise-switch-can-firmware-test = cruiseSwitchCanFirmwareTest;
           cruise-switch-can-board-test = cruiseSwitchCanBoardTest;
+          cruise-switch-can-checks-test = cruiseSwitchCanChecksTest;
           blendful-test = blendfulTest;
           early-e2e-test = earlyE2ETest;
           lateral-maneuvers-test = lateralManeuversTest;

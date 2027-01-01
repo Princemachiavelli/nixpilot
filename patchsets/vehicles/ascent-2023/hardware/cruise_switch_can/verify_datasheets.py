@@ -28,6 +28,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import generate_board as gb
+from checks import Report
 from verify_jlc import PAD_ALIAS
 
 DATASHEETS = gb.OUT_DIR / "datasheets.json"
@@ -221,9 +222,8 @@ def turned(box: Box, rot: int, mirror: bool) -> Box:
 
 def center(boxes: list[Box]) -> tuple[float, float]:
     """Middle of the area that the terminals cover."""
-    return tuple(
-        (min(b[i] for b in boxes) + max(b[i] for b in boxes)) / 2 for i in (0, 1)
-    )
+    xs, ys = [b[0] for b in boxes], [b[1] for b in boxes]
+    return (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
 
 
 def fits(
@@ -287,110 +287,128 @@ def same_terminal(a: str, b: str) -> bool:
     return a.startswith(b) or b.startswith(a)
 
 
+def check_value(rep: Report, comp: gb.Comp, part: dict) -> None:
+    if re.fullmatch(r"([RCL]|X)\d+", comp.ref):
+        value = quantity(part["ratings"].get("R") or part["description"])
+        if value is None or {quantity(comp.value), quantity(comp.comment)} != {value}:
+            rep.error(
+                f"{comp.ref}: value {comp.value!r} ({comp.comment}), but {comp.lcsc} is "
+                f"{part['description']}"
+            )
+
+
+def check_terminals(rep: Report, comp: gb.Comp, part: dict, easyeda: dict) -> None:
+    """The terminals of the data sheet are on the KiCad pads and on the EasyEDA pads."""
+    # Data sheet frame: y up. KiCad frame: y down.
+    pins = [
+        (
+            pad_name(comp.ref, num, p),
+            # No terminal size in the data sheet of J1 and J2: use the center
+            (p["x"], -p["y"], p["w"] or 0.01, p["h"] or 0.01),
+        )
+        for num, p in part["pins"].items()
+    ]
+    pads = kicad_pads(comp)
+    if not fits(pins, pads, mirror=False):
+        mirrored = " It fits only as a MIRROR IMAGE." if fits(pins, pads, True) else ""
+        rep.error(
+            f"{comp.ref} ({comp.lcsc}): the terminals are not on the KiCad pads.{mirrored}"
+        )
+    alias = PAD_ALIAS.get(comp.lcsc, {})
+    jlc = [
+        (name, (x, y, w, h))
+        for num, x, y, w, h in easyeda["pads"]
+        for name in alias.get(num, {num})
+    ]
+    if not fits(pins, jlc, mirror=False):
+        rep.error(
+            f"{comp.ref} ({comp.lcsc}): the terminals are not on the EasyEDA pads"
+        )
+
+
+def check_easyeda_names(rep: Report, comp: gb.Comp, part: dict, easyeda: dict) -> None:
+    """The EasyEDA pin names agree with the data sheet."""
+    on_kicad = {
+        pad_name(comp.ref, num, p): p["name"] for num, p in part["pins"].items()
+    }
+    alias = PAD_ALIAS.get(comp.lcsc, {})
+    names = easyeda["pins"]
+    for num, name in names.items():
+        for pad in alias.get(num, {num}):
+            if not name.isdigit() and not same_terminal(name, on_kicad[pad]):
+                rep.error(
+                    f"{comp.ref} ({comp.lcsc}): EasyEDA pad {num} is {name!r}, but KiCad pad {pad} "
+                    f"is {on_kicad[pad]!r}. Correct jlc_rot_offset and PAD_ALIAS"
+                )
+    if (
+        comp.ref in INTENT
+        and len(names) == 2
+        and all(n.isdigit() for n in names.values())
+        and "easyeda_polarity" not in part
+    ):
+        rep.error(
+            f"{comp.ref} ({comp.lcsc}): no evidence for the polarity of the EasyEDA pads"
+        )
+
+
+def check_functions(rep: Report, comp: gb.Comp, part: dict) -> None:
+    """Each terminal function is on the intended net."""
+    want = INTENT.get(comp.ref)
+    if want is None:
+        if not re.fullmatch(NO_POLARITY, comp.ref):
+            rep.error(f"{comp.ref}: no entry in INTENT")
+        return
+    for name in sorted(set(want) - {p["name"] for p in part["pins"].values()}):
+        rep.error(f"{comp.ref}: the data sheet has no terminal {name!r}")
+    for num, p in part["pins"].items():
+        net = comp.pins.get(pad_name(comp.ref, num, p), "")
+        if net != want.get(p["name"], ""):
+            rep.error(
+                f"{comp.ref} pin {num} ({p['name']}): net {net or 'open'!r}, "
+                f"intended {want.get(p['name'], '') or 'open'!r}"
+            )
+
+
+def check_required_values(rep: Report, placed: list[gb.Comp]) -> None:
+    values = {c.ref: quantity(c.value) for c in placed}
+    for refs, (low, high, why) in REQUIRED.items():
+        for ref in refs:
+            if not low * 0.999 <= (values.get(ref) or 0.0) <= high * 1.001:
+                rep.error(
+                    f"{ref} = {values.get(ref)}: must be {low:g} to {high:g} ({why})"
+                )
+
+
 def main() -> int:
-    errors: list[str] = []
-
-    def err(text: str) -> None:
-        errors.append(text)
-        print(f"  [FAIL] {text}")
-
+    rep = Report()
     facts = json.loads(DATASHEETS.read_text(encoding="utf-8"))
     catalog = gb.load_jlc_parts()
     placed = [c for c in gb.COMPONENTS if c.lcsc and not c.dnp]
     codes = {c.lcsc for c in placed}
     for code in sorted(codes ^ set(facts)):
-        err(f"{code} is {'not ' if code in codes else 'only '}in {DATASHEETS.name}")
-
+        rep.error(
+            f"{code} is {'not ' if code in codes else 'only '}in {DATASHEETS.name}"
+        )
     for code in sorted(codes & set(facts), key=lambda s: int(s[1:])):
-        part = facts[code]
-        if not norm(catalog[code]["mfr"]).startswith(norm(part["mpn"])):
-            err(
-                f"{code}: data sheet of {part['mpn']}, but the catalog has {catalog[code]['mfr']}"
+        part, easyeda = facts[code], catalog[code]
+        if not norm(easyeda["mfr"]).startswith(norm(part["mpn"])):
+            rep.error(
+                f"{code}: data sheet of {part['mpn']}, but the catalog has {easyeda['mfr']}"
             )
         for comp in (c for c in placed if c.lcsc == code):
-            if re.fullmatch(r"([RCL]|X)\d+", comp.ref):
-                value = quantity(part["ratings"].get("R") or part["description"])
-                if value is None or {quantity(comp.value), quantity(comp.comment)} != {
-                    value
-                }:
-                    err(
-                        f"{comp.ref}: value {comp.value!r} ({comp.comment}), but {code} is "
-                        f"{part['description']}"
-                    )
-            # Data sheet frame: y up. KiCad frame: y down.
-            pins = [
-                (
-                    pad_name(comp.ref, num, p),
-                    # No terminal size in the data sheet of J1 and J2: use the center
-                    (p["x"], -p["y"], p["w"] or 0.01, p["h"] or 0.01),
-                )
-                for num, p in part["pins"].items()
-            ]
-            pads = kicad_pads(comp)
-            if not fits(pins, pads, mirror=False):
-                mirrored = (
-                    " It fits only as a MIRROR IMAGE." if fits(pins, pads, True) else ""
-                )
-                err(
-                    f"{comp.ref} ({code}): the terminals are not on the KiCad pads.{mirrored}"
-                )
-            alias = PAD_ALIAS.get(code, {})
-            jlc = [
-                (name, (x, y, w, h))
-                for num, x, y, w, h in catalog[code]["pads"]
-                for name in alias.get(num, {num})
-            ]
-            if not fits(pins, jlc, mirror=False):
-                err(f"{comp.ref} ({code}): the terminals are not on the EasyEDA pads")
-            on_kicad = {
-                pad_name(comp.ref, num, p): p["name"] for num, p in part["pins"].items()
-            }
-            names = catalog[code]["pins"]
-            for num, name in names.items():
-                for pad in alias.get(num, {num}):
-                    if not name.isdigit() and not same_terminal(name, on_kicad[pad]):
-                        err(
-                            f"{comp.ref} ({code}): EasyEDA pad {num} is {name!r}, but KiCad pad {pad} "
-                            f"is {on_kicad[pad]!r}. Correct jlc_rot_offset and PAD_ALIAS"
-                        )
-            if (
-                comp.ref in INTENT
-                and len(names) == 2
-                and all(n.isdigit() for n in names.values())
-                and "easyeda_polarity" not in part
-            ):
-                err(
-                    f"{comp.ref} ({code}): no evidence for the polarity of the EasyEDA pads"
-                )
-            # Function -> net
-            want = INTENT.get(comp.ref)
-            if want is None:
-                if not re.fullmatch(NO_POLARITY, comp.ref):
-                    err(f"{comp.ref}: no entry in INTENT")
-                continue
-            names = {p["name"] for p in part["pins"].values()}
-            for name in sorted(set(want) - names):
-                err(f"{comp.ref}: the data sheet has no terminal {name!r}")
-            for num, p in part["pins"].items():
-                net = comp.pins.get(pad_name(comp.ref, num, p), "")
-                if net != want.get(p["name"], ""):
-                    err(
-                        f"{comp.ref} pin {num} ({p['name']}): net {net or 'open'!r}, "
-                        f"intended {want.get(p['name'], '') or 'open'!r}"
-                    )
-    values = {c.ref: quantity(c.value) for c in placed}
-    for refs, (low, high, why) in REQUIRED.items():
-        for ref in refs:
-            if not low * 0.999 <= (values.get(ref) or 0.0) <= high * 1.001:
-                err(f"{ref} = {values.get(ref)}: must be {low:g} to {high:g} ({why})")
-    if not errors:
-        print(
-            f"  [PASS] {len(placed)} parts ({len(codes)} data sheets): terminals on the correct KiCad "
+            check_value(rep, comp, part)
+            check_terminals(rep, comp, part, easyeda)
+            check_easyeda_names(rep, comp, part, easyeda)
+            check_functions(rep, comp, part)
+    check_required_values(rep, placed)
+    if not rep.errors:
+        rep.check(
+            True,
+            f"{len(placed)} parts ({len(codes)} data sheets): terminals on the correct KiCad "
             f"and EasyEDA pads, not mirrored; {sum(len(v) for v in INTENT.values())} pin functions "
-            "on the intended nets"
+            "on the intended nets",
         )
-    print(f"\n=== DATA SHEET CHECK: {len(errors)} ERRORS ===")
-    return 1 if errors else 0
+    return rep.end("DATA SHEET CHECK")
 
 
 if __name__ == "__main__":

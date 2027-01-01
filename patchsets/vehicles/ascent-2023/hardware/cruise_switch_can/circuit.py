@@ -41,6 +41,7 @@ CONTACT_R = 0.1  # HFD4 relay, maximum
 RELAY_MS = 3  # HFD4 operate and release time, maximum
 # LMR16006X feedback voltage
 BUCK_VFB_MIN, BUCK_VFB_TYP, BUCK_VFB_MAX = 0.747, 0.765, 0.782
+BUCK_ILIM_TYP, BUCK_ILIM_MAX = 1.2, 1.7  # A
 
 # --- Board: EyeSight net, wheel net, MCU nets and MOSFET gate nets of each line
 LINES: dict[str, dict] = {

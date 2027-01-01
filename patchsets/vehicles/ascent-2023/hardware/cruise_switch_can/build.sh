@@ -69,21 +69,15 @@ rm -f "$gerbers"/*.gbrjob
 echo "== 6b. Bare-board test of the order files (gerbers.zip and the CPL)"
 python3 verify_gerber.py
 
-echo "== 6c. The board as an EasyEDA Pro project, and its comparison with KiCad and with the order files"
+echo "== 6c. Resistance and heat of the tracks, the vias and the two planes"
+python3 verify_copper.py
+
+echo "== 6d. The board as an EasyEDA Pro project, and its comparison with KiCad and with the order files"
 # The converter reads all KiCad files of a directory: give it only the board.
 easyeda="$KICAD_CONFIG_HOME/easyeda"
 mkdir "$easyeda"
 cp cruise_switch_can.kicad_pcb cruise_switch_can.kicad_sch cruise_switch_can.kicad_pro "$easyeda"
-# bom_jlcpcb.csv with one more column, the part number of the manufacturer
-python3 - >"$easyeda/bom.csv" <<'EOF'
-import csv, json, sys
-
-parts = json.load(open("jlc_parts.json", encoding="utf-8"))
-rows = list(csv.DictReader(open("manufacturing/bom_jlcpcb.csv", encoding="utf-8", newline="")))
-out = csv.DictWriter(sys.stdout, [*rows[0], "Manufacturer Part"])
-out.writeheader()
-out.writerows(row | {"Manufacturer Part": parts[row["JLCPCB Part #"]]["mfr"]} for row in rows)
-EOF
+python3 easyeda/bom.py >"$easyeda/bom.csv"
 # SOURCE_DATE_EPOCH (2026-01-01): no clock and no random IDs, so the same board gives the same file
 SOURCE_DATE_EPOCH=1767225600 kicad-to-easyeda convert "$easyeda" "$mfg/cruise_switch_can.epro2" \
   --project-name cruise_switch_can --bom "$easyeda/bom.csv" --cpl "$mfg/cpl_jlcpcb.csv" --kicad-cli kicad-cli \

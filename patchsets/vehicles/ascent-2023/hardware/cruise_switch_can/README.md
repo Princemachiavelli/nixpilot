@@ -367,6 +367,7 @@ the transistors. Height: approx. 2 mm, was 5.65 mm.
 ```bash
 nix develop .#pcb -c patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/build.sh   # make all files
 nix build .#checks.x86_64-linux.cruise-switch-can-board-test                            # are they current?
+nix build .#checks.x86_64-linux.cruise-switch-can-checks-test                           # do the checks find errors?
 ```
 
 `build.sh` does these steps and stops on the first failure:
@@ -381,7 +382,7 @@ nix build .#checks.x86_64-linux.cruise-switch-can-board-test                    
    of known warnings. `build.sh` connects the KiCad libraries in a temporary configuration.
 3. `verify_design.py`: the checks that KiCad and atopile cannot do. ST pin data, the bootloader pin rule,
    input protection, buck converter values, distance from capacitors to their pins, ground vias,
-   resistance of +5V, wire names, document versions.
+   wire names, document versions.
    Then `verify_jlc.py`: JLCPCB package names, land patterns and rotations (see below), and
    `verify_datasheets.py`: each part against the manufacturer data sheet (see below).
 4. `atopile/`: the second source of the circuit (see below). `build.py` examines its value ranges and
@@ -391,6 +392,8 @@ nix build .#checks.x86_64-linux.cruise-switch-can-board-test                    
 6. Gerber and drill export. Then `verify_gerber.py`, a bare-board test: it reads only `gerbers.zip`, the
    CPL and the BOM, finds the connected copper, and compares it with the design. It also measures the
    gaps, holes, mask and paste, and puts each part on the board at its CPL position.
+   Then `verify_copper.py`: the resistance of all nets, of the button paths and of the two planes, and the
+   temperature rise of the supply tracks at the trip current of `F1` or the current limit of `U8`.
    Then the EasyEDA Pro project: `kicad-to-easyeda` makes it and `easyeda/check.py` examines it (see below).
 7. PDF and picture export.
 8. `generate_harnesses.py`: harness schematics, ERC, PDF and PNG.
@@ -398,6 +401,10 @@ nix build .#checks.x86_64-linux.cruise-switch-can-board-test                    
 The build saves all KiCad files in the format of the installed KiCad (now version 10). Two builds of the
 same source give the same files. The flake check builds the board again and compares 38 design and order
 files with the repository, so an old file is an error.
+
+`tests/` examines the checks: each test puts one error into a copy of the board (an exchanged pin, a reversed
+diode, a cut track, a missing mask opening, an old order file), and the check must find it. Add a test for each new
+check. The flake check `cruise-switch-can-checks-test` runs them.
 
 ### Where each fact comes from
 

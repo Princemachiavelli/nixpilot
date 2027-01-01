@@ -92,6 +92,7 @@ Done on 2026-12-31:
 - [x] `build.sh`: DRC with the rules of this board, schematic parity and ERC (0 errors, all warnings known), data sheets,
       atopile comparison, JLCPCB data, ngspice, bare-board test.
 - [x] Flake check `cruise-switch-can-board-test`: a new build gives the same 38 design and order files.
+- [x] Flake check `cruise-switch-can-checks-test`: the checks find each of the errors that the tests put into the board.
 - [x] EasyEDA Pro project (`cruise_switch_can.epro2`) for the JLCPCB tools and coupons that need one. Examined with the
       real editor on 2027-01-01: see the [board README](hardware/cruise_switch_can/README.md#easyeda-pro-project).
 - [x] Firmware: host tests (881 checks) and the Renode co-simulation (102 checks).

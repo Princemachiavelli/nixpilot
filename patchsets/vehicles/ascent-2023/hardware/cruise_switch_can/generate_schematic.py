@@ -73,7 +73,7 @@ def resolve_symbol_flat(
     # Top-level standalone symbol: prefix outer symbol name with "lib:"
     out = blk.replace(f'(symbol "{sym_name}"', f'(symbol "{lib}:{sym_name}"', 1)
     # Extract all pin (at x y ang) and (number "...") from unit 1 / common sub-symbols
-    pins: list[tuple[str, float, float, float]] = []
+    pins = []
     # Parse balanced (pin ...) blocks
     pos = 0
     while True:
