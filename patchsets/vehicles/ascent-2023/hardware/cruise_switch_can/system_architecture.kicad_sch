@@ -1,7 +1,7 @@
 (kicad_sch
-	(version 20231120)
-	(generator "nixpilot_generate_harnesses")
-	(generator_version "2.1")
+	(version 20260306)
+	(generator "eeschema")
+	(generator_version "10.0")
 	(uuid "29d5b4ec-1788-5881-ae01-8611da628725")
 	(paper "A2")
 	(title_block
@@ -13,528 +13,6069 @@
 		(comment 2 "Verified: commaai v1/v3 PDFs, #18, mpurnell1 & Subaru FSM")
 	)
 	(lib_symbols
-		(symbol "subaru_harness:Comma_HarnessBox_v3_18P" (in_bom yes) (on_board yes)
-			(property "Reference" "J_HB" (at -21.59 27.30 0) (effects (font (size 1.27 1.27)) (justify left)))
-			(property "Value" "Molex_501646-1800" (at -21.59 -27.30 0) (effects (font (size 1.27 1.27)) (justify left)))
-			(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-			(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v3/open_pinout.pdf" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-			(property "Description" "Comma v3 (Gen2) 18-pin iGrid Harness-Box Connector (Molex 501646-1800 / 501876-1840)" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+		(symbol "subaru_harness:Comma_HarnessBox_v3_18P"
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "J_HB"
+				(at -21.59 27.3 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Value" "Molex_501646-1800"
+				(at -21.59 -27.3 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v3/open_pinout.pdf"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Comma v3 (Gen2) 18-pin iGrid Harness-Box Connector (Molex 501646-1800 / 501876-1840)"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
 			(symbol "Comma_HarnessBox_v3_18P_0_1"
-				(rectangle (start -21.59 25.40) (end 21.59 -25.40) (stroke (width 0.254) (type default)) (fill (type background)))
+				(rectangle
+					(start -21.59 25.4)
+					(end 21.59 -25.4)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type background)
+					)
+				)
 			)
 			(symbol "Comma_HarnessBox_v3_18P_1_1"
-				(pin passive line (at -26.67 20.32 0) (length 5.08) (name "CAR_GND" (effects (font (size 1.02 1.02)))) (number "1" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 15.24 0) (length 5.08) (name "LOOP_BUS0_A" (effects (font (size 1.02 1.02)))) (number "3" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 10.16 0) (length 5.08) (name "LOOP_BUS0_B" (effects (font (size 1.02 1.02)))) (number "5" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 5.08 0) (length 5.08) (name "CAN1_L_CAR" (effects (font (size 1.02 1.02)))) (number "7" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 0.00 0) (length 5.08) (name "CAN1_H_CAM" (effects (font (size 1.02 1.02)))) (number "9" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 -5.08 0) (length 5.08) (name "CAN1_L_CAM" (effects (font (size 1.02 1.02)))) (number "11" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 -10.16 0) (length 5.08) (name "LOOP_BUS2_A" (effects (font (size 1.02 1.02)))) (number "13" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 -15.24 0) (length 5.08) (name "LOOP_BUS2_B" (effects (font (size 1.02 1.02)))) (number "15" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 -20.32 0) (length 5.08) (name "CAM_GND" (effects (font (size 1.02 1.02)))) (number "17" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 20.32 180) (length 5.08) (name "CAR_IGN" (effects (font (size 1.02 1.02)))) (number "2" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 15.24 180) (length 5.08) (name "CAN0_H_CAR" (effects (font (size 1.02 1.02)))) (number "4" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 10.16 180) (length 5.08) (name "CAN0_L_CAR" (effects (font (size 1.02 1.02)))) (number "6" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 5.08 180) (length 5.08) (name "CAN1_H_CAR" (effects (font (size 1.02 1.02)))) (number "8" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 0.00 180) (length 5.08) (name "CAR_12VIN" (effects (font (size 1.02 1.02)))) (number "10" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 -5.08 180) (length 5.08) (name "CAM_12VIN" (effects (font (size 1.02 1.02)))) (number "12" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 -10.16 180) (length 5.08) (name "CAM_IGN" (effects (font (size 1.02 1.02)))) (number "14" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 -15.24 180) (length 5.08) (name "CAN2_H_CAM" (effects (font (size 1.02 1.02)))) (number "16" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 -20.32 180) (length 5.08) (name "CAN2_L_CAM" (effects (font (size 1.02 1.02)))) (number "18" (effects (font (size 1.02 1.02)))))
+				(pin passive line
+					(at -26.67 20.32 0)
+					(length 5.08)
+					(name "CAR_GND"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 20.32 180)
+					(length 5.08)
+					(name "CAR_IGN"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 15.24 0)
+					(length 5.08)
+					(name "LOOP_BUS0_A"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 15.24 180)
+					(length 5.08)
+					(name "CAN0_H_CAR"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 10.16 0)
+					(length 5.08)
+					(name "LOOP_BUS0_B"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "5"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 10.16 180)
+					(length 5.08)
+					(name "CAN0_L_CAR"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "6"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 5.08 0)
+					(length 5.08)
+					(name "CAN1_L_CAR"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "7"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 5.08 180)
+					(length 5.08)
+					(name "CAN1_H_CAR"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "8"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 0 0)
+					(length 5.08)
+					(name "CAN1_H_CAM"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "9"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 0 180)
+					(length 5.08)
+					(name "CAR_12VIN"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "10"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 -5.08 0)
+					(length 5.08)
+					(name "CAN1_L_CAM"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "11"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 -5.08 180)
+					(length 5.08)
+					(name "CAM_12VIN"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "12"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 -10.16 0)
+					(length 5.08)
+					(name "LOOP_BUS2_A"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "13"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 -10.16 180)
+					(length 5.08)
+					(name "CAM_IGN"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "14"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 -15.24 0)
+					(length 5.08)
+					(name "LOOP_BUS2_B"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "15"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 -15.24 180)
+					(length 5.08)
+					(name "CAN2_H_CAM"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "16"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 -20.32 0)
+					(length 5.08)
+					(name "CAM_GND"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "17"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 -20.32 180)
+					(length 5.08)
+					(name "CAN2_L_CAM"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "18"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
 			)
+			(embedded_fonts no)
 		)
-		(symbol "subaru_harness:Interposer_PCB_v2_1" (in_bom yes) (on_board yes)
-			(property "Reference" "MOD" (at -24.13 19.68 0) (effects (font (size 1.27 1.27)) (justify left)))
-			(property "Value" "Cruise_CAN_Interposer_v2.4" (at -24.13 -19.68 0) (effects (font (size 1.27 1.27)) (justify left)))
-			(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-			(property "Datasheet" "README.md" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-			(property "Description" "STM32G0B1RBT6 + TJA1042T/3 + HFD4/5-SR Fail-Safe MITM Interposer PCB v2.4" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+		(symbol "subaru_harness:Interposer_PCB_v2_1"
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "MOD"
+				(at -24.13 19.68 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Value" "Cruise_CAN_Interposer_v2.4"
+				(at -24.13 -19.68 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" "README.md"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "STM32G0B1RBT6 + TJA1042T/3 + HFD4/5-SR Fail-Safe MITM Interposer PCB v2.4"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
 			(symbol "Interposer_PCB_v2_1_0_1"
-				(rectangle (start -24.13 17.78) (end 24.13 -17.78) (stroke (width 0.254) (type default)) (fill (type background)))
+				(rectangle
+					(start -24.13 17.78)
+					(end 24.13 -17.78)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type background)
+					)
+				)
 			)
 			(symbol "Interposer_PCB_v2_1_1_1"
-				(pin passive line (at -29.21 12.70 0) (length 5.08) (name "J1.1_+12V_IGN" (effects (font (size 1.02 1.02)))) (number "1" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -29.21 7.62 0) (length 5.08) (name "J1.2_GND" (effects (font (size 1.02 1.02)))) (number "2" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -29.21 2.54 0) (length 5.08) (name "J1.3_PU1_CAN_H" (effects (font (size 1.02 1.02)))) (number "3" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -29.21 -2.54 0) (length 5.08) (name "J1.4_PU1_CAN_L" (effects (font (size 1.02 1.02)))) (number "4" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 29.21 12.70 180) (length 5.08) (name "J2.1_WHL_CR+" (effects (font (size 1.02 1.02)))) (number "5" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 29.21 7.62 180) (length 5.08) (name "J2.2_WHL_CRM" (effects (font (size 1.02 1.02)))) (number "6" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 29.21 2.54 180) (length 5.08) (name "J2.3_CRG_WHL" (effects (font (size 1.02 1.02)))) (number "7" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 29.21 -2.54 180) (length 5.08) (name "J2.4_ES_CR+" (effects (font (size 1.02 1.02)))) (number "8" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 29.21 -7.62 180) (length 5.08) (name "J2.5_ES_CRM" (effects (font (size 1.02 1.02)))) (number "9" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 29.21 -12.70 180) (length 5.08) (name "J2.6_CRG_ES" (effects (font (size 1.02 1.02)))) (number "10" (effects (font (size 1.02 1.02)))))
+				(pin passive line
+					(at -29.21 12.7 0)
+					(length 5.08)
+					(name "J1.1_+12V_IGN"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -29.21 7.62 0)
+					(length 5.08)
+					(name "J1.2_GND"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -29.21 2.54 0)
+					(length 5.08)
+					(name "J1.3_PU1_CAN_H"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -29.21 -2.54 0)
+					(length 5.08)
+					(name "J1.4_PU1_CAN_L"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 29.21 12.7 180)
+					(length 5.08)
+					(name "J2.1_WHL_CR+"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "5"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 29.21 7.62 180)
+					(length 5.08)
+					(name "J2.2_WHL_CRM"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "6"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 29.21 2.54 180)
+					(length 5.08)
+					(name "J2.3_CRG_WHL"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "7"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 29.21 -2.54 180)
+					(length 5.08)
+					(name "J2.4_ES_CR+"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "8"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 29.21 -7.62 180)
+					(length 5.08)
+					(name "J2.5_ES_CRM"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "9"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 29.21 -12.7 180)
+					(length 5.08)
+					(name "J2.6_CRG_ES"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "10"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
 			)
+			(embedded_fonts no)
 		)
-		(symbol "subaru_harness:Konik_HarnessBox_v1_26P" (in_bom yes) (on_board yes)
-			(property "Reference" "J_HB" (at -21.59 37.46 0) (effects (font (size 1.27 1.27)) (justify left)))
-			(property "Value" "Molex_501646-2600" (at -21.59 -37.46 0) (effects (font (size 1.27 1.27)) (justify left)))
-			(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-			(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v1/open_pinout.sch.pdf" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-			(property "Description" "Konik / Comma v1 (Gen1) 26-pin iGrid Harness-Box Connector (Molex 501646-2600)" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+		(symbol "subaru_harness:Konik_HarnessBox_v1_26P"
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "J_HB"
+				(at -21.59 37.46 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Value" "Molex_501646-2600"
+				(at -21.59 -37.46 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v1/open_pinout.sch.pdf"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Konik / Comma v1 (Gen1) 26-pin iGrid Harness-Box Connector (Molex 501646-2600)"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
 			(symbol "Konik_HarnessBox_v1_26P_0_1"
-				(rectangle (start -21.59 35.56) (end 21.59 -35.56) (stroke (width 0.254) (type default)) (fill (type background)))
+				(rectangle
+					(start -21.59 35.56)
+					(end 21.59 -35.56)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type background)
+					)
+				)
 			)
 			(symbol "Konik_HarnessBox_v1_26P_1_1"
-				(pin passive line (at -26.67 30.48 0) (length 5.08) (name "CAR_GND" (effects (font (size 1.02 1.02)))) (number "1" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 25.40 0) (length 5.08) (name "LOOP_BUS0_A" (effects (font (size 1.02 1.02)))) (number "3" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 20.32 0) (length 5.08) (name "LOOP_BUS0_B" (effects (font (size 1.02 1.02)))) (number "5" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 15.24 0) (length 5.08) (name "PT4_CAR" (effects (font (size 1.02 1.02)))) (number "7" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 10.16 0) (length 5.08) (name "PT3_CAR" (effects (font (size 1.02 1.02)))) (number "9" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 5.08 0) (length 5.08) (name "PT2_CRG_CAR" (effects (font (size 1.02 1.02)))) (number "11" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 0.00 0) (length 5.08) (name "PT1_CAR" (effects (font (size 1.02 1.02)))) (number "13" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 -5.08 0) (length 5.08) (name "PT1_CAM" (effects (font (size 1.02 1.02)))) (number "15" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 -10.16 0) (length 5.08) (name "PT2_CRG_CAM" (effects (font (size 1.02 1.02)))) (number "17" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 -15.24 0) (length 5.08) (name "PT3_CAM" (effects (font (size 1.02 1.02)))) (number "19" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 -20.32 0) (length 5.08) (name "PT4_CAM" (effects (font (size 1.02 1.02)))) (number "21" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 -25.40 0) (length 5.08) (name "LOOP_BUS2_A" (effects (font (size 1.02 1.02)))) (number "23" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -26.67 -30.48 0) (length 5.08) (name "LOOP_BUS2_B" (effects (font (size 1.02 1.02)))) (number "25" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 30.48 180) (length 5.08) (name "CAR_IGN" (effects (font (size 1.02 1.02)))) (number "2" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 25.40 180) (length 5.08) (name "CAN0_H_CAR" (effects (font (size 1.02 1.02)))) (number "4" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 20.32 180) (length 5.08) (name "CAN0_L_CAR" (effects (font (size 1.02 1.02)))) (number "6" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 15.24 180) (length 5.08) (name "CAN1_H_CAR" (effects (font (size 1.02 1.02)))) (number "8" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 10.16 180) (length 5.08) (name "CAN1_L_CAR" (effects (font (size 1.02 1.02)))) (number "10" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 5.08 180) (length 5.08) (name "CAR_12VIN" (effects (font (size 1.02 1.02)))) (number "12" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 0.00 180) (length 5.08) (name "CAM_12VIN" (effects (font (size 1.02 1.02)))) (number "14" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 -5.08 180) (length 5.08) (name "CAM_IGN" (effects (font (size 1.02 1.02)))) (number "16" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 -10.16 180) (length 5.08) (name "CAN1_H_CAM" (effects (font (size 1.02 1.02)))) (number "18" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 -15.24 180) (length 5.08) (name "CAN1_L_CAM" (effects (font (size 1.02 1.02)))) (number "20" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 -20.32 180) (length 5.08) (name "CAN2_H_CAM" (effects (font (size 1.02 1.02)))) (number "22" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 -25.40 180) (length 5.08) (name "CAN2_L_CAM" (effects (font (size 1.02 1.02)))) (number "24" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 26.67 -30.48 180) (length 5.08) (name "CAM_GND" (effects (font (size 1.02 1.02)))) (number "26" (effects (font (size 1.02 1.02)))))
+				(pin passive line
+					(at -26.67 30.48 0)
+					(length 5.08)
+					(name "CAR_GND"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 30.48 180)
+					(length 5.08)
+					(name "CAR_IGN"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 25.4 0)
+					(length 5.08)
+					(name "LOOP_BUS0_A"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 25.4 180)
+					(length 5.08)
+					(name "CAN0_H_CAR"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 20.32 0)
+					(length 5.08)
+					(name "LOOP_BUS0_B"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "5"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 20.32 180)
+					(length 5.08)
+					(name "CAN0_L_CAR"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "6"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 15.24 0)
+					(length 5.08)
+					(name "PT4_CAR"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "7"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 15.24 180)
+					(length 5.08)
+					(name "CAN1_H_CAR"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "8"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 10.16 0)
+					(length 5.08)
+					(name "PT3_CAR"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "9"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 10.16 180)
+					(length 5.08)
+					(name "CAN1_L_CAR"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "10"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 5.08 0)
+					(length 5.08)
+					(name "PT2_CRG_CAR"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "11"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 5.08 180)
+					(length 5.08)
+					(name "CAR_12VIN"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "12"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 0 0)
+					(length 5.08)
+					(name "PT1_CAR"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "13"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 0 180)
+					(length 5.08)
+					(name "CAM_12VIN"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "14"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 -5.08 0)
+					(length 5.08)
+					(name "PT1_CAM"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "15"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 -5.08 180)
+					(length 5.08)
+					(name "CAM_IGN"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "16"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 -10.16 0)
+					(length 5.08)
+					(name "PT2_CRG_CAM"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "17"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 -10.16 180)
+					(length 5.08)
+					(name "CAN1_H_CAM"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "18"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 -15.24 0)
+					(length 5.08)
+					(name "PT3_CAM"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "19"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 -15.24 180)
+					(length 5.08)
+					(name "CAN1_L_CAM"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "20"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 -20.32 0)
+					(length 5.08)
+					(name "PT4_CAM"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "21"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 -20.32 180)
+					(length 5.08)
+					(name "CAN2_H_CAM"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "22"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 -25.4 0)
+					(length 5.08)
+					(name "LOOP_BUS2_A"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "23"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 -25.4 180)
+					(length 5.08)
+					(name "CAN2_L_CAM"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "24"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -26.67 -30.48 0)
+					(length 5.08)
+					(name "LOOP_BUS2_B"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "25"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 26.67 -30.48 180)
+					(length 5.08)
+					(name "CAM_GND"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "26"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
 			)
+			(embedded_fonts no)
 		)
-		(symbol "subaru_harness:Subaru_EyeSight_Rf21_24P_Cap" (in_bom yes) (on_board yes)
-			(property "Reference" "J_CAR" (at -27.94 34.92 0) (effects (font (size 1.27 1.27)) (justify left)))
-			(property "Value" "TE_1376103-1" (at -27.94 -34.92 0) (effects (font (size 1.27 1.27)) (justify left)))
-			(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-			(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v3/Subaru_D_Harness.pdf" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-			(property "Description" "Subaru Gen2 EyeSight 24-pin Vehicle Roof Cap (TE 1376103-1, contacts 1376109-1)" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+		(symbol "subaru_harness:Subaru_EyeSight_Rf21_24P_Cap"
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "J_CAR"
+				(at -27.94 34.92 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Value" "TE_1376103-1"
+				(at -27.94 -34.92 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v3/Subaru_D_Harness.pdf"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Subaru Gen2 EyeSight 24-pin Vehicle Roof Cap (TE 1376103-1, contacts 1376109-1)"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
 			(symbol "Subaru_EyeSight_Rf21_24P_Cap_0_1"
-				(rectangle (start -27.94 33.02) (end 27.94 -33.02) (stroke (width 0.254) (type default)) (fill (type background)))
+				(rectangle
+					(start -27.94 33.02)
+					(end 27.94 -33.02)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type background)
+					)
+				)
 			)
 			(symbol "Subaru_EyeSight_Rf21_24P_Cap_1_1"
-				(pin passive line (at -33.02 27.94 0) (length 5.08) (name "A_S_CAN_L [GRN]" (effects (font (size 1.02 1.02)))) (number "1" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 22.86 0) (length 5.08) (name "PU1_CAN_L [BLU]" (effects (font (size 1.02 1.02)))) (number "2" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 17.78 0) (length 5.08) (name "NC_3" (effects (font (size 1.02 1.02)))) (number "3" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 12.70 0) (length 5.08) (name "PT11 [BLU/WHT]" (effects (font (size 1.02 1.02)))) (number "4" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 7.62 0) (length 5.08) (name "HRLY_PT4 [PUR]" (effects (font (size 1.02 1.02)))) (number "5" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 2.54 0) (length 5.08) (name "LIN_OPT [NC_USDM]" (effects (font (size 1.02 1.02)))) (number "6" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 -2.54 0) (length 5.08) (name "CRG_PT2 [WHT]" (effects (font (size 1.02 1.02)))) (number "7" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 -7.62 0) (length 5.08) (name "GND_PT1 [GRY]" (effects (font (size 1.02 1.02)))) (number "8" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 -12.70 0) (length 5.08) (name "IG_IGN [BRN]" (effects (font (size 1.02 1.02)))) (number "9" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 -17.78 0) (length 5.08) (name "BATT_12VIN [RED]" (effects (font (size 1.02 1.02)))) (number "10" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 -22.86 0) (length 5.08) (name "GND_MAIN [BLK]" (effects (font (size 1.02 1.02)))) (number "11" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 -27.94 0) (length 5.08) (name "HTHR_PT3 [YEL]" (effects (font (size 1.02 1.02)))) (number "12" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 27.94 180) (length 5.08) (name "A_S_CAN_H [ORN]" (effects (font (size 1.02 1.02)))) (number "13" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 22.86 180) (length 5.08) (name "PU1_CAN_H [PNK/BLK]" (effects (font (size 1.02 1.02)))) (number "14" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 17.78 180) (length 5.08) (name "NC_15" (effects (font (size 1.02 1.02)))) (number "15" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 12.70 180) (length 5.08) (name "PT12 [GRY/WHT]" (effects (font (size 1.02 1.02)))) (number "16" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 7.62 180) (length 5.08) (name "NC_17" (effects (font (size 1.02 1.02)))) (number "17" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 2.54 180) (length 5.08) (name "NC_18" (effects (font (size 1.02 1.02)))) (number "18" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 -2.54 180) (length 5.08) (name "CR+_PT10 [GRN/WHT]" (effects (font (size 1.02 1.02)))) (number "19" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 -7.62 180) (length 5.08) (name "CRM_PT9 [PUR/WHT]" (effects (font (size 1.02 1.02)))) (number "20" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 -12.70 180) (length 5.08) (name "IG2_PT8 [BRN/BLK]" (effects (font (size 1.02 1.02)))) (number "21" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 -17.78 180) (length 5.08) (name "GND2_PT7 [RED/BLK]" (effects (font (size 1.02 1.02)))) (number "22" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 -22.86 180) (length 5.08) (name "BATT2_PT6 [PUR/BRN]" (effects (font (size 1.02 1.02)))) (number "23" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 -27.94 180) (length 5.08) (name "THRG_PT5 [WHT/BLK]" (effects (font (size 1.02 1.02)))) (number "24" (effects (font (size 1.02 1.02)))))
+				(pin passive line
+					(at -33.02 27.94 0)
+					(length 5.08)
+					(name "A_S_CAN_L_[GRN]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 22.86 0)
+					(length 5.08)
+					(name "PU1_CAN_L_[BLU]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 17.78 0)
+					(length 5.08)
+					(name "NC_3"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 12.7 0)
+					(length 5.08)
+					(name "PT11_[BLU/WHT]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 7.62 0)
+					(length 5.08)
+					(name "HRLY_PT4_[PUR]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "5"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 2.54 0)
+					(length 5.08)
+					(name "LIN_OPT_[NC_USDM]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "6"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 -2.54 0)
+					(length 5.08)
+					(name "CRG_PT2_[WHT]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "7"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 -7.62 0)
+					(length 5.08)
+					(name "GND_PT1_[GRY]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "8"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 -12.7 0)
+					(length 5.08)
+					(name "IG_IGN_[BRN]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "9"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 -17.78 0)
+					(length 5.08)
+					(name "BATT_12VIN_[RED]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "10"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 -22.86 0)
+					(length 5.08)
+					(name "GND_MAIN_[BLK]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "11"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 -27.94 0)
+					(length 5.08)
+					(name "HTHR_PT3_[YEL]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "12"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 27.94 180)
+					(length 5.08)
+					(name "A_S_CAN_H_[ORN]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "13"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 22.86 180)
+					(length 5.08)
+					(name "PU1_CAN_H_[PNK/BLK]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "14"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 17.78 180)
+					(length 5.08)
+					(name "NC_15"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "15"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 12.7 180)
+					(length 5.08)
+					(name "PT12_[GRY/WHT]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "16"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 7.62 180)
+					(length 5.08)
+					(name "NC_17"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "17"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 2.54 180)
+					(length 5.08)
+					(name "NC_18"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "18"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 -2.54 180)
+					(length 5.08)
+					(name "CR+_PT10_[GRN/WHT]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "19"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 -7.62 180)
+					(length 5.08)
+					(name "CRM_PT9_[PUR/WHT]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "20"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 -12.7 180)
+					(length 5.08)
+					(name "IG2_PT8_[BRN/BLK]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "21"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 -17.78 180)
+					(length 5.08)
+					(name "GND2_PT7_[RED/BLK]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "22"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 -22.86 180)
+					(length 5.08)
+					(name "BATT2_PT6_[PUR/BRN]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "23"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 -27.94 180)
+					(length 5.08)
+					(name "THRG_PT5_[WHT/BLK]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "24"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
 			)
+			(embedded_fonts no)
 		)
-		(symbol "subaru_harness:Subaru_EyeSight_Rf21_24P_Plug" (in_bom yes) (on_board yes)
-			(property "Reference" "J_CAM" (at -27.94 34.92 0) (effects (font (size 1.27 1.27)) (justify left)))
-			(property "Value" "TE_1318917-1" (at -27.94 -34.92 0) (effects (font (size 1.27 1.27)) (justify left)))
-			(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-			(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v3/Subaru_D_Harness.pdf" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-			(property "Description" "Subaru Gen2 EyeSight 24-pin Camera Plug (TE 1318917-1, contacts 1123343-1)" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+		(symbol "subaru_harness:Subaru_EyeSight_Rf21_24P_Plug"
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "J_CAM"
+				(at -27.94 34.92 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Value" "TE_1318917-1"
+				(at -27.94 -34.92 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v3/Subaru_D_Harness.pdf"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Subaru Gen2 EyeSight 24-pin Camera Plug (TE 1318917-1, contacts 1123343-1)"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
 			(symbol "Subaru_EyeSight_Rf21_24P_Plug_0_1"
-				(rectangle (start -27.94 33.02) (end 27.94 -33.02) (stroke (width 0.254) (type default)) (fill (type background)))
+				(rectangle
+					(start -27.94 33.02)
+					(end 27.94 -33.02)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type background)
+					)
+				)
 			)
 			(symbol "Subaru_EyeSight_Rf21_24P_Plug_1_1"
-				(pin passive line (at -33.02 27.94 0) (length 5.08) (name "A_S_CAN_L [GRN]" (effects (font (size 1.02 1.02)))) (number "1" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 22.86 0) (length 5.08) (name "PU1_CAN_L [BLU]" (effects (font (size 1.02 1.02)))) (number "2" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 17.78 0) (length 5.08) (name "NC_3" (effects (font (size 1.02 1.02)))) (number "3" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 12.70 0) (length 5.08) (name "PT11 [BLU/WHT]" (effects (font (size 1.02 1.02)))) (number "4" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 7.62 0) (length 5.08) (name "HRLY_PT4 [PUR]" (effects (font (size 1.02 1.02)))) (number "5" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 2.54 0) (length 5.08) (name "LIN_OPT [NC_USDM]" (effects (font (size 1.02 1.02)))) (number "6" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 -2.54 0) (length 5.08) (name "CRG_PT2 [WHT]" (effects (font (size 1.02 1.02)))) (number "7" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 -7.62 0) (length 5.08) (name "GND_PT1 [GRY]" (effects (font (size 1.02 1.02)))) (number "8" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 -12.70 0) (length 5.08) (name "IG_IGN [BRN]" (effects (font (size 1.02 1.02)))) (number "9" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 -17.78 0) (length 5.08) (name "BATT_12VIN [RED]" (effects (font (size 1.02 1.02)))) (number "10" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 -22.86 0) (length 5.08) (name "GND_MAIN [BLK]" (effects (font (size 1.02 1.02)))) (number "11" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -33.02 -27.94 0) (length 5.08) (name "HTHR_PT3 [YEL]" (effects (font (size 1.02 1.02)))) (number "12" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 27.94 180) (length 5.08) (name "A_S_CAN_H [ORN]" (effects (font (size 1.02 1.02)))) (number "13" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 22.86 180) (length 5.08) (name "PU1_CAN_H [PNK/BLK]" (effects (font (size 1.02 1.02)))) (number "14" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 17.78 180) (length 5.08) (name "NC_15" (effects (font (size 1.02 1.02)))) (number "15" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 12.70 180) (length 5.08) (name "PT12 [GRY/WHT]" (effects (font (size 1.02 1.02)))) (number "16" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 7.62 180) (length 5.08) (name "NC_17" (effects (font (size 1.02 1.02)))) (number "17" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 2.54 180) (length 5.08) (name "NC_18" (effects (font (size 1.02 1.02)))) (number "18" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 -2.54 180) (length 5.08) (name "CR+_PT10 [GRN/WHT]" (effects (font (size 1.02 1.02)))) (number "19" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 -7.62 180) (length 5.08) (name "CRM_PT9 [PUR/WHT]" (effects (font (size 1.02 1.02)))) (number "20" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 -12.70 180) (length 5.08) (name "IG2_PT8 [BRN/BLK]" (effects (font (size 1.02 1.02)))) (number "21" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 -17.78 180) (length 5.08) (name "GND2_PT7 [RED/BLK]" (effects (font (size 1.02 1.02)))) (number "22" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 -22.86 180) (length 5.08) (name "BATT2_PT6 [PUR/BRN]" (effects (font (size 1.02 1.02)))) (number "23" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at 33.02 -27.94 180) (length 5.08) (name "THRG_PT5 [WHT/BLK]" (effects (font (size 1.02 1.02)))) (number "24" (effects (font (size 1.02 1.02)))))
+				(pin passive line
+					(at -33.02 27.94 0)
+					(length 5.08)
+					(name "A_S_CAN_L_[GRN]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 22.86 0)
+					(length 5.08)
+					(name "PU1_CAN_L_[BLU]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 17.78 0)
+					(length 5.08)
+					(name "NC_3"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 12.7 0)
+					(length 5.08)
+					(name "PT11_[BLU/WHT]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 7.62 0)
+					(length 5.08)
+					(name "HRLY_PT4_[PUR]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "5"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 2.54 0)
+					(length 5.08)
+					(name "LIN_OPT_[NC_USDM]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "6"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 -2.54 0)
+					(length 5.08)
+					(name "CRG_PT2_[WHT]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "7"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 -7.62 0)
+					(length 5.08)
+					(name "GND_PT1_[GRY]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "8"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 -12.7 0)
+					(length 5.08)
+					(name "IG_IGN_[BRN]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "9"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 -17.78 0)
+					(length 5.08)
+					(name "BATT_12VIN_[RED]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "10"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 -22.86 0)
+					(length 5.08)
+					(name "GND_MAIN_[BLK]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "11"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -33.02 -27.94 0)
+					(length 5.08)
+					(name "HTHR_PT3_[YEL]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "12"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 27.94 180)
+					(length 5.08)
+					(name "A_S_CAN_H_[ORN]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "13"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 22.86 180)
+					(length 5.08)
+					(name "PU1_CAN_H_[PNK/BLK]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "14"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 17.78 180)
+					(length 5.08)
+					(name "NC_15"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "15"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 12.7 180)
+					(length 5.08)
+					(name "PT12_[GRY/WHT]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "16"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 7.62 180)
+					(length 5.08)
+					(name "NC_17"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "17"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 2.54 180)
+					(length 5.08)
+					(name "NC_18"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "18"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 -2.54 180)
+					(length 5.08)
+					(name "CR+_PT10_[GRN/WHT]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "19"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 -7.62 180)
+					(length 5.08)
+					(name "CRM_PT9_[PUR/WHT]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "20"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 -12.7 180)
+					(length 5.08)
+					(name "IG2_PT8_[BRN/BLK]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "21"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 -17.78 180)
+					(length 5.08)
+					(name "GND2_PT7_[RED/BLK]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "22"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 -22.86 180)
+					(length 5.08)
+					(name "BATT2_PT6_[PUR/BRN]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "23"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 33.02 -27.94 180)
+					(length 5.08)
+					(name "THRG_PT5_[WHT/BLK]"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "24"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
 			)
+			(embedded_fonts no)
 		)
-		(symbol "subaru_harness:Subaru_Steering_Cruise_Ladder" (in_bom yes) (on_board yes)
-			(property "Reference" "SW_WHL" (at -20.32 12.06 0) (effects (font (size 1.27 1.27)) (justify left)))
-			(property "Value" "Cruise_Switch_Ladder" (at -20.32 -12.06 0) (effects (font (size 1.27 1.27)) (justify left)))
-			(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-			(property "Datasheet" "https://jdmfsm.info/Auto/Japan/Subaru/Legacy_Outback/2022/" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-			(property "Description" "Subaru Gen2 Steering Cruise Switch Cluster via Roll Conn i95/i72 (FSM s936497a10/B28B8)" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+		(symbol "subaru_harness:Subaru_Steering_Cruise_Ladder"
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(in_pos_files yes)
+			(duplicate_pin_numbers_are_jumpers no)
+			(property "Reference" "SW_WHL"
+				(at -20.32 12.06 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Value" "Cruise_Switch_Ladder"
+				(at -20.32 -12.06 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(justify left)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Datasheet" "https://jdmfsm.info/Auto/Japan/Subaru/Legacy_Outback/2022/"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Description" "Subaru Gen2 Steering Cruise Switch Cluster via Roll Conn i95/i72 (FSM s936497a10/B28B8)"
+				(at 0 0 0)
+				(show_name no)
+				(do_not_autoplace no)
+				(hide yes)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
 			(symbol "Subaru_Steering_Cruise_Ladder_0_1"
-				(rectangle (start -20.32 10.16) (end 20.32 -10.16) (stroke (width 0.254) (type default)) (fill (type background)))
+				(rectangle
+					(start -20.32 10.16)
+					(end 20.32 -10.16)
+					(stroke
+						(width 0.254)
+						(type default)
+					)
+					(fill
+						(type background)
+					)
+				)
 			)
 			(symbol "Subaru_Steering_Cruise_Ladder_1_1"
-				(pin passive line (at -25.40 5.08 0) (length 5.08) (name "CR+_ROLL11" (effects (font (size 1.02 1.02)))) (number "11" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -25.40 0.00 0) (length 5.08) (name "CRM_ROLL12" (effects (font (size 1.02 1.02)))) (number "12" (effects (font (size 1.02 1.02)))))
-				(pin passive line (at -25.40 -5.08 0) (length 5.08) (name "CRG_ROLL4" (effects (font (size 1.02 1.02)))) (number "4" (effects (font (size 1.02 1.02)))))
+				(pin passive line
+					(at -25.4 -5.08 0)
+					(length 5.08)
+					(name "CRG_ROLL4"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -25.4 5.08 0)
+					(length 5.08)
+					(name "CR+_ROLL11"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "11"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at -25.4 0 0)
+					(length 5.08)
+					(name "CRM_ROLL12"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+					(number "12"
+						(effects
+							(font
+								(size 1.02 1.02)
+							)
+						)
+					)
+				)
+			)
+			(embedded_fonts no)
+		)
+	)
+	(text "END-TO-END DUAL-BUS SYSTEM ARCHITECTURE: SUBARU ASCENT 2023 (EYESIGHT GEN2 Rf21 — VERIFIED mpurnell1 ORDER)\nVerified Series Stack (mpurnell1/sunnypilot docs/SUBARU_GEN2_INSTALL.md Step 4):\n  [EyeSight Camera TE 1318917-1] -> [Stock Comma v3 18P + Red Panda (OBD-C)] -> [Swapped Konik v1 26P + comma 4 (Port 1 OBD-C)]\n                                 -> [Cruise Switch Interposer PCB v2.4 (Inline MITM on CR+/CRM/CRG)] -> [Vehicle Cap TE 1376103-1]\n\nWhy This Exact Series Order Is Mandatory for mpurnell1 Red Panda Bridge Firmware:\n  • (H)_A/S (Advanced Safety) CAN (Rf21 13/1): Broken by Comma v3 + Red Panda (CAM_AS <-> MID_AS); passed via Konik v1 CAN1 (MID_AS <-> CAR_AS)\n    so comma 4 Bus 1 talks directly to Red Panda Bus 0 on the shared A/S Car-side segment (keeps steering bridged!).\n  • P/U1 ACC/Long CAN   (Rf21 14/2): Passed via Comma v3 CAN1 (CAM_PU1 <-> MID_PU1); broken by Swapped Konik v1 + comma 4 (Bus 2 <-> Bus 0).\n    Interposer PCB v2.4 taps CAR_PU1_CAN (comma 4 Bus 0) and sits inline on Rf21 Pins 19 (CR+), 20 (CRM), and 7 (CRG) via the NC contacts of relay K1."
+		(exclude_from_sim no)
+		(at 25.4 22.86 0)
+		(effects
+			(font
+				(size 1.65 1.65)
+			)
+			(justify left top)
+		)
+		(uuid "2ad42777-7b8e-5617-948c-469bbfb16e77")
+	)
+	(text "STEERING WHEEL CRUISE SWITCH PINOUT & PULL-UP SUMMARY (Subaru FSM s936497a10 / s036524a08 / DTC B28B8-B28B9)\n  • Rf21 Pin 19 (CR+, PT10 Grn/Wht) <-> Roll Conn Pin 11 <-> Switch Term 3 | Rf21 Pin 7 (CRG, PT2 Wht) <-> Roll Pin 4 <-> Switch Term 9\n  • Rf21 Pin 20 (CRM, PT9 Pur/Wht)  <-> Roll Conn Pin 12 <-> Switch Term 4 | PT1-PT4 (incl. CRG) pass through Konik 26-pin Pins 17<->11!\n  • Ladder Spec (CR+ <-> CRG): Idle 4,020R (2.2-2.4V) | RES/+ 1,470R (1.6-1.8V) | DIST+ 680R (1.1-1.2V) | SET/- 250R (0.5-0.6V) | DIST- <1R (0V)\n  • Pull-Up: EyeSight provides internal pull-up (approx. 2.9V / 1.1kR) in Bypass mode (do NOT add external pull-up to ES side!).\n    In Active MITM mode (K1 energized), Interposer R11/R12 = 1 kOhm to +3V3 bias the isolated wheel for the STM32 ADC."
+		(exclude_from_sim no)
+		(at 25.4 330 0)
+		(effects
+			(font
+				(size 1.65 1.65)
+			)
+			(justify left top)
+		)
+		(uuid "47694864-baa3-5bdc-8b78-600f9774d31e")
+	)
+	(no_connect
+		(at 201.93 149.86)
+		(uuid "068f1778-15e6-5d9b-a319-310852309fa9")
+	)
+	(no_connect
+		(at 469.9 147.32)
+		(uuid "07b1a4f9-0ba1-59ec-af89-d7b0ce8fedc8")
+	)
+	(no_connect
+		(at 124.46 157.48)
+		(uuid "106c838a-c0fd-5bea-be24-8a425c68b9f0")
+	)
+	(no_connect
+		(at 124.46 162.56)
+		(uuid "123cac62-3165-5ae1-ab88-4ce9d2209ad8")
+	)
+	(no_connect
+		(at 58.42 162.56)
+		(uuid "21c06e13-e1c1-5a56-b13f-9ed0536fe1f2")
+	)
+	(no_connect
+		(at 339.09 185.42)
+		(uuid "397c6d68-9a69-54cc-b6bc-9eb7e3545445")
+	)
+	(no_connect
+		(at 58.42 147.32)
+		(uuid "41f7ee5f-ccd3-5d65-83b4-c489f638c702")
+	)
+	(no_connect
+		(at 535.94 147.32)
+		(uuid "609e25d0-efff-585b-9ef0-90751ab20bca")
+	)
+	(no_connect
+		(at 469.9 162.56)
+		(uuid "853a565f-e568-5137-a1ce-6d7a16f6f4e8")
+	)
+	(no_connect
+		(at 339.09 180.34)
+		(uuid "b78abe6d-643a-5342-9c85-d8f0dc1c4ece")
+	)
+	(no_connect
+		(at 201.93 154.94)
+		(uuid "c1187ba6-2dd8-5a5d-ae3f-952faf0748f1")
+	)
+	(no_connect
+		(at 124.46 147.32)
+		(uuid "d5bad53d-2bf1-5a5c-a3d5-09e3be16422a")
+	)
+	(no_connect
+		(at 535.94 157.48)
+		(uuid "f468b1ed-9f0a-56b9-bb14-f101f243f3d7")
+	)
+	(no_connect
+		(at 535.94 162.56)
+		(uuid "f96490f3-6931-5a63-86ef-917af969c30a")
+	)
+	(wire
+		(pts
+			(xy 257.81 266.7) (xy 262.89 266.7)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "05757229-d0e2-52f2-a0a0-5044b686e1ba")
+	)
+	(wire
+		(pts
+			(xy 58.42 182.88) (xy 53.34 182.88)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "06a2b583-cbdd-572f-95bc-6944ea16b928")
+	)
+	(wire
+		(pts
+			(xy 255.27 144.78) (xy 260.35 144.78)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "09ffd8cc-7168-58af-892e-5826ed29fd63")
+	)
+	(wire
+		(pts
+			(xy 124.46 142.24) (xy 129.54 142.24)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "107cc068-c068-5c39-9e72-333ac6ca29c3")
+	)
+	(wire
+		(pts
+			(xy 469.9 182.88) (xy 464.82 182.88)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "12c5da97-e0b4-56ee-9e94-0252534e0970")
+	)
+	(wire
+		(pts
+			(xy 339.09 129.54) (xy 334.01 129.54)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "132a4dd2-6f4b-55e2-a7e8-97ee9a013824")
+	)
+	(wire
+		(pts
+			(xy 535.94 167.64) (xy 541.02 167.64)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "16b4a296-c9fa-5eb9-ad8f-911fb7d69708")
+	)
+	(wire
+		(pts
+			(xy 257.81 276.86) (xy 262.89 276.86)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "19e20705-a9b7-5503-89b1-07e6a7ecb27e")
+	)
+	(wire
+		(pts
+			(xy 392.43 175.26) (xy 397.51 175.26)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "1bfa301d-93ef-54d7-84c1-7edc2546110b")
+	)
+	(wire
+		(pts
+			(xy 257.81 287.02) (xy 262.89 287.02)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "1c900103-dcca-5941-9133-5c94da464069")
+	)
+	(wire
+		(pts
+			(xy 124.46 177.8) (xy 129.54 177.8)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "1eb8e47b-2e75-560d-b476-e29bbc139341")
+	)
+	(wire
+		(pts
+			(xy 355.6 279.4) (xy 350.52 279.4)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "23a0b6c2-2dce-5353-9577-446da4939e6b")
+	)
+	(wire
+		(pts
+			(xy 201.93 160.02) (xy 196.85 160.02)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "2635f0b1-6c32-5fc2-9fb0-e75ddac933b6")
+	)
+	(wire
+		(pts
+			(xy 124.46 193.04) (xy 129.54 193.04)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "289ebc59-ac2a-5783-833f-9514fc361fa3")
+	)
+	(wire
+		(pts
+			(xy 392.43 180.34) (xy 397.51 180.34)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "28dda0cb-1910-59d9-a221-cad20bc36f3a")
+	)
+	(wire
+		(pts
+			(xy 469.9 137.16) (xy 464.82 137.16)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "2bf489b9-45c2-5343-a858-01d5c4493f7b")
+	)
+	(wire
+		(pts
+			(xy 469.9 187.96) (xy 464.82 187.96)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "2ef1ca3d-9086-5fee-b261-5ab22b35eecf")
+	)
+	(wire
+		(pts
+			(xy 469.9 193.04) (xy 464.82 193.04)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "301ca1ad-54c3-5a00-b497-72ff83893717")
+	)
+	(wire
+		(pts
+			(xy 124.46 172.72) (xy 129.54 172.72)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "316738af-7643-58a0-a9dc-5bff56fe6664")
+	)
+	(wire
+		(pts
+			(xy 58.42 142.24) (xy 53.34 142.24)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "3225ca6e-cf7e-5574-aac0-182f1a35b7d9")
+	)
+	(wire
+		(pts
+			(xy 339.09 170.18) (xy 334.01 170.18)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "33c848b7-a002-59c5-b09e-1d8762a6c72e")
+	)
+	(wire
+		(pts
+			(xy 199.39 271.78) (xy 194.31 271.78)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "384a0213-4d91-5661-bc4f-cbf321345438")
+	)
+	(wire
+		(pts
+			(xy 392.43 134.62) (xy 397.51 134.62)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "39a10a73-319b-5dc1-9b8c-3fa8f6c564e4")
+	)
+	(wire
+		(pts
+			(xy 257.81 281.94) (xy 262.89 281.94)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "39efa1df-1061-5a6f-94e2-1b97edecad63")
+	)
+	(wire
+		(pts
+			(xy 339.09 149.86) (xy 334.01 149.86)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "3aab9005-7cff-5ad6-bfae-b977277363aa")
+	)
+	(wire
+		(pts
+			(xy 255.27 154.94) (xy 260.35 154.94)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "3ab6fed0-3fcb-5638-8f7b-006823604de4")
+	)
+	(wire
+		(pts
+			(xy 255.27 149.86) (xy 260.35 149.86)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "3c9046b8-d928-51fb-a622-eee9ec6a0903")
+	)
+	(wire
+		(pts
+			(xy 124.46 137.16) (xy 129.54 137.16)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "40305d7b-c5ca-50c5-aebd-c63fd7d6807d")
+	)
+	(wire
+		(pts
+			(xy 58.42 193.04) (xy 53.34 193.04)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "40a2991b-3ee3-5bce-a1f1-8f0b91d6b286")
+	)
+	(wire
+		(pts
+			(xy 58.42 157.48) (xy 53.34 157.48)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "474f45a2-6d13-5f72-b5d5-1a1e00f50d2e")
+	)
+	(wire
+		(pts
+			(xy 201.93 119.38) (xy 196.85 119.38)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "47d1e95b-fe8d-5c5d-ab6f-bb96b339ffba")
+	)
+	(wire
+		(pts
+			(xy 58.42 137.16) (xy 53.34 137.16)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "4c638d36-6fd3-5990-b254-357dc4b5cb7a")
+	)
+	(wire
+		(pts
+			(xy 392.43 144.78) (xy 397.51 144.78)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "5153e261-0598-5096-a9a2-cae457eab6e1")
+	)
+	(wire
+		(pts
+			(xy 392.43 149.86) (xy 397.51 149.86)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "5645ad81-ce70-57db-b2ed-4408d68ade8e")
+	)
+	(wire
+		(pts
+			(xy 199.39 281.94) (xy 194.31 281.94)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "5691ac5a-795f-513b-9f2e-59ca13f88308")
+	)
+	(wire
+		(pts
+			(xy 339.09 139.7) (xy 334.01 139.7)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "56a54c1f-7d61-5789-bcc3-2deac1da64b4")
+	)
+	(wire
+		(pts
+			(xy 392.43 139.7) (xy 397.51 139.7)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "58ce0084-3ced-54f3-9791-b1b5c068d8bf")
+	)
+	(wire
+		(pts
+			(xy 392.43 185.42) (xy 397.51 185.42)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "5945d626-dffd-5c09-8e85-bb4346dc0330")
+	)
+	(wire
+		(pts
+			(xy 535.94 152.4) (xy 541.02 152.4)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "5df05865-b193-52f5-9f91-6240c8344198")
+	)
+	(wire
+		(pts
+			(xy 469.9 142.24) (xy 464.82 142.24)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "68de2657-eae3-5e01-9309-b84f8763f563")
+	)
+	(wire
+		(pts
+			(xy 535.94 172.72) (xy 541.02 172.72)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "6f21b09d-5640-54e1-9fbb-18d018fa8873")
+	)
+	(wire
+		(pts
+			(xy 392.43 170.18) (xy 397.51 170.18)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "6f5b1ad7-06d8-5408-a1df-733db1b56b14")
+	)
+	(wire
+		(pts
+			(xy 201.93 139.7) (xy 196.85 139.7)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "6f70da4a-b2c3-5ae9-8fde-eae68c4f1e58")
+	)
+	(wire
+		(pts
+			(xy 58.42 167.64) (xy 53.34 167.64)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "7295991c-6696-5b94-a187-8b5766f032ce")
+	)
+	(wire
+		(pts
+			(xy 199.39 276.86) (xy 194.31 276.86)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "76d1fa8c-1d8d-5426-b327-ce250796ee14")
+	)
+	(wire
+		(pts
+			(xy 535.94 187.96) (xy 541.02 187.96)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "82491d20-5bca-5def-861b-ec543baefc02")
+	)
+	(wire
+		(pts
+			(xy 255.27 160.02) (xy 260.35 160.02)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "84d07bb7-2b69-5cae-bc39-6006026fa38f")
+	)
+	(wire
+		(pts
+			(xy 469.9 172.72) (xy 464.82 172.72)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "84fccddd-7a44-50d1-8be7-4540e62e44e3")
+	)
+	(wire
+		(pts
+			(xy 392.43 165.1) (xy 397.51 165.1)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "86fc68e6-3c21-56df-9ecf-a9cec09b0379")
+	)
+	(wire
+		(pts
+			(xy 339.09 165.1) (xy 334.01 165.1)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "890b0015-6ab2-59e1-8909-3a13e3ff37ae")
+	)
+	(wire
+		(pts
+			(xy 255.27 139.7) (xy 260.35 139.7)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "8acd1364-202c-5337-a99c-1717b73ac242")
+	)
+	(wire
+		(pts
+			(xy 469.9 157.48) (xy 464.82 157.48)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "9322a8a1-0efe-569c-a799-a2a174cf2760")
+	)
+	(wire
+		(pts
+			(xy 124.46 182.88) (xy 129.54 182.88)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "932d1610-c58a-5059-85c7-c801df87fc45")
+	)
+	(wire
+		(pts
+			(xy 58.42 187.96) (xy 53.34 187.96)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "97a46fce-d997-50ef-b4eb-e7765beb1078")
+	)
+	(wire
+		(pts
+			(xy 124.46 152.4) (xy 129.54 152.4)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "97c1b786-e2e9-53b4-8c3a-0be418ca9237")
+	)
+	(wire
+		(pts
+			(xy 124.46 187.96) (xy 129.54 187.96)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "97f196ed-772e-59eb-b068-49b910615327")
+	)
+	(wire
+		(pts
+			(xy 255.27 134.62) (xy 260.35 134.62)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "9dc7c67f-9144-5318-bb8e-30134ed36b64")
+	)
+	(wire
+		(pts
+			(xy 58.42 152.4) (xy 53.34 152.4)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "9e98e160-4607-5fab-980e-148069783bba")
+	)
+	(wire
+		(pts
+			(xy 392.43 160.02) (xy 397.51 160.02)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "a0b55a77-713c-5611-9aef-d553f6b69271")
+	)
+	(wire
+		(pts
+			(xy 535.94 137.16) (xy 541.02 137.16)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "a3a72ee2-127f-54ae-b2c5-3009e7a8b5f1")
+	)
+	(wire
+		(pts
+			(xy 535.94 182.88) (xy 541.02 182.88)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "a4866d6d-819d-55d4-a9ba-bb9d366fad5c")
+	)
+	(wire
+		(pts
+			(xy 339.09 134.62) (xy 334.01 134.62)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "a498b024-5086-5478-8db0-44e00db54465")
+	)
+	(wire
+		(pts
+			(xy 392.43 124.46) (xy 397.51 124.46)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "a4fbe341-207d-56ec-b7dd-c68bbfcf42c1")
+	)
+	(wire
+		(pts
+			(xy 257.81 271.78) (xy 262.89 271.78)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "a6ab8a5c-4121-53ab-97d1-d5f4109a937d")
+	)
+	(wire
+		(pts
+			(xy 339.09 144.78) (xy 334.01 144.78)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "a7f84f74-acfa-5aac-a953-3f863a9e3dfc")
+	)
+	(wire
+		(pts
+			(xy 201.93 134.62) (xy 196.85 134.62)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "a8c0ef8e-cdaa-577d-be60-9ee035e69ed4")
+	)
+	(wire
+		(pts
+			(xy 124.46 167.64) (xy 129.54 167.64)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "a9462d1b-8d41-5274-8d1f-4a580d296586")
+	)
+	(wire
+		(pts
+			(xy 339.09 124.46) (xy 334.01 124.46)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "a9e8c0c2-a029-5e2b-8603-b0e2ae44a303")
+	)
+	(wire
+		(pts
+			(xy 339.09 160.02) (xy 334.01 160.02)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "acca1a1d-9865-5403-94c9-06f00feba012")
+	)
+	(wire
+		(pts
+			(xy 535.94 142.24) (xy 541.02 142.24)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "ad5a5c0a-789c-5c89-8aab-66dbf0ef550b")
+	)
+	(wire
+		(pts
+			(xy 339.09 154.94) (xy 334.01 154.94)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "af2d9d55-36b8-55e3-9803-329beb437c92")
+	)
+	(wire
+		(pts
+			(xy 469.9 177.8) (xy 464.82 177.8)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "b19ddaf6-2ba4-5813-a35b-8efc943342c0")
+	)
+	(wire
+		(pts
+			(xy 58.42 177.8) (xy 53.34 177.8)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "b8d84525-c89d-5835-994f-12f5cb5e86c3")
+	)
+	(wire
+		(pts
+			(xy 257.81 292.1) (xy 262.89 292.1)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "b9b46c08-e74c-5f4d-8191-cab4cd998293")
+	)
+	(wire
+		(pts
+			(xy 199.39 266.7) (xy 194.31 266.7)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "bf1855dd-6fcd-5b79-b60c-43891a23a9b8")
+	)
+	(wire
+		(pts
+			(xy 469.9 167.64) (xy 464.82 167.64)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "c2605832-95d9-5149-bdc7-d2891ece2f96")
+	)
+	(wire
+		(pts
+			(xy 392.43 129.54) (xy 397.51 129.54)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "caa12f90-176f-5a00-bb51-b23af1b03dc8")
+	)
+	(wire
+		(pts
+			(xy 339.09 175.26) (xy 334.01 175.26)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "cbafc268-2b50-5df0-b434-6aa13ddc5f54")
+	)
+	(wire
+		(pts
+			(xy 255.27 119.38) (xy 260.35 119.38)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "ce4d68a6-b546-5973-a0a8-10d67728f8eb")
+	)
+	(wire
+		(pts
+			(xy 201.93 124.46) (xy 196.85 124.46)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "db6ca4a7-c1fa-5b65-b65a-1eff562737dc")
+	)
+	(wire
+		(pts
+			(xy 58.42 172.72) (xy 53.34 172.72)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "dc7ae103-aef5-55fd-9843-a22c357bd4c9")
+	)
+	(wire
+		(pts
+			(xy 535.94 193.04) (xy 541.02 193.04)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "de09b02c-7ef8-5534-8939-9361c795ced1")
+	)
+	(wire
+		(pts
+			(xy 355.6 284.48) (xy 350.52 284.48)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "ea795ec1-99bd-5c60-ab49-bb091b3ba3b4")
+	)
+	(wire
+		(pts
+			(xy 255.27 129.54) (xy 260.35 129.54)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "f242e875-2fa5-5d93-a462-67c434ed8c53")
+	)
+	(wire
+		(pts
+			(xy 201.93 129.54) (xy 196.85 129.54)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "f2de8001-98c0-50dc-98cb-39126e11eb2e")
+	)
+	(wire
+		(pts
+			(xy 355.6 274.32) (xy 350.52 274.32)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "f3951446-a70f-57dd-9e15-50512709653a")
+	)
+	(wire
+		(pts
+			(xy 535.94 177.8) (xy 541.02 177.8)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "f3fcebe8-0627-5d80-9ee5-f78cf33e91f1")
+	)
+	(wire
+		(pts
+			(xy 201.93 144.78) (xy 196.85 144.78)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "f4a87c07-1b5d-5dc4-9d32-3a3fb32236f7")
+	)
+	(wire
+		(pts
+			(xy 255.27 124.46) (xy 260.35 124.46)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "fa2e0753-5c3f-576b-8ec8-ba2a79d5f574")
+	)
+	(wire
+		(pts
+			(xy 392.43 154.94) (xy 397.51 154.94)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "fbe6fad4-3c70-5611-86d5-101c0c23e000")
+	)
+	(wire
+		(pts
+			(xy 469.9 152.4) (xy 464.82 152.4)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "fef16d43-a63b-5086-9080-2edab39ecc0d")
+	)
+	(global_label "MID_PU1_CAN_L"
+		(shape passive)
+		(at 196.85 134.62 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "021c4ad6-5397-5001-91a6-40622308e220")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 196.85 134.62 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
 			)
 		)
 	)
-	(symbol (lib_id "subaru_harness:Subaru_EyeSight_Rf21_24P_Plug") (at 91.44 165.10 0) (unit 1) (in_bom yes) (on_board no) (dnp no)
-		(uuid "c4b9c21f-23ce-5cd0-8d7a-dcec02abc59a")
-		(property "Reference" "EYESIGHT_CAM" (at 63.50 130.18 0) (effects (font (size 1.5 1.5)) (justify left)))
-		(property "Value" "TE_1318917-1 (Camera)" (at 63.50 200.66 0) (effects (font (size 1.3 1.3)) (justify left)))
-		(property "Footprint" "" (at 91.44 165.10 0) (effects (font (size 1.0 1.0)) hide))
-		(property "Datasheet" "" (at 91.44 165.10 0) (effects (font (size 1.0 1.0)) hide))
-		(pin "1" (uuid "b65d0f3e-f102-5f44-9781-b301444e4de7"))
-		(pin "2" (uuid "cb93c5ad-ea4e-5aaa-ac65-8e5383799335"))
-		(pin "3" (uuid "1c127f28-95fc-5e25-92f3-fd9702763e52"))
-		(pin "4" (uuid "ad1eb917-571f-59e1-aa28-4698702a47a8"))
-		(pin "5" (uuid "01dd9748-fdfb-5fb3-afe9-9bf00f4eaddb"))
-		(pin "6" (uuid "f29acbc3-f38f-54e5-abfb-d2042ec01f3e"))
-		(pin "7" (uuid "8dd881e6-b85a-593c-90b4-160308538bd5"))
-		(pin "8" (uuid "c6a3b5ea-7e55-5288-ae56-ae162526f875"))
-		(pin "9" (uuid "a01437d1-3520-5c71-90a1-77549ef42f0b"))
-		(pin "10" (uuid "4369fa7f-cf14-514f-9d44-99c66e438e2c"))
-		(pin "11" (uuid "ffa424fb-f567-5638-b06b-3e15576d92c7"))
-		(pin "12" (uuid "da23bdb7-f3a2-5172-9ec8-d3c822e2dfb6"))
-		(pin "13" (uuid "e1bd5c71-788f-589f-a2a0-5edfc7a7e17b"))
-		(pin "14" (uuid "60337045-f156-5d45-97c6-18ef307e424e"))
-		(pin "15" (uuid "88cfd563-5af4-5c1e-86b4-fecd41af416c"))
-		(pin "16" (uuid "309f6953-f5b7-5cf2-be68-6048e8757748"))
-		(pin "17" (uuid "5e2ec739-ee05-50f5-b629-b08014c65a7d"))
-		(pin "18" (uuid "8d7a4ab8-5f3e-50fb-84fb-819544605956"))
-		(pin "19" (uuid "a1fdadff-6bd3-5fd7-b456-503135ee8558"))
-		(pin "20" (uuid "dee9ac25-bde8-5ba8-8de2-79101230daa4"))
-		(pin "21" (uuid "95593793-4ff4-568d-9246-81c6d3beac29"))
-		(pin "22" (uuid "0179f12e-7ec8-5c94-861b-18cb3eeeda18"))
-		(pin "23" (uuid "c2989037-aac1-5a4a-8932-c1cf1a93d4fa"))
-		(pin "24" (uuid "a40f12a0-7a8c-5d18-b309-023221c9bdaa"))
+	(global_label "IGN_12V"
+		(shape passive)
+		(at 260.35 149.86 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "023f088a-ef1c-5d59-855b-df92ead57806")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 260.35 149.86 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 	)
-	(wire (pts (xy 58.42 137.16) (xy 53.34 137.16)) (stroke (width 0) (type default)) (uuid "4c638d36-6fd3-5990-b254-357dc4b5cb7a"))
-	(global_label "CAM_AS_CAN_L" (shape passive) (at 53.34 137.16 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "3fa31284-4ed3-50e3-9bd0-99ff33518311"))
-	(wire (pts (xy 58.42 142.24) (xy 53.34 142.24)) (stroke (width 0) (type default)) (uuid "3225ca6e-cf7e-5574-aac0-182f1a35b7d9"))
-	(global_label "CAM_PU1_CAN_L" (shape passive) (at 53.34 142.24 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "a4602abd-8753-5ef2-9056-499f27e9c3d6"))
-	(no_connect (at 58.42 147.32) (uuid "41f7ee5f-ccd3-5d65-83b4-c489f638c702"))
-	(wire (pts (xy 58.42 152.40) (xy 53.34 152.40)) (stroke (width 0) (type default)) (uuid "9e98e160-4607-5fab-980e-148069783bba"))
-	(global_label "PT11_DIRECT" (shape passive) (at 53.34 152.40 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "e07cb100-4cc9-5118-b64a-9f6ee49a3c6a"))
-	(wire (pts (xy 58.42 157.48) (xy 53.34 157.48)) (stroke (width 0) (type default)) (uuid "474f45a2-6d13-5f72-b5d5-1a1e00f50d2e"))
-	(global_label "PT4_HRLY_CAM" (shape passive) (at 53.34 157.48 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "eba605fb-39af-5ee8-8f4e-63eab4960561"))
-	(no_connect (at 58.42 162.56) (uuid "21c06e13-e1c1-5a56-b13f-9ed0536fe1f2"))
-	(wire (pts (xy 58.42 167.64) (xy 53.34 167.64)) (stroke (width 0) (type default)) (uuid "7295991c-6696-5b94-a187-8b5766f032ce"))
-	(global_label "CRG_ES" (shape passive) (at 53.34 167.64 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "cb3774d7-cf3d-52ae-a681-a318359751d6"))
-	(wire (pts (xy 58.42 172.72) (xy 53.34 172.72)) (stroke (width 0) (type default)) (uuid "dc7ae103-aef5-55fd-9843-a22c357bd4c9"))
-	(global_label "PT1_GND_CAM" (shape passive) (at 53.34 172.72 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "111f80fc-5366-5156-8057-7949b581b7c3"))
-	(wire (pts (xy 58.42 177.80) (xy 53.34 177.80)) (stroke (width 0) (type default)) (uuid "b8d84525-c89d-5835-994f-12f5cb5e86c3"))
-	(global_label "IGN_12V" (shape passive) (at 53.34 177.80 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "4208cefd-a558-5d59-a485-9f6d5d9b9a4e"))
-	(wire (pts (xy 58.42 182.88) (xy 53.34 182.88)) (stroke (width 0) (type default)) (uuid "06a2b583-cbdd-572f-95bc-6944ea16b928"))
-	(global_label "BATT_12V" (shape passive) (at 53.34 182.88 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "8cdb54be-4fab-54ae-99d3-10654654c6da"))
-	(wire (pts (xy 58.42 187.96) (xy 53.34 187.96)) (stroke (width 0) (type default)) (uuid "97a46fce-d997-50ef-b4eb-e7765beb1078"))
-	(global_label "GND" (shape passive) (at 53.34 187.96 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "e0ee8d72-79f2-5fa0-9f5d-f8a54a27346e"))
-	(wire (pts (xy 58.42 193.04) (xy 53.34 193.04)) (stroke (width 0) (type default)) (uuid "40a2991b-3ee3-5bce-a1f1-8f0b91d6b286"))
-	(global_label "PT3_HTHR_CAM" (shape passive) (at 53.34 193.04 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "e4683494-0088-5e94-b850-32dcca5afe6e"))
-	(wire (pts (xy 124.46 137.16) (xy 129.54 137.16)) (stroke (width 0) (type default)) (uuid "40305d7b-c5ca-50c5-aebd-c63fd7d6807d"))
-	(global_label "CAM_AS_CAN_H" (shape passive) (at 129.54 137.16 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "330bd1bc-a1de-5496-bca8-5967a54ec462"))
-	(wire (pts (xy 124.46 142.24) (xy 129.54 142.24)) (stroke (width 0) (type default)) (uuid "107cc068-c068-5c39-9e72-333ac6ca29c3"))
-	(global_label "CAM_PU1_CAN_H" (shape passive) (at 129.54 142.24 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "4132985a-a87f-522c-97ab-65db6ba7e919"))
-	(no_connect (at 124.46 147.32) (uuid "d5bad53d-2bf1-5a5c-a3d5-09e3be16422a"))
-	(wire (pts (xy 124.46 152.40) (xy 129.54 152.40)) (stroke (width 0) (type default)) (uuid "97c1b786-e2e9-53b4-8c3a-0be418ca9237"))
-	(global_label "PT12_DIRECT" (shape passive) (at 129.54 152.40 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "40d105a1-896a-5e36-b651-71e37242a4f1"))
-	(no_connect (at 124.46 157.48) (uuid "106c838a-c0fd-5bea-be24-8a425c68b9f0"))
-	(no_connect (at 124.46 162.56) (uuid "123cac62-3165-5ae1-ab88-4ce9d2209ad8"))
-	(wire (pts (xy 124.46 167.64) (xy 129.54 167.64)) (stroke (width 0) (type default)) (uuid "a9462d1b-8d41-5274-8d1f-4a580d296586"))
-	(global_label "ES_CR_PLUS" (shape passive) (at 129.54 167.64 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "d49c58a9-e9f0-57fc-a815-cc68fc541603"))
-	(wire (pts (xy 124.46 172.72) (xy 129.54 172.72)) (stroke (width 0) (type default)) (uuid "316738af-7643-58a0-a9dc-5bff56fe6664"))
-	(global_label "ES_CRM" (shape passive) (at 129.54 172.72 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "6da3ccc7-25f8-5d26-ba45-a0beedb9a3cd"))
-	(wire (pts (xy 124.46 177.80) (xy 129.54 177.80)) (stroke (width 0) (type default)) (uuid "1eb8e47b-2e75-560d-b476-e29bbc139341"))
-	(global_label "PT8_IG2_DIRECT" (shape passive) (at 129.54 177.80 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "76738db8-e2e8-5b22-9449-bd5c76c30f0c"))
-	(wire (pts (xy 124.46 182.88) (xy 129.54 182.88)) (stroke (width 0) (type default)) (uuid "932d1610-c58a-5059-85c7-c801df87fc45"))
-	(global_label "PT7_GND2_DIRECT" (shape passive) (at 129.54 182.88 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "0fa028ee-34a0-52af-8b43-7bb4e8707e6a"))
-	(wire (pts (xy 124.46 187.96) (xy 129.54 187.96)) (stroke (width 0) (type default)) (uuid "97f196ed-772e-59eb-b068-49b910615327"))
-	(global_label "PT6_BATT2_DIRECT" (shape passive) (at 129.54 187.96 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "603ed6f9-40d9-5ccb-9601-832cdb2880d8"))
-	(wire (pts (xy 124.46 193.04) (xy 129.54 193.04)) (stroke (width 0) (type default)) (uuid "289ebc59-ac2a-5783-833f-9514fc361fa3"))
-	(global_label "PT5_THRG_DIRECT" (shape passive) (at 129.54 193.04 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "a6befd13-00cd-549b-8688-cbc29e4b7a8f"))
-	(symbol (lib_id "subaru_harness:Comma_HarnessBox_v3_18P") (at 228.60 139.70 0) (unit 1) (in_bom yes) (on_board no) (dnp no)
+	(global_label "PT3_HTHR_CAM"
+		(shape passive)
+		(at 334.01 170.18 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "03bbfce2-3389-53be-9dc5-06f15cb74d5f")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 334.01 170.18 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "MID_AS_CAN_H"
+		(shape passive)
+		(at 397.51 165.1 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "0b7e49e5-22f4-580f-ba67-a61d0814731b")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 397.51 165.1 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT7_GND2_DIRECT"
+		(shape passive)
+		(at 129.54 182.88 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "0fa028ee-34a0-52af-8b43-7bb4e8707e6a")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 129.54 182.88 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT7_GND2_DIRECT"
+		(shape passive)
+		(at 541.02 182.88 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "1099a12c-785f-5128-a61a-6ebe545aadc6")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 541.02 182.88 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT1_GND_CAM"
+		(shape passive)
+		(at 53.34 172.72 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "111f80fc-5366-5156-8057-7949b581b7c3")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 53.34 172.72 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAM_PU1_CAN_L"
+		(shape passive)
+		(at 196.85 144.78 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "14c0a8e6-22cb-50b2-a30b-50010355f28d")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 196.85 144.78 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAM_AS_CAN_L"
+		(shape passive)
+		(at 260.35 160.02 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "17539655-5500-558e-b712-0b54de49e0e8")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 260.35 160.02 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "V3_BUS0_120R"
+		(shape passive)
+		(at 196.85 124.46 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "1d252a4b-051f-514f-ad61-c9a6aeaeec60")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 196.85 124.46 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "BATT_12V"
+		(shape passive)
+		(at 464.82 182.88 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "20b15b0d-af66-558d-b2ea-e76285391bd0")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 464.82 182.88 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "WHL_CRM"
+		(shape passive)
+		(at 541.02 172.72 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "2bbab543-fc06-563d-b3d4-3ffdbe5ee8aa")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 541.02 172.72 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "WHL_CRM"
+		(shape passive)
+		(at 262.89 271.78 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "2bf1955e-5ca1-56b4-9df4-bebc48a324e0")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 262.89 271.78 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "IGN_12V"
+		(shape passive)
+		(at 397.51 160.02 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "3175651c-a428-572d-a92c-7fb564b48957")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 397.51 160.02 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAM_AS_CAN_H"
+		(shape passive)
+		(at 129.54 137.16 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "330bd1bc-a1de-5496-bca8-5967a54ec462")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 129.54 137.16 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "V1_BUS0_120R"
+		(shape passive)
+		(at 334.01 129.54 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "33907d6d-25b1-505a-a9df-4285fb064eb8")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 334.01 129.54 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAR_PU1_CAN_L"
+		(shape passive)
+		(at 194.31 281.94 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "34753e98-6d19-5dad-8f35-5c8030dd0833")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 194.31 281.94 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "WHL_CR_PLUS"
+		(shape passive)
+		(at 541.02 167.64 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "35341678-bc25-5ac9-a2dd-02d7ef654f3c")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 541.02 167.64 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAM_AS_CAN_L"
+		(shape passive)
+		(at 53.34 137.16 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "3fa31284-4ed3-50e3-9bd0-99ff33518311")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 53.34 137.16 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT12_DIRECT"
+		(shape passive)
+		(at 129.54 152.4 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "40d105a1-896a-5e36-b651-71e37242a4f1")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 129.54 152.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAM_PU1_CAN_H"
+		(shape passive)
+		(at 129.54 142.24 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "4132985a-a87f-522c-97ab-65db6ba7e919")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 129.54 142.24 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "IGN_12V"
+		(shape passive)
+		(at 53.34 177.8 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "4208cefd-a558-5d59-a485-9f6d5d9b9a4e")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 53.34 177.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "IGN_12V"
+		(shape passive)
+		(at 194.31 266.7 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "4fdefaed-6bb0-5c46-af8a-113df8b1d620")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 194.31 266.7 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT1_GND_CAR"
+		(shape passive)
+		(at 464.82 172.72 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "54517dcc-7d67-5cd6-be66-7d1fc4d2f1d4")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 464.82 172.72 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "IGN_12V"
+		(shape passive)
+		(at 464.82 177.8 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "549a66f4-cd05-53bf-98b0-caf5b4f0626d")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 464.82 177.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAR_PU1_CAN_H"
+		(shape passive)
+		(at 541.02 142.24 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "54de4f90-aa30-5c99-a95a-4a2c9e5b4a79")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 541.02 142.24 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT6_BATT2_DIRECT"
+		(shape passive)
+		(at 541.02 187.96 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "57e65535-a4b9-5f1e-87cd-1d1553374119")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 541.02 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT6_BATT2_DIRECT"
+		(shape passive)
+		(at 129.54 187.96 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "603ed6f9-40d9-5ccb-9601-832cdb2880d8")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 129.54 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAR_AS_CAN_H"
+		(shape passive)
+		(at 541.02 137.16 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "62404599-af33-5037-a7af-e0f240cd2f53")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 541.02 137.16 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT11_DIRECT"
+		(shape passive)
+		(at 464.82 152.4 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "641d9ec2-2f4e-5b21-9d85-b8320e1f11fb")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 464.82 152.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "MID_AS_CAN_H"
+		(shape passive)
+		(at 260.35 124.46 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "65d7ee7e-427e-5262-9419-3deab62e7891")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 260.35 124.46 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT4_HRLY_CAR"
+		(shape passive)
+		(at 464.82 157.48 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "66f510f0-eb10-5811-92a9-65caeb198bad")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 464.82 157.48 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "GND"
+		(shape passive)
+		(at 464.82 187.96 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "6a3cbb4e-4aec-5a5f-8557-1b18536ff642")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 464.82 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAR_AS_CAN_L"
+		(shape passive)
+		(at 464.82 137.16 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "6a5c60bf-4fdf-5f91-b127-e46a70882a25")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 464.82 137.16 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "GND"
+		(shape passive)
+		(at 334.01 124.46 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "6b0ded95-0890-5df0-bbfd-c1bef2a24f75")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 334.01 124.46 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "ES_CRM"
+		(shape passive)
+		(at 262.89 287.02 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "6cf352b2-9f79-5965-86e6-e8bada54f209")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 262.89 287.02 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "ES_CRM"
+		(shape passive)
+		(at 129.54 172.72 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "6da3ccc7-25f8-5d26-ba45-a0beedb9a3cd")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 129.54 172.72 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT8_IG2_DIRECT"
+		(shape passive)
+		(at 541.02 177.8 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "71814b77-970b-56d8-bbab-f11702fc8335")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 541.02 177.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT8_IG2_DIRECT"
+		(shape passive)
+		(at 129.54 177.8 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "76738db8-e2e8-5b22-9449-bd5c76c30f0c")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 129.54 177.8 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAR_PU1_CAN_H"
+		(shape passive)
+		(at 397.51 129.54 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "7cffeb55-ba1a-50a6-abe9-52fc6960d5be")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 397.51 129.54 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "WHL_CRM"
+		(shape passive)
+		(at 350.52 279.4 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "7d2d9d75-04b1-5ae0-ada7-f1c76778e496")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 350.52 279.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "IGN_12V"
+		(shape passive)
+		(at 397.51 124.46 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "7eb175c6-eb6b-5905-b88b-788dd684eebc")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 397.51 124.46 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAR_AS_CAN_H"
+		(shape passive)
+		(at 397.51 139.7 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "854e900c-3021-5746-863d-8797b63280ba")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 397.51 139.7 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "BATT_12V"
+		(shape passive)
+		(at 397.51 149.86 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "8669ddc1-9a18-53a3-ac06-c9fa2744271c")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 397.51 149.86 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CRG_WHL"
+		(shape passive)
+		(at 350.52 284.48 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "87e3e2c5-84c8-5758-b3db-53213bfe5139")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 350.52 284.48 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "ES_CR_PLUS"
+		(shape passive)
+		(at 262.89 281.94 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "88c2662c-d0f1-529b-b84f-b945a5bf04c8")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 262.89 281.94 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "MID_AS_CAN_L"
+		(shape passive)
+		(at 260.35 129.54 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "8b106ec0-3e28-53fe-8679-9c7eef2ff644")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 260.35 129.54 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "BATT_12V"
+		(shape passive)
+		(at 260.35 139.7 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "8b5f3706-ee58-539a-8f38-8126e79925ba")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 260.35 139.7 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "GND"
+		(shape passive)
+		(at 397.51 185.42 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "8b895f61-8094-537c-94cb-ac93ae122ff0")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 397.51 185.42 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAR_PU1_CAN_H"
+		(shape passive)
+		(at 194.31 276.86 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "8cb5c812-b982-53cd-90bd-b5a43dd86d78")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 194.31 276.86 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "BATT_12V"
+		(shape passive)
+		(at 53.34 182.88 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "8cdb54be-4fab-54ae-99d3-10654654c6da")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 53.34 182.88 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "MID_PU1_CAN_L"
+		(shape passive)
+		(at 397.51 180.34 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "939f0713-8819-59ff-9591-0ab04359548f")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 397.51 180.34 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "GND"
+		(shape passive)
+		(at 196.85 160.02 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "964d1639-d1b8-5f81-8782-3688e0f7c649")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 196.85 160.02 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAR_PU1_CAN_L"
+		(shape passive)
+		(at 397.51 134.62 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "9e2a0ad0-8ab6-556d-994b-1ac8ff707e7c")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 397.51 134.62 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "GND"
+		(shape passive)
+		(at 196.85 119.38 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "a07c0117-fc9f-578c-83ed-7868ad65aa16")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 196.85 119.38 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT1_GND_CAM"
+		(shape passive)
+		(at 334.01 160.02 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "a0ac79e8-94a2-5f30-83b4-882415dcd9a1")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 334.01 160.02 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAR_AS_CAN_L"
+		(shape passive)
+		(at 397.51 144.78 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "a3c427ba-4c4b-5a35-9999-94ba23d25bc8")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 397.51 144.78 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAM_PU1_CAN_L"
+		(shape passive)
+		(at 53.34 142.24 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "a4602abd-8753-5ef2-9056-499f27e9c3d6")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 53.34 142.24 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT5_THRG_DIRECT"
+		(shape passive)
+		(at 129.54 193.04 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "a6befd13-00cd-549b-8688-cbc29e4b7a8f")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 129.54 193.04 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "V3_BUS0_120R"
+		(shape passive)
+		(at 196.85 129.54 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "aa44fd99-ed62-5326-ac9b-b6af7cbd94e0")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 196.85 129.54 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT1_GND_CAR"
+		(shape passive)
+		(at 334.01 154.94 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "abe328a9-43e8-53e1-9af7-b69563fb9ed6")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 334.01 154.94 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CRG_WHL"
+		(shape passive)
+		(at 464.82 167.64 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "adcef405-bf33-5584-913f-d8dc7b8cdeb3")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 464.82 167.64 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAM_AS_CAN_H"
+		(shape passive)
+		(at 260.35 154.94 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "b780aa15-2855-57e7-9cfe-349026e73744")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 260.35 154.94 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "BATT_12V"
+		(shape passive)
+		(at 397.51 154.94 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "ba1624e2-782a-5ba5-bcbc-22b628a24d4c")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 397.51 154.94 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "V1_BUS0_120R"
+		(shape passive)
+		(at 334.01 134.62 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "becf4875-b46c-5261-aea9-2fee8aa90783")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 334.01 134.62 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CRG_WHL"
+		(shape passive)
+		(at 262.89 276.86 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "c46992f2-288f-5b45-858c-ae24c4cf3c48")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 262.89 276.86 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "WHL_CR_PLUS"
+		(shape passive)
+		(at 350.52 274.32 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "c63021a0-c3c8-5bea-87a7-5b68dc55b81d")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 350.52 274.32 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CRG_ES"
+		(shape passive)
+		(at 334.01 165.1 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "c88e01d8-8e80-53e8-902e-f8f6407d00b5")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 334.01 165.1 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CRG_ES"
+		(shape passive)
+		(at 53.34 167.64 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "cb3774d7-cf3d-52ae-a681-a318359751d6")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 53.34 167.64 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "IGN_12V"
+		(shape passive)
+		(at 260.35 119.38 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "cde6e23f-64e7-5038-ab2e-0ed0c7fb4819")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 260.35 119.38 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAR_PU1_CAN_L"
+		(shape passive)
+		(at 464.82 142.24 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "ceb0aab3-1cad-5395-8f2f-8ab878327d31")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 464.82 142.24 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "BATT_12V"
+		(shape passive)
+		(at 260.35 144.78 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "d0c811b6-dfca-5fba-a1aa-d8c7c12221a4")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 260.35 144.78 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT3_HTHR_CAR"
+		(shape passive)
+		(at 464.82 193.04 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "d1690942-3636-52e2-9437-5f876310511e")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 464.82 193.04 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "MID_AS_CAN_L"
+		(shape passive)
+		(at 397.51 170.18 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "d3ffd50c-1233-537a-bbf9-396c8a143ce6")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 397.51 170.18 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "ES_CR_PLUS"
+		(shape passive)
+		(at 129.54 167.64 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "d49c58a9-e9f0-57fc-a815-cc68fc541603")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 129.54 167.64 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CRG_WHL"
+		(shape passive)
+		(at 334.01 149.86 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "d4a906b3-b074-560b-b93d-dc715054d68c")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 334.01 149.86 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT3_HTHR_CAR"
+		(shape passive)
+		(at 334.01 144.78 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "dd18612a-e95e-5dbc-988c-b6394c1e6344")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 334.01 144.78 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CAM_PU1_CAN_H"
+		(shape passive)
+		(at 196.85 139.7 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "df07f7e7-fe86-562f-88a5-3e733f476ca4")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 196.85 139.7 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "GND"
+		(shape passive)
+		(at 194.31 271.78 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "dfa00d0c-52d1-5a68-a5c9-6304cef13cb2")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 194.31 271.78 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT11_DIRECT"
+		(shape passive)
+		(at 53.34 152.4 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "e07cb100-4cc9-5118-b64a-9f6ee49a3c6a")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 53.34 152.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "GND"
+		(shape passive)
+		(at 53.34 187.96 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "e0ee8d72-79f2-5fa0-9f5d-f8a54a27346e")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 53.34 187.96 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "MID_PU1_CAN_H"
+		(shape passive)
+		(at 397.51 175.26 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "e112fab2-1596-5812-bfce-76174e38c56c")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 397.51 175.26 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT3_HTHR_CAM"
+		(shape passive)
+		(at 53.34 193.04 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "e4683494-0088-5e94-b850-32dcca5afe6e")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 53.34 193.04 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "CRG_ES"
+		(shape passive)
+		(at 262.89 292.1 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "e6856cbf-2f59-5370-ba59-b35d1db7a2d1")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 262.89 292.1 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "MID_PU1_CAN_H"
+		(shape passive)
+		(at 260.35 134.62 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "e8f51aad-7c45-5287-9886-a154111d685e")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 260.35 134.62 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "WHL_CR_PLUS"
+		(shape passive)
+		(at 262.89 266.7 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "e918b0f8-cff1-5a91-99a8-4226f730667c")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 262.89 266.7 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT4_HRLY_CAM"
+		(shape passive)
+		(at 53.34 157.48 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "eba605fb-39af-5ee8-8f4e-63eab4960561")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 53.34 157.48 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT5_THRG_DIRECT"
+		(shape passive)
+		(at 541.02 193.04 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "ee38add6-f4b2-58d5-bb1c-e66f216de6e8")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 541.02 193.04 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT4_HRLY_CAR"
+		(shape passive)
+		(at 334.01 139.7 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "f0c7e2db-8754-5eca-84f8-a354ceb19532")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 334.01 139.7 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT4_HRLY_CAM"
+		(shape passive)
+		(at 334.01 175.26 180)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify right)
+		)
+		(uuid "f0dd0988-6c1b-5b30-86f0-6af1f514b14f")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 334.01 175.26 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(global_label "PT12_DIRECT"
+		(shape passive)
+		(at 541.02 152.4 0)
+		(effects
+			(font
+				(size 1.05 1.05)
+			)
+			(justify left)
+		)
+		(uuid "fd5f4704-9ca7-5499-b598-2cd1b7a8589d")
+		(property "Intersheetrefs" "${INTERSHEET_REFS}"
+			(at 541.02 152.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "subaru_harness:Comma_HarnessBox_v3_18P")
+		(at 228.6 139.7 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board no)
+		(in_pos_files yes)
+		(dnp no)
 		(uuid "1b1aff63-33f5-5bc4-b23f-e9c503d0b8ce")
-		(property "Reference" "HARNESS_V3" (at 207.01 112.40 0) (effects (font (size 1.5 1.5)) (justify left)))
-		(property "Value" "Comma_v3_18P (RedPanda)" (at 207.01 167.64 0) (effects (font (size 1.3 1.3)) (justify left)))
-		(property "Footprint" "" (at 228.60 139.70 0) (effects (font (size 1.0 1.0)) hide))
-		(property "Datasheet" "" (at 228.60 139.70 0) (effects (font (size 1.0 1.0)) hide))
-		(pin "1" (uuid "69ea7d9d-9557-5591-9c90-21326d4e39d2"))
-		(pin "3" (uuid "baff65b6-4fe1-5dea-8c52-e95bf5513459"))
-		(pin "5" (uuid "4b4dd5f4-0bac-530b-bf64-05ef72267a93"))
-		(pin "7" (uuid "ad73b076-5733-55c0-bfca-47b66977eca2"))
-		(pin "9" (uuid "015d90c1-d84f-52f2-afb3-eeac38f49b09"))
-		(pin "11" (uuid "fa6bf78e-4b15-5769-bc73-1afd2e81c5fa"))
-		(pin "13" (uuid "2b59c763-1be8-5700-97b4-d6c4fdfde89c"))
-		(pin "15" (uuid "bf916098-9d4d-50d6-a166-0fd25874d8ba"))
-		(pin "17" (uuid "022cbde5-b867-51cd-a77d-2f35ec34c7f3"))
-		(pin "2" (uuid "dde3d1a4-1fe2-55c1-840a-0e67cc34d8ae"))
-		(pin "4" (uuid "c889a0e8-5a9c-59ea-b32c-cb5367834ee1"))
-		(pin "6" (uuid "fdd2b3ad-8b57-5e56-a171-dbf9e3be6cdb"))
-		(pin "8" (uuid "6c33a687-866e-5206-8679-5c594ce64096"))
-		(pin "10" (uuid "4f485a0d-03a1-5177-9ac6-84cf7ced727e"))
-		(pin "12" (uuid "c8d23cbd-2448-5dbc-8ad3-413707c9cd65"))
-		(pin "14" (uuid "e300f77f-8a73-542b-a361-d02fc4f96349"))
-		(pin "16" (uuid "7e64a52a-9b8f-5cbb-ba0a-cc15583e6f09"))
-		(pin "18" (uuid "a897881c-ac55-53c7-a57b-0a4cf8696f84"))
+		(property "Reference" "HARNESS_V3"
+			(at 207.01 112.4 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.5 1.5)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "Comma_v3_18P (RedPanda)"
+			(at 207.01 167.64 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.3 1.3)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" ""
+			(at 228.6 139.7 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1 1)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 228.6 139.7 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1 1)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 228.6 139.7 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "69ea7d9d-9557-5591-9c90-21326d4e39d2")
+		)
+		(pin "3"
+			(uuid "baff65b6-4fe1-5dea-8c52-e95bf5513459")
+		)
+		(pin "5"
+			(uuid "4b4dd5f4-0bac-530b-bf64-05ef72267a93")
+		)
+		(pin "7"
+			(uuid "ad73b076-5733-55c0-bfca-47b66977eca2")
+		)
+		(pin "9"
+			(uuid "015d90c1-d84f-52f2-afb3-eeac38f49b09")
+		)
+		(pin "11"
+			(uuid "fa6bf78e-4b15-5769-bc73-1afd2e81c5fa")
+		)
+		(pin "13"
+			(uuid "2b59c763-1be8-5700-97b4-d6c4fdfde89c")
+		)
+		(pin "15"
+			(uuid "bf916098-9d4d-50d6-a166-0fd25874d8ba")
+		)
+		(pin "17"
+			(uuid "022cbde5-b867-51cd-a77d-2f35ec34c7f3")
+		)
+		(pin "2"
+			(uuid "dde3d1a4-1fe2-55c1-840a-0e67cc34d8ae")
+		)
+		(pin "4"
+			(uuid "c889a0e8-5a9c-59ea-b32c-cb5367834ee1")
+		)
+		(pin "6"
+			(uuid "fdd2b3ad-8b57-5e56-a171-dbf9e3be6cdb")
+		)
+		(pin "8"
+			(uuid "6c33a687-866e-5206-8679-5c594ce64096")
+		)
+		(pin "10"
+			(uuid "4f485a0d-03a1-5177-9ac6-84cf7ced727e")
+		)
+		(pin "12"
+			(uuid "c8d23cbd-2448-5dbc-8ad3-413707c9cd65")
+		)
+		(pin "14"
+			(uuid "e300f77f-8a73-542b-a361-d02fc4f96349")
+		)
+		(pin "16"
+			(uuid "7e64a52a-9b8f-5cbb-ba0a-cc15583e6f09")
+		)
+		(pin "18"
+			(uuid "a897881c-ac55-53c7-a57b-0a4cf8696f84")
+		)
 	)
-	(wire (pts (xy 201.93 119.38) (xy 196.85 119.38)) (stroke (width 0) (type default)) (uuid "47d1e95b-fe8d-5c5d-ab6f-bb96b339ffba"))
-	(global_label "GND" (shape passive) (at 196.85 119.38 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "a07c0117-fc9f-578c-83ed-7868ad65aa16"))
-	(wire (pts (xy 201.93 124.46) (xy 196.85 124.46)) (stroke (width 0) (type default)) (uuid "db6ca4a7-c1fa-5b65-b65a-1eff562737dc"))
-	(global_label "V3_BUS0_120R" (shape passive) (at 196.85 124.46 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "1d252a4b-051f-514f-ad61-c9a6aeaeec60"))
-	(wire (pts (xy 201.93 129.54) (xy 196.85 129.54)) (stroke (width 0) (type default)) (uuid "f2de8001-98c0-50dc-98cb-39126e11eb2e"))
-	(global_label "V3_BUS0_120R" (shape passive) (at 196.85 129.54 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "aa44fd99-ed62-5326-ac9b-b6af7cbd94e0"))
-	(wire (pts (xy 201.93 134.62) (xy 196.85 134.62)) (stroke (width 0) (type default)) (uuid "a8c0ef8e-cdaa-577d-be60-9ee035e69ed4"))
-	(global_label "MID_PU1_CAN_L" (shape passive) (at 196.85 134.62 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "021c4ad6-5397-5001-91a6-40622308e220"))
-	(wire (pts (xy 201.93 139.70) (xy 196.85 139.70)) (stroke (width 0) (type default)) (uuid "6f70da4a-b2c3-5ae9-8fde-eae68c4f1e58"))
-	(global_label "CAM_PU1_CAN_H" (shape passive) (at 196.85 139.70 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "df07f7e7-fe86-562f-88a5-3e733f476ca4"))
-	(wire (pts (xy 201.93 144.78) (xy 196.85 144.78)) (stroke (width 0) (type default)) (uuid "f4a87c07-1b5d-5dc4-9d32-3a3fb32236f7"))
-	(global_label "CAM_PU1_CAN_L" (shape passive) (at 196.85 144.78 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "14c0a8e6-22cb-50b2-a30b-50010355f28d"))
-	(no_connect (at 201.93 149.86) (uuid "068f1778-15e6-5d9b-a319-310852309fa9"))
-	(no_connect (at 201.93 154.94) (uuid "c1187ba6-2dd8-5a5d-ae3f-952faf0748f1"))
-	(wire (pts (xy 201.93 160.02) (xy 196.85 160.02)) (stroke (width 0) (type default)) (uuid "2635f0b1-6c32-5fc2-9fb0-e75ddac933b6"))
-	(global_label "GND" (shape passive) (at 196.85 160.02 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "964d1639-d1b8-5f81-8782-3688e0f7c649"))
-	(wire (pts (xy 255.27 119.38) (xy 260.35 119.38)) (stroke (width 0) (type default)) (uuid "ce4d68a6-b546-5973-a0a8-10d67728f8eb"))
-	(global_label "IGN_12V" (shape passive) (at 260.35 119.38 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "cde6e23f-64e7-5038-ab2e-0ed0c7fb4819"))
-	(wire (pts (xy 255.27 124.46) (xy 260.35 124.46)) (stroke (width 0) (type default)) (uuid "fa2e0753-5c3f-576b-8ec8-ba2a79d5f574"))
-	(global_label "MID_AS_CAN_H" (shape passive) (at 260.35 124.46 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "65d7ee7e-427e-5262-9419-3deab62e7891"))
-	(wire (pts (xy 255.27 129.54) (xy 260.35 129.54)) (stroke (width 0) (type default)) (uuid "f242e875-2fa5-5d93-a462-67c434ed8c53"))
-	(global_label "MID_AS_CAN_L" (shape passive) (at 260.35 129.54 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "8b106ec0-3e28-53fe-8679-9c7eef2ff644"))
-	(wire (pts (xy 255.27 134.62) (xy 260.35 134.62)) (stroke (width 0) (type default)) (uuid "9dc7c67f-9144-5318-bb8e-30134ed36b64"))
-	(global_label "MID_PU1_CAN_H" (shape passive) (at 260.35 134.62 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "e8f51aad-7c45-5287-9886-a154111d685e"))
-	(wire (pts (xy 255.27 139.70) (xy 260.35 139.70)) (stroke (width 0) (type default)) (uuid "8acd1364-202c-5337-a99c-1717b73ac242"))
-	(global_label "BATT_12V" (shape passive) (at 260.35 139.70 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "8b5f3706-ee58-539a-8f38-8126e79925ba"))
-	(wire (pts (xy 255.27 144.78) (xy 260.35 144.78)) (stroke (width 0) (type default)) (uuid "09ffd8cc-7168-58af-892e-5826ed29fd63"))
-	(global_label "BATT_12V" (shape passive) (at 260.35 144.78 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "d0c811b6-dfca-5fba-a1aa-d8c7c12221a4"))
-	(wire (pts (xy 255.27 149.86) (xy 260.35 149.86)) (stroke (width 0) (type default)) (uuid "3c9046b8-d928-51fb-a622-eee9ec6a0903"))
-	(global_label "IGN_12V" (shape passive) (at 260.35 149.86 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "023f088a-ef1c-5d59-855b-df92ead57806"))
-	(wire (pts (xy 255.27 154.94) (xy 260.35 154.94)) (stroke (width 0) (type default)) (uuid "3ab6fed0-3fcb-5638-8f7b-006823604de4"))
-	(global_label "CAM_AS_CAN_H" (shape passive) (at 260.35 154.94 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "b780aa15-2855-57e7-9cfe-349026e73744"))
-	(wire (pts (xy 255.27 160.02) (xy 260.35 160.02)) (stroke (width 0) (type default)) (uuid "84d07bb7-2b69-5cae-bc39-6006026fa38f"))
-	(global_label "CAM_AS_CAN_L" (shape passive) (at 260.35 160.02 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "17539655-5500-558e-b712-0b54de49e0e8"))
-	(symbol (lib_id "subaru_harness:Konik_HarnessBox_v1_26P") (at 365.76 154.94 0) (unit 1) (in_bom yes) (on_board no) (dnp no)
-		(uuid "ec901cd3-3ed4-5c23-91cc-6cdb498bba04")
-		(property "Reference" "HARNESS_V1" (at 344.17 117.48 0) (effects (font (size 1.5 1.5)) (justify left)))
-		(property "Value" "Konik_v1_26P (comma 4)" (at 344.17 193.04 0) (effects (font (size 1.3 1.3)) (justify left)))
-		(property "Footprint" "" (at 365.76 154.94 0) (effects (font (size 1.0 1.0)) hide))
-		(property "Datasheet" "" (at 365.76 154.94 0) (effects (font (size 1.0 1.0)) hide))
-		(pin "1" (uuid "299f595f-4513-581e-9a95-25a5ab630bc4"))
-		(pin "3" (uuid "b773c9f2-30a2-5897-9a5c-a1325252e7b0"))
-		(pin "5" (uuid "22600e6a-7665-5ae4-994a-ef8be8af7212"))
-		(pin "7" (uuid "f7589d3c-4adb-56eb-9aaa-b4c3c2417b82"))
-		(pin "9" (uuid "2af1adb3-73ca-5289-a015-20781fc690bb"))
-		(pin "11" (uuid "a10ecd09-0f52-564f-ab24-cf99b3bb29fd"))
-		(pin "13" (uuid "18782383-0fd0-5d39-bc76-ed7e5cfe1516"))
-		(pin "15" (uuid "86f963c9-ad69-5d8b-a66e-c60c689a8b86"))
-		(pin "17" (uuid "5bfb452d-554f-5f0f-8694-6cde45856d35"))
-		(pin "19" (uuid "9db936d1-f3c1-5af0-b2a4-03c8866fae4f"))
-		(pin "21" (uuid "856f90bd-21ee-5e9c-adb0-14b9dd2eb91b"))
-		(pin "23" (uuid "2d917c5e-428d-561a-b58c-c844c13f2965"))
-		(pin "25" (uuid "0850759b-01d2-5144-a3f4-346bce8454f0"))
-		(pin "2" (uuid "e71889b0-3144-5c70-a239-1064e9553db1"))
-		(pin "4" (uuid "572680f2-879d-5454-adc3-f02e8eec084d"))
-		(pin "6" (uuid "8c654f75-3d53-5109-a71f-d783a20d2723"))
-		(pin "8" (uuid "41e50cdc-c52d-5979-8574-9b424a12d1e6"))
-		(pin "10" (uuid "b3723a79-b31d-5e74-971a-2258de806a5c"))
-		(pin "12" (uuid "14f371f1-97e2-5955-9d86-49fb4ac2b029"))
-		(pin "14" (uuid "4546d441-36c6-5e31-95cd-35f9903179ee"))
-		(pin "16" (uuid "d5104c7e-5f48-5ca7-b3e6-ab48e8dd38f8"))
-		(pin "18" (uuid "3f594f6e-3a5d-5f05-9dc2-78fdb11c95cc"))
-		(pin "20" (uuid "96d78a52-e831-5fa3-9acb-b1bd60d06aeb"))
-		(pin "22" (uuid "74c80398-f19d-5e5f-b00c-c6ae9c1c68e1"))
-		(pin "24" (uuid "48e42bc1-3739-5a30-b49b-e6cdd7fcf079"))
-		(pin "26" (uuid "b2e5154a-1b12-50ee-ad1f-feb64844498b"))
-	)
-	(wire (pts (xy 339.09 124.46) (xy 334.01 124.46)) (stroke (width 0) (type default)) (uuid "a9e8c0c2-a029-5e2b-8603-b0e2ae44a303"))
-	(global_label "GND" (shape passive) (at 334.01 124.46 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "6b0ded95-0890-5df0-bbfd-c1bef2a24f75"))
-	(wire (pts (xy 339.09 129.54) (xy 334.01 129.54)) (stroke (width 0) (type default)) (uuid "132a4dd2-6f4b-55e2-a7e8-97ee9a013824"))
-	(global_label "V1_BUS0_120R" (shape passive) (at 334.01 129.54 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "33907d6d-25b1-505a-a9df-4285fb064eb8"))
-	(wire (pts (xy 339.09 134.62) (xy 334.01 134.62)) (stroke (width 0) (type default)) (uuid "a498b024-5086-5478-8db0-44e00db54465"))
-	(global_label "V1_BUS0_120R" (shape passive) (at 334.01 134.62 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "becf4875-b46c-5261-aea9-2fee8aa90783"))
-	(wire (pts (xy 339.09 139.70) (xy 334.01 139.70)) (stroke (width 0) (type default)) (uuid "56a54c1f-7d61-5789-bcc3-2deac1da64b4"))
-	(global_label "PT4_HRLY_CAR" (shape passive) (at 334.01 139.70 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "f0c7e2db-8754-5eca-84f8-a354ceb19532"))
-	(wire (pts (xy 339.09 144.78) (xy 334.01 144.78)) (stroke (width 0) (type default)) (uuid "a7f84f74-acfa-5aac-a953-3f863a9e3dfc"))
-	(global_label "PT3_HTHR_CAR" (shape passive) (at 334.01 144.78 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "dd18612a-e95e-5dbc-988c-b6394c1e6344"))
-	(wire (pts (xy 339.09 149.86) (xy 334.01 149.86)) (stroke (width 0) (type default)) (uuid "3aab9005-7cff-5ad6-bfae-b977277363aa"))
-	(global_label "CRG_WHL" (shape passive) (at 334.01 149.86 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "d4a906b3-b074-560b-b93d-dc715054d68c"))
-	(wire (pts (xy 339.09 154.94) (xy 334.01 154.94)) (stroke (width 0) (type default)) (uuid "af2d9d55-36b8-55e3-9803-329beb437c92"))
-	(global_label "PT1_GND_CAR" (shape passive) (at 334.01 154.94 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "abe328a9-43e8-53e1-9af7-b69563fb9ed6"))
-	(wire (pts (xy 339.09 160.02) (xy 334.01 160.02)) (stroke (width 0) (type default)) (uuid "acca1a1d-9865-5403-94c9-06f00feba012"))
-	(global_label "PT1_GND_CAM" (shape passive) (at 334.01 160.02 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "a0ac79e8-94a2-5f30-83b4-882415dcd9a1"))
-	(wire (pts (xy 339.09 165.10) (xy 334.01 165.10)) (stroke (width 0) (type default)) (uuid "890b0015-6ab2-59e1-8909-3a13e3ff37ae"))
-	(global_label "CRG_ES" (shape passive) (at 334.01 165.10 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "c88e01d8-8e80-53e8-902e-f8f6407d00b5"))
-	(wire (pts (xy 339.09 170.18) (xy 334.01 170.18)) (stroke (width 0) (type default)) (uuid "33c848b7-a002-59c5-b09e-1d8762a6c72e"))
-	(global_label "PT3_HTHR_CAM" (shape passive) (at 334.01 170.18 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "03bbfce2-3389-53be-9dc5-06f15cb74d5f"))
-	(wire (pts (xy 339.09 175.26) (xy 334.01 175.26)) (stroke (width 0) (type default)) (uuid "cbafc268-2b50-5df0-b434-6aa13ddc5f54"))
-	(global_label "PT4_HRLY_CAM" (shape passive) (at 334.01 175.26 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "f0dd0988-6c1b-5b30-86f0-6af1f514b14f"))
-	(no_connect (at 339.09 180.34) (uuid "b78abe6d-643a-5342-9c85-d8f0dc1c4ece"))
-	(no_connect (at 339.09 185.42) (uuid "397c6d68-9a69-54cc-b6bc-9eb7e3545445"))
-	(wire (pts (xy 392.43 124.46) (xy 397.51 124.46)) (stroke (width 0) (type default)) (uuid "a4fbe341-207d-56ec-b7dd-c68bbfcf42c1"))
-	(global_label "IGN_12V" (shape passive) (at 397.51 124.46 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "7eb175c6-eb6b-5905-b88b-788dd684eebc"))
-	(wire (pts (xy 392.43 129.54) (xy 397.51 129.54)) (stroke (width 0) (type default)) (uuid "caa12f90-176f-5a00-bb51-b23af1b03dc8"))
-	(global_label "CAR_PU1_CAN_H" (shape passive) (at 397.51 129.54 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "7cffeb55-ba1a-50a6-abe9-52fc6960d5be"))
-	(wire (pts (xy 392.43 134.62) (xy 397.51 134.62)) (stroke (width 0) (type default)) (uuid "39a10a73-319b-5dc1-9b8c-3fa8f6c564e4"))
-	(global_label "CAR_PU1_CAN_L" (shape passive) (at 397.51 134.62 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "9e2a0ad0-8ab6-556d-994b-1ac8ff707e7c"))
-	(wire (pts (xy 392.43 139.70) (xy 397.51 139.70)) (stroke (width 0) (type default)) (uuid "58ce0084-3ced-54f3-9791-b1b5c068d8bf"))
-	(global_label "CAR_AS_CAN_H" (shape passive) (at 397.51 139.70 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "854e900c-3021-5746-863d-8797b63280ba"))
-	(wire (pts (xy 392.43 144.78) (xy 397.51 144.78)) (stroke (width 0) (type default)) (uuid "5153e261-0598-5096-a9a2-cae457eab6e1"))
-	(global_label "CAR_AS_CAN_L" (shape passive) (at 397.51 144.78 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "a3c427ba-4c4b-5a35-9999-94ba23d25bc8"))
-	(wire (pts (xy 392.43 149.86) (xy 397.51 149.86)) (stroke (width 0) (type default)) (uuid "5645ad81-ce70-57db-b2ed-4408d68ade8e"))
-	(global_label "BATT_12V" (shape passive) (at 397.51 149.86 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "8669ddc1-9a18-53a3-ac06-c9fa2744271c"))
-	(wire (pts (xy 392.43 154.94) (xy 397.51 154.94)) (stroke (width 0) (type default)) (uuid "fbe6fad4-3c70-5611-86d5-101c0c23e000"))
-	(global_label "BATT_12V" (shape passive) (at 397.51 154.94 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "ba1624e2-782a-5ba5-bcbc-22b628a24d4c"))
-	(wire (pts (xy 392.43 160.02) (xy 397.51 160.02)) (stroke (width 0) (type default)) (uuid "a0b55a77-713c-5611-9aef-d553f6b69271"))
-	(global_label "IGN_12V" (shape passive) (at 397.51 160.02 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "3175651c-a428-572d-a92c-7fb564b48957"))
-	(wire (pts (xy 392.43 165.10) (xy 397.51 165.10)) (stroke (width 0) (type default)) (uuid "86fc68e6-3c21-56df-9ecf-a9cec09b0379"))
-	(global_label "MID_AS_CAN_H" (shape passive) (at 397.51 165.10 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "0b7e49e5-22f4-580f-ba67-a61d0814731b"))
-	(wire (pts (xy 392.43 170.18) (xy 397.51 170.18)) (stroke (width 0) (type default)) (uuid "6f5b1ad7-06d8-5408-a1df-733db1b56b14"))
-	(global_label "MID_AS_CAN_L" (shape passive) (at 397.51 170.18 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "d3ffd50c-1233-537a-bbf9-396c8a143ce6"))
-	(wire (pts (xy 392.43 175.26) (xy 397.51 175.26)) (stroke (width 0) (type default)) (uuid "1bfa301d-93ef-54d7-84c1-7edc2546110b"))
-	(global_label "MID_PU1_CAN_H" (shape passive) (at 397.51 175.26 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "e112fab2-1596-5812-bfce-76174e38c56c"))
-	(wire (pts (xy 392.43 180.34) (xy 397.51 180.34)) (stroke (width 0) (type default)) (uuid "28dda0cb-1910-59d9-a221-cad20bc36f3a"))
-	(global_label "MID_PU1_CAN_L" (shape passive) (at 397.51 180.34 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "939f0713-8819-59ff-9591-0ab04359548f"))
-	(wire (pts (xy 392.43 185.42) (xy 397.51 185.42)) (stroke (width 0) (type default)) (uuid "5945d626-dffd-5c09-8e85-bb4346dc0330"))
-	(global_label "GND" (shape passive) (at 397.51 185.42 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "8b895f61-8094-537c-94cb-ac93ae122ff0"))
-	(symbol (lib_id "subaru_harness:Subaru_EyeSight_Rf21_24P_Cap") (at 502.92 165.10 0) (unit 1) (in_bom yes) (on_board no) (dnp no)
-		(uuid "a03e6f55-2490-5bc8-acef-7ac88e449f42")
-		(property "Reference" "VEHICLE_ROOF" (at 474.98 130.18 0) (effects (font (size 1.5 1.5)) (justify left)))
-		(property "Value" "TE_1376103-1 (Vehicle)" (at 474.98 200.66 0) (effects (font (size 1.3 1.3)) (justify left)))
-		(property "Footprint" "" (at 502.92 165.10 0) (effects (font (size 1.0 1.0)) hide))
-		(property "Datasheet" "" (at 502.92 165.10 0) (effects (font (size 1.0 1.0)) hide))
-		(pin "1" (uuid "116ed5e6-4093-522f-b0bf-5cc63f43b322"))
-		(pin "2" (uuid "5276b0ce-6ee7-5968-8d6e-cf57c7cc59d5"))
-		(pin "3" (uuid "77350030-c350-55ef-8825-7bbc0397650e"))
-		(pin "4" (uuid "98bd4a8e-2aa2-539a-a2d6-113703810558"))
-		(pin "5" (uuid "7a724f21-87a5-591b-82ea-73bea56f74c4"))
-		(pin "6" (uuid "a5fc171d-3f20-5fe3-b887-b1b75d5c1c0e"))
-		(pin "7" (uuid "bfca6769-e07a-5dc1-afb3-2354ad756d4a"))
-		(pin "8" (uuid "bda041d1-e616-535d-8f21-32b897d7a0db"))
-		(pin "9" (uuid "994c5550-0705-58b2-b2e8-2557ae13341b"))
-		(pin "10" (uuid "e5f5e51f-dfae-58e4-8466-ac2657161be0"))
-		(pin "11" (uuid "e738549b-73c4-54c5-84a8-17677fb4319b"))
-		(pin "12" (uuid "428eeee3-7319-5e50-91cf-830b30bc2e68"))
-		(pin "13" (uuid "9fe0659d-a864-516c-89b2-ce16555d224b"))
-		(pin "14" (uuid "b504a2ef-45ed-5f93-a7af-4ffd1884715a"))
-		(pin "15" (uuid "20d22be3-1c7c-59ba-a492-d1b14484da3a"))
-		(pin "16" (uuid "68676717-83ad-59df-b5d6-679e91162481"))
-		(pin "17" (uuid "d6e0f0da-08c8-5177-b058-d7b8258cddbf"))
-		(pin "18" (uuid "600fc2b6-25a2-59ca-8608-864a04b48acb"))
-		(pin "19" (uuid "19b2705e-839d-5500-916b-88737d3a0991"))
-		(pin "20" (uuid "0c6898db-a857-5996-97b2-086c12e6b54f"))
-		(pin "21" (uuid "ec899559-5a2e-5cb2-8487-1fbb53212593"))
-		(pin "22" (uuid "f7acf0ea-7828-5729-b7c0-c286361685d0"))
-		(pin "23" (uuid "6d21a6c1-8dbf-5628-aed8-96f67b829269"))
-		(pin "24" (uuid "54b70a03-e15c-5ff5-8a5c-1226b7b88cdc"))
-	)
-	(wire (pts (xy 469.90 137.16) (xy 464.82 137.16)) (stroke (width 0) (type default)) (uuid "2bf489b9-45c2-5343-a858-01d5c4493f7b"))
-	(global_label "CAR_AS_CAN_L" (shape passive) (at 464.82 137.16 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "6a5c60bf-4fdf-5f91-b127-e46a70882a25"))
-	(wire (pts (xy 469.90 142.24) (xy 464.82 142.24)) (stroke (width 0) (type default)) (uuid "68de2657-eae3-5e01-9309-b84f8763f563"))
-	(global_label "CAR_PU1_CAN_L" (shape passive) (at 464.82 142.24 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "ceb0aab3-1cad-5395-8f2f-8ab878327d31"))
-	(no_connect (at 469.90 147.32) (uuid "07b1a4f9-0ba1-59ec-af89-d7b0ce8fedc8"))
-	(wire (pts (xy 469.90 152.40) (xy 464.82 152.40)) (stroke (width 0) (type default)) (uuid "fef16d43-a63b-5086-9080-2edab39ecc0d"))
-	(global_label "PT11_DIRECT" (shape passive) (at 464.82 152.40 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "641d9ec2-2f4e-5b21-9d85-b8320e1f11fb"))
-	(wire (pts (xy 469.90 157.48) (xy 464.82 157.48)) (stroke (width 0) (type default)) (uuid "9322a8a1-0efe-569c-a799-a2a174cf2760"))
-	(global_label "PT4_HRLY_CAR" (shape passive) (at 464.82 157.48 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "66f510f0-eb10-5811-92a9-65caeb198bad"))
-	(no_connect (at 469.90 162.56) (uuid "853a565f-e568-5137-a1ce-6d7a16f6f4e8"))
-	(wire (pts (xy 469.90 167.64) (xy 464.82 167.64)) (stroke (width 0) (type default)) (uuid "c2605832-95d9-5149-bdc7-d2891ece2f96"))
-	(global_label "CRG_WHL" (shape passive) (at 464.82 167.64 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "adcef405-bf33-5584-913f-d8dc7b8cdeb3"))
-	(wire (pts (xy 469.90 172.72) (xy 464.82 172.72)) (stroke (width 0) (type default)) (uuid "84fccddd-7a44-50d1-8be7-4540e62e44e3"))
-	(global_label "PT1_GND_CAR" (shape passive) (at 464.82 172.72 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "54517dcc-7d67-5cd6-be66-7d1fc4d2f1d4"))
-	(wire (pts (xy 469.90 177.80) (xy 464.82 177.80)) (stroke (width 0) (type default)) (uuid "b19ddaf6-2ba4-5813-a35b-8efc943342c0"))
-	(global_label "IGN_12V" (shape passive) (at 464.82 177.80 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "549a66f4-cd05-53bf-98b0-caf5b4f0626d"))
-	(wire (pts (xy 469.90 182.88) (xy 464.82 182.88)) (stroke (width 0) (type default)) (uuid "12c5da97-e0b4-56ee-9e94-0252534e0970"))
-	(global_label "BATT_12V" (shape passive) (at 464.82 182.88 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "20b15b0d-af66-558d-b2ea-e76285391bd0"))
-	(wire (pts (xy 469.90 187.96) (xy 464.82 187.96)) (stroke (width 0) (type default)) (uuid "2ef1ca3d-9086-5fee-b261-5ab22b35eecf"))
-	(global_label "GND" (shape passive) (at 464.82 187.96 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "6a3cbb4e-4aec-5a5f-8557-1b18536ff642"))
-	(wire (pts (xy 469.90 193.04) (xy 464.82 193.04)) (stroke (width 0) (type default)) (uuid "301ca1ad-54c3-5a00-b497-72ff83893717"))
-	(global_label "PT3_HTHR_CAR" (shape passive) (at 464.82 193.04 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "d1690942-3636-52e2-9437-5f876310511e"))
-	(wire (pts (xy 535.94 137.16) (xy 541.02 137.16)) (stroke (width 0) (type default)) (uuid "a3a72ee2-127f-54ae-b2c5-3009e7a8b5f1"))
-	(global_label "CAR_AS_CAN_H" (shape passive) (at 541.02 137.16 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "62404599-af33-5037-a7af-e0f240cd2f53"))
-	(wire (pts (xy 535.94 142.24) (xy 541.02 142.24)) (stroke (width 0) (type default)) (uuid "ad5a5c0a-789c-5c89-8aab-66dbf0ef550b"))
-	(global_label "CAR_PU1_CAN_H" (shape passive) (at 541.02 142.24 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "54de4f90-aa30-5c99-a95a-4a2c9e5b4a79"))
-	(no_connect (at 535.94 147.32) (uuid "609e25d0-efff-585b-9ef0-90751ab20bca"))
-	(wire (pts (xy 535.94 152.40) (xy 541.02 152.40)) (stroke (width 0) (type default)) (uuid "5df05865-b193-52f5-9f91-6240c8344198"))
-	(global_label "PT12_DIRECT" (shape passive) (at 541.02 152.40 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "fd5f4704-9ca7-5499-b598-2cd1b7a8589d"))
-	(no_connect (at 535.94 157.48) (uuid "f468b1ed-9f0a-56b9-bb14-f101f243f3d7"))
-	(no_connect (at 535.94 162.56) (uuid "f96490f3-6931-5a63-86ef-917af969c30a"))
-	(wire (pts (xy 535.94 167.64) (xy 541.02 167.64)) (stroke (width 0) (type default)) (uuid "16b4a296-c9fa-5eb9-ad8f-911fb7d69708"))
-	(global_label "WHL_CR_PLUS" (shape passive) (at 541.02 167.64 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "35341678-bc25-5ac9-a2dd-02d7ef654f3c"))
-	(wire (pts (xy 535.94 172.72) (xy 541.02 172.72)) (stroke (width 0) (type default)) (uuid "6f21b09d-5640-54e1-9fbb-18d018fa8873"))
-	(global_label "WHL_CRM" (shape passive) (at 541.02 172.72 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "2bbab543-fc06-563d-b3d4-3ffdbe5ee8aa"))
-	(wire (pts (xy 535.94 177.80) (xy 541.02 177.80)) (stroke (width 0) (type default)) (uuid "f3fcebe8-0627-5d80-9ee5-f78cf33e91f1"))
-	(global_label "PT8_IG2_DIRECT" (shape passive) (at 541.02 177.80 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "71814b77-970b-56d8-bbab-f11702fc8335"))
-	(wire (pts (xy 535.94 182.88) (xy 541.02 182.88)) (stroke (width 0) (type default)) (uuid "a4866d6d-819d-55d4-a9ba-bb9d366fad5c"))
-	(global_label "PT7_GND2_DIRECT" (shape passive) (at 541.02 182.88 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "1099a12c-785f-5128-a61a-6ebe545aadc6"))
-	(wire (pts (xy 535.94 187.96) (xy 541.02 187.96)) (stroke (width 0) (type default)) (uuid "82491d20-5bca-5def-861b-ec543baefc02"))
-	(global_label "PT6_BATT2_DIRECT" (shape passive) (at 541.02 187.96 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "57e65535-a4b9-5f1e-87cd-1d1553374119"))
-	(wire (pts (xy 535.94 193.04) (xy 541.02 193.04)) (stroke (width 0) (type default)) (uuid "de09b02c-7ef8-5534-8939-9361c795ced1"))
-	(global_label "PT5_THRG_DIRECT" (shape passive) (at 541.02 193.04 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "ee38add6-f4b2-58d5-bb1c-e66f216de6e8"))
-	(symbol (lib_id "subaru_harness:Interposer_PCB_v2_1") (at 228.60 279.40 0) (unit 1) (in_bom yes) (on_board no) (dnp no)
-		(uuid "bc695e4a-5ec5-54d0-8f2e-4aed1ea9749e")
-		(property "Reference" "INTERPOSER" (at 204.47 259.72 0) (effects (font (size 1.5 1.5)) (justify left)))
-		(property "Value" "Interposer_PCB_v2.4" (at 204.47 299.72 0) (effects (font (size 1.3 1.3)) (justify left)))
-		(property "Footprint" "" (at 228.60 279.40 0) (effects (font (size 1.0 1.0)) hide))
-		(property "Datasheet" "" (at 228.60 279.40 0) (effects (font (size 1.0 1.0)) hide))
-		(pin "1" (uuid "291b9a8a-ec66-5009-9fd4-4d4ab048d414"))
-		(pin "2" (uuid "d9685dd4-12a0-5cd9-9401-4ef0e37475a4"))
-		(pin "3" (uuid "afcbe40e-d437-55a5-a209-002b1297d1fe"))
-		(pin "4" (uuid "f75f230c-3496-550b-b6a5-a57fa8b6c65e"))
-		(pin "5" (uuid "73aa0116-7d71-51c2-b9b5-52d41fc916df"))
-		(pin "6" (uuid "0a2a7146-39c0-5f54-b9b9-27bf804599da"))
-		(pin "7" (uuid "28b4b7be-43cb-563d-b2de-dd3b51a9687a"))
-		(pin "8" (uuid "a9a0889a-5df7-5c67-8406-0a66461836ca"))
-		(pin "9" (uuid "392d24c0-4ffb-5f65-965c-32e65b6a1ec0"))
-		(pin "10" (uuid "5aaac5b4-6d57-5860-a8a3-54188ec1ac75"))
-	)
-	(wire (pts (xy 199.39 266.70) (xy 194.31 266.70)) (stroke (width 0) (type default)) (uuid "bf1855dd-6fcd-5b79-b60c-43891a23a9b8"))
-	(global_label "IGN_12V" (shape passive) (at 194.31 266.70 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "4fdefaed-6bb0-5c46-af8a-113df8b1d620"))
-	(wire (pts (xy 199.39 271.78) (xy 194.31 271.78)) (stroke (width 0) (type default)) (uuid "384a0213-4d91-5661-bc4f-cbf321345438"))
-	(global_label "GND" (shape passive) (at 194.31 271.78 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "dfa00d0c-52d1-5a68-a5c9-6304cef13cb2"))
-	(wire (pts (xy 199.39 276.86) (xy 194.31 276.86)) (stroke (width 0) (type default)) (uuid "76d1fa8c-1d8d-5426-b327-ce250796ee14"))
-	(global_label "CAR_PU1_CAN_H" (shape passive) (at 194.31 276.86 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "8cb5c812-b982-53cd-90bd-b5a43dd86d78"))
-	(wire (pts (xy 199.39 281.94) (xy 194.31 281.94)) (stroke (width 0) (type default)) (uuid "5691ac5a-795f-513b-9f2e-59ca13f88308"))
-	(global_label "CAR_PU1_CAN_L" (shape passive) (at 194.31 281.94 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "34753e98-6d19-5dad-8f35-5c8030dd0833"))
-	(wire (pts (xy 257.81 266.70) (xy 262.89 266.70)) (stroke (width 0) (type default)) (uuid "05757229-d0e2-52f2-a0a0-5044b686e1ba"))
-	(global_label "WHL_CR_PLUS" (shape passive) (at 262.89 266.70 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "e918b0f8-cff1-5a91-99a8-4226f730667c"))
-	(wire (pts (xy 257.81 271.78) (xy 262.89 271.78)) (stroke (width 0) (type default)) (uuid "a6ab8a5c-4121-53ab-97d1-d5f4109a937d"))
-	(global_label "WHL_CRM" (shape passive) (at 262.89 271.78 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "2bf1955e-5ca1-56b4-9df4-bebc48a324e0"))
-	(wire (pts (xy 257.81 276.86) (xy 262.89 276.86)) (stroke (width 0) (type default)) (uuid "19e20705-a9b7-5503-89b1-07e6a7ecb27e"))
-	(global_label "CRG_WHL" (shape passive) (at 262.89 276.86 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "c46992f2-288f-5b45-858c-ae24c4cf3c48"))
-	(wire (pts (xy 257.81 281.94) (xy 262.89 281.94)) (stroke (width 0) (type default)) (uuid "39efa1df-1061-5a6f-94e2-1b97edecad63"))
-	(global_label "ES_CR_PLUS" (shape passive) (at 262.89 281.94 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "88c2662c-d0f1-529b-b84f-b945a5bf04c8"))
-	(wire (pts (xy 257.81 287.02) (xy 262.89 287.02)) (stroke (width 0) (type default)) (uuid "1c900103-dcca-5941-9133-5c94da464069"))
-	(global_label "ES_CRM" (shape passive) (at 262.89 287.02 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "6cf352b2-9f79-5965-86e6-e8bada54f209"))
-	(wire (pts (xy 257.81 292.10) (xy 262.89 292.10)) (stroke (width 0) (type default)) (uuid "b9b46c08-e74c-5f4d-8191-cab4cd998293"))
-	(global_label "CRG_ES" (shape passive) (at 262.89 292.10 180) (effects (font (size 1.05 1.05)) (justify left)) (uuid "e6856cbf-2f59-5370-ba59-b35d1db7a2d1"))
-	(symbol (lib_id "subaru_harness:Subaru_Steering_Cruise_Ladder") (at 381.00 279.40 0) (unit 1) (in_bom yes) (on_board no) (dnp no)
+	(symbol
+		(lib_id "subaru_harness:Subaru_Steering_Cruise_Ladder")
+		(at 381 279.4 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board no)
+		(in_pos_files yes)
+		(dnp no)
 		(uuid "83a082cc-017f-54dd-8766-e70e18f90b11")
-		(property "Reference" "STEERING_SW" (at 360.68 267.34 0) (effects (font (size 1.5 1.5)) (justify left)))
-		(property "Value" "Wheel_Cruise_Ladder" (at 360.68 292.10 0) (effects (font (size 1.3 1.3)) (justify left)))
-		(property "Footprint" "" (at 381.00 279.40 0) (effects (font (size 1.0 1.0)) hide))
-		(property "Datasheet" "" (at 381.00 279.40 0) (effects (font (size 1.0 1.0)) hide))
-		(pin "11" (uuid "b4282563-af83-5ab7-b22e-9bcf862e57d1"))
-		(pin "12" (uuid "1cdde213-9c00-5d8a-81a8-33f7529ec0e4"))
-		(pin "4" (uuid "66baf47f-f659-5f44-bda3-0be6930780cf"))
+		(property "Reference" "STEERING_SW"
+			(at 360.68 267.34 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.5 1.5)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "Wheel_Cruise_Ladder"
+			(at 360.68 292.1 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.3 1.3)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" ""
+			(at 381 279.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1 1)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 381 279.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1 1)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 381 279.4 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "11"
+			(uuid "b4282563-af83-5ab7-b22e-9bcf862e57d1")
+		)
+		(pin "12"
+			(uuid "1cdde213-9c00-5d8a-81a8-33f7529ec0e4")
+		)
+		(pin "4"
+			(uuid "66baf47f-f659-5f44-bda3-0be6930780cf")
+		)
 	)
-	(wire (pts (xy 355.60 274.32) (xy 350.52 274.32)) (stroke (width 0) (type default)) (uuid "f3951446-a70f-57dd-9e15-50512709653a"))
-	(global_label "WHL_CR_PLUS" (shape passive) (at 350.52 274.32 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "c63021a0-c3c8-5bea-87a7-5b68dc55b81d"))
-	(wire (pts (xy 355.60 279.40) (xy 350.52 279.40)) (stroke (width 0) (type default)) (uuid "23a0b6c2-2dce-5353-9577-446da4939e6b"))
-	(global_label "WHL_CRM" (shape passive) (at 350.52 279.40 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "7d2d9d75-04b1-5ae0-ada7-f1c76778e496"))
-	(wire (pts (xy 355.60 284.48) (xy 350.52 284.48)) (stroke (width 0) (type default)) (uuid "ea795ec1-99bd-5c60-ab49-bb091b3ba3b4"))
-	(global_label "CRG_WHL" (shape passive) (at 350.52 284.48 0) (effects (font (size 1.05 1.05)) (justify right)) (uuid "87e3e2c5-84c8-5758-b3db-53213bfe5139"))
-	(text "END-TO-END DUAL-BUS SYSTEM ARCHITECTURE: SUBARU ASCENT 2023 (EYESIGHT GEN2 Rf21 — VERIFIED mpurnell1 ORDER)\nVerified Series Stack (mpurnell1/sunnypilot docs/SUBARU_GEN2_INSTALL.md Step 4):\n  [EyeSight Camera TE 1318917-1] -> [Stock Comma v3 18P + Red Panda (OBD-C)] -> [Swapped Konik v1 26P + comma 4 (Port 1 OBD-C)]\n                                 -> [Cruise Switch Interposer PCB v2.4 (Inline MITM on CR+/CRM/CRG)] -> [Vehicle Cap TE 1376103-1]\n\nWhy This Exact Series Order Is Mandatory for mpurnell1 Red Panda Bridge Firmware:\n  • (H)_A/S (Advanced Safety) CAN (Rf21 13/1): Broken by Comma v3 + Red Panda (CAM_AS <-> MID_AS); passed via Konik v1 CAN1 (MID_AS <-> CAR_AS)\n    so comma 4 Bus 1 talks directly to Red Panda Bus 0 on the shared A/S Car-side segment (keeps steering bridged!).\n  • P/U1 ACC/Long CAN   (Rf21 14/2): Passed via Comma v3 CAN1 (CAM_PU1 <-> MID_PU1); broken by Swapped Konik v1 + comma 4 (Bus 2 <-> Bus 0).\n    Interposer PCB v2.4 taps CAR_PU1_CAN (comma 4 Bus 0) and sits inline on Rf21 Pins 19 (CR+), 20 (CRM), and 7 (CRG) via the NC contacts of relay K1." (exclude_from_sim no) (at 25.40 22.86 0) (effects (font (size 1.65 1.65)) (justify left top)) (uuid "2ad42777-7b8e-5617-948c-469bbfb16e77"))
-	(text "STEERING WHEEL CRUISE SWITCH PINOUT & PULL-UP SUMMARY (Subaru FSM s936497a10 / s036524a08 / DTC B28B8-B28B9)\n  • Rf21 Pin 19 (CR+, PT10 Grn/Wht) <-> Roll Conn Pin 11 <-> Switch Term 3 | Rf21 Pin 7 (CRG, PT2 Wht) <-> Roll Pin 4 <-> Switch Term 9\n  • Rf21 Pin 20 (CRM, PT9 Pur/Wht)  <-> Roll Conn Pin 12 <-> Switch Term 4 | PT1-PT4 (incl. CRG) pass through Konik 26-pin Pins 17<->11!\n  • Ladder Spec (CR+ <-> CRG): Idle 4,020R (2.2-2.4V) | RES/+ 1,470R (1.6-1.8V) | DIST+ 680R (1.1-1.2V) | SET/- 250R (0.5-0.6V) | DIST- <1R (0V)\n  • Pull-Up: EyeSight provides internal pull-up (approx. 2.9V / 1.1kR) in Bypass mode (do NOT add external pull-up to ES side!).\n    In Active MITM mode (K1 energized), Interposer R11/R12 = 1 kOhm to +3V3 bias the isolated wheel for the STM32 ADC." (exclude_from_sim no) (at 25.40 330.00 0) (effects (font (size 1.65 1.65)) (justify left top)) (uuid "47694864-baa3-5bdc-8b78-600f9774d31e"))
-	(sheet_instances (path "/" (page "1")))
+	(symbol
+		(lib_id "subaru_harness:Subaru_EyeSight_Rf21_24P_Cap")
+		(at 502.92 165.1 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board no)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "a03e6f55-2490-5bc8-acef-7ac88e449f42")
+		(property "Reference" "VEHICLE_ROOF"
+			(at 474.98 130.18 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.5 1.5)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "TE_1376103-1 (Vehicle)"
+			(at 474.98 200.66 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.3 1.3)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" ""
+			(at 502.92 165.1 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1 1)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 502.92 165.1 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1 1)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 502.92 165.1 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "116ed5e6-4093-522f-b0bf-5cc63f43b322")
+		)
+		(pin "2"
+			(uuid "5276b0ce-6ee7-5968-8d6e-cf57c7cc59d5")
+		)
+		(pin "3"
+			(uuid "77350030-c350-55ef-8825-7bbc0397650e")
+		)
+		(pin "4"
+			(uuid "98bd4a8e-2aa2-539a-a2d6-113703810558")
+		)
+		(pin "5"
+			(uuid "7a724f21-87a5-591b-82ea-73bea56f74c4")
+		)
+		(pin "6"
+			(uuid "a5fc171d-3f20-5fe3-b887-b1b75d5c1c0e")
+		)
+		(pin "7"
+			(uuid "bfca6769-e07a-5dc1-afb3-2354ad756d4a")
+		)
+		(pin "8"
+			(uuid "bda041d1-e616-535d-8f21-32b897d7a0db")
+		)
+		(pin "9"
+			(uuid "994c5550-0705-58b2-b2e8-2557ae13341b")
+		)
+		(pin "10"
+			(uuid "e5f5e51f-dfae-58e4-8466-ac2657161be0")
+		)
+		(pin "11"
+			(uuid "e738549b-73c4-54c5-84a8-17677fb4319b")
+		)
+		(pin "12"
+			(uuid "428eeee3-7319-5e50-91cf-830b30bc2e68")
+		)
+		(pin "13"
+			(uuid "9fe0659d-a864-516c-89b2-ce16555d224b")
+		)
+		(pin "14"
+			(uuid "b504a2ef-45ed-5f93-a7af-4ffd1884715a")
+		)
+		(pin "15"
+			(uuid "20d22be3-1c7c-59ba-a492-d1b14484da3a")
+		)
+		(pin "16"
+			(uuid "68676717-83ad-59df-b5d6-679e91162481")
+		)
+		(pin "17"
+			(uuid "d6e0f0da-08c8-5177-b058-d7b8258cddbf")
+		)
+		(pin "18"
+			(uuid "600fc2b6-25a2-59ca-8608-864a04b48acb")
+		)
+		(pin "19"
+			(uuid "19b2705e-839d-5500-916b-88737d3a0991")
+		)
+		(pin "20"
+			(uuid "0c6898db-a857-5996-97b2-086c12e6b54f")
+		)
+		(pin "21"
+			(uuid "ec899559-5a2e-5cb2-8487-1fbb53212593")
+		)
+		(pin "22"
+			(uuid "f7acf0ea-7828-5729-b7c0-c286361685d0")
+		)
+		(pin "23"
+			(uuid "6d21a6c1-8dbf-5628-aed8-96f67b829269")
+		)
+		(pin "24"
+			(uuid "54b70a03-e15c-5ff5-8a5c-1226b7b88cdc")
+		)
+	)
+	(symbol
+		(lib_id "subaru_harness:Interposer_PCB_v2_1")
+		(at 228.6 279.4 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board no)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "bc695e4a-5ec5-54d0-8f2e-4aed1ea9749e")
+		(property "Reference" "INTERPOSER"
+			(at 204.47 259.72 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.5 1.5)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "Interposer_PCB_v2.4"
+			(at 204.47 299.72 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.3 1.3)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" ""
+			(at 228.6 279.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1 1)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 228.6 279.4 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1 1)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 228.6 279.4 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "291b9a8a-ec66-5009-9fd4-4d4ab048d414")
+		)
+		(pin "2"
+			(uuid "d9685dd4-12a0-5cd9-9401-4ef0e37475a4")
+		)
+		(pin "3"
+			(uuid "afcbe40e-d437-55a5-a209-002b1297d1fe")
+		)
+		(pin "4"
+			(uuid "f75f230c-3496-550b-b6a5-a57fa8b6c65e")
+		)
+		(pin "5"
+			(uuid "73aa0116-7d71-51c2-b9b5-52d41fc916df")
+		)
+		(pin "6"
+			(uuid "0a2a7146-39c0-5f54-b9b9-27bf804599da")
+		)
+		(pin "7"
+			(uuid "28b4b7be-43cb-563d-b2de-dd3b51a9687a")
+		)
+		(pin "8"
+			(uuid "a9a0889a-5df7-5c67-8406-0a66461836ca")
+		)
+		(pin "9"
+			(uuid "392d24c0-4ffb-5f65-965c-32e65b6a1ec0")
+		)
+		(pin "10"
+			(uuid "5aaac5b4-6d57-5860-a8a3-54188ec1ac75")
+		)
+	)
+	(symbol
+		(lib_id "subaru_harness:Subaru_EyeSight_Rf21_24P_Plug")
+		(at 91.44 165.1 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board no)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "c4b9c21f-23ce-5cd0-8d7a-dcec02abc59a")
+		(property "Reference" "EYESIGHT_CAM"
+			(at 63.5 130.18 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.5 1.5)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "TE_1318917-1 (Camera)"
+			(at 63.5 200.66 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.3 1.3)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" ""
+			(at 91.44 165.1 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1 1)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 91.44 165.1 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1 1)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 91.44 165.1 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "b65d0f3e-f102-5f44-9781-b301444e4de7")
+		)
+		(pin "2"
+			(uuid "cb93c5ad-ea4e-5aaa-ac65-8e5383799335")
+		)
+		(pin "3"
+			(uuid "1c127f28-95fc-5e25-92f3-fd9702763e52")
+		)
+		(pin "4"
+			(uuid "ad1eb917-571f-59e1-aa28-4698702a47a8")
+		)
+		(pin "5"
+			(uuid "01dd9748-fdfb-5fb3-afe9-9bf00f4eaddb")
+		)
+		(pin "6"
+			(uuid "f29acbc3-f38f-54e5-abfb-d2042ec01f3e")
+		)
+		(pin "7"
+			(uuid "8dd881e6-b85a-593c-90b4-160308538bd5")
+		)
+		(pin "8"
+			(uuid "c6a3b5ea-7e55-5288-ae56-ae162526f875")
+		)
+		(pin "9"
+			(uuid "a01437d1-3520-5c71-90a1-77549ef42f0b")
+		)
+		(pin "10"
+			(uuid "4369fa7f-cf14-514f-9d44-99c66e438e2c")
+		)
+		(pin "11"
+			(uuid "ffa424fb-f567-5638-b06b-3e15576d92c7")
+		)
+		(pin "12"
+			(uuid "da23bdb7-f3a2-5172-9ec8-d3c822e2dfb6")
+		)
+		(pin "13"
+			(uuid "e1bd5c71-788f-589f-a2a0-5edfc7a7e17b")
+		)
+		(pin "14"
+			(uuid "60337045-f156-5d45-97c6-18ef307e424e")
+		)
+		(pin "15"
+			(uuid "88cfd563-5af4-5c1e-86b4-fecd41af416c")
+		)
+		(pin "16"
+			(uuid "309f6953-f5b7-5cf2-be68-6048e8757748")
+		)
+		(pin "17"
+			(uuid "5e2ec739-ee05-50f5-b629-b08014c65a7d")
+		)
+		(pin "18"
+			(uuid "8d7a4ab8-5f3e-50fb-84fb-819544605956")
+		)
+		(pin "19"
+			(uuid "a1fdadff-6bd3-5fd7-b456-503135ee8558")
+		)
+		(pin "20"
+			(uuid "dee9ac25-bde8-5ba8-8de2-79101230daa4")
+		)
+		(pin "21"
+			(uuid "95593793-4ff4-568d-9246-81c6d3beac29")
+		)
+		(pin "22"
+			(uuid "0179f12e-7ec8-5c94-861b-18cb3eeeda18")
+		)
+		(pin "23"
+			(uuid "c2989037-aac1-5a4a-8932-c1cf1a93d4fa")
+		)
+		(pin "24"
+			(uuid "a40f12a0-7a8c-5d18-b309-023221c9bdaa")
+		)
+	)
+	(symbol
+		(lib_id "subaru_harness:Konik_HarnessBox_v1_26P")
+		(at 365.76 154.94 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board no)
+		(in_pos_files yes)
+		(dnp no)
+		(uuid "ec901cd3-3ed4-5c23-91cc-6cdb498bba04")
+		(property "Reference" "HARNESS_V1"
+			(at 344.17 117.48 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.5 1.5)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "Konik_v1_26P (comma 4)"
+			(at 344.17 193.04 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.3 1.3)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" ""
+			(at 365.76 154.94 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1 1)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 365.76 154.94 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1 1)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 365.76 154.94 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "299f595f-4513-581e-9a95-25a5ab630bc4")
+		)
+		(pin "3"
+			(uuid "b773c9f2-30a2-5897-9a5c-a1325252e7b0")
+		)
+		(pin "5"
+			(uuid "22600e6a-7665-5ae4-994a-ef8be8af7212")
+		)
+		(pin "7"
+			(uuid "f7589d3c-4adb-56eb-9aaa-b4c3c2417b82")
+		)
+		(pin "9"
+			(uuid "2af1adb3-73ca-5289-a015-20781fc690bb")
+		)
+		(pin "11"
+			(uuid "a10ecd09-0f52-564f-ab24-cf99b3bb29fd")
+		)
+		(pin "13"
+			(uuid "18782383-0fd0-5d39-bc76-ed7e5cfe1516")
+		)
+		(pin "15"
+			(uuid "86f963c9-ad69-5d8b-a66e-c60c689a8b86")
+		)
+		(pin "17"
+			(uuid "5bfb452d-554f-5f0f-8694-6cde45856d35")
+		)
+		(pin "19"
+			(uuid "9db936d1-f3c1-5af0-b2a4-03c8866fae4f")
+		)
+		(pin "21"
+			(uuid "856f90bd-21ee-5e9c-adb0-14b9dd2eb91b")
+		)
+		(pin "23"
+			(uuid "2d917c5e-428d-561a-b58c-c844c13f2965")
+		)
+		(pin "25"
+			(uuid "0850759b-01d2-5144-a3f4-346bce8454f0")
+		)
+		(pin "2"
+			(uuid "e71889b0-3144-5c70-a239-1064e9553db1")
+		)
+		(pin "4"
+			(uuid "572680f2-879d-5454-adc3-f02e8eec084d")
+		)
+		(pin "6"
+			(uuid "8c654f75-3d53-5109-a71f-d783a20d2723")
+		)
+		(pin "8"
+			(uuid "41e50cdc-c52d-5979-8574-9b424a12d1e6")
+		)
+		(pin "10"
+			(uuid "b3723a79-b31d-5e74-971a-2258de806a5c")
+		)
+		(pin "12"
+			(uuid "14f371f1-97e2-5955-9d86-49fb4ac2b029")
+		)
+		(pin "14"
+			(uuid "4546d441-36c6-5e31-95cd-35f9903179ee")
+		)
+		(pin "16"
+			(uuid "d5104c7e-5f48-5ca7-b3e6-ab48e8dd38f8")
+		)
+		(pin "18"
+			(uuid "3f594f6e-3a5d-5f05-9dc2-78fdb11c95cc")
+		)
+		(pin "20"
+			(uuid "96d78a52-e831-5fa3-9acb-b1bd60d06aeb")
+		)
+		(pin "22"
+			(uuid "74c80398-f19d-5e5f-b00c-c6ae9c1c68e1")
+		)
+		(pin "24"
+			(uuid "48e42bc1-3739-5a30-b49b-e6cdd7fcf079")
+		)
+		(pin "26"
+			(uuid "b2e5154a-1b12-50ee-ad1f-feb64844498b")
+		)
+	)
+	(sheet_instances
+		(path "/"
+			(page "1")
+		)
+	)
 )

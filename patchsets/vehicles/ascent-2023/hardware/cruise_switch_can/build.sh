@@ -10,6 +10,12 @@ mfg=manufacturing
 gerbers="$mfg/gerbers"
 mkdir -p "$gerbers"
 
+echo "== 0. Connect the KiCad libraries (temporary configuration)"
+KICAD_CONFIG_HOME="$(mktemp -d)"
+export KICAD_CONFIG_HOME
+trap 'rm -rf "$KICAD_CONFIG_HOME"' EXIT
+python3 kicad_libs.py setup "$KICAD_CONFIG_HOME"
+
 echo "== 1. Generate the PCB, the schematic, the BOM and the CPL"
 python3 generate_board.py
 
@@ -27,6 +33,9 @@ python3 verify_jlc.py
 
 echo "== 4. KiCad ERC and schematic-to-PCB netlist parity"
 python3 verify_erc.py
+
+echo "== 4b. All DRC and ERC warnings are known"
+python3 kicad_libs.py check
 
 echo "== 5. ngspice DC analysis"
 python3 verify_spice.py
@@ -51,7 +60,10 @@ rsvg-convert -w 1800 -b white "$mfg/board_bottom.svg" -o "$mfg/board_bottom.png"
 
 echo "== 8. Harness schematics (symbol library, ERC, PDF, PNG)"
 python3 generate_harnesses.py
+# Save in the file format of the installed KiCad
+kicad-cli sym upgrade --force subaru_eyesight_harness.kicad_sym >/dev/null
 for name in harness_comma_subaru_d_v3 harness_konik_subaru_d_v1_swapped system_architecture; do
+  kicad-cli sch upgrade --force "$name.kicad_sch" >/dev/null
   kicad-cli sch erc --severity-error --exit-code-violations -o "$mfg/erc_$name.rpt" "$name.kicad_sch" >/dev/null
   kicad-cli sch export pdf -o "$mfg/$name.pdf" "$name.kicad_sch" >/dev/null
   pdftoppm -png -r 100 -singlefile "$mfg/$name.pdf" "$mfg/$name"

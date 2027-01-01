@@ -1121,10 +1121,29 @@ def parse_footprint_pads(comp: Comp) -> tuple[str, list[PadInfo]]:
     return raw, pads
 
 
+def symbol_pin_names(comp: Comp) -> dict[str, str]:
+    """Pin number -> pin name from the KiCad symbol, so that PCB viewers can show the pin names."""
+    import verify_erc
+
+    lib, sym = verify_erc.map_comp_to_official_sym(comp)
+    blk, _ = verify_erc.resolve_symbol_flat(verify_erc.find_sym_root(), lib, sym)
+    pins = re.findall(
+        r'\(pin\s(?:(?!\(pin\s).)*?\(name\s+"([^"]*)"(?:(?!\(pin\s).)*?\(number\s+"([^"]*)"',
+        blk,
+        re.DOTALL,
+    )
+    return {
+        num: name
+        for name, num in pins
+        if name not in ("", "~", num) and not name.startswith("Pin_")
+    }
+
+
 def embed_footprint(comp: Comp, raw: str, net_ids: dict[str, int]) -> str:
     """Adapt an official KiCad .kicad_mod file for embedding into a .kicad_pcb,
     including proper absolute board rotation for every pad (required by KiCad PCB format)."""
     lines = raw.splitlines()
+    pin_names = symbol_pin_names(comp)
     lib_name = comp.fp_rel.split(".pretty/")[0]
     m = re.match(r'\(footprint\s+"([^"]+)"', lines[0])
     fp_name = m.group(1) if m else Path(comp.fp_rel).stem
@@ -1214,10 +1233,12 @@ def embed_footprint(comp: Comp, raw: str, net_ids: dict[str, int]) -> str:
         if ptype == "np_thru_hole":
             return blk
         net = comp.pins.get(pnum, "")
+        extra = ""
         if net and net in net_ids:
-            nid = net_ids[net]
-            return blk[:-1] + f'\n\t\t(net {nid} "{net}")\n\t)'
-        return blk
+            extra += f'\n\t\t(net {net_ids[net]} "{net}")'
+        if pnum in pin_names:
+            extra += f'\n\t\t(pinfunction "{pin_names[pnum]}")'
+        return blk[:-1] + extra + "\n\t)" if extra else blk
 
     body = replace_balanced(body, '(property "Reference"', repl_ref)
     body = replace_balanced(body, '(property "Value"', repl_val)
@@ -1286,7 +1307,11 @@ def build_pcb(
     out.append("\t\t(thickness 1.6)")
     out.append("\t\t(legacy_teardrops no)")
     out.append("\t)")
-    out.append('\t(paper "A4")')
+    # A small page: viewers zoom to the page, and the board is only 45 x 40 mm
+    out.append('\t(paper "User" 130 88)')
+    out.append(
+        '\t(title_block (title "Ascent 2023 cruise switch interposer") (rev "2.4"))'
+    )
     out.append("\t(layers")
     out.append('\t\t(0 "F.Cu" signal)')
     out.append('\t\t(1 "In1.Cu" power)')

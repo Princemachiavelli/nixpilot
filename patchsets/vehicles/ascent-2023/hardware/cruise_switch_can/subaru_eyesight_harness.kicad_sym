@@ -1,204 +1,2621 @@
 (kicad_symbol_lib
-	(version 20231120)
-	(generator "nixpilot_generate_harnesses")
-	(generator_version "2.1")
-	(symbol "Subaru_EyeSight_Rf21_24P_Plug" (in_bom yes) (on_board yes)
-		(property "Reference" "J_CAM" (at -27.94 34.92 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Value" "TE_1318917-1" (at -27.94 -34.92 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v3/Subaru_D_Harness.pdf" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Description" "Subaru Gen2 EyeSight 24-pin Camera Plug (TE 1318917-1, contacts 1123343-1)" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(symbol "Subaru_EyeSight_Rf21_24P_Plug_0_1"
-			(rectangle (start -27.94 33.02) (end 27.94 -33.02) (stroke (width 0.254) (type default)) (fill (type background)))
+	(version 20251024)
+	(generator "kicad_symbol_editor")
+	(generator_version "10.0")
+	(symbol "Comma_HarnessBox_v3_18P"
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "J_HB"
+			(at -21.59 27.3 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
 		)
-		(symbol "Subaru_EyeSight_Rf21_24P_Plug_1_1"
-			(pin passive line (at -33.02 27.94 0) (length 5.08) (name "A_S_CAN_L [GRN]" (effects (font (size 1.02 1.02)))) (number "1" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 22.86 0) (length 5.08) (name "PU1_CAN_L [BLU]" (effects (font (size 1.02 1.02)))) (number "2" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 17.78 0) (length 5.08) (name "NC_3" (effects (font (size 1.02 1.02)))) (number "3" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 12.70 0) (length 5.08) (name "PT11 [BLU/WHT]" (effects (font (size 1.02 1.02)))) (number "4" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 7.62 0) (length 5.08) (name "HRLY_PT4 [PUR]" (effects (font (size 1.02 1.02)))) (number "5" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 2.54 0) (length 5.08) (name "LIN_OPT [NC_USDM]" (effects (font (size 1.02 1.02)))) (number "6" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 -2.54 0) (length 5.08) (name "CRG_PT2 [WHT]" (effects (font (size 1.02 1.02)))) (number "7" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 -7.62 0) (length 5.08) (name "GND_PT1 [GRY]" (effects (font (size 1.02 1.02)))) (number "8" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 -12.70 0) (length 5.08) (name "IG_IGN [BRN]" (effects (font (size 1.02 1.02)))) (number "9" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 -17.78 0) (length 5.08) (name "BATT_12VIN [RED]" (effects (font (size 1.02 1.02)))) (number "10" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 -22.86 0) (length 5.08) (name "GND_MAIN [BLK]" (effects (font (size 1.02 1.02)))) (number "11" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 -27.94 0) (length 5.08) (name "HTHR_PT3 [YEL]" (effects (font (size 1.02 1.02)))) (number "12" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 27.94 180) (length 5.08) (name "A_S_CAN_H [ORN]" (effects (font (size 1.02 1.02)))) (number "13" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 22.86 180) (length 5.08) (name "PU1_CAN_H [PNK/BLK]" (effects (font (size 1.02 1.02)))) (number "14" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 17.78 180) (length 5.08) (name "NC_15" (effects (font (size 1.02 1.02)))) (number "15" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 12.70 180) (length 5.08) (name "PT12 [GRY/WHT]" (effects (font (size 1.02 1.02)))) (number "16" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 7.62 180) (length 5.08) (name "NC_17" (effects (font (size 1.02 1.02)))) (number "17" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 2.54 180) (length 5.08) (name "NC_18" (effects (font (size 1.02 1.02)))) (number "18" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 -2.54 180) (length 5.08) (name "CR+_PT10 [GRN/WHT]" (effects (font (size 1.02 1.02)))) (number "19" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 -7.62 180) (length 5.08) (name "CRM_PT9 [PUR/WHT]" (effects (font (size 1.02 1.02)))) (number "20" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 -12.70 180) (length 5.08) (name "IG2_PT8 [BRN/BLK]" (effects (font (size 1.02 1.02)))) (number "21" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 -17.78 180) (length 5.08) (name "GND2_PT7 [RED/BLK]" (effects (font (size 1.02 1.02)))) (number "22" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 -22.86 180) (length 5.08) (name "BATT2_PT6 [PUR/BRN]" (effects (font (size 1.02 1.02)))) (number "23" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 -27.94 180) (length 5.08) (name "THRG_PT5 [WHT/BLK]" (effects (font (size 1.02 1.02)))) (number "24" (effects (font (size 1.02 1.02)))))
+		(property "Value" "Molex_501646-1800"
+			(at -21.59 -27.3 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
 		)
-	)
-	(symbol "Subaru_EyeSight_Rf21_24P_Cap" (in_bom yes) (on_board yes)
-		(property "Reference" "J_CAR" (at -27.94 34.92 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Value" "TE_1376103-1" (at -27.94 -34.92 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v3/Subaru_D_Harness.pdf" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Description" "Subaru Gen2 EyeSight 24-pin Vehicle Roof Cap (TE 1376103-1, contacts 1376109-1)" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(symbol "Subaru_EyeSight_Rf21_24P_Cap_0_1"
-			(rectangle (start -27.94 33.02) (end 27.94 -33.02) (stroke (width 0.254) (type default)) (fill (type background)))
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
 		)
-		(symbol "Subaru_EyeSight_Rf21_24P_Cap_1_1"
-			(pin passive line (at -33.02 27.94 0) (length 5.08) (name "A_S_CAN_L [GRN]" (effects (font (size 1.02 1.02)))) (number "1" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 22.86 0) (length 5.08) (name "PU1_CAN_L [BLU]" (effects (font (size 1.02 1.02)))) (number "2" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 17.78 0) (length 5.08) (name "NC_3" (effects (font (size 1.02 1.02)))) (number "3" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 12.70 0) (length 5.08) (name "PT11 [BLU/WHT]" (effects (font (size 1.02 1.02)))) (number "4" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 7.62 0) (length 5.08) (name "HRLY_PT4 [PUR]" (effects (font (size 1.02 1.02)))) (number "5" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 2.54 0) (length 5.08) (name "LIN_OPT [NC_USDM]" (effects (font (size 1.02 1.02)))) (number "6" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 -2.54 0) (length 5.08) (name "CRG_PT2 [WHT]" (effects (font (size 1.02 1.02)))) (number "7" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 -7.62 0) (length 5.08) (name "GND_PT1 [GRY]" (effects (font (size 1.02 1.02)))) (number "8" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 -12.70 0) (length 5.08) (name "IG_IGN [BRN]" (effects (font (size 1.02 1.02)))) (number "9" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 -17.78 0) (length 5.08) (name "BATT_12VIN [RED]" (effects (font (size 1.02 1.02)))) (number "10" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 -22.86 0) (length 5.08) (name "GND_MAIN [BLK]" (effects (font (size 1.02 1.02)))) (number "11" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -33.02 -27.94 0) (length 5.08) (name "HTHR_PT3 [YEL]" (effects (font (size 1.02 1.02)))) (number "12" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 27.94 180) (length 5.08) (name "A_S_CAN_H [ORN]" (effects (font (size 1.02 1.02)))) (number "13" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 22.86 180) (length 5.08) (name "PU1_CAN_H [PNK/BLK]" (effects (font (size 1.02 1.02)))) (number "14" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 17.78 180) (length 5.08) (name "NC_15" (effects (font (size 1.02 1.02)))) (number "15" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 12.70 180) (length 5.08) (name "PT12 [GRY/WHT]" (effects (font (size 1.02 1.02)))) (number "16" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 7.62 180) (length 5.08) (name "NC_17" (effects (font (size 1.02 1.02)))) (number "17" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 2.54 180) (length 5.08) (name "NC_18" (effects (font (size 1.02 1.02)))) (number "18" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 -2.54 180) (length 5.08) (name "CR+_PT10 [GRN/WHT]" (effects (font (size 1.02 1.02)))) (number "19" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 -7.62 180) (length 5.08) (name "CRM_PT9 [PUR/WHT]" (effects (font (size 1.02 1.02)))) (number "20" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 -12.70 180) (length 5.08) (name "IG2_PT8 [BRN/BLK]" (effects (font (size 1.02 1.02)))) (number "21" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 -17.78 180) (length 5.08) (name "GND2_PT7 [RED/BLK]" (effects (font (size 1.02 1.02)))) (number "22" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 -22.86 180) (length 5.08) (name "BATT2_PT6 [PUR/BRN]" (effects (font (size 1.02 1.02)))) (number "23" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 33.02 -27.94 180) (length 5.08) (name "THRG_PT5 [WHT/BLK]" (effects (font (size 1.02 1.02)))) (number "24" (effects (font (size 1.02 1.02)))))
+		(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v3/open_pinout.pdf"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
 		)
-	)
-	(symbol "Comma_HarnessBox_v3_18P" (in_bom yes) (on_board yes)
-		(property "Reference" "J_HB" (at -21.59 27.30 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Value" "Molex_501646-1800" (at -21.59 -27.30 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v3/open_pinout.pdf" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Description" "Comma v3 (Gen2) 18-pin iGrid Harness-Box Connector (Molex 501646-1800 / 501876-1840)" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
+		(property "Description" "Comma v3 (Gen2) 18-pin iGrid Harness-Box Connector (Molex 501646-1800 / 501876-1840)"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
 		(symbol "Comma_HarnessBox_v3_18P_0_1"
-			(rectangle (start -21.59 25.40) (end 21.59 -25.40) (stroke (width 0.254) (type default)) (fill (type background)))
+			(rectangle
+				(start -21.59 25.4)
+				(end 21.59 -25.4)
+				(stroke
+					(width 0.254)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
 		)
 		(symbol "Comma_HarnessBox_v3_18P_1_1"
-			(pin passive line (at -26.67 20.32 0) (length 5.08) (name "CAR_GND" (effects (font (size 1.02 1.02)))) (number "1" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 15.24 0) (length 5.08) (name "LOOP_BUS0_A" (effects (font (size 1.02 1.02)))) (number "3" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 10.16 0) (length 5.08) (name "LOOP_BUS0_B" (effects (font (size 1.02 1.02)))) (number "5" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 5.08 0) (length 5.08) (name "CAN1_L_CAR" (effects (font (size 1.02 1.02)))) (number "7" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 0.00 0) (length 5.08) (name "CAN1_H_CAM" (effects (font (size 1.02 1.02)))) (number "9" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 -5.08 0) (length 5.08) (name "CAN1_L_CAM" (effects (font (size 1.02 1.02)))) (number "11" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 -10.16 0) (length 5.08) (name "LOOP_BUS2_A" (effects (font (size 1.02 1.02)))) (number "13" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 -15.24 0) (length 5.08) (name "LOOP_BUS2_B" (effects (font (size 1.02 1.02)))) (number "15" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 -20.32 0) (length 5.08) (name "CAM_GND" (effects (font (size 1.02 1.02)))) (number "17" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 20.32 180) (length 5.08) (name "CAR_IGN" (effects (font (size 1.02 1.02)))) (number "2" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 15.24 180) (length 5.08) (name "CAN0_H_CAR" (effects (font (size 1.02 1.02)))) (number "4" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 10.16 180) (length 5.08) (name "CAN0_L_CAR" (effects (font (size 1.02 1.02)))) (number "6" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 5.08 180) (length 5.08) (name "CAN1_H_CAR" (effects (font (size 1.02 1.02)))) (number "8" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 0.00 180) (length 5.08) (name "CAR_12VIN" (effects (font (size 1.02 1.02)))) (number "10" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 -5.08 180) (length 5.08) (name "CAM_12VIN" (effects (font (size 1.02 1.02)))) (number "12" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 -10.16 180) (length 5.08) (name "CAM_IGN" (effects (font (size 1.02 1.02)))) (number "14" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 -15.24 180) (length 5.08) (name "CAN2_H_CAM" (effects (font (size 1.02 1.02)))) (number "16" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 -20.32 180) (length 5.08) (name "CAN2_L_CAM" (effects (font (size 1.02 1.02)))) (number "18" (effects (font (size 1.02 1.02)))))
+			(pin passive line
+				(at -26.67 20.32 0)
+				(length 5.08)
+				(name "CAR_GND"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "1"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 20.32 180)
+				(length 5.08)
+				(name "CAR_IGN"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "2"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 15.24 0)
+				(length 5.08)
+				(name "LOOP_BUS0_A"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "3"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 15.24 180)
+				(length 5.08)
+				(name "CAN0_H_CAR"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "4"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 10.16 0)
+				(length 5.08)
+				(name "LOOP_BUS0_B"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "5"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 10.16 180)
+				(length 5.08)
+				(name "CAN0_L_CAR"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "6"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 5.08 0)
+				(length 5.08)
+				(name "CAN1_L_CAR"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "7"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 5.08 180)
+				(length 5.08)
+				(name "CAN1_H_CAR"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "8"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 0 0)
+				(length 5.08)
+				(name "CAN1_H_CAM"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "9"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 0 180)
+				(length 5.08)
+				(name "CAR_12VIN"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "10"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 -5.08 0)
+				(length 5.08)
+				(name "CAN1_L_CAM"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "11"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 -5.08 180)
+				(length 5.08)
+				(name "CAM_12VIN"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "12"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 -10.16 0)
+				(length 5.08)
+				(name "LOOP_BUS2_A"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "13"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 -10.16 180)
+				(length 5.08)
+				(name "CAM_IGN"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "14"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 -15.24 0)
+				(length 5.08)
+				(name "LOOP_BUS2_B"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "15"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 -15.24 180)
+				(length 5.08)
+				(name "CAN2_H_CAM"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "16"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 -20.32 0)
+				(length 5.08)
+				(name "CAM_GND"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "17"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 -20.32 180)
+				(length 5.08)
+				(name "CAN2_L_CAM"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "18"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
 		)
+		(embedded_fonts no)
 	)
-	(symbol "Konik_HarnessBox_v1_26P" (in_bom yes) (on_board yes)
-		(property "Reference" "J_HB" (at -21.59 37.46 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Value" "Molex_501646-2600" (at -21.59 -37.46 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v1/open_pinout.sch.pdf" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Description" "Konik / Comma v1 (Gen1) 26-pin iGrid Harness-Box Connector (Molex 501646-2600)" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(symbol "Konik_HarnessBox_v1_26P_0_1"
-			(rectangle (start -21.59 35.56) (end 21.59 -35.56) (stroke (width 0.254) (type default)) (fill (type background)))
+	(symbol "Comma_OBDC_HarnessBox_Port"
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "J_OBDC"
+			(at -19.05 29.84 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
 		)
-		(symbol "Konik_HarnessBox_v1_26P_1_1"
-			(pin passive line (at -26.67 30.48 0) (length 5.08) (name "CAR_GND" (effects (font (size 1.02 1.02)))) (number "1" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 25.40 0) (length 5.08) (name "LOOP_BUS0_A" (effects (font (size 1.02 1.02)))) (number "3" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 20.32 0) (length 5.08) (name "LOOP_BUS0_B" (effects (font (size 1.02 1.02)))) (number "5" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 15.24 0) (length 5.08) (name "PT4_CAR" (effects (font (size 1.02 1.02)))) (number "7" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 10.16 0) (length 5.08) (name "PT3_CAR" (effects (font (size 1.02 1.02)))) (number "9" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 5.08 0) (length 5.08) (name "PT2_CRG_CAR" (effects (font (size 1.02 1.02)))) (number "11" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 0.00 0) (length 5.08) (name "PT1_CAR" (effects (font (size 1.02 1.02)))) (number "13" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 -5.08 0) (length 5.08) (name "PT1_CAM" (effects (font (size 1.02 1.02)))) (number "15" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 -10.16 0) (length 5.08) (name "PT2_CRG_CAM" (effects (font (size 1.02 1.02)))) (number "17" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 -15.24 0) (length 5.08) (name "PT3_CAM" (effects (font (size 1.02 1.02)))) (number "19" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 -20.32 0) (length 5.08) (name "PT4_CAM" (effects (font (size 1.02 1.02)))) (number "21" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 -25.40 0) (length 5.08) (name "LOOP_BUS2_A" (effects (font (size 1.02 1.02)))) (number "23" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -26.67 -30.48 0) (length 5.08) (name "LOOP_BUS2_B" (effects (font (size 1.02 1.02)))) (number "25" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 30.48 180) (length 5.08) (name "CAR_IGN" (effects (font (size 1.02 1.02)))) (number "2" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 25.40 180) (length 5.08) (name "CAN0_H_CAR" (effects (font (size 1.02 1.02)))) (number "4" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 20.32 180) (length 5.08) (name "CAN0_L_CAR" (effects (font (size 1.02 1.02)))) (number "6" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 15.24 180) (length 5.08) (name "CAN1_H_CAR" (effects (font (size 1.02 1.02)))) (number "8" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 10.16 180) (length 5.08) (name "CAN1_L_CAR" (effects (font (size 1.02 1.02)))) (number "10" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 5.08 180) (length 5.08) (name "CAR_12VIN" (effects (font (size 1.02 1.02)))) (number "12" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 0.00 180) (length 5.08) (name "CAM_12VIN" (effects (font (size 1.02 1.02)))) (number "14" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 -5.08 180) (length 5.08) (name "CAM_IGN" (effects (font (size 1.02 1.02)))) (number "16" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 -10.16 180) (length 5.08) (name "CAN1_H_CAM" (effects (font (size 1.02 1.02)))) (number "18" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 -15.24 180) (length 5.08) (name "CAN1_L_CAM" (effects (font (size 1.02 1.02)))) (number "20" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 -20.32 180) (length 5.08) (name "CAN2_H_CAM" (effects (font (size 1.02 1.02)))) (number "22" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 -25.40 180) (length 5.08) (name "CAN2_L_CAM" (effects (font (size 1.02 1.02)))) (number "24" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 26.67 -30.48 180) (length 5.08) (name "CAM_GND" (effects (font (size 1.02 1.02)))) (number "26" (effects (font (size 1.02 1.02)))))
+		(property "Value" "OBD-C_USB-C"
+			(at -19.05 -29.84 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
 		)
-	)
-	(symbol "Subaru_Steering_Cruise_Ladder" (in_bom yes) (on_board yes)
-		(property "Reference" "SW_WHL" (at -20.32 12.06 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Value" "Cruise_Switch_Ladder" (at -20.32 -12.06 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Datasheet" "https://jdmfsm.info/Auto/Japan/Subaru/Legacy_Outback/2022/" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Description" "Subaru Gen2 Steering Cruise Switch Cluster via Roll Conn i95/i72 (FSM s936497a10/B28B8)" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(symbol "Subaru_Steering_Cruise_Ladder_0_1"
-			(rectangle (start -20.32 10.16) (end 20.32 -10.16) (stroke (width 0.254) (type default)) (fill (type background)))
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
 		)
-		(symbol "Subaru_Steering_Cruise_Ladder_1_1"
-			(pin passive line (at -25.40 5.08 0) (length 5.08) (name "CR+_ROLL11" (effects (font (size 1.02 1.02)))) (number "11" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -25.40 0.00 0) (length 5.08) (name "CRM_ROLL12" (effects (font (size 1.02 1.02)))) (number "12" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -25.40 -5.08 0) (length 5.08) (name "CRG_ROLL4" (effects (font (size 1.02 1.02)))) (number "4" (effects (font (size 1.02 1.02)))))
+		(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v3/Harness_Box.pdf"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
 		)
-	)
-	(symbol "Interposer_PCB_v2_1" (in_bom yes) (on_board yes)
-		(property "Reference" "MOD" (at -24.13 19.68 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Value" "Cruise_CAN_Interposer_v2.4" (at -24.13 -19.68 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Datasheet" "README.md" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Description" "STM32G0B1RBT6 + TJA1042T/3 + HFD4/5-SR Fail-Safe MITM Interposer PCB v2.4" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(symbol "Interposer_PCB_v2_1_0_1"
-			(rectangle (start -24.13 17.78) (end 24.13 -17.78) (stroke (width 0.254) (type default)) (fill (type background)))
+		(property "Description" "Comma Harness Box OBD-C Port (DX07S024XJ1R1100; 12V VBUS, CAN0/1/2, SBU1/2)"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
 		)
-		(symbol "Interposer_PCB_v2_1_1_1"
-			(pin passive line (at -29.21 12.70 0) (length 5.08) (name "J1.1_+12V_IGN" (effects (font (size 1.02 1.02)))) (number "1" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -29.21 7.62 0) (length 5.08) (name "J1.2_GND" (effects (font (size 1.02 1.02)))) (number "2" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -29.21 2.54 0) (length 5.08) (name "J1.3_PU1_CAN_H" (effects (font (size 1.02 1.02)))) (number "3" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -29.21 -2.54 0) (length 5.08) (name "J1.4_PU1_CAN_L" (effects (font (size 1.02 1.02)))) (number "4" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 29.21 12.70 180) (length 5.08) (name "J2.1_WHL_CR+" (effects (font (size 1.02 1.02)))) (number "5" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 29.21 7.62 180) (length 5.08) (name "J2.2_WHL_CRM" (effects (font (size 1.02 1.02)))) (number "6" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 29.21 2.54 180) (length 5.08) (name "J2.3_CRG_WHL" (effects (font (size 1.02 1.02)))) (number "7" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 29.21 -2.54 180) (length 5.08) (name "J2.4_ES_CR+" (effects (font (size 1.02 1.02)))) (number "8" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 29.21 -7.62 180) (length 5.08) (name "J2.5_ES_CRM" (effects (font (size 1.02 1.02)))) (number "9" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at 29.21 -12.70 180) (length 5.08) (name "J2.6_CRG_ES" (effects (font (size 1.02 1.02)))) (number "10" (effects (font (size 1.02 1.02)))))
-		)
-	)
-	(symbol "Comma_OBDC_HarnessBox_Port" (in_bom yes) (on_board yes)
-		(property "Reference" "J_OBDC" (at -19.05 29.84 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Value" "OBD-C_USB-C" (at -19.05 -29.84 0) (effects (font (size 1.27 1.27)) (justify left)))
-		(property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v3/Harness_Box.pdf" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
-		(property "Description" "Comma Harness Box OBD-C Port (DX07S024XJ1R1100; 12V VBUS, CAN0/1/2, SBU1/2)" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))
 		(symbol "Comma_OBDC_HarnessBox_Port_0_1"
-			(rectangle (start -19.05 27.94) (end 19.05 -27.94) (stroke (width 0.254) (type default)) (fill (type background)))
+			(rectangle
+				(start -19.05 27.94)
+				(end 19.05 -27.94)
+				(stroke
+					(width 0.254)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
 		)
 		(symbol "Comma_OBDC_HarnessBox_Port_1_1"
-			(pin passive line (at -24.13 22.86 0) (length 5.08) (name "VBUS_+12V" (effects (font (size 1.02 1.02)))) (number "A4" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -24.13 17.78 0) (length 5.08) (name "GND" (effects (font (size 1.02 1.02)))) (number "A1" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -24.13 12.70 0) (length 5.08) (name "CAN0_H" (effects (font (size 1.02 1.02)))) (number "A2" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -24.13 7.62 0) (length 5.08) (name "CAN0_L" (effects (font (size 1.02 1.02)))) (number "A3" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -24.13 2.54 0) (length 5.08) (name "CAN1_H" (effects (font (size 1.02 1.02)))) (number "A11" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -24.13 -2.54 0) (length 5.08) (name "CAN1_L" (effects (font (size 1.02 1.02)))) (number "A10" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -24.13 -7.62 0) (length 5.08) (name "CAN2_H" (effects (font (size 1.02 1.02)))) (number "B2" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -24.13 -12.70 0) (length 5.08) (name "CAN2_L" (effects (font (size 1.02 1.02)))) (number "B3" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -24.13 -17.78 0) (length 5.08) (name "SBU1_RELAY" (effects (font (size 1.02 1.02)))) (number "A8" (effects (font (size 1.02 1.02)))))
-			(pin passive line (at -24.13 -22.86 0) (length 5.08) (name "SBU2_IGN_N" (effects (font (size 1.02 1.02)))) (number "B8" (effects (font (size 1.02 1.02)))))
+			(pin passive line
+				(at -24.13 17.78 0)
+				(length 5.08)
+				(name "GND"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "A1"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -24.13 12.7 0)
+				(length 5.08)
+				(name "CAN0_H"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "A2"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -24.13 7.62 0)
+				(length 5.08)
+				(name "CAN0_L"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "A3"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -24.13 22.86 0)
+				(length 5.08)
+				(name "VBUS_+12V"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "A4"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -24.13 -17.78 0)
+				(length 5.08)
+				(name "SBU1_RELAY"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "A8"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -24.13 -2.54 0)
+				(length 5.08)
+				(name "CAN1_L"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "A10"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -24.13 2.54 0)
+				(length 5.08)
+				(name "CAN1_H"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "A11"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -24.13 -7.62 0)
+				(length 5.08)
+				(name "CAN2_H"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "B2"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -24.13 -12.7 0)
+				(length 5.08)
+				(name "CAN2_L"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "B3"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -24.13 -22.86 0)
+				(length 5.08)
+				(name "SBU2_IGN_N"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "B8"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
 		)
+		(embedded_fonts no)
+	)
+	(symbol "Interposer_PCB_v2_1"
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "MOD"
+			(at -24.13 19.68 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "Cruise_CAN_Interposer_v2.4"
+			(at -24.13 -19.68 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" "README.md"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "STM32G0B1RBT6 + TJA1042T/3 + HFD4/5-SR Fail-Safe MITM Interposer PCB v2.4"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(symbol "Interposer_PCB_v2_1_0_1"
+			(rectangle
+				(start -24.13 17.78)
+				(end 24.13 -17.78)
+				(stroke
+					(width 0.254)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
+		)
+		(symbol "Interposer_PCB_v2_1_1_1"
+			(pin passive line
+				(at -29.21 12.7 0)
+				(length 5.08)
+				(name "J1.1_+12V_IGN"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "1"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -29.21 7.62 0)
+				(length 5.08)
+				(name "J1.2_GND"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "2"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -29.21 2.54 0)
+				(length 5.08)
+				(name "J1.3_PU1_CAN_H"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "3"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -29.21 -2.54 0)
+				(length 5.08)
+				(name "J1.4_PU1_CAN_L"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "4"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 29.21 12.7 180)
+				(length 5.08)
+				(name "J2.1_WHL_CR+"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "5"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 29.21 7.62 180)
+				(length 5.08)
+				(name "J2.2_WHL_CRM"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "6"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 29.21 2.54 180)
+				(length 5.08)
+				(name "J2.3_CRG_WHL"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "7"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 29.21 -2.54 180)
+				(length 5.08)
+				(name "J2.4_ES_CR+"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "8"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 29.21 -7.62 180)
+				(length 5.08)
+				(name "J2.5_ES_CRM"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "9"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 29.21 -12.7 180)
+				(length 5.08)
+				(name "J2.6_CRG_ES"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "10"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+		)
+		(embedded_fonts no)
+	)
+	(symbol "Konik_HarnessBox_v1_26P"
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "J_HB"
+			(at -21.59 37.46 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "Molex_501646-2600"
+			(at -21.59 -37.46 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v1/open_pinout.sch.pdf"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Konik / Comma v1 (Gen1) 26-pin iGrid Harness-Box Connector (Molex 501646-2600)"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(symbol "Konik_HarnessBox_v1_26P_0_1"
+			(rectangle
+				(start -21.59 35.56)
+				(end 21.59 -35.56)
+				(stroke
+					(width 0.254)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
+		)
+		(symbol "Konik_HarnessBox_v1_26P_1_1"
+			(pin passive line
+				(at -26.67 30.48 0)
+				(length 5.08)
+				(name "CAR_GND"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "1"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 30.48 180)
+				(length 5.08)
+				(name "CAR_IGN"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "2"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 25.4 0)
+				(length 5.08)
+				(name "LOOP_BUS0_A"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "3"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 25.4 180)
+				(length 5.08)
+				(name "CAN0_H_CAR"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "4"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 20.32 0)
+				(length 5.08)
+				(name "LOOP_BUS0_B"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "5"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 20.32 180)
+				(length 5.08)
+				(name "CAN0_L_CAR"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "6"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 15.24 0)
+				(length 5.08)
+				(name "PT4_CAR"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "7"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 15.24 180)
+				(length 5.08)
+				(name "CAN1_H_CAR"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "8"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 10.16 0)
+				(length 5.08)
+				(name "PT3_CAR"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "9"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 10.16 180)
+				(length 5.08)
+				(name "CAN1_L_CAR"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "10"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 5.08 0)
+				(length 5.08)
+				(name "PT2_CRG_CAR"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "11"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 5.08 180)
+				(length 5.08)
+				(name "CAR_12VIN"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "12"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 0 0)
+				(length 5.08)
+				(name "PT1_CAR"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "13"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 0 180)
+				(length 5.08)
+				(name "CAM_12VIN"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "14"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 -5.08 0)
+				(length 5.08)
+				(name "PT1_CAM"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "15"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 -5.08 180)
+				(length 5.08)
+				(name "CAM_IGN"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "16"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 -10.16 0)
+				(length 5.08)
+				(name "PT2_CRG_CAM"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "17"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 -10.16 180)
+				(length 5.08)
+				(name "CAN1_H_CAM"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "18"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 -15.24 0)
+				(length 5.08)
+				(name "PT3_CAM"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "19"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 -15.24 180)
+				(length 5.08)
+				(name "CAN1_L_CAM"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "20"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 -20.32 0)
+				(length 5.08)
+				(name "PT4_CAM"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "21"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 -20.32 180)
+				(length 5.08)
+				(name "CAN2_H_CAM"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "22"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 -25.4 0)
+				(length 5.08)
+				(name "LOOP_BUS2_A"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "23"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 -25.4 180)
+				(length 5.08)
+				(name "CAN2_L_CAM"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "24"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -26.67 -30.48 0)
+				(length 5.08)
+				(name "LOOP_BUS2_B"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "25"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 26.67 -30.48 180)
+				(length 5.08)
+				(name "CAM_GND"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "26"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+		)
+		(embedded_fonts no)
+	)
+	(symbol "Subaru_EyeSight_Rf21_24P_Cap"
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "J_CAR"
+			(at -27.94 34.92 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "TE_1376103-1"
+			(at -27.94 -34.92 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v3/Subaru_D_Harness.pdf"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Subaru Gen2 EyeSight 24-pin Vehicle Roof Cap (TE 1376103-1, contacts 1376109-1)"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(symbol "Subaru_EyeSight_Rf21_24P_Cap_0_1"
+			(rectangle
+				(start -27.94 33.02)
+				(end 27.94 -33.02)
+				(stroke
+					(width 0.254)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
+		)
+		(symbol "Subaru_EyeSight_Rf21_24P_Cap_1_1"
+			(pin passive line
+				(at -33.02 27.94 0)
+				(length 5.08)
+				(name "A_S_CAN_L_[GRN]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "1"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 22.86 0)
+				(length 5.08)
+				(name "PU1_CAN_L_[BLU]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "2"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 17.78 0)
+				(length 5.08)
+				(name "NC_3"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "3"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 12.7 0)
+				(length 5.08)
+				(name "PT11_[BLU/WHT]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "4"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 7.62 0)
+				(length 5.08)
+				(name "HRLY_PT4_[PUR]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "5"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 2.54 0)
+				(length 5.08)
+				(name "LIN_OPT_[NC_USDM]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "6"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 -2.54 0)
+				(length 5.08)
+				(name "CRG_PT2_[WHT]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "7"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 -7.62 0)
+				(length 5.08)
+				(name "GND_PT1_[GRY]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "8"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 -12.7 0)
+				(length 5.08)
+				(name "IG_IGN_[BRN]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "9"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 -17.78 0)
+				(length 5.08)
+				(name "BATT_12VIN_[RED]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "10"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 -22.86 0)
+				(length 5.08)
+				(name "GND_MAIN_[BLK]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "11"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 -27.94 0)
+				(length 5.08)
+				(name "HTHR_PT3_[YEL]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "12"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 27.94 180)
+				(length 5.08)
+				(name "A_S_CAN_H_[ORN]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "13"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 22.86 180)
+				(length 5.08)
+				(name "PU1_CAN_H_[PNK/BLK]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "14"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 17.78 180)
+				(length 5.08)
+				(name "NC_15"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "15"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 12.7 180)
+				(length 5.08)
+				(name "PT12_[GRY/WHT]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "16"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 7.62 180)
+				(length 5.08)
+				(name "NC_17"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "17"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 2.54 180)
+				(length 5.08)
+				(name "NC_18"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "18"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 -2.54 180)
+				(length 5.08)
+				(name "CR+_PT10_[GRN/WHT]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "19"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 -7.62 180)
+				(length 5.08)
+				(name "CRM_PT9_[PUR/WHT]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "20"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 -12.7 180)
+				(length 5.08)
+				(name "IG2_PT8_[BRN/BLK]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "21"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 -17.78 180)
+				(length 5.08)
+				(name "GND2_PT7_[RED/BLK]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "22"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 -22.86 180)
+				(length 5.08)
+				(name "BATT2_PT6_[PUR/BRN]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "23"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 -27.94 180)
+				(length 5.08)
+				(name "THRG_PT5_[WHT/BLK]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "24"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+		)
+		(embedded_fonts no)
+	)
+	(symbol "Subaru_EyeSight_Rf21_24P_Plug"
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "J_CAM"
+			(at -27.94 34.92 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "TE_1318917-1"
+			(at -27.94 -34.92 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" "https://github.com/commaai/hardware/blob/master/harness/v3/Subaru_D_Harness.pdf"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Subaru Gen2 EyeSight 24-pin Camera Plug (TE 1318917-1, contacts 1123343-1)"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(symbol "Subaru_EyeSight_Rf21_24P_Plug_0_1"
+			(rectangle
+				(start -27.94 33.02)
+				(end 27.94 -33.02)
+				(stroke
+					(width 0.254)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
+		)
+		(symbol "Subaru_EyeSight_Rf21_24P_Plug_1_1"
+			(pin passive line
+				(at -33.02 27.94 0)
+				(length 5.08)
+				(name "A_S_CAN_L_[GRN]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "1"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 22.86 0)
+				(length 5.08)
+				(name "PU1_CAN_L_[BLU]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "2"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 17.78 0)
+				(length 5.08)
+				(name "NC_3"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "3"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 12.7 0)
+				(length 5.08)
+				(name "PT11_[BLU/WHT]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "4"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 7.62 0)
+				(length 5.08)
+				(name "HRLY_PT4_[PUR]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "5"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 2.54 0)
+				(length 5.08)
+				(name "LIN_OPT_[NC_USDM]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "6"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 -2.54 0)
+				(length 5.08)
+				(name "CRG_PT2_[WHT]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "7"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 -7.62 0)
+				(length 5.08)
+				(name "GND_PT1_[GRY]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "8"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 -12.7 0)
+				(length 5.08)
+				(name "IG_IGN_[BRN]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "9"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 -17.78 0)
+				(length 5.08)
+				(name "BATT_12VIN_[RED]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "10"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 -22.86 0)
+				(length 5.08)
+				(name "GND_MAIN_[BLK]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "11"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -33.02 -27.94 0)
+				(length 5.08)
+				(name "HTHR_PT3_[YEL]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "12"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 27.94 180)
+				(length 5.08)
+				(name "A_S_CAN_H_[ORN]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "13"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 22.86 180)
+				(length 5.08)
+				(name "PU1_CAN_H_[PNK/BLK]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "14"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 17.78 180)
+				(length 5.08)
+				(name "NC_15"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "15"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 12.7 180)
+				(length 5.08)
+				(name "PT12_[GRY/WHT]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "16"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 7.62 180)
+				(length 5.08)
+				(name "NC_17"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "17"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 2.54 180)
+				(length 5.08)
+				(name "NC_18"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "18"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 -2.54 180)
+				(length 5.08)
+				(name "CR+_PT10_[GRN/WHT]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "19"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 -7.62 180)
+				(length 5.08)
+				(name "CRM_PT9_[PUR/WHT]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "20"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 -12.7 180)
+				(length 5.08)
+				(name "IG2_PT8_[BRN/BLK]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "21"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 -17.78 180)
+				(length 5.08)
+				(name "GND2_PT7_[RED/BLK]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "22"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 -22.86 180)
+				(length 5.08)
+				(name "BATT2_PT6_[PUR/BRN]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "23"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at 33.02 -27.94 180)
+				(length 5.08)
+				(name "THRG_PT5_[WHT/BLK]"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "24"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+		)
+		(embedded_fonts no)
+	)
+	(symbol "Subaru_Steering_Cruise_Ladder"
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(duplicate_pin_numbers_are_jumpers no)
+		(property "Reference" "SW_WHL"
+			(at -20.32 12.06 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Value" "Cruise_Switch_Ladder"
+			(at -20.32 -12.06 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left)
+			)
+		)
+		(property "Footprint" ""
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" "https://jdmfsm.info/Auto/Japan/Subaru/Legacy_Outback/2022/"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Description" "Subaru Gen2 Steering Cruise Switch Cluster via Roll Conn i95/i72 (FSM s936497a10/B28B8)"
+			(at 0 0 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(hide yes)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(symbol "Subaru_Steering_Cruise_Ladder_0_1"
+			(rectangle
+				(start -20.32 10.16)
+				(end 20.32 -10.16)
+				(stroke
+					(width 0.254)
+					(type default)
+				)
+				(fill
+					(type background)
+				)
+			)
+		)
+		(symbol "Subaru_Steering_Cruise_Ladder_1_1"
+			(pin passive line
+				(at -25.4 -5.08 0)
+				(length 5.08)
+				(name "CRG_ROLL4"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "4"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -25.4 5.08 0)
+				(length 5.08)
+				(name "CR+_ROLL11"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "11"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+			(pin passive line
+				(at -25.4 0 0)
+				(length 5.08)
+				(name "CRM_ROLL12"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+				(number "12"
+					(effects
+						(font
+							(size 1.02 1.02)
+						)
+					)
+				)
+			)
+		)
+		(embedded_fonts no)
 	)
 )

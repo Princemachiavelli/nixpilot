@@ -2,6 +2,8 @@
 
 Vehicle-specific validation checklist for the `ascent-2023` patchset. Empirical CAN/drive findings (3-camera bus-2 inventory, `0x22A` Auto High Beam, `0x3C4` payload table, Gen2 HOLD/SNG, `0x6BB` AVH, and `±200°` EPS limit) are recorded in [CAN_FINDINGS.md](CAN_FINDINGS.md) and [EPS_ANGLE_LIMIT.md](EPS_ANGLE_LIMIT.md).
 
+Cruise switch interposer: see [CRUISE_SWITCH_TODO.md](CRUISE_SWITCH_TODO.md).
+
 ## Before hardware (OBD-II adapter)
 
 - [x] **FW versions.** Read with `patchsets/vehicles/ascent-2023/scripts/read-subaru-fw` on 2026-12-13. The ABS version `b'\xa5 #\x03\x01'` was new and is added (`local/0005`). The car matches `SUBARU_ASCENT_2023` exactly with `match_fw_to_car`.

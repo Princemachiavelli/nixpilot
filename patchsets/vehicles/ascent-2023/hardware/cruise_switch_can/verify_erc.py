@@ -4,6 +4,7 @@ and run KiCad's native C++ ERC (kicad-cli sch erc) + schematic-to-PCB parity che
 
 from __future__ import annotations
 
+import math
 import re
 import subprocess
 import sys
@@ -158,6 +159,48 @@ def map_comp_to_official_sym(c: gb.Comp) -> tuple[str, str]:
     raise ValueError(f"No official KiCad symbol mapped for {ref} ({c.value})")
 
 
+# Name, width and height (mm) of the schematic page, and the height of the title block
+PAPER = ("A3", 420.0, 297.0)
+TITLE_H = 45.0
+
+
+def pack_symbols(
+    comps: dict[str, tuple[gb.Comp, list[tuple[str, float, float, float]]]],
+) -> dict[str, tuple[float, float, float, float]]:
+    """Put the symbols in rows, tall symbols first, with space for the net labels at the pins.
+    Return ref -> (x, y, y of the reference text, y of the value text)."""
+    grid, text_h, gap = 1.27, 3.0, 2.54
+    boxes = {}
+    for ref, (c, pins) in comps.items():
+        half_text = max(len(c.value), len(ref)) * 0.6
+        left, right, top, bottom = half_text, half_text, 3.0, 3.0
+        for num, px, py, ang in pins:
+            label = len(c.pins.get(num, "")) * 0.75 + 2.5
+            away = (int(ang) + 180) % 360  # direction of the label
+            left = max(left, -px + (label if away == 180 else 1.0))
+            right = max(right, px + (label if away == 0 else 1.0))
+            top = max(top, py + (label if away == 90 else 1.0))
+            bottom = max(bottom, -py + (label if away == 270 else 1.0))
+        boxes[ref] = (left, right, top + text_h, bottom + text_h)
+
+    def snap(v: float) -> float:
+        return math.ceil(v / grid) * grid
+
+    result = {}
+    x, y, row_h = 15.0, 35.0, 0.0
+    for ref in sorted(boxes, key=lambda r: -(boxes[r][2] + boxes[r][3])):
+        left, right, top, bottom = boxes[ref]
+        if x + left + right > PAPER[1] - 15.0:
+            x, y, row_h = 15.0, y + row_h + gap, 0.0
+        sx, sy = snap(x + left), snap(y + top)
+        result[ref] = (sx, sy, sy - top + 1.5, sy + bottom - 1.5)
+        x = sx + right + gap
+        row_h = max(row_h, sy + bottom - y)
+    if y + row_h > PAPER[2] - 10.0 - TITLE_H:
+        raise RuntimeError(f"The schematic page is too small: {y + row_h:.0f} mm used")
+    return result
+
+
 def build_real_erc_schematic(out_path: Path) -> None:
     sym_root = find_sym_root()
 
@@ -179,13 +222,13 @@ def build_real_erc_schematic(out_path: Path) -> None:
         '\t(generator "nixpilot_cruise_switch_can")',
         '\t(generator_version "2.1")',
         f'\t(uuid "{uid("root")}")',
-        '\t(paper "A1")',
+        f'\t(paper "{PAPER[0]}")',
         "\t(title_block",
-        '\t\t(title "Subaru Ascent 2023 EyeSight CAN + Full In-Line Cruise Switch Interposer")',
+        '\t\t(title "Ascent 2023 cruise switch interposer")',
         '\t\t(date "2026-12-30")',
-        '\t\t(rev "2.3")',
+        '\t\t(rev "2.4")',
         '\t\t(company "openpilot-nix / nixpilot")',
-        '\t\t(comment 1 "MCU: STM32G0B1RBT6 + NXP TJA1042T/3/1J + PESD1CAN + TI LMR16006XDDCR (5.36V) + XC6206-3.3")',
+        '\t\t(comment 1 "STM32G0B1RBT6, TJA1042T/3 CAN, LMR16006X 5.36 V, XC6206 3.3 V")',
         '\t\t(comment 2 "Fail-Safe: Hongfa HFD4/5-SR DPDT NC Pass-Through + 6x AO3400A button MOSFETs")',
         "\t)",
         "\t(lib_symbols",
@@ -194,33 +237,14 @@ def build_real_erc_schematic(out_path: Path) -> None:
         lines.append("\t" + blk.replace("\n", "\n\t"))
     lines.append("\t)")
 
-    # Place each component on a clean spacious grid on A1 sheet so no pins collide
-    col, row = 0, 0
-    x_base, y_base = 50.8, 50.8
-    x_step, y_step = 76.2, 63.5
+    # Pack the components in rows (see pack_symbols)
+    positions = pack_symbols(
+        {c.ref: (c, needed_syms[map_comp_to_official_sym(c)][1]) for c in gb.COMPONENTS}
+    )
     for c in gb.COMPONENTS:
         lib, sname = map_comp_to_official_sym(c)
         _, pins = needed_syms[(lib, sname)]
-        if c.ref == "U10":
-            sx, sy = 406.4, 254.0
-        elif c.ref == "J3":
-            sx, sy = 406.4, 101.6
-        else:
-            sx = x_base + col * x_step
-            sy = y_base + row * y_step
-            while (abs(sx - 406.4) < 70 and abs(sy - 254.0) < 90) or (
-                abs(sx - 406.4) < 70 and abs(sy - 101.6) < 60
-            ):
-                col += 1
-                if col >= 9:
-                    col = 0
-                    row += 1
-                sx = x_base + col * x_step
-                sy = y_base + row * y_step
-            col += 1
-            if col >= 9:
-                col = 0
-                row += 1
+        sx, sy, text_top, text_bottom = positions[c.ref]
 
         lib_fp = c.fp_rel.split(".pretty/")[0]
         fp_name = Path(c.fp_rel).stem
@@ -230,10 +254,10 @@ def build_real_erc_schematic(out_path: Path) -> None:
         )
         lines.append(f'\t\t(uuid "{uid("sym_" + c.ref)}")')
         lines.append(
-            f'\t\t(property "Reference" "{c.ref}" (at {sx:.2f} {sy - 10:.2f} 0) (effects (font (size 1.27 1.27))))'
+            f'\t\t(property "Reference" "{c.ref}" (at {sx:.2f} {text_top:.2f} 0) (effects (font (size 1.27 1.27))))'
         )
         lines.append(
-            f'\t\t(property "Value" "{c.value}" (at {sx:.2f} {sy + 10:.2f} 0) (effects (font (size 1.27 1.27))))'
+            f'\t\t(property "Value" "{c.value}" (at {sx:.2f} {text_bottom:.2f} 0) (effects (font (size 1.27 1.27))))'
         )
         lines.append(
             f'\t\t(property "Footprint" "{lib_fp}:{fp_name}" (at {sx:.2f} {sy:.2f} 0) (effects (font (size 1.0 1.0)) hide))'
@@ -260,7 +284,8 @@ def build_real_erc_schematic(out_path: Path) -> None:
                 lbl_ang = (int(ang) + 180) % 360
                 lines.append(
                     f'\t(global_label "{net}" (shape passive) (at {wx:.2f} {wy:.2f} {lbl_ang}) '
-                    f'(effects (font (size 0.8 0.8))) (uuid "{uid(f"gl_{c.ref}_{pnum}_{idx_p}")}"))'
+                    f"(effects (font (size 0.8 0.8)) (justify {'left' if lbl_ang in (0, 90) else 'right'})) "
+                    f'(uuid "{uid(f"gl_{c.ref}_{pnum}_{idx_p}")}"))'
                 )
             else:
                 lines.append(
@@ -290,7 +315,7 @@ def build_real_erc_schematic(out_path: Path) -> None:
         lines.append("\t)")
         lines.append(
             f'\t(global_label "{pnet}" (shape passive) (at {px:.2f} {py:.2f} 0) '
-            f'(effects (font (size 0.8 0.8))) (uuid "{uid("pflbl_" + pnet)}"))'
+            f'(effects (font (size 0.8 0.8)) (justify left)) (uuid "{uid("pflbl_" + pnet)}"))'
         )
 
     lines.append('\t(sheet_instances (path "/" (page "1")))')
@@ -395,6 +420,13 @@ def main() -> int:
     erc_sch = HERE / "cruise_switch_can.kicad_sch"
     erc_rpt = HERE / "manufacturing" / "erc_report.txt"
     build_real_erc_schematic(erc_sch)
+    # Save in the file format of the installed KiCad, so that the checks use the final file
+    subprocess.run(
+        ["kicad-cli", "sch", "upgrade", "--force", str(erc_sch)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
     print("\n=== Running KiCad 10 Native C++ ERC (kicad-cli sch erc) ===")
     subprocess.run(
@@ -410,6 +442,7 @@ def main() -> int:
         if ln.startswith("[")
         and "lib_symbol_issues" not in ln
         and "footprint_link_issues" not in ln
+        and "lib_symbol_mismatch" not in ln  # kicad_libs.py check examines these
     ]
     print(f"ERC non-library electrical issues: {len(non_lib)}")
     for ln in non_lib:

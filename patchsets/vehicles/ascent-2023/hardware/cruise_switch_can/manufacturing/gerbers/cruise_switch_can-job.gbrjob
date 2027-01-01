@@ -5,13 +5,13 @@
       "Application": "Pcbnew",
       "Version": "10.0.9"
     },
-    "CreationDate": "2026-12-30T16:55:45-08:00"
+    "CreationDate": "2026-12-31T20:38:11-08:00"
   },
   "GeneralSpecs": {
     "ProjectId": {
       "Name": "cruise_switch_can",
       "GUID": "63727569-7365-45f7-9377-697463685f63",
-      "Revision": "rev?"
+      "Revision": "2.4"
     },
     "Size": {
       "X": 45.15,

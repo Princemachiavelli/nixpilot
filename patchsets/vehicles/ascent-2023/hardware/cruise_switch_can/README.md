@@ -254,6 +254,58 @@ The hardware is fail-safe only if the firmware obeys these rules:
 - **The schematic file is generated** as a grid of symbols with net labels. It is correct for
   ERC and netlist comparison, but it is not easy to read.
 
+## Possible future revision: solid-state bypass
+
+**Decision (2026-12-31): keep `K1`.** Nothing in this section is designed, simulated or tested.
+Examine this option again if `K1` shows contact problems in tests and permanent in-line mode is
+necessary. In tap mode with no cut wires, `K1` is not in the signal path.
+
+**Reason to change:** no moving contacts that can stick, no coil, no pick-up voltage limit when hot.
+**Reasons not to change now:** the contacts of `K1` are gold plated and switch only a few milliamps,
+so the risk is probably low. A PhotoMOS is easier to damage with a voltage spike and can fail as a
+short or open circuit. The change needs a new layout, new firmware timing and a new simulation.
+
+### Preferred circuit: one package with two normally-closed switches (2 Form B)
+
+- The two switches replace the NC contacts of `K1`: wheel `CR+` and `CRM` to EyeSight. They conduct
+  without power, so the fail-safe function stays. Usual MOSFETs and 1 Form A parts are open without
+  power and cannot do this.
+- The NO contacts are not replaced. The wheel lines stay connected to the sense inputs, and small
+  transistors connect the 1 kΩ pull-ups (`R11`, `R12`) only in in-line mode.
+- The LED of the part is on in in-line mode only.
+
+Alternatives: two packages with 1 Form A + 1 Form B each (Panasonic AQW612S type) replace all four
+contact paths of `K1`. One such package is sufficient if only `CR+` goes in line and `CRM` stays a tap.
+
+### Parts
+
+JLCPCB stock and prices on 2026-12-31. Check them again before use.
+
+| Part | LCSC | Type | Stock | Price (1 / 10) | Notes |
+| --- | --- | --- | ---: | ---: | --- |
+| SUPSiC GAQW412S | `C7435125` | 2 Form B, 60 V, 1 Ω, SOP-8 | 57 | $2.66 / $2.25 | Best match, low stock |
+| SUPSiC GAQW412G1EH | `C56307761` | SMD-8, type not confirmed | 200 | $2.17 / $1.85 | Catalog gives few specifications |
+| Hongfa HFD4/5-SR (`K1`) | `C64399` | Mechanical DPDT | 12382 | $1.45 / $1.31 | Current part |
+
+Not suitable: GAQW414S (`C7435124`, 20 Ω) and CPC1117N (up to 16 Ω in distributor data). The
+resistance is in series with the wheel buttons and adds an error to `SET/-` (250 Ω) and `DIST-`
+(< 1 Ω). Toward AH70S (60 V, 2 Form B) is not in the JLCPCB catalog.
+
+60 V is not a requirement: the lines are at 0 V to 3 V. At least 40 V gives margin for a short to
+battery voltage.
+
+Board area with pads and clearance: `K1` 98 mm², one SOP-8 package approx. 75 mm² (estimate), plus
+the transistors. Height: approx. 2 mm, was 5.4 mm.
+
+### Examine before the design
+
+1. Maximum on-resistance when hot, from the data sheet.
+2. Load of the sense inputs on the wheel lines when the board has no power (ADC pin clamp diodes).
+3. Surge and ESD protection of the switch lines.
+4. Switch timing: the part has no break-before-make function, so the firmware must control the order of
+   the bypass, the pull-ups and the idle resistors.
+5. Detection of a switch that stays closed or open.
+
 ## Build and checks
 
 ```bash
@@ -263,17 +315,38 @@ nix shell nixpkgs#kicad-small nixpkgs#python3 nixpkgs#ngspice nixpkgs#librsvg ni
 
 `build.sh` does these steps and stops on the first failure:
 
-1. `generate_board.py`: PCB, schematic, BOM, CPL.
+1. `generate_board.py`: PCB, schematic, BOM, CPL. The PCB pads get the pin names of the KiCad symbols.
 2. KiCad DRC (`manufacturing/drc_errors.txt`; all warnings are in `manufacturing/drc_all.txt`).
 3. `verify_design.py`: pin names against the ST pin data, polarity, fail-safe nets, the
    bootloader pin rule, input protection, buck converter values and loop estimate, capacitor
    distances.
    Then `verify_jlc.py`: JLCPCB package names, land patterns and rotations (see below).
 4. `verify_erc.py`: KiCad ERC and schematic-to-PCB netlist comparison.
+   Then `kicad_libs.py check`: the build stops on each DRC or ERC warning that is not in its list
+   of known warnings. `build.sh` connects the KiCad libraries in a temporary configuration.
 5. `verify_spice.py`: ngspice analysis of the ladder, the sense inputs, the power tree and
    the supply input pulse.
 6. Gerber, drill, PDF and picture export.
 7. `generate_harnesses.py`: harness schematics, ERC, PDF and PNG.
+
+The build saves all KiCad files in the format of the installed KiCad (now version 10).
+
+### See one part and its traces
+
+Use KiCad on the desktop. The KiCanvas web viewer can show the files, but it does not read the nets of a
+KiCad 10 board (examined on 2026-12-31), so it cannot highlight a trace.
+
+```bash
+nix run nixpkgs#kicad -- patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/cruise_switch_can.kicad_pro
+```
+
+1. Open the schematic editor and the PCB editor from the project window. A part that you select in one
+   editor is also shown in the other. The schematic shows the pin names and the net of each pin.
+2. In the PCB editor, click a pad. The bar at the bottom shows the pin name and the net.
+3. Put the cursor on the pad and push the backtick key to highlight the full net. `~` clears it.
+4. For all nets of one part: in the selection filter, select only *Pads*. Drag a box around the part,
+   right-click, then *Net Inspection Tools* > *Highlight Net*.
+5. Push `H` to dim or hide the other layers.
 
 ### 3D model
 
