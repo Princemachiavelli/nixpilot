@@ -31,7 +31,12 @@ def python(tmp_path, *args):
     env = {k: os.environ[k] for k in ("LIBC_PATH", "M_PATH", "RT_PATH")}
     env |= {"HOME": str(tmp_path), "DEV": "CPU", "PYTHONDONTWRITEBYTECODE": "1"}
     return subprocess.run(
-        [sys.executable, *args], env=env, cwd="/", capture_output=True, text=True
+        [sys.executable, *args],
+        check=False,
+        env=env,
+        cwd="/",
+        capture_output=True,
+        text=True,
     )
 
 
@@ -76,6 +81,7 @@ def test_pythonpath_comes_before_the_environment(tmp_path):
     (tmp_path / "opendbc/__init__.py").write_text("OTHER = True")
     r = subprocess.run(
         [sys.executable, "-c", "import opendbc; assert opendbc.OTHER"],
+        check=False,
         env={"PYTHONPATH": str(tmp_path)},
         capture_output=True,
         text=True,

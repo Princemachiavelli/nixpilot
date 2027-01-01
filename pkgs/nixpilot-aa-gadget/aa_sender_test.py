@@ -18,6 +18,42 @@ import aa_sender as aa
 import aap_proto as aap
 
 
+def connect_viewer(pbridge: bridge.AAPhoneBridge, path: str) -> socket.socket:
+    """Connect a Sway viewer and wait until the bridge sends frames to it.
+
+    The bridge makes the socket in a thread, so the socket can be missing at first. connect()
+    returns before the bridge adds the viewer, and a frame that the phone sends before that does
+    not go to the viewer.
+    """
+    deadline = time.monotonic() + 10.0
+    viewers = len(pbridge.viewer_queues)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(10.0)
+    while sock.connect_ex(path) != 0:
+        assert time.monotonic() < deadline, "the bridge did not make the viewer socket"
+        time.sleep(0.01)
+    while len(pbridge.viewer_queues) == viewers:
+        assert time.monotonic() < deadline, "the bridge did not add the viewer"
+        time.sleep(0.01)
+    return sock
+
+
+def close_session(
+    session: aa.AASession, hu_sock: socket.socket, dev_sock: socket.socket
+) -> None:
+    """Stop a session and its USB sockets.
+
+    The threads of the session can run for a short time after this, and they use the number of the
+    dev_sock file descriptor. Thus do not close it: the socket of the next test would get the same
+    number, and the old session would write to it.
+    """
+    session.stop_event.set()
+    session.stop_video()
+    dev_sock.shutdown(socket.SHUT_RDWR)
+    dev_sock.detach()
+    hu_sock.close()
+
+
 class MockTouch:
     def __init__(self) -> None:
         self.extent = (0, 0)
@@ -726,9 +762,7 @@ def test_phone_bridge_dual_mode_e2e() -> None:
             assert (rc, rmt) == (c, aap.MSG_CHANNEL_OPEN_RESP)
 
         # Connect a Sway viewer client to phone-video.sock to verify Sway AA tab streaming
-        viewer_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        viewer_sock.connect(video_sock_path)
-        viewer_sock.settimeout(2.0)
+        viewer_sock = connect_viewer(pbridge, video_sock_path)
 
         # Phone sends SPS/PPS + synthetic IDR NALU marker
         phone_sps_pps = b"\x00\x00\x00\x01\x67PHONE_SPS\x00\x00\x00\x01\x68PHONE_PPS"
@@ -861,10 +895,7 @@ def test_phone_bridge_dual_mode_e2e() -> None:
 
         viewer_sock.close()
         pbridge.stop()
-        session.stop_event.set()
-        session.stop_video()
-        hu_sock.close()
-        dev_sock.close()
+        close_session(session, hu_sock, dev_sock)
 
 
 def test_carplay_bridge_dual_mode_e2e() -> None:
@@ -1062,9 +1093,7 @@ def test_carplay_bridge_dual_mode_e2e() -> None:
         assert car_focused
 
         # 3. Connect Sway viewer & simulate iPhone CarPlay plugging into CPC200-CCPA
-        viewer_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        viewer_sock.connect(video_sock_path)
-        viewer_sock.settimeout(2.0)
+        viewer_sock = connect_viewer(pbridge, video_sock_path)
 
         dongle_send(cp.MSG_SW_VERSION, b"2026.05.12.1422-CCPA\x00")
         dongle_send(cp.MSG_PLUGGED, struct.pack("<II", cp.PHONE_TYPE_CARPLAY, 1))
@@ -1177,11 +1206,8 @@ def test_carplay_bridge_dual_mode_e2e() -> None:
         viewer_sock.close()
         cpbridge.stop()
         pbridge.stop()
-        session.stop_event.set()
-        session.stop_video()
+        close_session(session, hu_sock, dev_sock)
         dongle_sock.close()
-        hu_sock.close()
-        dev_sock.close()
 
 
 def main() -> int:
@@ -1413,10 +1439,7 @@ def main() -> int:
         else:
             raise AssertionError("Did not receive PingResponse")
 
-        session.stop_event.set()
-        session.stop_video()
-        hu_sock.close()
-        dev_sock.close()
+        close_session(session, hu_sock, dev_sock)
     return 0
 
 

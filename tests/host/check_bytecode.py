@@ -49,9 +49,12 @@ def sources(root: Path, skip: set[str]):
         for name in files:
             # a script in the root of a repo is not a module
             source = Path(directory) / name
-            if name.endswith(".py") and not (top and skip):
-                if not source.as_posix().endswith(tuple(SKIP_FILES)):
-                    yield source
+            if (
+                name.endswith(".py")
+                and not (top and skip)
+                and not source.as_posix().endswith(tuple(SKIP_FILES))
+            ):
+                yield source
 
 
 def problem(source: Path) -> str | None:
