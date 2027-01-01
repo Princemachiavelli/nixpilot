@@ -124,6 +124,8 @@ FAULTS = [
     Fault("decoupling_far", "design", lambda b: b.layout(moved("C7", 3)), "C7.1 is"),
     Fault("buck_ground_via", "design", lambda b: no_via(b, 10.9, 9.1), "C13 ground pad: 1 vias"),
     Fault("wire_names", "design", lambda b: pcb_text(b, "W+", "WM"), "Wire names on the bottom side"),
+    Fault("harness_wires_exchanged", "design", lambda b: b.text("harness/comma_v3.yml", "- J2: [4, 5, 6]", "- J2: [5, 4, 6]"), "comma_v3.yml: wrong wires of J2"),
+    Fault("harness_pin_name", "design", lambda b: b.text("harness/common.yml", "[12V, GND, CANH, CANL]", "[12V, GND, CANL, CANH]"), "system.yml: wrong pin names of J1"),
     Fault("document_revision", "design", lambda b: b.text("README.md", "(Rev 2.4)", "(Rev 2.3)"), "README.md does not have the text"),
     Fault("ldo_type", "design", lambda b: b.part("U9", '"XC6206P332MR-G"', '"XC6206P302MR-G"'), "the dropout analysis is for"),
     # --- verify_datasheets.py

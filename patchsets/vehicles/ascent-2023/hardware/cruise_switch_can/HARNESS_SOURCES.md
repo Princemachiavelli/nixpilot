@@ -1,13 +1,16 @@
 # Verified Primary Sources: Subaru Gen2 EyeSight (`Rf21`), Harnesses & Cruise Switch Ladder
 
-This document provides the primary-source verification trail for the KiCad 10 symbol library ([`subaru_eyesight_harness.kicad_sym`](subaru_eyesight_harness.kicad_sym)) and the three ERC-verified harness schematics:
+This document gives the source of each pin number, wire color and resistor value in the harness drawings. The drawings
+are [WireViz](https://github.com/wireviz/WireViz) files: change the `.yml` file, and `build.sh` makes the picture.
 
-| File | Scope | ERC / Net Check |
+| Source | Drawing | Content |
 | --- | --- | --- |
-| [`subaru_eyesight_harness.kicad_sym`](subaru_eyesight_harness.kicad_sym) + [`sym-lib-table`](sym-lib-table) | 7 reusable KiCad 10 symbols: actual 24-pin EyeSight `Rf21` Plug (`TE 1318917-1`) & Cap (`TE 1376103-1`), Comma v3 18P (`Molex 501646-1800`), Konik v1 26P (`Molex 501646-2600`), Steering Cruise Switch Ladder, Interposer PCB Rev 2.4, OBD-C port | Valid KiCad 10 symbol lib |
-| [`harness_comma_subaru_d_v3.kicad_sch`](harness_comma_subaru_d_v3.kicad_sch) ([PDF](manufacturing/harness_comma_subaru_d_v3.pdf), [PNG](manufacturing/harness_comma_subaru_d_v3.png)) | **Variant A:** Comma `Subaru D` (New Gen2 / v3 — 18-pin Molex `501646-1800`) + `Rf21` + Interposer Rev 2.4 + Cruise Ladder | **0 ERC errors**, 29 multi-pin nets, 0 orphans |
-| [`harness_konik_subaru_d_v1_swapped.kicad_sch`](harness_konik_subaru_d_v1_swapped.kicad_sch) ([PDF](manufacturing/harness_konik_subaru_d_v1_swapped.pdf), [PNG](manufacturing/harness_konik_subaru_d_v1_swapped.png)) | **Variant B:** Konik `Subaru D` (Gen1 / v1 — 26-pin Molex `501646-2600` w/ 4-Pair CAN Swap) + `Rf21` + Interposer Rev 2.4 + Cruise Ladder | **0 ERC errors**, 33 multi-pin nets, 0 orphans |
-| [`system_architecture.kicad_sch`](system_architecture.kicad_sch) ([PDF](manufacturing/system_architecture.pdf), [PNG](manufacturing/system_architecture.png)) | **End-to-End System:** Actual EyeSight `Rf21` Camera → Stock Comma v3 (Red Panda) → Swapped Konik v1 (comma 4) → Interposer PCB Rev 2.4 → Vehicle Roof Cap → Steering Wheel Ladder | **0 ERC errors**, 35 multi-pin nets, 0 orphans |
+| [`comma_v3.yml`](harness/comma_v3.yml) | [harness_comma_v3.svg](manufacturing/harness_comma_v3.svg) | **Variant A:** comma `Subaru D` v3 (18-pin Molex `501646-1800`), interposer PCB, steering wheel |
+| [`konik_v1_swapped.yml`](harness/konik_v1_swapped.yml) | [harness_konik_v1_swapped.svg](manufacturing/harness_konik_v1_swapped.svg) | **Variant B:** Konik `Subaru D` v1 (26-pin Molex `501646-2600`) after the exchange of four CAN pairs, interposer PCB, steering wheel |
+| [`system.yml`](harness/system.yml) | [harness_system.svg](manufacturing/harness_system.svg) | **Full system:** camera → comma v3 (Red Panda) → Konik v1 (comma four) → interposer PCB → car |
+| [`common.yml`](harness/common.yml) | — | The connectors and wire groups that all drawings use |
+
+The interposer is Interposer PCB Rev 2.4.
 
 ---
 
@@ -30,10 +33,10 @@ This document provides the primary-source verification trail for the KiCad 10 sy
 
 ### Connector Hardware BOM (Directly from `commaai/hardware` v1 & v3 PDFs)
 
-| Position | Manufacturer & MPN | Series / Pitch | Crimp Contacts | KiCad Symbol (`subaru_eyesight_harness.kicad_sym`) |
+| Position | Manufacturer & MPN | Series / Pitch | Crimp Contacts | Name in `harness/common.yml` |
 | --- | --- | --- | --- | --- |
-| **Camera Plug (mates to EyeSight camera)** | **TE Connectivity `1318917-1`** | AMP TH/.025 (0.64 mm), 24-pos, 2.20 mm pitch | TE `1123343-1` | `Subaru_EyeSight_Rf21_24P_Plug` |
-| **Vehicle Cap (mates to car roof harness)** | **TE Connectivity `1376103-1`** | AMP TH/.025 (0.64 mm), 24-pos, 2.20 mm pitch | TE `1376109-1` | `Subaru_EyeSight_Rf21_24P_Cap` |
+| **Camera Plug (mates to EyeSight camera)** | **TE Connectivity `1318917-1`** | AMP TH/.025 (0.64 mm), 24-pos, 2.20 mm pitch | TE `1123343-1` | `camera` |
+| **Vehicle Cap (mates to car roof harness)** | **TE Connectivity `1376103-1`** | AMP TH/.025 (0.64 mm), 24-pos, 2.20 mm pitch | TE `1376109-1` | `car` |
 
 ### Position of the pins
 
@@ -175,7 +178,7 @@ Before depinning the Konik 26-pin harness or enabling Active MITM on `CRM` (`Pin
 
 ## 6. Independent check of the pin tables (Rev 2.2 review)
 
-The pin tables in `generate_harnesses.py` were compared again with the comma hardware PDFs (v3 and v1), comma hardware issue 18, the 2023 Ascent service manual pages and the dual-harness install document. All pin numbers, wire colors and the H/L assignment of the two CAN pairs agree. The signal names of pins 1, 5, 12 and 13 were corrected to the service manual names.
+The pin tables of the harness drawings were compared again with the comma hardware PDFs (v3 and v1), comma hardware issue 18, the 2023 Ascent service manual pages and the dual-harness install document. All pin numbers, wire colors and the H/L assignment of the two CAN pairs agree. The signal names of pins 1, 5, 12 and 13 were corrected to the service manual names.
 
 Items that the sources do not confirm:
 

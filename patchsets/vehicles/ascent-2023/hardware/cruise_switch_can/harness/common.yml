@@ -1,0 +1,73 @@
+# Connectors and wire groups that the three harness drawings use. build.sh puts this file before each
+# of them. Sources of all pin numbers and colors: ../HARNESS_SOURCES.md
+#
+# Colors (IEC 60757): BK black, BN brown, RD red, OG orange, YE yellow, GN green, BU blue, VT purple,
+# GY grey, WH white, PK pink. Two colors: wire and stripe.
+
+options:
+  fontname: arial
+  template_separator: "~"
+
+templates:
+  # The 24-pin connector at the camera: R137 in the 2023 Ascent manual, Rf21 in other sources. Pins
+  # 3, 6, 15, 17 and 18 are empty.
+  - &rf21
+    pinlabels: [A/S CAN L, P/U1 CAN L, "-", PT11, PT4 heater relay, "-", PT2 CRG, PT1 GND, Ignition, Battery, GND, PT3 thermistor,
+      A/S CAN H, P/U1 CAN H, "-", PT12, "-", "-", PT10 CR+, PT9 CRM, PT8 ignition, PT7 GND, PT6 battery, PT5 thermistor]
+    hide_disconnected_pins: true
+    manufacturer: TE Connectivity
+  - &camera
+    type: EyeSight camera (plug)
+    mpn: 1318917-1
+    notes: Contacts 1123343-1
+  - &car
+    type: Car roof (cap)
+    mpn: 1376103-1
+    notes: Contacts 1376109-1
+  - &box_v3
+    type: Harness box, comma v3
+    manufacturer: Molex
+    mpn: 501646-1800
+    pinlabels: [Car GND, Car ignition, Loop bus 0, Car CAN0 H, Loop bus 0, Car CAN0 L, Car CAN1 L, Car CAN1 H, Cam CAN1 H, Car battery,
+      Cam CAN1 L, Cam battery, Loop bus 2, Cam ignition, Loop bus 2, Cam CAN2 H, Cam GND, Cam CAN2 L]
+    hide_disconnected_pins: true
+    loops: [[3, 5]]
+  - &box_v1
+    type: Harness box, comma v1
+    manufacturer: Molex
+    mpn: 501646-2600
+    pinlabels: [Car GND, Car ignition, Loop bus 0, Car CAN0 H, Loop bus 0, Car CAN0 L, Car PT4, Car CAN1 H, Car PT3, Car CAN1 L, Car PT2 CRG,
+      Car battery, Car PT1, Cam battery, Cam PT1, Cam ignition, Cam PT2 CRG, Cam CAN1 H, Cam PT3, Cam CAN1 L, Cam PT4, Cam CAN2 H,
+      Loop bus 2, Cam CAN2 L, Loop bus 2, Cam GND]
+    hide_disconnected_pins: true
+    loops: [[3, 5]]
+  - &j1
+    type: Interposer J1, power and CAN
+    manufacturer: Molex
+    mpn: 43025-0400
+    pinlabels: [12V, GND, CANH, CANL]
+    notes: Measure the polarity before you connect it
+  - &j2
+    type: Interposer J2, switch lines
+    manufacturer: Molex
+    mpn: 43025-0600
+    pinlabels: [W+, WM, G, E+, EM, G]
+    notes: 3 and 6 are the same net. One of them is sufficient
+  - &wheel
+    type: Steering roll connector i72
+    pins: [11, 12, 4]
+    pinlabels: [CR+, CRM, CRG]
+    notes: Wires of the car
+  # Wires
+  - &wires
+    category: bundle
+    show_name: true
+  - &cut
+    category: bundle
+    colors: [GNWH, VTWH, WH]
+    notes: Pins 19 and 20 are cut. Pin 7 is a tap
+  - &taps
+    category: bundle
+    colors: [BN, BK, PK, BU]
+    notes: Taps on the car side
+

@@ -97,15 +97,9 @@ kicad-cli pcb export svg -o "$mfg/board_bottom.svg" --layers B.Cu,B.SilkS,Edge.C
 rsvg-convert -w 1800 -b white "$mfg/board_top.svg" -o "$mfg/board_top.png"
 rsvg-convert -w 1800 -b white "$mfg/board_bottom.svg" -o "$mfg/board_bottom.png"
 
-echo "== 8. Harness schematics (symbol library, ERC, PDF, PNG)"
-python3 generate_harnesses.py
-# Save in the file format of the installed KiCad
-kicad-cli sym upgrade --force subaru_eyesight_harness.kicad_sym >/dev/null
-for name in harness_comma_subaru_d_v3 harness_konik_subaru_d_v1_swapped system_architecture; do
-  kicad-cli sch upgrade --force "$name.kicad_sch" >/dev/null
-  kicad-cli sch erc --severity-error --exit-code-violations -o "$mfg/erc_$name.rpt" "$name.kicad_sch" >/dev/null
-  kicad-cli sch export pdf -o "$mfg/$name.pdf" "$name.kicad_sch" >/dev/null
-  pdftoppm -png -r 100 -singlefile "$mfg/$name.pdf" "$mfg/$name"
+echo "== 8. Harness drawings (WireViz)"
+for name in comma_v3 konik_v1_swapped system; do
+  wireviz -f s -p harness/common.yml -o "$mfg" -O "harness_$name" "harness/$name.yml" >/dev/null
 done
 
 echo "== Done: all checks passed, outputs are in $mfg/"

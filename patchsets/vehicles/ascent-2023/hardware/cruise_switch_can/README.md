@@ -382,7 +382,7 @@ nix build .#checks.x86_64-linux.cruise-switch-can-checks-test                   
    of known warnings. `build.sh` connects the KiCad libraries in a temporary configuration.
 3. `verify_design.py`: the checks that KiCad and atopile cannot do. ST pin data, the bootloader pin rule,
    input protection, buck converter values, distance from capacitors to their pins, ground vias,
-   wire names, document versions.
+   wire names on the board and in the harness drawings, document versions.
    Then `verify_jlc.py`: JLCPCB package names, land patterns and rotations (see below), and
    `verify_datasheets.py`: each part against the manufacturer data sheet (see below).
 4. `atopile/`: the second source of the circuit (see below). `build.py` examines its value ranges and
@@ -396,10 +396,10 @@ nix build .#checks.x86_64-linux.cruise-switch-can-checks-test                   
    temperature rise of the supply tracks at the trip current of `F1` or the current limit of `U8`.
    Then the EasyEDA Pro project: `kicad-to-easyeda` makes it and `easyeda/check.py` examines it (see below).
 7. PDF and picture export.
-8. `generate_harnesses.py`: harness schematics, ERC, PDF and PNG.
+8. Harness drawings: [WireViz](https://github.com/wireviz/WireViz) makes them from `harness/*.yml`.
 
 The build saves all KiCad files in the format of the installed KiCad (now version 10). Two builds of the
-same source give the same files. The flake check builds the board again and compares 38 design and order
+same source give the same files. The flake check builds the board again and compares 37 design and order
 files with the repository, so an old file is an error.
 
 `tests/` examines the checks: each test puts one error into a copy of the board (an exchanged pin, a reversed
@@ -415,8 +415,8 @@ check. The flake check `cruise-switch-can-checks-test` runs them.
 | Design rules of this board | `cruise_switch_can.kicad_dru` | KiCad DRC (build and board editor) |
 | Placement, tracks, vias, board size | `layout.json` (`route_board.sh` writes the tracks) | `generate_board.py` |
 | Board revision | `BOARD_REV` in `generate_board.py` | silkscreen, schematics, 3D viewer; `verify_design.py` compares the documents |
-| Wire names at `J1` and `J2` | `WIRE_NAMES` in `generate_board.py` | silkscreen, harness schematics; `verify_design.py` compares them with the pins |
-| `Rf21` pins of each wire | `RF21_OF_FUNCTION` in `generate_harnesses.py` | harness schematics |
+| Wire names at `J1` and `J2` | `WIRE_NAMES` in `generate_board.py` | silkscreen; `verify_design.py` compares them with the pins and with the harness drawings |
+| Pins and wires of the harnesses | `harness/*.yml` | harness drawings; `verify_design.py` compares `J1` and `J2` with the board |
 | EyeSight and wheel values, voltage windows | `circuit.py` | `verify_spice.py`, the co-simulation |
 | Data sheet facts | `datasheets.json` | `verify_datasheets.py` |
 | EasyEDA and JLCPCB data | `jlc_parts.json` (`verify_jlc.py --update`) | BOM, `verify_jlc.py`, `verify_datasheets.py` |

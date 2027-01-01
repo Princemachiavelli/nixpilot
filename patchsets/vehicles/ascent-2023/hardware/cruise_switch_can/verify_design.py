@@ -5,7 +5,7 @@
      ROM bootloader drives. The pins are in st_pins.json. To write this file again:
      verify_design.py --update-st-pins
   2. Input protection, buck converter values, capacitor distances and ground vias
-  3. Wire names on the board, and the revision and size in the documents
+  3. Wire names on the board and in the harness drawings, and the revision and size in the documents
 
 The connections and the polarity are in verify_datasheets.py and atopile/compare.py, the resistance of
 the tracks is in verify_copper.py.
@@ -21,6 +21,8 @@ import sys
 import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+import yaml
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -48,6 +50,19 @@ ST_PINS = HERE / "st_pins.json"
 WIRES = {
     "J1": {"1": "12V", "2": "GND", "3": "CANH", "4": "CANL"},
     "J2": {"1": "W+", "2": "WM", "3": "G", "4": "E+", "5": "EM", "6": "G"},
+}
+# The pin of the 24-pin connector at the other end of each wire, in the harness drawings. CAMERA is the
+# EyeSight side and CAR is the wheel side. Written by hand from "Terminals" in README.md.
+WIRE_ENDS = {
+    "J1": {1: ("CAR", 9), 2: ("CAR", 11), 3: ("CAR", 14), 4: ("CAR", 2)},
+    "J2": {
+        1: ("CAR", 19),
+        2: ("CAR", 20),
+        3: ("CAR", 7),
+        4: ("CAMERA", 19),
+        5: ("CAMERA", 20),
+        6: ("CAMERA", 7),
+    },
 }
 # Document -> text that must be in it: board revision and size
 DOCUMENTS = {
@@ -466,6 +481,39 @@ def check_wire_names(rep: Report) -> None:
         rep.error(f"No text with Rev {gb.BOARD_REV} on the bottom side")
 
 
+def pin_numbers(pins: list[int | str]) -> list[int]:
+    """WireViz pins: [1, 4-6] is 1, 4, 5, 6."""
+    ends = [[int(n) for n in str(p).split("-")] for p in pins]
+    return [n for e in ends for n in range(e[0], e[-1] + 1)]
+
+
+def check_harnesses(rep: Report) -> None:
+    """J1 and J2 in the WireViz files: the names of the pins and the other ends of the wires."""
+    common = (HERE / "harness/common.yml").read_text(encoding="utf-8")
+    for path in sorted((HERE / "harness").glob("*.yml")):
+        if path.name == "common.yml":
+            continue
+        doc = yaml.safe_load(common + path.read_text(encoding="utf-8"))
+        wrong = [
+            f"pin names of {ref}"
+            for ref, names in WIRES.items()
+            if doc["connectors"][ref]["pinlabels"] != list(names.values())
+        ]
+        ends: dict[str, dict[int, tuple[str, int]]] = {ref: {} for ref in WIRES}
+        for first, _, last in doc["connections"]:
+            ((a, a_pins),), ((b, b_pins),) = first.items(), last.items()
+            for x, y in zip(pin_numbers(a_pins), pin_numbers(b_pins), strict=True):
+                for ref, pin, end in ((a, x, (b, y)), (b, y, (a, x))):
+                    if ref in ends:
+                        ends[ref][pin] = end
+        wrong += [f"wires of {ref}" for ref in WIRES if ends[ref] != WIRE_ENDS[ref]]
+        rep.check(
+            not wrong,
+            f"harness/{path.name}: J1 and J2 agree with the board",
+            f"harness/{path.name}: wrong {', '.join(wrong)}",
+        )
+
+
 def check_documents(rep: Report) -> None:
     for name, wanted in DOCUMENTS.items():
         doc = (HERE / name).read_text(encoding="utf-8")
@@ -500,6 +548,7 @@ def main() -> int:
     check_decoupling(rep)
     check_ground_vias(rep)
     check_wire_names(rep)
+    check_harnesses(rep)
     check_documents(rep)
     check_ldo(rep)
     return rep.end("VERIFICATION SUMMARY")

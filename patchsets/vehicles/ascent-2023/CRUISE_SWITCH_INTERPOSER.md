@@ -209,7 +209,7 @@ Combine this interposer with the inline Bus-1 Red Panda bridge in [DUAL_BUS_HARN
 > bridge firmware the correct order is: EyeSight camera → **stock** comma harness with the Red Panda → **swapped**
 > Konik harness with the comma four → vehicle. In the other order the comma and the Red Panda are not connected and
 > openpilot cannot steer. Use [HARNESS_SOURCES.md, section 3](hardware/cruise_switch_can/HARNESS_SOURCES.md) and
-> [system_architecture.pdf](hardware/cruise_switch_can/manufacturing/system_architecture.pdf). Other corrections:
+> [harness_system.svg](hardware/cruise_switch_can/manufacturing/harness_system.svg). Other corrections:
 >
 > - In the Konik harness, pin 7 (`CRG`) goes through the harness box (26-pin connector, pins 17 and 11). It is open
 >   when the box is unplugged.

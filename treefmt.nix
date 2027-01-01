@@ -109,8 +109,6 @@ in
       "*.kicad_pcb"
       "*.kicad_pro"
       "*.kicad_sch"
-      "*.kicad_sym"
-      "*/sym-lib-table"
       "*/manufacturing/*"
       "*/3d/cruise_interposer_3d.html"
       "openpilot/lfs.json"

@@ -1,0 +1,55 @@
+# The full system: camera, comma v3 harness with the red panda, Konik v1 harness with the comma four,
+# interposer, car. This order is necessary (HARNESS_SOURCES.md, section 3). Between the two harness
+# boxes, the cap of the first harness and the plug of the second harness are not shown.
+
+metadata:
+  title: Two harnesses, red panda, comma four and the interposer
+
+connectors:
+  CAMERA: {<<: [*camera, *rf21]}
+  BOX A: {<<: *box_v3, notes: "OBD-C port: red panda. Opens A/S CAN"}
+  BOX B: {<<: *box_v1, notes: "OBD-C port: comma four. Opens P/U1 CAN (exchanged CAN pairs)"}
+  CAR: {<<: [*car, *rf21]}
+  J1: {<<: *j1}
+  J2: {<<: *j2}
+  WHEEL: {<<: *wheel}
+
+cables:
+  Camera to box A: {<<: *wires, colors: [GN, OG, BU, PK, BN, RD, BK]}
+  Box A to box B: {<<: *wires, colors: [GN, OG, BU, PK, BN, RD, BK], notes: P/U1 CAN H is black in the Konik harness}
+  Through harness A: {<<: *wires, colors: [VT, WH, GY, YE]}
+  Through both: {<<: *wires, colors: [BUWH, GYWH, BNBK, RDBK, VTBN, WHBK]}
+  Box B to car: {<<: *wires, colors: [GN, OG, BU, BK, BN, RD, BK, VT, WH, GY, YE]}
+  EyeSight side: {<<: *cut}
+  Wheel side: {<<: *cut}
+  Taps: {<<: *taps, colors: [BN, BK, BK, BU]}
+  Car wiring: {<<: *wires, colors: [GNWH, VTWH, WH]}
+
+connections:
+  - - CAMERA: [1, 13, 2, 14, 9, 10, 11]
+    - Camera to box A: [1-7]
+    - BOX A: [18, 16, 11, 9, 14, 12, 17]
+  - - BOX A: [6, 4, 7, 8, 2, 10, 1]
+    - Box A to box B: [1-7]
+    - BOX B: [20, 18, 24, 22, 16, 14, 26]
+  - - CAMERA: [5, 7, 8, 12]
+    - Through harness A: [1-4]
+    - BOX B: [21, 17, 15, 19]
+  - - CAMERA: [4, 16, 21, 22, 23, 24]
+    - Through both: [1-6]
+    - CAR: [4, 16, 21, 22, 23, 24]
+  - - BOX B: [10, 8, 6, 4, 2, 12, 1, 7, 11, 13, 9]
+    - Box B to car: [1-11]
+    - CAR: [1, 13, 2, 14, 9, 10, 11, 5, 7, 8, 12]
+  - - CAMERA: [19, 20, 7]
+    - EyeSight side: [1-3]
+    - J2: [4, 5, 6]
+  - - J2: [1, 2, 3]
+    - Wheel side: [1-3]
+    - CAR: [19, 20, 7]
+  - - J1: [1-4]
+    - Taps: [1-4]
+    - CAR: [9, 11, 14, 2]
+  - - CAR: [19, 20, 7]
+    - Car wiring: [1-3]
+    - WHEEL: [11, 12, 4]

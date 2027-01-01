@@ -120,7 +120,12 @@ def stable_uuids(path: Path) -> None:
 def design_files(root: Path) -> dict[str, str]:
     """Content of the design and order files without the dates."""
     mfg = root / "manufacturing"
-    paths = [*root.glob("*.kicad_*"), *mfg.glob("*.csv"), *(mfg / "gerbers").iterdir()]
+    paths = [
+        *root.glob("*.kicad_*"),
+        *mfg.glob("*.csv"),
+        *mfg.glob("harness_*.svg"),
+        *(mfg / "gerbers").iterdir(),
+    ]
     files = {
         str(p.relative_to(root)): p.read_text(encoding="utf-8")
         for p in paths
