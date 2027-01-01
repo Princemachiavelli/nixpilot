@@ -126,8 +126,9 @@ def design_files(root: Path) -> dict[str, str]:
         for p in paths
         if p.suffix != ".kicad_prl"  # view settings of the KiCad user
     }
-    with zipfile.ZipFile(mfg / "gerbers.zip") as z:
-        files |= {f"gerbers.zip/{n}": z.read(n).decode() for n in z.namelist()}
+    for archive in ("gerbers.zip", "cruise_switch_can.epro2"):
+        with zipfile.ZipFile(mfg / archive) as z:
+            files |= {f"{archive}/{n}": z.read(n).decode() for n in z.namelist()}
     date = re.compile(r"CreationDate|Created by KiCad|^; DRILL file")
     return {
         name: "\n".join(ln for ln in text.splitlines() if not date.search(ln))

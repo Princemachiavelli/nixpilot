@@ -13,6 +13,7 @@
       devShells.pcb = pkgs.mkShell {
         packages = import ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/tools.nix pkgs ++ [
           (import ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/atopile/package.nix pkgs)
+          (import ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/easyeda/package.nix pkgs)
         ];
       };
       devShells.default = pkgs.mkShell {

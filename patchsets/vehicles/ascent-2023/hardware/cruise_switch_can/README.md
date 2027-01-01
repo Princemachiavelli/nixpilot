@@ -114,6 +114,22 @@ All files are in [`manufacturing/`](manufacturing/).
    directly on a 26 AWG wire, use 43030-0010 (26–30 AWG, insulation 1.27 mm maximum). Measure the Konik
    wire first. Order spare contacts.
 
+### EasyEDA Pro project
+
+Some tools and coupons of JLCPCB need an EasyEDA Pro project. For these, use
+[`manufacturing/cruise_switch_can.epro2`](manufacturing/cruise_switch_can.epro2). In the other cases, order with the
+files above: they need no conversion.
+
+1. In EasyEDA Pro: **File → Import → EasyEDA (Professional)**, and select the file.
+2. Open the PCB and run the DRC. It must show no error. "Rebuild copper" is not necessary: the file has the same copper
+   areas as the Gerber files.
+3. Order from EasyEDA. The board options and the placement checks are the same as above. Compare the position of `J1`
+   and `J2` carefully: EasyEDA includes the locating holes when it calculates the center of a part, so its CPL has a
+   `Mid X` that is 0.47 mm smaller than in `cpl_jlcpcb.csv`. All other rows are equal. If the viewer shows these two
+   parts at the wrong position, upload `cpl_jlcpcb.csv`.
+
+Do not change the board in EasyEDA: the build makes this file again from the KiCad files.
+
 ## Terminals
 
 The signal names are on the bottom side of the board, adjacent to each pin.
@@ -375,11 +391,12 @@ nix build .#checks.x86_64-linux.cruise-switch-can-board-test                    
 6. Gerber and drill export. Then `verify_gerber.py`, a bare-board test: it reads only `gerbers.zip`, the
    CPL and the BOM, finds the connected copper, and compares it with the design. It also measures the
    gaps, holes, mask and paste, and puts each part on the board at its CPL position.
+   Then the EasyEDA Pro project: `easyeda/convert.py` makes it and `easyeda/check.py` examines it (see below).
 7. PDF and picture export.
 8. `generate_harnesses.py`: harness schematics, ERC, PDF and PNG.
 
 The build saves all KiCad files in the format of the installed KiCad (now version 10). Two builds of the
-same source give the same files. The flake check builds the board again and compares 36 design and order
+same source give the same files. The flake check builds the board again and compares 38 design and order
 files with the repository, so an old file is an error.
 
 ### Where each fact comes from
@@ -397,7 +414,7 @@ files with the repository, so an old file is an error.
 | Data sheet facts | `datasheets.json` | `verify_datasheets.py` |
 | EasyEDA and JLCPCB data | `jlc_parts.json` (`verify_jlc.py --update`) | BOM, `verify_jlc.py`, `verify_datasheets.py` |
 | MCU pin functions | `st_pins.json` (`verify_design.py --update-st-pins`) | `verify_design.py` |
-| Tool versions | `tools.nix` and `flake.lock` | `nix develop .#pcb`, the flake checks |
+| Tool versions | `tools.nix`, `atopile/package.nix`, `easyeda/package.nix` and `flake.lock` | `nix develop .#pcb`, the flake checks |
 | Firmware pins and thresholds | `pins.h`, `logic.h` | `tools/check_board.py` compares them with the board and `circuit.py` |
 
 ### Second source of the circuit (atopile)
@@ -463,6 +480,27 @@ EasyEDA pin names, and `verify_datasheets.py` compares them with the data sheet.
 After you add or change a part, run `verify_jlc.py --update`, review the diff of the lock file, and
 run `build.sh`. `verify_jlc.py` needs `python3` and the KiCad footprint
 library, and `curl` for `--update` and `--live`.
+
+### EasyEDA Pro conversion
+
+`easyeda/convert.py` uses the KiCad converter of EasyEDA
+([kicad-to-easyeda-eprj3](https://github.com/easyeda/kicad-to-easyeda-eprj3), version 1.0.9, fixed by a hash in
+`easyeda/package.nix`). The same KiCad files always give the same project: `easyeda/deterministic.js` replaces the
+random numbers and the clock.
+
+The converter alone is not sufficient for this board. For example, it opens `NT1`, makes round holes from the slots of
+`J3`, and puts the copper areas 0.1 mm too near to other copper. The start of `convert.py` has the full list and the
+script corrects each fault. If you change the version, read the list again.
+
+`easyeda/check.py` does not use `convert.py`. It draws each layer from the EasyEDA records and compares it with
+`gerbers.zip`. It compares the objects and nets with the KiCad files
+([EasyEDA_conv](https://github.com/fireostendere/EasyEDA_conv), a reader by a different author), and the part data with
+the BOM and the CPL. It also runs the format check of EasyEDA.
+
+The build cannot run the EasyEDA editor. On 2027-01-01 the project was examined with EasyEDA Pro 4.1.148 for Linux: DRC
+without errors, no open connection, also after "Rebuild copper". The Gerber files, the netlist and the BOM from the editor
+were equal to ours. Do this again after a change of the converter version. The schematic check of the editor
+gives the warning "object outside sheet" for parts that are in the frame. It has no effect on the board.
 
 ### Data sheets
 

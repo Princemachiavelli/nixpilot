@@ -69,6 +69,10 @@ rm -f "$gerbers"/*.gbrjob
 echo "== 6b. Bare-board test of the order files (gerbers.zip and the CPL)"
 python3 verify_gerber.py
 
+echo "== 6c. The board as an EasyEDA Pro project, and its comparison with KiCad and with the order files"
+easyeda-python easyeda/convert.py "$mfg/cruise_switch_can.epro2"
+easyeda-python easyeda/check.py "$mfg/cruise_switch_can.epro2"
+
 echo "== 7. Schematic PDF and board pictures"
 kicad-cli sch export pdf -o "$mfg/schematic.pdf" cruise_switch_can.kicad_sch >/dev/null
 kicad-cli pcb export svg -o "$mfg/board_top.svg" --layers F.Cu,F.SilkS,Edge.Cuts \
