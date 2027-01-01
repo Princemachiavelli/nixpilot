@@ -483,35 +483,36 @@ library, and `curl` for `--update` and `--live`.
 
 ### EasyEDA Pro conversion
 
-`kicad-to-easyeda` is our fork of the KiCad converter of EasyEDA
-([kicad-to-easyeda-eprj3](https://github.com/easyeda/kicad-to-easyeda-eprj3), version 1.0.9, Apache-2.0). The original
-is not sufficient for this board. For example, it opens `NT1`, makes round holes from the slots of `J3`, and puts the
-copper areas 0.1 mm too near to other copper. It also has random IDs and the time of the conversion in its output. In
-the fork, the same KiCad files always give the same project.
+`kicad-to-easyeda` is [our fork](https://github.com/Princemachiavelli/kicad-to-easyeda-eprj3/tree/nixpilot-main) of the
+KiCad converter of EasyEDA ([kicad-to-easyeda-eprj3](https://github.com/easyeda/kicad-to-easyeda-eprj3), version 1.0.9,
+Apache-2.0). The original is not sufficient for this board. For example, it opens `NT1`, makes round holes from the slots
+of `J3`, and puts the copper areas 0.1 mm too near to other copper. It also has random IDs and the time of the conversion
+in its output. In the fork, the same KiCad files always give the same project.
 
-The fork is the directory [`easyeda/patches`](easyeda/patches): one patch for each commit, and each commit has one
-correction or one option with its tests. `easyeda/package.nix` applies the patches to the original and runs all tests.
-The patches are made for the original project: they contain nothing about this board.
+Our commits are on the branch `nixpilot-main`
+([list](https://github.com/easyeda/kicad-to-easyeda-eprj3/compare/v1.0.9...Princemachiavelli:kicad-to-easyeda-eprj3:nixpilot-main)).
+Each commit has one correction or one option with its tests, and contains nothing about this board.
+`easyeda/package.nix` gets one revision of the fork and runs all its tests.
 
-- **To change the fork:** make a Git checkout of the original at the version in `package.nix`, run
-  `git am easyeda/patches/*.patch`, change or add commits, and write the patches again with
-  `git format-patch --binary --no-signature --zero-commit -N`.
-- **To use a new version of the original:** do the same with `git rebase` on the new version, and change `package.nix`.
-  Delete the patches that the original has accepted.
-- **To send a correction to the original:** use `git cherry-pick` on its `main` branch. Patch 0001 (the test helper) is
-  necessary for all others. These patches also need the patches in the second column:
+- **To change the fork:** change or add commits on `nixpilot-main`, push the branch, and write the new revision and hash in
+  `package.nix` (`nix flake prefetch github:Princemachiavelli/kicad-to-easyeda-eprj3/REVISION` shows the hash).
+- **To use a new version of the original:** do a `git rebase` of `nixpilot-main` on the new version. Delete the commits
+  that the original has accepted.
+- **To send a correction to the original:** make a branch from its `main` branch and use `git cherry-pick`. The first
+  commit (the test helper) is necessary for all others. These commits also need the commits in the second column. The
+  numbers are the sequence in `git log --reverse v1.0.9..nixpilot-main`:
 
-  | Patch | Needs |
+  | Commit | Needs |
   | --- | --- |
-  | 0005 mask and paste | 0004 |
-  | 0012 no-connect, 0013 sheet size, 0016 linked parts | 0002 |
-  | 0014 format check | 0004, 0005 |
-  | 0015 title block, 0017 command line | 0009 |
-  | 0019 `--bom` | 0002, 0009, 0016, 0017 |
-  | 0021 `--cpl`, 0022 `--kicad-cli`, 0023 reproducible output, 0024 `.epro2` | in this sequence, after 0018, 0019 and 0020 |
-  | 0025 circles | 0007 |
+  | 5 mask and paste | 4 corner radius |
+  | 12 no-connect, 13 sheet size, 16 linked parts | 2 NUL separator |
+  | 14 format check | 4, 5 |
+  | 15 title block, 17 command line | 9 copper fills |
+  | 19 `--bom` | 2, 9, 16, 17 |
+  | 21 `--cpl`, 22 `--kicad-cli`, 23 reproducible output, 24 `.epro2` | in this sequence, after 18, 19 and 20 |
+  | 25 circles | 7 filled shapes |
 
-  The others need only patch 0001.
+  The others need only the first commit.
 
 `easyeda/check.py` does not use code of the converter. It draws each layer from the EasyEDA records and compares it with
 `gerbers.zip`. It compares the objects and nets with the KiCad files
