@@ -48,7 +48,7 @@ The board is 10 % smaller (45 × 40 mm, was 50 × 40 mm).
 3. **Four M3 holes** at the corners, 3.5 mm from the edges. They have no connection to `GND`, and no
    copper within 3.2 mm of the center.
 4. **Placement.** `J1` and `J3` moved up to make space for the holes. `C1` is not in front of the latch
-   of `J2`. `verify_design.py` examines this.
+   of `J2`. A rule in `cruise_switch_can.kicad_dru` examines this.
 5. **Routing.** `route_board.sh --only NETS --no-vias` routes the USB and CAN tracks first and
    locks them. The router then connects the other nets.
 
@@ -74,8 +74,9 @@ smaller than Rev 2.2 (50 × 40 mm, was 98 × 66 mm).
    tracks, and `generate_board.py` uses this file. After a change of the parts or the placement,
    run `route_board.sh`, then `build.sh`. The tracks of the crystal, +5V, USB and CAN and the ground
    vias of the buck converter are locked
-   (`critical_tracks`): the router cannot change them. `verify_design.py` stops the build if a
-   critical net has a via, is too long, or has too much resistance, or if a via is in a pad.
+   (`critical_tracks`): the router cannot change them. The rules in `cruise_switch_can.kicad_dru` stop
+   the build if a critical net has a via or is too long, or if a via is in a pad. `verify_design.py`
+   examines the resistance of +5V.
 7. **USB connector.** The front of `J3` is 0.2 mm outside the left board edge, so that the plug goes
    fully in.
 8. **Logo.** The top silkscreen has the DuckPilot logo. `make_logo.py` writes `logo.json`.
@@ -280,7 +281,8 @@ only the voltage sense of the probe. Do not supply the board from `TP1`.
   approx. 5.0 V. The relay then possibly releases, which is the bypass (safe) state.
 - **Relay pick-up voltage when hot.** The HFD4/5 coil needs 3.75 V at 23 °C, which is
   approx. 4.7 V at a coil temperature of 85 °C (estimate). The +5V rail is 4.87 V minimum from
-  the buck converter (approx. 4.76 V at -40 °C), which is sufficient to approx. 99 °C coil temperature. A
+  the buck converter (approx. 4.76 V at -40 °C), which is sufficient to approx. 99 °C coil temperature. The
+  atopile calculation has all tolerances at their worst value: 4.72 V, sufficient to approx. 89 °C. A
   coil that was on is hotter than the air. If the relay does not operate, the board stays in bypass. Hongfa recommends the 4.5 V coil for a 5 V transistor drive; JLCPCB does
   not stock the HFD4/4.5-SR.
 - **`L1` is rated 1.0 A.** The LMR16006X limits at 1.2 A typical (1.7 A maximum). A continuous
@@ -353,16 +355,21 @@ nix build .#checks.x86_64-linux.cruise-switch-can-board-test                    
 
 `build.sh` does these steps and stops on the first failure:
 
-1. `generate_board.py`: PCB, schematic, BOM, CPL. The PCB pads get the pin names of the KiCad symbols.
-2. KiCad DRC (`manufacturing/drc_errors.txt`; all warnings are in `manufacturing/drc_all.txt`).
-3. `verify_design.py`: pin names against the ST pin data, polarity, fail-safe nets, the
-   bootloader pin rule, input protection, buck converter values and loop estimate, capacitor
-   distances.
-   Then `verify_jlc.py`: JLCPCB package names, land patterns and rotations (see below), and
-   `verify_datasheets.py`: each part against the manufacturer data sheet (see below).
-4. `verify_erc.py`: KiCad ERC and schematic-to-PCB netlist comparison.
+1. `generate_board.py`: PCB, schematic (`generate_schematic.py`), BOM, CPL. The PCB pads get the pin
+   names of the KiCad symbols. Then KiCad ERC. A net with only one label is an error.
+2. KiCad DRC with `--schematic-parity`: it compares the parts, values, footprints and nets of the schematic
+   with the PCB. The rules of this board are in `cruise_switch_can.kicad_dru`: width of the supply tracks,
+   length and vias of the critical nets, vias in pads, screw heads, position of `J3`, space at the
+   `J2` latch. The KiCad board editor uses the same rules.
    Then `kicad_libs.py check`: the build stops on each DRC or ERC warning that is not in its list
    of known warnings. `build.sh` connects the KiCad libraries in a temporary configuration.
+3. `verify_design.py`: the checks that KiCad and atopile cannot do. ST pin data, the bootloader pin rule,
+   input protection, buck converter values, distance from capacitors to their pins, ground vias,
+   resistance of +5V, wire names, document versions.
+   Then `verify_jlc.py`: JLCPCB package names, land patterns and rotations (see below), and
+   `verify_datasheets.py`: each part against the manufacturer data sheet (see below).
+4. `atopile/`: the second source of the circuit (see below). `build.py` examines its value ranges and
+   `compare.py` compares its parts, values and nets with the KiCad schematic.
 5. `verify_spice.py`: ngspice analysis of the ladder, the sense inputs, the power tree and
    the supply input pulse.
 6. Gerber and drill export. Then `verify_gerber.py`, a bare-board test: it reads only `gerbers.zip`, the
@@ -372,7 +379,7 @@ nix build .#checks.x86_64-linux.cruise-switch-can-board-test                    
 8. `generate_harnesses.py`: harness schematics, ERC, PDF and PNG.
 
 The build saves all KiCad files in the format of the installed KiCad (now version 10). Two builds of the
-same source give the same files. The flake check builds the board again and compares 35 design and order
+same source give the same files. The flake check builds the board again and compares 36 design and order
 files with the repository, so an old file is an error.
 
 ### Where each fact comes from
@@ -380,6 +387,8 @@ files with the repository, so an old file is an error.
 | Fact | Source | Used by |
 | --- | --- | --- |
 | Parts, values, LCSC numbers, pin → net | `generate_board.py` (`COMPONENTS`) | all files and checks, the ngspice models, the Renode co-simulation |
+| The same circuit, second source | `atopile/interposer.ato`, `atopile/parts/parts.ato` | only `atopile/compare.py` |
+| Design rules of this board | `cruise_switch_can.kicad_dru` | KiCad DRC (build and board editor) |
 | Placement, tracks, vias, board size | `layout.json` (`route_board.sh` writes the tracks) | `generate_board.py` |
 | Board revision | `BOARD_REV` in `generate_board.py` | silkscreen, schematics, 3D viewer; `verify_design.py` compares the documents |
 | Wire names at `J1` and `J2` | `WIRE_NAMES` in `generate_board.py` | silkscreen, harness schematics; `verify_design.py` compares them with the pins |
@@ -390,6 +399,22 @@ files with the repository, so an old file is an error.
 | MCU pin functions | `st_pins.json` (`verify_design.py --update-st-pins`) | `verify_design.py` |
 | Tool versions | `tools.nix` and `flake.lock` | `nix develop .#pcb`, the flake checks |
 | Firmware pins and thresholds | `pins.h`, `logic.h` | `tools/check_board.py` compares them with the board and `circuit.py` |
+
+### Second source of the circuit (atopile)
+
+`atopile/interposer.ato` describes the full circuit a second time, in the language of
+[atopile](https://atopile.io). The author (a separate Claude agent) had only the function, the terminal tables,
+the MCU pin map, the part list and the data sheets, and did not see `generate_board.py` or the schematic.
+`compare.py` compares the parts, LCSC numbers, footprints, values and nets with the KiCad schematic. The
+39 value ranges (for example the buck output, the switch resistances that EyeSight sees and the coil voltage) are
+calculated with all tolerances.
+
+- **If you change the circuit, change the two sources by hand**, from the data sheet. Do not copy one from the
+  other: then the comparison finds nothing.
+- The connections, pin functions and equations are independent. The list of parts, the references and the
+  MCU pin map are not: an error there is in the two sources.
+- atopile makes no placement and no tracks here. The layout comes only from `layout.json`.
+- `KNOWN` in `atopile/build.py` has the three ranges that are not in their limits, with the reasons.
 
 ### See one part and its traces
 

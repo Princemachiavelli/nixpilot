@@ -1,0 +1,9 @@
+requires-atopile: ">=0.15.0"
+paths:
+  src: ./
+  layout: ./layouts
+builds:
+  default:
+    entry: interposer.ato:App
+    hide_designators: true
+    standardize_designators: false # atopile cannot do this for the test pad footprint

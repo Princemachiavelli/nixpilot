@@ -1,4 +1,4 @@
-ERC report (2026-12-31T22:14:48, Encoding UTF8)
+ERC report (2026-12-31T23:20:05, Encoding UTF8)
 Report includes: Errors, Warnings, Exclusions
 
 ***** Sheet /
@@ -42,7 +42,6 @@ Report includes: Errors, Warnings, Exclusions
  ** ERC messages: 12  Errors 0  Warnings 12
 
  ** Ignored checks:
-    - Global label only appears once in the schematic
     - Four connection points are joined together
     - SPICE model issue
     - Assigned footprint doesn't match footprint filters

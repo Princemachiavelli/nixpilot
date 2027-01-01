@@ -24,7 +24,20 @@
         "min_text_thickness": 0.15,
         "min_via_diameter": 0.5,
         "solder_mask_min_width": 0.0
+      },
+      "rule_severities": {
+        "duplicate_footprints": "error",
+        "extra_footprint": "error",
+        "footprint_symbol_field_mismatch": "error",
+        "footprint_symbol_mismatch": "error",
+        "missing_footprint": "error",
+        "net_conflict": "error"
       }
+    }
+  },
+  "erc": {
+    "rule_severities": {
+      "single_global_label": "error"
     }
   },
   "meta": {

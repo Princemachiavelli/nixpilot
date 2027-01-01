@@ -1,0 +1,707 @@
+#pragma experiment("TRAITS")
+#pragma experiment("BRIDGE_CONNECT")
+import has_designator
+import has_net_name_suggestion
+from "parts/parts.ato" import AO3400A
+from "parts/parts.ato" import C_100n
+from "parts/parts.ato" import C_100u_50V
+from "parts/parts.ato" import C_10u_25V
+from "parts/parts.ato" import C_10u_50V
+from "parts/parts.ato" import C_12p
+from "parts/parts.ato" import DSS210
+from "parts/parts.ato" import DSS34
+from "parts/parts.ato" import D_1N4148WS
+from "parts/parts.ato" import HEADER_2
+from "parts/parts.ato" import HFD4_5_SR
+from "parts/parts.ato" import LED_RED
+from "parts/parts.ato" import LED_WHITE
+from "parts/parts.ato" import LMR16006X
+from "parts/parts.ato" import MICROFIT_4
+from "parts/parts.ato" import MICROFIT_6
+from "parts/parts.ato" import NET_TIE
+from "parts/parts.ato" import PESD1CAN
+from "parts/parts.ato" import PTC_500mA
+from "parts/parts.ato" import R_100k
+from "parts/parts.ato" import R_10k
+from "parts/parts.ato" import R_120
+from "parts/parts.ato" import R_120_0603
+from "parts/parts.ato" import R_12k
+from "parts/parts.ato" import R_1k
+from "parts/parts.ato" import R_220
+from "parts/parts.ato" import R_2k
+from "parts/parts.ato" import R_2k2
+from "parts/parts.ato" import R_3k9
+from "parts/parts.ato" import R_47
+from "parts/parts.ato" import R_5k1
+from "parts/parts.ato" import R_820
+from "parts/parts.ato" import SLH0704S470MTT
+from "parts/parts.ato" import SMBJ33A
+from "parts/parts.ato" import STM32G0B1RBT6
+from "parts/parts.ato" import TEST_PAD
+from "parts/parts.ato" import TJA1042T_3
+from "parts/parts.ato" import TS_1088
+from "parts/parts.ato" import TYPE_C_31_M_12
+from "parts/parts.ato" import X322516MLB4SI
+from "parts/parts.ato" import XC6206P332MR
+
+# Second source of the cruise switch interposer. The connections are from the requirements and the
+# data sheets, not from the schematic.
+
+module App:
+    # --- Nets with more than one block
+    signal GND
+    trait GND has_net_name_suggestion<name="GND", level="EXPECTED">
+    signal CRG  # return of the switch lines of the vehicle
+    trait CRG has_net_name_suggestion<name="CRG", level="EXPECTED">
+    signal V5
+    trait V5 has_net_name_suggestion<name="+5V", level="EXPECTED">
+    signal V3V3
+    trait V3V3 has_net_name_suggestion<name="+3V3", level="EXPECTED">
+    signal CANH
+    signal CANL
+    signal WHL_CR_P
+    signal WHL_CRM
+    signal ES_CR_P
+    trait ES_CR_P has_net_name_suggestion<name="ES_CR_P", level="EXPECTED">
+    signal ES_CRM
+    trait ES_CRM has_net_name_suggestion<name="ES_CRM", level="EXPECTED">
+
+    # --- Connectors (REQUIREMENTS, Terminals)
+    j1 = new MICROFIT_4
+    trait j1 has_designator<designator="J1">
+    signal V12_IN
+    j1.C1 ~ V12_IN
+    j1.C2 ~ GND
+    j1.C3 ~ CANH
+    j1.C4 ~ CANL
+    j2 = new MICROFIT_6
+    trait j2 has_designator<designator="J2">
+    j2.C1 ~ WHL_CR_P
+    j2.C2 ~ WHL_CRM
+    j2.C3 ~ CRG
+    j2.C4 ~ ES_CR_P
+    j2.C5 ~ ES_CRM
+    j2.C6 ~ CRG
+    # The switch current of the vehicle goes back through CRG. Only the net tie connects CRG to GND
+    nt1 = new NET_TIE
+    trait nt1 has_designator<designator="NT1">
+    CRG ~> nt1 ~> GND
+
+    # --- 12 V input
+    f1 = new PTC_500mA
+    trait f1 has_designator<designator="F1">
+    d1 = new DSS34
+    trait d1 has_designator<designator="D1">
+    signal V12_FUSED
+    signal VIN
+    V12_IN ~> f1 ~> V12_FUSED ~> d1 ~> VIN
+    # The TVS is between F1 and D1. With a negative input it conducts as a diode: F1 limits the current,
+    # and D1 (VRRM 40 V) does not get the negative pulses of the vehicle
+    d2 = new SMBJ33A
+    trait d2 has_designator<designator="D2">
+    d2.K ~ V12_FUSED
+    d2.A ~ GND
+    # The capacitors are after D1: C1 is polarized
+    c1 = new C_100u_50V
+    trait c1 has_designator<designator="C1">
+    c1.P ~ VIN
+    c1.N ~ GND
+    c2 = new C_100n
+    trait c2 has_designator<designator="C2">
+    VIN ~> c2 ~> GND
+    c13 = new C_10u_50V
+    trait c13 has_designator<designator="C13">
+    VIN ~> c13 ~> GND
+
+    # --- Buck converter (LMR16006 Figure 9)
+    u8 = new LMR16006X
+    trait u8 has_designator<designator="U8">
+    signal SW
+    signal BUCK_OUT
+    trait BUCK_OUT has_net_name_suggestion<name="BUCK_OUT", level="EXPECTED">
+    signal FB
+    u8.VIN ~ VIN
+    u8.GND ~ GND
+    u8.SW ~ SW
+    u8.FB ~ FB
+    # u8.SHDN is open: this enables the converter (data sheet, Pin Functions)
+    c20 = new C_100n
+    trait c20 has_designator<designator="C20">
+    u8.CB ~> c20 ~> SW
+    d3 = new DSS210
+    trait d3 has_designator<designator="D3">
+    GND ~> d3 ~> SW
+    l1 = new SLH0704S470MTT
+    trait l1 has_designator<designator="L1">
+    SW ~> l1 ~> BUCK_OUT
+    c3 = new C_10u_50V
+    trait c3 has_designator<designator="C3">
+    BUCK_OUT ~> c3 ~> GND
+    c4 = new C_10u_50V
+    trait c4 has_designator<designator="C4">
+    BUCK_OUT ~> c4 ~> GND
+    # The divider is before D4: 5.36 V is the output of the converter, not of the 5 V rail
+    r36 = new R_12k
+    trait r36 has_designator<designator="R36">
+    r37 = new R_2k
+    trait r37 has_designator<designator="R37">
+    BUCK_OUT ~> r36 ~> FB ~> r37 ~> GND
+
+    # --- 5 V rail from the buck converter or USB, and 3.3 V
+    signal USB_VBUS
+    d4 = new DSS34
+    trait d4 has_designator<designator="D4">
+    BUCK_OUT ~> d4 ~> V5
+    d5 = new DSS34
+    trait d5 has_designator<designator="D5">
+    USB_VBUS ~> d5 ~> V5
+    u9 = new XC6206P332MR
+    trait u9 has_designator<designator="U9">
+    u9.VIN ~ V5
+    u9.VOUT ~ V3V3
+    u9.VSS ~ GND
+    c5 = new C_10u_25V
+    trait c5 has_designator<designator="C5">
+    V5 ~> c5 ~> GND
+    c6 = new C_10u_25V
+    trait c6 has_designator<designator="C6">
+    V3V3 ~> c6 ~> GND
+
+    # --- MCU supply, clock, reset and boot
+    u10 = new STM32G0B1RBT6
+    trait u10 has_designator<designator="U10">
+    u10.VDD ~ V3V3
+    u10.VSS ~ GND
+    u10.VBAT ~ V3V3  # no battery: VBAT has the same supply as VDD
+    u10.VREF_P ~ V3V3  # ratiometric: the wheel pull-ups have the same supply
+    c7 = new C_100n
+    trait c7 has_designator<designator="C7">
+    V3V3 ~> c7 ~> GND
+    c10 = new C_10u_25V
+    trait c10 has_designator<designator="C10">
+    V3V3 ~> c10 ~> GND
+    x1 = new X322516MLB4SI
+    trait x1 has_designator<designator="X1">
+    signal OSC_IN
+    signal OSC_OUT
+    OSC_IN ~ u10.PF0_OSC_IN
+    OSC_IN ~ x1.XTAL1
+    OSC_OUT ~ u10.PF1_OSC_OUT
+    OSC_OUT ~ x1.XTAL2
+    x1.CASE1 ~ GND
+    x1.CASE2 ~ GND
+    c8 = new C_12p
+    trait c8 has_designator<designator="C8">
+    OSC_IN ~> c8 ~> GND
+    c9 = new C_12p
+    trait c9 has_designator<designator="C9">
+    OSC_OUT ~> c9 ~> GND
+    # NRST has an internal pull-up (DS13560 Figure 27: 100 nF)
+    c15 = new C_100n
+    trait c15 has_designator<designator="C15">
+    sw2 = new TS_1088
+    trait sw2 has_designator<designator="SW2">
+    signal NRST
+    trait NRST has_net_name_suggestion<name="NRST", level="EXPECTED">
+    u10.PF2_NRST ~ NRST
+    NRST ~> c15 ~> GND
+    NRST ~> sw2 ~> GND
+    # SW1 pulls BOOT0 high through R35. R25 holds it low
+    sw1 = new TS_1088
+    trait sw1 has_designator<designator="SW1">
+    r35 = new R_1k
+    trait r35 has_designator<designator="R35">
+    r25 = new R_10k
+    trait r25 has_designator<designator="R25">
+    signal SWCLK_BOOT0
+    trait SWCLK_BOOT0 has_net_name_suggestion<name="SWCLK_BOOT0", level="EXPECTED">
+    u10.PA14_BOOT0 ~ SWCLK_BOOT0
+    V3V3 ~> sw1 ~> r35 ~> SWCLK_BOOT0 ~> r25 ~> GND
+    signal SWDIO
+    u10.PA13_SWDIO ~ SWDIO
+    tp1 = new TEST_PAD
+    trait tp1 has_designator<designator="TP1">
+    tp1.P ~ V3V3
+    tp2 = new TEST_PAD
+    trait tp2 has_designator<designator="TP2">
+    tp2.P ~ SWDIO
+    tp3 = new TEST_PAD
+    trait tp3 has_designator<designator="TP3">
+    tp3.P ~ SWCLK_BOOT0
+    tp4 = new TEST_PAD
+    trait tp4 has_designator<designator="TP4">
+    tp4.P ~ NRST
+    tp5 = new TEST_PAD
+    trait tp5 has_designator<designator="TP5">
+    tp5.P ~ GND
+
+    # --- LEDs, active high
+    r26 = new R_220
+    trait r26 has_designator<designator="R26">
+    led1 = new LED_WHITE
+    trait led1 has_designator<designator="LED1">
+    signal LED_STAT
+    u10.PD6 ~ LED_STAT
+    LED_STAT ~> r26 ~> led1 ~> GND
+    r27 = new R_1k
+    trait r27 has_designator<designator="R27">
+    led2 = new LED_RED
+    trait led2 has_designator<designator="LED2">
+    signal LED_CAN
+    u10.PC12 ~ LED_CAN
+    LED_CAN ~> r27 ~> led2 ~> GND
+
+    # --- USB-C device. The MCU has the D+ pull-up and the series resistance (DS13560 Table 80)
+    j3 = new TYPE_C_31_M_12
+    trait j3 has_designator<designator="J3">
+    signal USB_DP
+    signal USB_DM
+    j3.VBUS ~ USB_VBUS
+    j3.GND ~ GND
+    j3.SHELL ~ GND  # not in the requirements. The USB-C specification connects the shell to ground
+    USB_DP ~ j3.DP1
+    USB_DP ~ j3.DP2
+    USB_DP ~ u10.PA12_USB_DP
+    USB_DM ~ j3.DN1
+    USB_DM ~ j3.DN2
+    USB_DM ~ u10.PA11_USB_DM
+    # Each CC pin has its own Rd: with one resistor on the two pins some cables give no VBUS
+    r22 = new R_5k1
+    trait r22 has_designator<designator="R22">
+    j3.CC1 ~> r22 ~> GND
+    r23 = new R_5k1
+    trait r23 has_designator<designator="R23">
+    j3.CC2 ~> r23 ~> GND
+
+    # --- CAN
+    u7 = new TJA1042T_3
+    trait u7 has_designator<designator="U7">
+    signal CAN_TX
+    signal CAN_RX
+    signal CAN_STB
+    u7.TXD ~ CAN_TX
+    u10.PB9 ~ CAN_TX
+    u7.RXD ~ CAN_RX
+    u10.PB8 ~ CAN_RX
+    u7.STB ~ CAN_STB
+    u10.PB5 ~ CAN_STB
+    u7.CANH ~ CANH
+    u7.CANL ~ CANL
+    u7.GND ~ GND
+    u7.VCC ~ V5
+    u7.VIO ~ V3V3  # levels of TXD, RXD and STB for the MCU (data sheet 7.3.2)
+    c14 = new C_100n
+    trait c14 has_designator<designator="C14">
+    V5 ~> c14 ~> GND
+    c19 = new C_100n
+    trait c19 has_designator<designator="C19">
+    V3V3 ~> c19 ~> GND
+    # The pull-up goes to VIO, which is the limit for the voltage on STB
+    r34 = new R_10k
+    trait r34 has_designator<designator="R34">
+    V3V3 ~> r34 ~> CAN_STB
+    d7 = new PESD1CAN
+    trait d7 has_designator<designator="D7">
+    d7.IO1 ~ CANH
+    d7.IO2 ~ CANL
+    d7.COM ~ GND
+    r24 = new R_120_0603
+    trait r24 has_designator<designator="R24">
+    jp1 = new HEADER_2
+    trait jp1 has_designator<designator="JP1">
+    CANH ~> r24 ~> jp1 ~> CANL
+
+    # --- Bypass relay. Common = wheel, NC = EyeSight, NO = sense input of the board.
+    # The two poles are equal: pole 1 is for CR+ and pole 2 for CRM
+    k1 = new HFD4_5_SR
+    trait k1 has_designator<designator="K1">
+    signal SENSE_CR_P
+    signal SENSE_CRM
+    k1.COM1 ~ WHL_CR_P
+    k1.NC1 ~ ES_CR_P
+    k1.NO1 ~ SENSE_CR_P
+    k1.COM2 ~ WHL_CRM
+    k1.NC2 ~ ES_CRM
+    k1.NO2 ~ SENSE_CRM
+    signal COIL_LOW
+    signal RELAY_GATE
+    k1.COIL_P ~ V5
+    k1.COIL_N ~ COIL_LOW
+    d6 = new D_1N4148WS
+    trait d6 has_designator<designator="D6">
+    COIL_LOW ~> d6 ~> V5
+    q1 = new AO3400A
+    trait q1 has_designator<designator="Q1">
+    q1.D ~ COIL_LOW
+    q1.S ~ GND
+    q1.G ~ RELAY_GATE
+    # R21 is at the gate: the relay stays off also if R20 is open
+    r20 = new R_1k
+    trait r20 has_designator<designator="R20">
+    r21 = new R_10k
+    trait r21 has_designator<designator="R21">
+    signal RELAY_EN
+    u10.PC6 ~ RELAY_EN
+    RELAY_EN ~> r20 ~> RELAY_GATE ~> r21 ~> GND
+
+    # --- Wheel sense (relay on)
+    r11 = new R_1k
+    trait r11 has_designator<designator="R11">
+    V3V3 ~> r11 ~> SENSE_CR_P
+    r28 = new R_10k
+    trait r28 has_designator<designator="R28">
+    c16 = new C_100n
+    trait c16 has_designator<designator="C16">
+    signal ADC_WHL_CR_P
+    SENSE_CR_P ~> r28 ~> ADC_WHL_CR_P ~> c16 ~> GND
+    u10.PA5 ~ ADC_WHL_CR_P
+    r12 = new R_1k
+    trait r12 has_designator<designator="R12">
+    V3V3 ~> r12 ~> SENSE_CRM
+    r30 = new R_10k
+    trait r30 has_designator<designator="R30">
+    c17 = new C_100n
+    trait c17 has_designator<designator="C17">
+    signal ADC_WHL_CRM
+    SENSE_CRM ~> r30 ~> ADC_WHL_CRM ~> c17 ~> GND
+    u10.PA0 ~ ADC_WHL_CRM
+
+    # --- EyeSight monitors. They refer to GND because GND is the reference of the ADC
+    r32 = new R_100k
+    trait r32 has_designator<designator="R32">
+    r33 = new R_100k
+    trait r33 has_designator<designator="R33">
+    c18 = new C_100n
+    trait c18 has_designator<designator="C18">
+    signal ADC_ES_CR_P
+    ES_CR_P ~> r32 ~> ADC_ES_CR_P ~> r33 ~> GND
+    ADC_ES_CR_P ~> c18 ~> GND
+    u10.PA4 ~ ADC_ES_CR_P
+    r40 = new R_100k
+    trait r40 has_designator<designator="R40">
+    r41 = new R_100k
+    trait r41 has_designator<designator="R41">
+    c21 = new C_100n
+    trait c21 has_designator<designator="C21">
+    signal ADC_ES_CRM
+    ES_CRM ~> r40 ~> ADC_ES_CRM ~> r41 ~> GND
+    ADC_ES_CRM ~> c21 ~> GND
+    u10.PA1 ~ ADC_ES_CRM
+
+    # --- Idle resistors and simulated buttons: line, resistors, drain. The source goes to CRG: the
+    # current of EyeSight then does not go through the ground plane. The gate pull-downs hold each
+    # MOSFET off when the MCU is in reset (its pins are then analog inputs)
+    signal CH_IDLE
+    trait CH_IDLE has_net_name_suggestion<name="CH_IDLE", level="EXPECTED">
+    u10.PC7 ~ CH_IDLE
+    r39 = new R_10k
+    trait r39 has_designator<designator="R39">
+    CH_IDLE ~> r39 ~> GND
+    q2 = new AO3400A
+    trait q2 has_designator<designator="Q2">
+    r13 = new R_3k9
+    trait r13 has_designator<designator="R13">
+    r14 = new R_120
+    trait r14 has_designator<designator="R14">
+    ES_CR_P ~> r13 ~> r14 ~> q2.D
+    q2.S ~ CRG
+    q2.G ~ CH_IDLE
+    q9 = new AO3400A
+    trait q9 has_designator<designator="Q9">
+    r15 = new R_3k9
+    trait r15 has_designator<designator="R15">
+    r16 = new R_120
+    trait r16 has_designator<designator="R16">
+    ES_CRM ~> r15 ~> r16 ~> q9.D
+    q9.S ~ CRG
+    q9.G ~ CH_IDLE
+    q3 = new AO3400A
+    trait q3 has_designator<designator="Q3">
+    r7 = new R_2k2
+    trait r7 has_designator<designator="R7">
+    r8 = new R_120
+    trait r8 has_designator<designator="R8">
+    ES_CR_P ~> r7 ~> r8 ~> q3.D
+    q3.S ~ CRG
+    q3.G ~ CH_RES
+    signal CH_RES
+    u10.PB2 ~ CH_RES
+    r1 = new R_10k
+    trait r1 has_designator<designator="R1">
+    CH_RES ~> r1 ~> GND
+    q4 = new AO3400A
+    trait q4 has_designator<designator="Q4">
+    r9 = new R_220
+    trait r9 has_designator<designator="R9">
+    r10 = new R_47
+    trait r10 has_designator<designator="R10">
+    ES_CR_P ~> r9 ~> r10 ~> q4.D
+    q4.S ~ CRG
+    q4.G ~ CH_SET
+    signal CH_SET
+    u10.PB0 ~ CH_SET
+    r2 = new R_10k
+    trait r2 has_designator<designator="R2">
+    CH_SET ~> r2 ~> GND
+    q5 = new AO3400A
+    trait q5 has_designator<designator="Q5">
+    r17 = new R_820
+    trait r17 has_designator<designator="R17">
+    ES_CR_P ~> r17 ~> q5.D
+    q5.S ~ CRG
+    q5.G ~ CH_DIST_UP
+    signal CH_DIST_UP
+    u10.PC4 ~ CH_DIST_UP
+    r3 = new R_10k
+    trait r3 has_designator<designator="R3">
+    CH_DIST_UP ~> r3 ~> GND
+    q6 = new AO3400A
+    trait q6 has_designator<designator="Q6">
+    q6.D ~ ES_CR_P
+    q6.S ~ CRG
+    q6.G ~ CH_DIST_DN
+    signal CH_DIST_DN
+    u10.PB1 ~ CH_DIST_DN
+    r4 = new R_10k
+    trait r4 has_designator<designator="R4">
+    CH_DIST_DN ~> r4 ~> GND
+    q7 = new AO3400A
+    trait q7 has_designator<designator="Q7">
+    q7.D ~ ES_CRM
+    q7.S ~ CRG
+    q7.G ~ CH_MAIN
+    signal CH_MAIN
+    u10.PC5 ~ CH_MAIN
+    r5 = new R_10k
+    trait r5 has_designator<designator="R5">
+    CH_MAIN ~> r5 ~> GND
+    q8 = new AO3400A
+    trait q8 has_designator<designator="Q8">
+    r18 = new R_820
+    trait r18 has_designator<designator="R18">
+    ES_CRM ~> r18 ~> q8.D
+    q8.S ~ CRG
+    q8.G ~ CH_LKAS
+    signal CH_LKAS
+    u10.PC3 ~ CH_LKAS
+    r6 = new R_10k
+    trait r6 has_designator<designator="R6">
+    CH_LKAS ~> r6 ~> GND
+
+    # --- Value ranges. X must be in X_limits for all tolerances
+
+    # VOUT = VFB x (1 + R1 / R2). Limits: V5 limits plus the voltage of D4 (5.05 V = 4.5 + 0.55)
+    buck_out: V
+    assert buck_out is u8.feedback_voltage * (1 + r36.resistance / r37.resistance)
+    buck_out_limits: V
+    assert buck_out_limits within 5.05V to 5.68V
+    # TJA1042 VCC 4.5 V to 5.5 V. This is in the limits of U9 (4.3 V to 6.0 V)
+    v5: V
+    assert v5 is buck_out - d4.forward_voltage
+    v5_limits: V
+    assert v5_limits within 4.5V to 5.5V
+    # The same limits with USB. VBUS: 4.40 V (USB 2.0, 7.2.2) to 5.5 V (USB-C)
+    vbus: V
+    assert vbus within 4.4V to 5.5V
+    v5_usb: V
+    assert v5_usb is vbus - d5.forward_voltage
+    v5_usb_limits: V
+    assert v5_usb_limits within 4.5V to 5.5V
+    # Pick-up voltage at 85 C: 3.75 V x (1 + 0.0039 / K x 62 K) = 4.66 V. Maximum voltage: 10 V.
+    # D4 at 0.2 A: 0.33 V (Figure 3) x 1.1 (maximum / typical at 3 A)
+    d4_hot: V
+    assert d4_hot within 0.18V to 0.36V
+    coil_voltage_hot: V
+    assert coil_voltage_hot is buck_out - d4_hot
+    coil_voltage_hot_limits: V
+    assert coil_voltage_hot_limits within 4.66V to 10V
+    # 150 mA: IO of D6, which gets the coil current at switch-off. Q1 permits 4.7 A
+    coil_current: A
+    assert coil_current is v5 / k1.coil_resistance
+    coil_current_limits: A
+    assert coil_current_limits within 0mA to 150mA
+    # Minimum: 80 ns is a typical value, thus x 1.5. Maximum: duty cycle 96 % at 805 kHz
+    on_time_36v: s
+    assert on_time_36v is buck_out / (36V * u8.frequency)
+    on_time_36v_limits: s
+    assert on_time_36v_limits within 120ns to 1190ns
+    # Equations 2 and 4 at 36 V and 0.6 A. 1.0 A: IDC of L1
+    inductor_peak: A
+    assert inductor_peak is 0.6A + buck_out * (1 - buck_out / 36V) / (2 * l1.inductance * u8.frequency)
+    inductor_peak_limits: A
+    assert inductor_peak_limits within 0A to 1A
+    # Load: MCU 14 mA, wheel pull-ups 7 mA, LEDs 5 mA, gates 3 mA, VIO 1 mA.
+    # Limit: 250 mW at 25 C, linear to 0 at 125 C, gives 100 mW at 85 C
+    i_3v3: A
+    assert i_3v3 within 5mA to 30mA
+    ldo_power: W
+    assert ldo_power is (v5 - u9.output_voltage) * i_3v3
+    ldo_power_limits: W
+    assert ldo_power_limits within 0mW to 100mW
+
+    # TVS against the absolute maximum of VIN of U8 (65 V)
+    u8_peak: V
+    assert u8_peak is d2.clamp_voltage - d1.forward_voltage
+    u8_peak_limits: V
+    assert u8_peak_limits within 0V to 65V
+    # TVS against the rated voltage of C1. C2 and C13 permit 2.5 x 50 V for 1 s to 5 s
+    c1_peak: V
+    assert c1_peak is d2.clamp_voltage - d1.forward_voltage
+    c1_peak_limits: V
+    assert c1_peak_limits within 0V to 50V
+    # VRRM of D1 with 16 V on C1 and a negative input that D2 clamps
+    d1_reverse: V
+    assert d1_reverse is 16V + d2.forward_voltage
+    d1_reverse_limits: V
+    assert d1_reverse_limits within 0V to 40V
+    # CAN TVS against the limit of CANH and CANL (TJA1042 Table 5, also for transients)
+    can_peak: V
+    assert can_peak is d7.clamp_voltage * 1
+    can_peak_limits: V
+    assert can_peak_limits within 0V to 58V
+    # ISO 11898-2: 100 Ohm to 130 Ohm
+    can_termination: ohm
+    assert can_termination is r24.resistance * 1
+    can_termination_limits: ohm
+    assert can_termination_limits within 100ohm to 130ohm
+
+    # Rd of a USB-C sink: 5.1 kOhm +/-10 %
+    usb_cc1: ohm
+    assert usb_cc1 is r22.resistance * 1
+    usb_cc1_limits: ohm
+    assert usb_cc1_limits within 5.1kohm +/- 10%
+    usb_cc2: ohm
+    assert usb_cc2 is r23.resistance * 1
+    usb_cc2_limits: ohm
+    assert usb_cc2_limits within 5.1kohm +/- 10%
+
+    # 8 mA: output current of the MCU. 0.1 mA: light is possible to see (approx. 3 mcd for LED1)
+    led_stat: A
+    assert led_stat is (u9.output_voltage - led1.forward_voltage) / (r26.resistance + u10.output_resistance)
+    led_stat_limits: A
+    assert led_stat_limits within 0.1mA to 8mA
+    led_can: A
+    assert led_can is (u9.output_voltage - led2.forward_voltage) / (r27.resistance + u10.output_resistance)
+    led_can_limits: A
+    assert led_can_limits within 0.1mA to 8mA
+
+    # Gate drive: RDS(on) has a specification from 2.5 V, VGS maximum is 12 V
+    gate_relay: V
+    assert gate_relay is (u9.output_voltage - u10.output_drop) / (1 + r20.resistance / r21.resistance)
+    gate_relay_limits: V
+    assert gate_relay_limits within 2.5V to 12V
+    gate_button: V
+    assert gate_button is u9.output_voltage - u10.output_drop
+    gate_button_limits: V
+    assert gate_button_limits within 2.5V to 12V
+    # BOOT0 / VDD with SW1 closed: VIH is 0.7 x VDD
+    boot0_level: dimensionless
+    assert boot0_level is 1 / (1 + r35.resistance * (1 / r25.resistance + 1 / u10.pull_down))
+    boot0_level_limits: dimensionless
+    assert boot0_level_limits within 0.7 to 1
+
+    # Resistance that EyeSight sees. Limits: value of the service manual (REQUIREMENTS) +/-5 %.
+    # The monitor divider (200 kOhm) is also in parallel
+    es_idle_cr_p: ohm
+    assert es_idle_cr_p is 1 / (1 / (r13.resistance + r14.resistance + q2.on_resistance) + 1 / (r32.resistance + r33.resistance))
+    es_idle_cr_p_limits: ohm
+    assert es_idle_cr_p_limits within 4kohm +/- 5%
+    es_idle_crm: ohm
+    assert es_idle_crm is 1 / (1 / (r15.resistance + r16.resistance + q9.on_resistance) + 1 / (r40.resistance + r41.resistance))
+    es_idle_crm_limits: ohm
+    assert es_idle_crm_limits within 4kohm +/- 5%
+    es_res: ohm
+    assert es_res is 1 / (1 / (r13.resistance + r14.resistance + q2.on_resistance) + 1 / (r32.resistance + r33.resistance) + 1 / (r7.resistance + r8.resistance + q3.on_resistance))
+    es_res_limits: ohm
+    assert es_res_limits within 1.47kohm +/- 5%
+    es_set: ohm
+    assert es_set is 1 / (1 / (r13.resistance + r14.resistance + q2.on_resistance) + 1 / (r32.resistance + r33.resistance) + 1 / (r9.resistance + r10.resistance + q4.on_resistance))
+    es_set_limits: ohm
+    assert es_set_limits within 250ohm +/- 5%
+    es_dist_up: ohm
+    assert es_dist_up is 1 / (1 / (r13.resistance + r14.resistance + q2.on_resistance) + 1 / (r32.resistance + r33.resistance) + 1 / (r17.resistance + q5.on_resistance))
+    es_dist_up_limits: ohm
+    assert es_dist_up_limits within 680ohm +/- 5%
+    es_lkas: ohm
+    assert es_lkas is 1 / (1 / (r15.resistance + r16.resistance + q9.on_resistance) + 1 / (r40.resistance + r41.resistance) + 1 / (r18.resistance + q8.on_resistance))
+    es_lkas_limits: ohm
+    assert es_lkas_limits within 680ohm +/- 5%
+    # DIST- and MAIN: less than 1 Ohm. Two contacts of J2 have 30 mOhm each
+    j2_contacts: ohm
+    assert j2_contacts within 0ohm to 60mohm
+    es_dist_dn: ohm
+    assert es_dist_dn is q6.on_resistance + j2_contacts
+    es_dist_dn_limits: ohm
+    assert es_dist_dn_limits within 0ohm to 1ohm
+    es_main: ohm
+    assert es_main is q7.on_resistance + j2_contacts
+    es_main_limits: ohm
+    assert es_main_limits within 0ohm to 1ohm
+
+    # Wheel sense: ADC value / full scale = 1 / (1 + R11 / wheel), wheel +/-5 %. The limits are in the
+    # middle between two buttons: thus the firmware can always identify them. R12 has the same values
+    wheel_idle: ohm
+    assert wheel_idle within 4kohm +/- 5%
+    sense_idle: dimensionless
+    assert sense_idle is 1 / (1 + r11.resistance / wheel_idle)
+    sense_idle_limits: dimensionless
+    assert sense_idle_limits within 0.7 to 0.9
+    wheel_res: ohm
+    assert wheel_res within 1.47kohm +/- 5%
+    sense_res: dimensionless
+    assert sense_res is 1 / (1 + r11.resistance / wheel_res)
+    sense_res_limits: dimensionless
+    assert sense_res_limits within 0.5 to 0.7
+    wheel_dist_up: ohm
+    assert wheel_dist_up within 680ohm +/- 5%
+    sense_dist_up: dimensionless
+    assert sense_dist_up is 1 / (1 + r11.resistance / wheel_dist_up)
+    sense_dist_up_limits: dimensionless
+    assert sense_dist_up_limits within 0.3 to 0.5
+    wheel_set: ohm
+    assert wheel_set within 250ohm +/- 5%
+    sense_set: dimensionless
+    assert sense_set is 1 / (1 + r11.resistance / wheel_set)
+    sense_set_limits: dimensionless
+    assert sense_set_limits within 0.105 to 0.3
+    wheel_dist_dn: ohm
+    assert wheel_dist_dn within 1mohm to 1ohm
+    sense_dist_dn: dimensionless
+    assert sense_dist_dn is 1 / (1 + r11.resistance / wheel_dist_dn)
+    sense_dist_dn_limits: dimensionless
+    assert sense_dist_dn_limits within 0 to 0.105
+    # Corner of R28 and C16. Assumption: 5 x RC is not more than 10 ms (80 Hz), sample rate 1 kHz (500 Hz)
+    sense_source: ohm
+    assert sense_source within 0ohm to 1.02kohm
+    sense_corner: Hz
+    assert sense_corner is 1 / (2 * 3.14159 * (r28.resistance + sense_source) * c16.capacitance)
+    sense_corner_limits: Hz
+    assert sense_corner_limits within 80Hz to 500Hz
+    # REQUIREMENTS: line / 2. 2 % for two resistors of 1 %
+    monitor_cr_p: dimensionless
+    assert monitor_cr_p is 1 / (1 + r32.resistance / r33.resistance)
+    monitor_cr_p_limits: dimensionless
+    assert monitor_cr_p_limits within 0.49 to 0.51
+    monitor_crm: dimensionless
+    assert monitor_crm is 1 / (1 + r40.resistance / r41.resistance)
+    monitor_crm_limits: dimensionless
+    assert monitor_crm_limits within 0.49 to 0.51
+    # 7 x RC (0.1 %). Assumption: a short press is 100 ms. The read-back must wait for this time
+    monitor_settle: s
+    assert monitor_settle is 7 * c18.capacitance / (1 / r32.resistance + 1 / r33.resistance)
+    monitor_settle_limits: s
+    assert monitor_settle_limits within 0ms to 100ms
+
+    # Crystal: CL 9 pF. Assumption: motional capacitance 10 fF. Then these limits are +/-100 ppm
+    stray: F
+    assert stray within 2pF to 5pF
+    crystal_load: F
+    assert crystal_load is 1 / (1 / c8.capacitance + 1 / c9.capacitance) + stray
+    crystal_load_limits: F
+    assert crystal_load_limits within 6.7pF to 12.8pF
+    # Start of the oscillator: gmcrit = 4 x ESR / X^2 must be less than 1.5 mA/V (DS13560 Table 42), with
+    # X = 1 / (2 pi f x (C0 + CL)). For an ESR of 50 Ohm, X must be more than 365 Ohm
+    hse_reactance: ohm
+    assert hse_reactance is 1 / (2 * 3.14159 * 16MHz * (x1.shunt_capacitance + crystal_load))
+    hse_reactance_limits: ohm
+    assert hse_reactance_limits within 365ohm to 10kohm

@@ -6,7 +6,7 @@ The normal build (build.sh) uses the tracks in layout.json, so its output does n
 
 The critical nets do not depend on the router. "critical_tracks" and "critical_vias" in
 layout.json are manual tracks. They are locked: the router connects the other nets around them.
-verify_design.py stops the build if a critical net does not obey its limits.
+The rules in cruise_switch_can.kicad_dru stop the build if a critical net does not obey its limits.
 The router uses one thread, so the same input always gives the same tracks.
 
 The router does not know which nets are important. Thus route these nets first and lock them:

@@ -64,6 +64,10 @@ Done on 2026-12-31 (by Claude, from the manufacturer data sheets and not from th
       relay (polarized coil, NC = bypass), MOSFETs, switch ladder with tolerances.
 - [x] **Independent tests of the files**: a bare-board test reads only `gerbers.zip`, the CPL and the BOM, and finds the
       same 62 nets as the design.
+- [x] **Second source of the circuit in atopile**: written again from the data sheets by an author who did not see the
+      schematic. 94 parts and all nets are equal to the KiCad schematic. 36 of 39 value ranges are in their limits with all
+      tolerances; the other three are the known limits below. See the
+      [board README](hardware/cruise_switch_can/README.md#second-source-of-the-circuit-atopile).
 - [x] **The checks find errors**: wrong values, LCSC codes, pins, rotations, labels, tracks and old files were put in
       on purpose. Each one stops the build or the flake check.
 - [x] **One source for each fact**: see the table in the
@@ -77,14 +81,17 @@ To do by you:
 
 Known limits that do not stop this order (details in the board README, "Limits and open items"): no ESD parts on
 USB and no clamp parts on the switch lines, `C1` and `C13` are rated 50 V (worst simulated pulse 55 V to 59 V for less
-than 50 µs), `L1` has a lower current rating than the limit of `U8`.
+than 50 µs), `L1` has a lower current rating than the limit of `U8`, CAN with only USB power is not guaranteed
+(+5V can be below the 4.5 V minimum of `U7`), `D7` clamps at 70 V (above the 58 V static limit of `U7`, below its
+75 V limit for pulse 2a).
 
 ## 3. Order files and JLCPCB
 
 Done on 2026-12-31:
 
-- [x] `build.sh`: DRC and ERC (0 errors, all warnings known), data sheets, JLCPCB data, ngspice, bare-board test.
-- [x] Flake check `cruise-switch-can-board-test`: a new build gives the same 35 design and order files.
+- [x] `build.sh`: DRC with the rules of this board, schematic parity and ERC (0 errors, all warnings known), data sheets,
+      atopile comparison, JLCPCB data, ngspice, bare-board test.
+- [x] Flake check `cruise-switch-can-board-test`: a new build gives the same 36 design and order files.
 - [x] Firmware: host tests (881 checks) and the Renode co-simulation (102 checks).
 - [x] `verify_jlc.py --live`: the 39 parts in the catalog agree with the lock file.
 - [x] Orientation of each polarized part, calculated from the CPL and the EasyEDA footprints.
@@ -99,6 +106,10 @@ To do by you, on the order day:
   nix develop .#pcb -c python3 patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/verify_jlc.py --live
   ```
 
+- [ ] JLCDFM, before the order: upload `gerbers.zip`, `bom_jlcpcb.csv` and `cpl_jlcpcb.csv` to
+      [dfm.jlcpcb.com](https://dfm.jlcpcb.com) (free). It examines the traces, mask, drills, silkscreen and assembly with
+      the limits of JLCPCB. We found no proof that the order page does the same analysis, so do it as a separate step.
+      Examine each error and warning. Expected warnings: silkscreen at the board edge (`J3`), `D4` near `D1`.
 - [ ] Upload `gerbers.zip`, `bom_jlcpcb.csv` and `cpl_jlcpcb.csv` from
       [manufacturing/](hardware/cruise_switch_can/manufacturing/). Select 4 layers, 1.6 mm, 1 oz outer copper, green
       solder mask, tented vias, top side assembly. JLCPCB must show 45 × 40 mm and 4 layers.

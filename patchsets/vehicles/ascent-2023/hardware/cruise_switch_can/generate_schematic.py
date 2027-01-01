@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Generate a real-symbol KiCad 10 schematic from official /nix/store/*kicad-symbols*
-and run KiCad's native C++ ERC (kicad-cli sch erc) + schematic-to-PCB parity check!"""
+"""Draw the KiCad schematic from the part list of generate_board.py, with the symbols of the KiCad
+libraries. generate_board.py calls this file.
+
+This file does not examine the schematic. build.sh does that with kicad-cli: ERC, and DRC with
+--schematic-parity, which compares the schematic with the board."""
 
 from __future__ import annotations
 
 import math
 import re
-import subprocess
 import sys
-import tempfile
 import uuid
 from pathlib import Path
 
@@ -282,7 +283,7 @@ def place_blocks(
     return positions, frames
 
 
-def build_real_erc_schematic(out_path: Path) -> None:
+def build_schematic(out_path: Path) -> None:
     sym_root = find_sym_root()
 
     needed_syms: dict[
@@ -417,129 +418,3 @@ def build_real_erc_schematic(out_path: Path) -> None:
     print(
         f"Generated real-symbol KiCad schematic: {out_path} ({len(needed_syms)} official KiCad library symbols)"
     )
-
-
-def iter_sexpr_blocks(txt: str, prefix: str):
-    pos = 0
-    while True:
-        idx = txt.find(prefix, pos)
-        if idx == -1:
-            break
-        d = 0
-        j = idx
-        while j < len(txt):
-            if txt[j] == "(":
-                d += 1
-            elif txt[j] == ")":
-                d -= 1
-                if d == 0:
-                    yield txt[idx : j + 1]
-                    pos = j + 1
-                    break
-            j += 1
-        else:
-            break
-
-
-def check_netlist_parity(erc_sch: Path, pcb_path: Path) -> int:
-    with tempfile.TemporaryDirectory() as tmp:
-        net_path = Path(tmp) / "schematic.net"
-        subprocess.run(
-            ["kicad-cli", "sch", "export", "netlist", "--format", "kicadsexpr"]
-            + ["-o", str(net_path), str(erc_sch)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        net_txt = net_path.read_text()
-    nets_section_idx = net_txt.find("\t(nets\n")
-    assert nets_section_idx != -1, "Missing (nets section in KiCad netlist"
-    sch_nets: dict[str, set[tuple[str, str]]] = {}
-    for blk in iter_sexpr_blocks(net_txt[nets_section_idx:], "\t\t(net\n"):
-        mn = re.search(r'\(name\s+"([^"]+)"\)', blk)
-        if not mn:
-            continue
-        nname = mn.group(1).lstrip("/")
-        if nname.startswith("unconnected-"):
-            continue
-        nodes = set(
-            re.findall(
-                r'\(node\s+\(ref\s+"([^"]+)"\)\s+\(pin\s+"([^"]+)"\)', blk, re.DOTALL
-            )
-        )
-        nodes = {(r, p) for (r, p) in nodes if not r.startswith("#FLG")}
-        if nodes:
-            sch_nets[nname] = nodes
-
-    pcb_txt = pcb_path.read_text()
-    pcb_nets: dict[str, set[tuple[str, str]]] = {}
-    for fblk in iter_sexpr_blocks(pcb_txt, "\t(footprint "):
-        mref = re.search(r'\(property\s+"Reference"\s+"([^"]+)"', fblk)
-        if not mref:
-            continue
-        ref = mref.group(1)
-        for pblk in iter_sexpr_blocks(fblk, "(pad "):
-            mpn = re.search(r'\(pad\s+"([^"]+)"', pblk)
-            mnet = re.search(r'\(net\s+(?:\d+\s+)?"([^"]+)"\)', pblk)
-            if mpn and mnet and mnet.group(1):
-                pcb_nets.setdefault(mnet.group(1), set()).add((ref, mpn.group(1)))
-
-    mism = 0
-    all_n = sorted(set(sch_nets) | set(pcb_nets))
-    assert len(all_n) >= 60, f"Expected >= 60 nets, parsed only {len(all_n)}"
-    for n in all_n:
-        s = sch_nets.get(n, set())
-        p = pcb_nets.get(n, set())
-        if s != p:
-            print(
-                f"  [FAIL] Net {n}: sch-only={sorted(s - p)}, pcb-only={sorted(p - s)}"
-            )
-            mism += 1
-    print(
-        f"Schematic-to-PCB Netlist Parity ({len(all_n)} nets, {sum(len(v) for v in sch_nets.values())} pin connections): {mism} mismatches"
-    )
-    return mism
-
-
-def main() -> int:
-    erc_sch = HERE / "cruise_switch_can.kicad_sch"
-    erc_rpt = HERE / "manufacturing" / "erc_report.txt"
-    build_real_erc_schematic(erc_sch)
-    # Save in the file format of the installed KiCad, so that the checks use the final file
-    subprocess.run(
-        ["kicad-cli", "sch", "upgrade", "--force", str(erc_sch)],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-
-    print("\n=== Running KiCad 10 Native C++ ERC (kicad-cli sch erc) ===")
-    subprocess.run(
-        ["kicad-cli", "sch", "erc", "--severity-all", "-o", str(erc_rpt), str(erc_sch)],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    rpt = erc_rpt.read_text()
-    non_lib = [
-        ln
-        for ln in rpt.splitlines()
-        if ln.startswith("[")
-        and "lib_symbol_issues" not in ln
-        and "footprint_link_issues" not in ln
-        and "lib_symbol_mismatch" not in ln  # kicad_libs.py check examines these
-    ]
-    print(f"ERC non-library electrical issues: {len(non_lib)}")
-    for ln in non_lib:
-        print(" ", ln)
-    for ln in rpt.splitlines():
-        if "ERC messages:" in ln:
-            print(ln.strip())
-
-    print("\n=== Running Real-Symbol Schematic vs .kicad_pcb Netlist Parity ===")
-    mism = check_netlist_parity(erc_sch, HERE / "cruise_switch_can.kicad_pcb")
-    return 1 if (non_lib or mism) else 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

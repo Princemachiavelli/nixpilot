@@ -1,0 +1,51 @@
+(version 1)
+# Design rules of this board. kicad-cli and the KiCad board editor read this file automatically.
+# The limits of the PCB manufacturer are in cruise_switch_can.kicad_pro.
+# "kicad_libs.py check" stops if a rule names a net or a part that is not on the board.
+
+# --- Track width: supply current and voltage drop
+(rule "power_width"
+  (condition "A.NetName == '+12V_IGN' || A.NetName == '+12V_FUSED' || A.NetName == '+12V_PROT' || A.NetName == '+5V_BUCK' || A.NetName == '+5V' || A.NetName == 'BUCK_SW'")
+  (constraint track_width (min 0.4mm)))
+
+# --- Critical nets: short, and on one layer
+(rule "crystal_length"
+  (condition "A.NetName == 'OSC_IN' || A.NetName == 'OSC_OUT'")
+  (constraint length (max 8mm)))
+(rule "buck_switch_length"
+  (condition "A.NetName == 'BUCK_SW'")
+  (constraint length (max 12mm)))
+(rule "usb_length"
+  (condition "A.NetName == 'USB_DP' || A.NetName == 'USB_DM'")
+  (constraint length (max 18mm)))
+(rule "can_length"
+  (condition "A.NetName == 'CAN_H' || A.NetName == 'CAN_L'")
+  (constraint length (max 22mm)))
+(rule "critical_no_vias"
+  (condition "A.NetName == 'OSC_IN' || A.NetName == 'OSC_OUT' || A.NetName == 'BUCK_SW' || A.NetName == 'USB_DP' || A.NetName == 'USB_DM' || A.NetName == 'CAN_H' || A.NetName == 'CAN_L'")
+  (constraint via_count (max 0)))
+
+# --- A via in a solder pad takes the solder away from the joint. Test pads have no part.
+(rule "via_in_pad"
+  (condition "A.Type == 'Via' && B.Type == 'Pad' && B.Pad_Type == 'SMD' && !B.memberOfFootprint('TP*')")
+  (constraint physical_hole_clearance (min 0.1mm)))
+
+# --- Screw head 6.4 mm in diameter (3.2 mm hole), and 0.3 mm of free space to a solder pad
+(rule "screw_head"
+  (condition "A.Type == 'Pad' && A.memberOfFootprint('H*') && B.Type == 'Pad'")
+  (constraint physical_hole_clearance (min 1.9mm)))
+
+# --- USB-C: the plug body must not touch the board before the plug is fully in the socket. The
+# front of the shell is 3.65 mm from the footprint origin. It must be 0 to 0.5 mm outside the left
+# board edge (x = 0). KiCad keeps the rotation of 270 degrees as -90.
+(rule "usb_front"
+  (condition "A.Type == 'Footprint' && A.Reference == 'J3'")
+  (constraint assertion "A.Position_X >= 3.15mm && A.Position_X <= 3.65mm && A.Orientation == -90deg"))
+
+# --- J2: a finger must press the latch. C1 is the only part that is higher than the latch.
+(rule "latch_access"
+  (condition "A.Type == 'Footprint' && A.Reference == 'C1' && A.intersectsArea('J2_LATCH')")
+  (constraint disallow footprint))
+(rule "latch_side"
+  (condition "A.Type == 'Footprint' && A.Reference == 'J2'")
+  (constraint assertion "A.Orientation == -90deg"))

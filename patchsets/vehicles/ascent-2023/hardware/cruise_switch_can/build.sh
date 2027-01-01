@@ -18,15 +18,26 @@ python3 kicad_libs.py setup "$KICAD_CONFIG_HOME"
 
 echo "== 1. Generate the PCB, the schematic, the BOM and the CPL"
 python3 generate_board.py
+# Save in the file format of the installed KiCad
+kicad-cli sch upgrade --force cruise_switch_can.kicad_sch >/dev/null
 
-echo "== 2. KiCad DRC (errors stop the build; zones are filled and saved)"
-kicad-cli pcb drc --refill-zones --save-board --severity-error --exit-code-violations \
+echo "== 1b. KiCad ERC"
+kicad-cli sch erc --severity-all -o "$mfg/erc_report.txt" cruise_switch_can.kicad_sch >/dev/null
+
+echo "== 2. KiCad DRC with the rules of cruise_switch_can.kicad_dru, and the comparison of the"
+echo "      schematic with the PCB (errors stop the build; zones are filled and saved)"
+kicad-cli pcb drc --schematic-parity --refill-zones --save-board --severity-error \
+  --exit-code-violations \
   -o "$mfg/drc_errors.txt" cruise_switch_can.kicad_pcb
 # Full report with warnings, for review (does not stop the build)
-kicad-cli pcb drc --severity-all -o "$mfg/drc_all.txt" cruise_switch_can.kicad_pcb >/dev/null || true
+kicad-cli pcb drc --schematic-parity --severity-all -o "$mfg/drc_all.txt" \
+  cruise_switch_can.kicad_pcb >/dev/null
 python3 kicad_libs.py uuids cruise_switch_can.kicad_pcb
 
-echo "== 3. Netlist, pinout and placement rules"
+echo "== 2b. All DRC and ERC warnings are known, and the DRC rules name real nets and parts"
+python3 kicad_libs.py check
+
+echo "== 3. MCU pins, input protection, buck converter, placement and documents"
 python3 verify_design.py
 
 echo "== 3b. JLCPCB package names, land patterns and placement (offline, against jlc_parts.json)"
@@ -35,11 +46,11 @@ python3 verify_jlc.py
 echo "== 3c. Manufacturer data sheets: terminals, functions, values, polarity (datasheets.json)"
 python3 verify_datasheets.py
 
-echo "== 4. KiCad ERC and schematic-to-PCB netlist parity"
-python3 verify_erc.py
-
-echo "== 4b. All DRC and ERC warnings are known"
-python3 kicad_libs.py check
+echo "== 4. Second source: the circuit in atopile, written from the data sheets, against the schematic"
+netlist="$KICAD_CONFIG_HOME/atopile.json"
+footprints="$(python3 -c 'import generate_board; print(generate_board.FP_ROOT)')"
+atopile-python atopile/build.py --footprints "$footprints" --out "$netlist"
+python3 atopile/compare.py "$netlist"
 
 echo "== 5. ngspice DC analysis"
 python3 verify_spice.py

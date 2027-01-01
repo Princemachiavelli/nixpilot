@@ -65,10 +65,18 @@ LINES: dict[str, dict] = {
 
 def value(text: str) -> float:
     """ "4.7k" -> 4700.0, "100nF" -> 1e-07, "10uF/50V" -> 1e-05"""
-    m = re.match(r"([0-9.]+)(R|k|M|pF|nF|uF)", text)
+    m = re.match(r"([0-9.]+)(R|k|M|pF|nF|uF|uH)", text)
     if not m:
         raise ValueError(f"part value {text!r}")
-    scale = {"R": 1.0, "k": 1e3, "M": 1e6, "pF": 1e-12, "nF": 1e-9, "uF": 1e-6}[m[2]]
+    scale = {
+        "R": 1.0,
+        "k": 1e3,
+        "M": 1e6,
+        "pF": 1e-12,
+        "nF": 1e-9,
+        "uF": 1e-6,
+        "uH": 1e-6,
+    }[m[2]]
     return float(m[1]) * scale
 
 

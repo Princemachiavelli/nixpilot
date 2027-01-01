@@ -1139,10 +1139,10 @@ def parse_footprint_pads(comp: Comp) -> tuple[str, list[PadInfo]]:
 
 def symbol_pin_names(comp: Comp) -> dict[str, str]:
     """Pin number -> pin name from the KiCad symbol, so that PCB viewers can show the pin names."""
-    import verify_erc
+    import generate_schematic as sch
 
-    lib, sym = verify_erc.map_comp_to_official_sym(comp)
-    blk, _ = verify_erc.resolve_symbol_flat(verify_erc.find_sym_root(), lib, sym)
+    lib, sym = sch.map_comp_to_official_sym(comp)
+    blk, _ = sch.resolve_symbol_flat(sch.find_sym_root(), lib, sym)
     pins = re.findall(
         r'\(pin\s(?:(?!\(pin\s).)*?\(name\s+"([^"]*)"(?:(?!\(pin\s).)*?\(number\s+"([^"]*)"',
         blk,
@@ -1155,11 +1155,22 @@ def symbol_pin_names(comp: Comp) -> dict[str, str]:
     }
 
 
+def open_pin_nets(comp: Comp) -> dict[str, str]:
+    """Pad -> net name for each symbol pin without a connection. KiCad gives such a pin this net name,
+    and "kicad-cli pcb drc --schematic-parity" compares it."""
+    return {
+        pad: f"unconnected-({comp.ref}-{name.replace('/', '{slash}')}-Pad{pad})"
+        for pad, name in symbol_pin_names(comp).items()
+        if not comp.pins.get(pad)
+    }
+
+
 def embed_footprint(comp: Comp, raw: str, net_ids: dict[str, int]) -> str:
     """Adapt an official KiCad .kicad_mod file for embedding into a .kicad_pcb,
     including proper absolute board rotation for every pad (required by KiCad PCB format)."""
     lines = raw.splitlines()
     pin_names = symbol_pin_names(comp)
+    open_nets = open_pin_nets(comp)
     lib_name = comp.fp_rel.split(".pretty/")[0]
     m = re.match(r'\(footprint\s+"([^"]+)"', lines[0])
     fp_name = m.group(1) if m else Path(comp.fp_rel).stem
@@ -1256,7 +1267,7 @@ def embed_footprint(comp: Comp, raw: str, net_ids: dict[str, int]) -> str:
         pnum, ptype = mh.group(1), mh.group(2)
         if ptype == "np_thru_hole":
             return blk
-        net = comp.pins.get(pnum, "")
+        net = comp.pins.get(pnum) or open_nets.get(pnum, "")
         extra = ""
         if net and net in net_ids:
             extra += f'\n\t\t(net {net_ids[net]} "{net}")'
@@ -1342,7 +1353,8 @@ def back_labels() -> list[tuple[str, float, float, float, float, float]]:
 def build_pcb(
     all_pads: list[PadInfo], raw_fps: dict[str, str], outer_gnd: bool = True
 ) -> str:
-    net_names = sorted({p.net for p in all_pads if p.net})
+    open_nets = {n for c in COMPONENTS for n in open_pin_nets(c).values()}
+    net_names = sorted({p.net for p in all_pads if p.net} | open_nets)
     net_ids = {n: i + 1 for i, n in enumerate(net_names)}
 
     out: list[str] = []
@@ -1482,6 +1494,17 @@ def build_pcb(
             f"\t\t(polygon (pts {xy}))\n\t)"
         )
 
+    # Space for a finger in front of the J2 latch. cruise_switch_can.kicad_dru keeps C1, the only
+    # part that is higher than the latch, out of this area.
+    j2 = next(c for c in COMPONENTS if c.ref == "J2")
+    x1, x2, y1, y2 = j2.x - 17, j2.x - 6.8, j2.y - 4.2, j2.y + 4.8
+    out.append(
+        f'\t(zone (net 0) (net_name "") (layer "F.Cu") (uuid "{uid("latch_zone")}") '
+        '(name "J2_LATCH") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.18)\n'
+        "\t\t(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))\n"
+        f"\t\t(polygon (pts (xy {x1:.2f} {y1:.2f}) (xy {x2:.2f} {y1:.2f}) (xy {x2:.2f} {y2:.2f}) (xy {x1:.2f} {y2:.2f})))\n\t)"
+    )
+
     n_locked = len(critical_tracks())
     for i, (x1, y1, x2, y2, width, layer, net) in enumerate(all_tracks()):
         locked = "(locked yes) " if i < n_locked else ""
@@ -1555,7 +1578,20 @@ def build_pro() -> str:
         "min_text_thickness": 0.15,
         "min_via_diameter": 0.5,
         "solder_mask_min_width": 0.0
+      },
+      "rule_severities": {
+        "duplicate_footprints": "error",
+        "extra_footprint": "error",
+        "footprint_symbol_field_mismatch": "error",
+        "footprint_symbol_mismatch": "error",
+        "missing_footprint": "error",
+        "net_conflict": "error"
       }
+    }
+  },
+  "erc": {
+    "rule_severities": {
+      "single_global_label": "error"
     }
   },
   "meta": {
@@ -1674,10 +1710,9 @@ def main() -> int:
 
     (OUT_DIR / "cruise_switch_can.kicad_pro").write_text(build_pro())
     (OUT_DIR / "cruise_switch_can.kicad_pcb").write_text(build_pcb(all_pads, raw_fps))
-    # Emit real official KiCad 10 library-symbol schematic (ERC-clean!)
-    import verify_erc
+    import generate_schematic
 
-    verify_erc.build_real_erc_schematic(OUT_DIR / "cruise_switch_can.kicad_sch")
+    generate_schematic.build_schematic(OUT_DIR / "cruise_switch_can.kicad_sch")
     write_jlcpcb_bom_cpl()
     return 0
 

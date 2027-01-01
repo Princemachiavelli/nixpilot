@@ -9,7 +9,8 @@ kicad_libs.py uuids FILE  Replace the random UUIDs that KiCad writes, so that th
 kicad_libs.py compare DIR Compare the design and order files with a different build of the board
                           in DIR. Dates are ignored. Stop if a file is not current.
 kicad_libs.py check       Examine manufacturing/drc_all.txt and manufacturing/erc_report.txt.
-                          Stop on each warning that is not in KNOWN.
+                          Stop on each warning that is not in KNOWN. Stop if a rule in
+                          cruise_switch_can.kicad_dru names a net or a part that does not exist.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import generate_board as gb
-from verify_erc import find_sym_root
+from generate_schematic import find_sym_root
 
 # Warning type -> parts that can have it. Examine a new warning before you add it here.
 KNOWN: dict[str, set[str]] = {
@@ -78,8 +79,22 @@ def unexpected(report: Path) -> tuple[int, list[str]]:
     return known, bad
 
 
+def unknown_names() -> list[str]:
+    """Nets and parts in the DRC rules that are not on the board. KiCad ignores such a rule."""
+    rules = (HERE / "cruise_switch_can.kicad_dru").read_text(encoding="utf-8")
+    nets = {n for c in gb.COMPONENTS for n in c.pins.values()}
+    refs = {c.ref for c in gb.COMPONENTS}
+    return sorted(
+        set(re.findall(r"NetName == '([^']+)'", rules)) - nets
+        | set(re.findall(r"Reference == '([^']+)'", rules)) - refs
+    )
+
+
 def check() -> int:
     failed = False
+    if bad_names := unknown_names():
+        print(f"  [FAIL] cruise_switch_can.kicad_dru: unknown names {bad_names}")
+        failed = True
     for name in ("drc_all.txt", "erc_report.txt"):
         known, bad = unexpected(HERE / "manufacturing" / name)
         for b in bad:

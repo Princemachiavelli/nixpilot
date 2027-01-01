@@ -1,0 +1,440 @@
+#pragma experiment("TRAITS")
+#pragma experiment("BRIDGE_CONNECT")
+import is_atomic_part
+import has_part_picked
+import has_designator_prefix
+import can_bridge_by_name
+
+# One component for each LCSC part. The pin numbers are the pad numbers of the KiCad footprint.
+# The pin functions and the electrical data are from the data sheet of the part.
+
+# --- Resistors: UNI-ROYAL data sheet. 1 % (7th code F) + 100 ppm/K x 65 K (-40 C) = 1.65 %
+
+component Resistor:
+    trait has_designator_prefix<prefix="R">
+    resistance: ohm
+    signal p1 ~ pin 1
+    signal p2 ~ pin 2
+    trait can_bridge_by_name<input_name="p1", output_name="p2">
+
+component R_47 from Resistor:
+    trait is_atomic_part<manufacturer="UNI-ROYAL", partnumber="0402WGF470JTCE", footprint="R_0402_1005Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C25118", manufacturer="UNI-ROYAL", partno="0402WGF470JTCE">
+    assert resistance within 47ohm +/- 1.65%
+
+component R_120 from Resistor:
+    trait is_atomic_part<manufacturer="UNI-ROYAL", partnumber="0402WGF1200TCE", footprint="R_0402_1005Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C25079", manufacturer="UNI-ROYAL", partno="0402WGF1200TCE">
+    assert resistance within 120ohm +/- 1.65%
+
+component R_220 from Resistor:
+    trait is_atomic_part<manufacturer="UNI-ROYAL", partnumber="0402WGF2200TCE", footprint="R_0402_1005Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C25091", manufacturer="UNI-ROYAL", partno="0402WGF2200TCE">
+    assert resistance within 220ohm +/- 1.65%
+
+component R_820 from Resistor:
+    trait is_atomic_part<manufacturer="UNI-ROYAL", partnumber="0402WGF8200TCE", footprint="R_0402_1005Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C25135", manufacturer="UNI-ROYAL", partno="0402WGF8200TCE">
+    assert resistance within 820ohm +/- 1.65%
+
+component R_1k from Resistor:
+    trait is_atomic_part<manufacturer="UNI-ROYAL", partnumber="0402WGF1001TCE", footprint="R_0402_1005Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C11702", manufacturer="UNI-ROYAL", partno="0402WGF1001TCE">
+    assert resistance within 1kohm +/- 1.65%
+
+component R_2k from Resistor:
+    trait is_atomic_part<manufacturer="UNI-ROYAL", partnumber="0402WGF2001TCE", footprint="R_0402_1005Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C4109", manufacturer="UNI-ROYAL", partno="0402WGF2001TCE">
+    assert resistance within 2kohm +/- 1.65%
+
+component R_2k2 from Resistor:
+    trait is_atomic_part<manufacturer="UNI-ROYAL", partnumber="0402WGF2201TCE", footprint="R_0402_1005Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C25879", manufacturer="UNI-ROYAL", partno="0402WGF2201TCE">
+    assert resistance within 2.2kohm +/- 1.65%
+
+component R_3k9 from Resistor:
+    trait is_atomic_part<manufacturer="UNI-ROYAL", partnumber="0402WGF3901TCE", footprint="R_0402_1005Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C51721", manufacturer="UNI-ROYAL", partno="0402WGF3901TCE">
+    assert resistance within 3.9kohm +/- 1.65%
+
+component R_5k1 from Resistor:
+    trait is_atomic_part<manufacturer="UNI-ROYAL", partnumber="0402WGF5101TCE", footprint="R_0402_1005Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C25905", manufacturer="UNI-ROYAL", partno="0402WGF5101TCE">
+    assert resistance within 5.1kohm +/- 1.65%
+
+component R_10k from Resistor:
+    trait is_atomic_part<manufacturer="UNI-ROYAL", partnumber="0402WGF1002TCE", footprint="R_0402_1005Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C25744", manufacturer="UNI-ROYAL", partno="0402WGF1002TCE">
+    assert resistance within 10kohm +/- 1.65%
+
+component R_12k from Resistor:
+    trait is_atomic_part<manufacturer="UNI-ROYAL", partnumber="0402WGF1202TCE", footprint="R_0402_1005Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C25752", manufacturer="UNI-ROYAL", partno="0402WGF1202TCE">
+    assert resistance within 12kohm +/- 1.65%
+
+component R_100k from Resistor:
+    trait is_atomic_part<manufacturer="UNI-ROYAL", partnumber="0402WGF1003TCE", footprint="R_0402_1005Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C25741", manufacturer="UNI-ROYAL", partno="0402WGF1003TCE">
+    assert resistance within 100kohm +/- 1.65%
+
+component R_120_0603 from Resistor:
+    trait is_atomic_part<manufacturer="UNI-ROYAL", partnumber="0603WAF1200T5E", footprint="R_0603_1608Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C22787", manufacturer="UNI-ROYAL", partno="0603WAF1200T5E">
+    assert resistance within 120ohm +/- 1.65%
+
+# --- Capacitors
+
+component Capacitor:
+    trait has_designator_prefix<prefix="C">
+    capacitance: F
+    signal p1 ~ pin 1
+    signal p2 ~ pin 2
+    trait can_bridge_by_name<input_name="p1", output_name="p2">
+
+component C_12p from Capacitor:
+    trait is_atomic_part<manufacturer="FH", partnumber="0402CG120J500NT", footprint="C_0402_1005Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C1547", manufacturer="FH", partno="0402CG120J500NT">
+    assert capacitance within 12pF +/- 5%
+
+# X7R: 10 % tolerance and 15 % for the temperature
+component C_100n from Capacitor:
+    trait is_atomic_part<manufacturer="Samsung Electro-Mechanics", partnumber="CL05B104KB54PNC", footprint="C_0402_1005Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C307331", manufacturer="Samsung Electro-Mechanics", partno="CL05B104KB54PNC">
+    assert capacitance within 76nF to 127nF
+
+component C_10u_25V from Capacitor:
+    trait is_atomic_part<manufacturer="Samsung Electro-Mechanics", partnumber="CL21A106KAYNNNE", footprint="C_0805_2012Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C15850", manufacturer="Samsung Electro-Mechanics", partno="CL21A106KAYNNNE">
+    assert capacitance within 10uF +/- 10%  # without DC voltage
+
+component C_10u_50V from Capacitor:
+    trait is_atomic_part<manufacturer="Samsung Electro-Mechanics", partnumber="CL31A106KBHNNNE", footprint="C_1206_3216Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C13585", manufacturer="Samsung Electro-Mechanics", partno="CL31A106KBHNNNE">
+    assert capacitance within 10uF +/- 10%  # without DC voltage
+
+# Polarized: pad 1 = plus
+component C_100u_50V:
+    trait is_atomic_part<manufacturer="Panasonic", partnumber="EEEFTH101XAP", footprint="CP_Elec_6.3x7.7.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C165974", manufacturer="Panasonic", partno="EEEFTH101XAP">
+    trait has_designator_prefix<prefix="C">
+    capacitance: F
+    assert capacitance within 100uF +/- 20%
+    signal P ~ pin 1
+    signal N ~ pin 2
+
+# --- Diodes: pad 1 = cathode
+
+component Diode:
+    trait has_designator_prefix<prefix="D">
+    forward_voltage: V
+    signal K ~ pin 1
+    signal A ~ pin 2
+    trait can_bridge_by_name<input_name="A", output_name="K">
+
+# VRRM 40 V. VF: 0.55 V maximum at 3 A. Minimum: Figure 3, 0.265 V at 10 mA, and -1.3 mV/K to 85 C
+component DSS34 from Diode:
+    trait is_atomic_part<manufacturer="BORN Semiconductor", partnumber="DSS34", footprint="D_SMF.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C511866", manufacturer="BORN Semiconductor", partno="DSS34">
+    assert forward_voltage within 0.18V to 0.55V
+
+# VRRM 100 V, 2 A
+component DSS210 from Diode:
+    trait is_atomic_part<manufacturer="BORN Semiconductor", partnumber="DSS210", footprint="D_SMF.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C511868", manufacturer="BORN Semiconductor", partno="DSS210">
+
+# IO 150 mA
+component D_1N4148WS from Diode:
+    trait is_atomic_part<manufacturer="JSCJ", partnumber="1N4148WS", footprint="D_SOD-323_HandSoldering.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C2128", manufacturer="JSCJ", partno="1N4148WS">
+
+# Unidirectional. VC is the maximum at 11.26 A; the minimum is VBR at 25 C. VF is the maximum at 25 A
+component SMBJ33A from Diode:
+    trait is_atomic_part<manufacturer="R+O", partnumber="SMBJ33A", footprint="D_SMB.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C19077586", manufacturer="R+O", partno="SMBJ33A">
+    clamp_voltage: V
+    assert clamp_voltage within 36.7V to 53.3V
+    assert forward_voltage within 0.5V to 3.5V
+
+# The data sheets of the LEDs give number 1 to the anode. The pad numbers here are of KiCad.
+# VF at 5 mA
+component LED_WHITE from Diode:
+    trait is_atomic_part<manufacturer="Hubei KENTO Elec", partnumber="KT-0603W", footprint="LED_0603_1608Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C2290", manufacturer="Hubei KENTO Elec", partno="KT-0603W">
+    assert forward_voltage within 2.6V to 3.1V
+
+# VF at 20 mA
+component LED_RED from Diode:
+    trait is_atomic_part<manufacturer="Hubei KENTO Elec", partnumber="KT-0603R", footprint="LED_0603_1608Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C2286", manufacturer="Hubei KENTO Elec", partno="KT-0603R">
+    assert forward_voltage within 1.8V to 2.4V
+
+# Two bidirectional TVS with a common pin. VC is the maximum at 3 A; the minimum is VBR
+component PESD1CAN:
+    trait is_atomic_part<manufacturer="UMW", partnumber="PESD1CAN", footprint="SOT-23.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C2687121", manufacturer="UMW", partno="PESD1CAN">
+    trait has_designator_prefix<prefix="D">
+    clamp_voltage: V
+    assert clamp_voltage within 25.5V to 70V
+    signal IO1 ~ pin 1
+    signal IO2 ~ pin 2
+    signal COM ~ pin 3
+
+# --- Transistor
+
+# RDS(on): 48 mOhm maximum at VGS 2.5 V and 25 C, x 1.6 for a hot chip (Figure 4)
+component AO3400A:
+    trait is_atomic_part<manufacturer="Alpha & Omega Semiconductor", partnumber="AO3400A", footprint="SOT-23.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C20917", manufacturer="Alpha & Omega Semiconductor", partno="AO3400A">
+    trait has_designator_prefix<prefix="Q">
+    on_resistance: ohm
+    assert on_resistance within 10mohm to 80mohm
+    signal G ~ pin 1
+    signal S ~ pin 2
+    signal D ~ pin 3
+
+# --- Integrated circuits
+
+component LMR16006X:
+    trait is_atomic_part<manufacturer="Texas Instruments", partnumber="LMR16006XDDCR", footprint="TSOT-23-6.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C87080", manufacturer="Texas Instruments", partno="LMR16006XDDCR">
+    trait has_designator_prefix<prefix="U">
+    feedback_voltage: V
+    assert feedback_voltage within 0.747V to 0.782V
+    frequency: Hz
+    assert frequency within 595kHz to 805kHz
+    signal CB ~ pin 1
+    signal GND ~ pin 2
+    signal FB ~ pin 3
+    signal SHDN ~ pin 4
+    signal VIN ~ pin 5
+    signal SW ~ pin 6
+
+# 2 % at 30 mA, and 100 ppm/K x 65 K
+component XC6206P332MR:
+    trait is_atomic_part<manufacturer="Torex", partnumber="XC6206P332MR-G", footprint="SOT-23-3.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C5446", manufacturer="Torex", partno="XC6206P332MR-G">
+    trait has_designator_prefix<prefix="U">
+    output_voltage: V
+    assert output_voltage within 3.21V to 3.39V
+    signal VSS ~ pin 1
+    signal VOUT ~ pin 2
+    signal VIN ~ pin 3
+
+# Pin 5 is VIO in the version /3
+component TJA1042T_3:
+    trait is_atomic_part<manufacturer="NXP", partnumber="TJA1042T/3/1J", footprint="SOIC-8_3.9x4.9mm_P1.27mm.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C132227", manufacturer="NXP", partno="TJA1042T/3/1J">
+    trait has_designator_prefix<prefix="U">
+    signal TXD ~ pin 1
+    signal GND ~ pin 2
+    signal VCC ~ pin 3
+    signal RXD ~ pin 4
+    signal VIO ~ pin 5
+    signal CANL ~ pin 6
+    signal CANH ~ pin 7
+    signal STB ~ pin 8
+
+# DS13560 Figure 8, GP version (pins 40 and 41 are PD8 and PD9, not VSS and VDDIO2)
+component STM32G0B1RBT6:
+    trait is_atomic_part<manufacturer="STMicroelectronics", partnumber="STM32G0B1RBT6", footprint="LQFP-64_10x10mm_P0.5mm.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C5143679", manufacturer="STMicroelectronics", partno="STM32G0B1RBT6">
+    trait has_designator_prefix<prefix="U">
+    # Table 57: VOH is not less than VDD - 0.4 V at 8 mA
+    output_drop: V
+    assert output_drop within 0V to 0.4V
+    output_resistance: ohm
+    assert output_resistance within 0ohm to 50ohm
+    # Table 55, active on PA14 after a reset
+    pull_down: ohm
+    assert pull_down within 25kohm to 55kohm
+    signal PC11 ~ pin 1
+    signal PC12 ~ pin 2
+    signal PC13 ~ pin 3
+    signal PC14 ~ pin 4
+    signal PC15 ~ pin 5
+    signal VBAT ~ pin 6
+    signal VREF_P ~ pin 7
+    signal VDD ~ pin 8
+    signal VSS ~ pin 9
+    signal PF0_OSC_IN ~ pin 10
+    signal PF1_OSC_OUT ~ pin 11
+    signal PF2_NRST ~ pin 12
+    signal PC0 ~ pin 13
+    signal PC1 ~ pin 14
+    signal PC2 ~ pin 15
+    signal PC3 ~ pin 16
+    signal PA0 ~ pin 17
+    signal PA1 ~ pin 18
+    signal PA2 ~ pin 19
+    signal PA3 ~ pin 20
+    signal PA4 ~ pin 21
+    signal PA5 ~ pin 22
+    signal PA6 ~ pin 23
+    signal PA7 ~ pin 24
+    signal PC4 ~ pin 25
+    signal PC5 ~ pin 26
+    signal PB0 ~ pin 27
+    signal PB1 ~ pin 28
+    signal PB2 ~ pin 29
+    signal PB10 ~ pin 30
+    signal PB11 ~ pin 31
+    signal PB12 ~ pin 32
+    signal PB13 ~ pin 33
+    signal PB14 ~ pin 34
+    signal PB15 ~ pin 35
+    signal PA8 ~ pin 36
+    signal PA9 ~ pin 37
+    signal PC6 ~ pin 38
+    signal PC7 ~ pin 39
+    signal PD8 ~ pin 40
+    signal PD9 ~ pin 41
+    signal PA10 ~ pin 42
+    signal PA11_USB_DM ~ pin 43
+    signal PA12_USB_DP ~ pin 44
+    signal PA13_SWDIO ~ pin 45
+    signal PA14_BOOT0 ~ pin 46
+    signal PA15 ~ pin 47
+    signal PC8 ~ pin 48
+    signal PC9 ~ pin 49
+    signal PD0 ~ pin 50
+    signal PD1 ~ pin 51
+    signal PD2 ~ pin 52
+    signal PD3 ~ pin 53
+    signal PD4 ~ pin 54
+    signal PD5 ~ pin 55
+    signal PD6 ~ pin 56
+    signal PB3 ~ pin 57
+    signal PB4 ~ pin 58
+    signal PB5 ~ pin 59
+    signal PB6 ~ pin 60
+    signal PB7 ~ pin 61
+    signal PB8 ~ pin 62
+    signal PB9 ~ pin 63
+    signal PC10 ~ pin 64
+
+# --- Other parts
+
+# Pads 1 and 3 are the crystal, 2 and 4 the case. CL 9 pF (LCSC), ESR 50 Ohm maximum
+component X322516MLB4SI:
+    trait is_atomic_part<manufacturer="YXC", partnumber="X322516MLB4SI", footprint="Crystal_SMD_3225-4Pin_3.2x2.5mm.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C13738", manufacturer="YXC", partno="X322516MLB4SI">
+    trait has_designator_prefix<prefix="X">
+    shunt_capacitance: F
+    assert shunt_capacitance within 1pF to 3pF
+    signal XTAL1 ~ pin 1
+    signal CASE1 ~ pin 2
+    signal XTAL2 ~ pin 3
+    signal CASE2 ~ pin 4
+
+component SLH0704S470MTT:
+    trait is_atomic_part<manufacturer="Sunltech", partnumber="SLH0704S470MTT", footprint="L_7.3x7.3_H4.5.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C216198", manufacturer="Sunltech", partno="SLH0704S470MTT">
+    trait has_designator_prefix<prefix="L">
+    inductance: H
+    assert inductance within 47uH +/- 20%
+    signal p1 ~ pin 1
+    signal p2 ~ pin 2
+    trait can_bridge_by_name<input_name="p1", output_name="p2">
+
+# 0.5 A hold, 1 A trip, 30 V maximum
+component PTC_500mA:
+    trait is_atomic_part<manufacturer="Shenzhen Jinrui", partnumber="JK-nSMD050-30", footprint="Fuse_1206_3216Metric.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C720075", manufacturer="Shenzhen Jinrui", partno="JK-nSMD050-30">
+    trait has_designator_prefix<prefix="F">
+    signal p1 ~ pin 1
+    signal p2 ~ pin 2
+    trait can_bridge_by_name<input_name="p1", output_name="p2">
+
+# The footprint is for the Omron G6K-2F-Y. The drawing of Hongfa is a bottom view. In the top view,
+# with the coil end up, the left pads are pins 1 2 3 4 and the right pads are pins 8 7 6 5. The pitch
+# (3.2, 2.2, 2.2 mm) is the same. The coil has a polarity: pin 1 = plus.
+# Coil: 178 Ohm +/-10 % at 23 C, and 0.39 %/K (copper) from -40 C to 85 C
+component HFD4_5_SR:
+    trait is_atomic_part<manufacturer="Xiamen Hongfa", partnumber="HFD4/5-SR", footprint="Relay_DPDT_Omron_G6K-2F-Y.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C64399", manufacturer="Xiamen Hongfa", partno="HFD4/5-SR">
+    trait has_designator_prefix<prefix="K">
+    coil_resistance: ohm
+    assert coil_resistance within 120ohm to 244ohm
+    signal COIL_P ~ pin A1  # pin 1
+    signal COIL_N ~ pin A2  # pin 8
+    signal NC1 ~ pin 12  # pin 2
+    signal COM1 ~ pin 11  # pin 3
+    signal NO1 ~ pin 14  # pin 4
+    signal NC2 ~ pin 22  # pin 7
+    signal COM2 ~ pin 21  # pin 6
+    signal NO2 ~ pin 24  # pin 5
+
+component TS_1088:
+    trait is_atomic_part<manufacturer="XUNPU", partnumber="TS-1088-AR02016", footprint="SW_SPST_TS-1088-xR020.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C720477", manufacturer="XUNPU", partno="TS-1088-AR02016">
+    trait has_designator_prefix<prefix="SW">
+    signal p1 ~ pin 1
+    signal p2 ~ pin 2
+    trait can_bridge_by_name<input_name="p1", output_name="p2">
+
+# A and B contacts that are in the same position have the same pad
+component TYPE_C_31_M_12:
+    trait is_atomic_part<manufacturer="HRO", partnumber="TYPE-C-31-M-12", footprint="USB_C_Receptacle_HRO_TYPE-C-31-M-12.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C165948", manufacturer="HRO", partno="TYPE-C-31-M-12">
+    trait has_designator_prefix<prefix="J">
+    signal GND ~ pin A1
+    GND ~ pin A12
+    GND ~ pin B1
+    GND ~ pin B12
+    signal VBUS ~ pin A4
+    VBUS ~ pin A9
+    VBUS ~ pin B4
+    VBUS ~ pin B9
+    signal CC1 ~ pin A5
+    signal CC2 ~ pin B5
+    signal DP1 ~ pin A6
+    signal DP2 ~ pin B6
+    signal DN1 ~ pin A7
+    signal DN2 ~ pin B7
+    signal SBU1 ~ pin A8
+    signal SBU2 ~ pin B8
+    signal SHELL ~ pin SH
+
+# Molex drawing: circuit 1 is in the row that is far from the pegs. This is pad 1 of KiCad
+component MICROFIT_4:
+    trait is_atomic_part<manufacturer="Molex", partnumber="43045-0412", footprint="Molex_Micro-Fit_3.0_43045-0412_2x02_P3.00mm_Vertical.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C277721", manufacturer="Molex", partno="43045-0412">
+    trait has_designator_prefix<prefix="J">
+    signal C1 ~ pin 1
+    signal C2 ~ pin 2
+    signal C3 ~ pin 3
+    signal C4 ~ pin 4
+
+component MICROFIT_6:
+    trait is_atomic_part<manufacturer="Molex", partnumber="43045-0612", footprint="Molex_Micro-Fit_3.0_43045-0612_2x03_P3.00mm_Vertical.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C234188", manufacturer="Molex", partno="43045-0612">
+    trait has_designator_prefix<prefix="J">
+    signal C1 ~ pin 1
+    signal C2 ~ pin 2
+    signal C3 ~ pin 3
+    signal C4 ~ pin 4
+    signal C5 ~ pin 5
+    signal C6 ~ pin 6
+
+component HEADER_2:
+    trait is_atomic_part<manufacturer="BOOMELE", partnumber="1.27-1*2P", footprint="PinHeader_1x02_P1.27mm_Vertical.kicad_mod", symbol="none">
+    trait has_part_picked::by_supplier<supplier_id="lcsc", supplier_partno="C703015", manufacturer="BOOMELE", partno="1.27-1*2P">
+    trait has_designator_prefix<prefix="JP">
+    signal p1 ~ pin 1
+    signal p2 ~ pin 2
+    trait can_bridge_by_name<input_name="p1", output_name="p2">
+
+# Copper only, no LCSC part
+component NET_TIE:
+    trait is_atomic_part<manufacturer="none", partnumber="NetTie-2", footprint="NetTie-2_SMD_Pad0.5mm.kicad_mod", symbol="none">
+    trait has_designator_prefix<prefix="NT">
+    signal p1 ~ pin 1
+    signal p2 ~ pin 2
+    trait can_bridge_by_name<input_name="p1", output_name="p2">
+
+# The board has TestPoint_Pad_D1.5mm. atopile 0.15 stops with an error on that footprint, because its
+# silkscreen has only a circle. This square pad has the same size and pad number
+component TEST_PAD:
+    trait is_atomic_part<manufacturer="none", partnumber="TestPad-1.5mm", footprint="TestPoint_Pad_D1.5mm.kicad_mod", symbol="none">
+    trait has_designator_prefix<prefix="TP">
+    signal P ~ pin 1

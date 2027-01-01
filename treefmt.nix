@@ -21,6 +21,7 @@ let
       # keep-sorted start
       FoV = "FoV"; # Field of View
       USB_NOE = "USB_NOE"; # STM32 USB output enable signal (st_pins.json)
+      propertys = "propertys"; # attribute in the KiCad file classes of atopile
       # keep-sorted end
     };
     default.extend-words = {
