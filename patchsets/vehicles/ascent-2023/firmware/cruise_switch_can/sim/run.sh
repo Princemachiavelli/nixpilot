@@ -2,9 +2,7 @@
 # Build the firmware, solve the analog network with ngspice and run the co-simulation in Renode.
 # Usage: sim/run.sh [output directory]
 # Tools: arm-none-eabi-gcc, make, python3 (with matplotlib for the plot), ngspice, renode.
-#   nix shell nixpkgs#gcc-arm-embedded nixpkgs#gnumake nixpkgs#ngspice nixpkgs#renode -c \
-#     nix shell --impure --expr '(import <nixpkgs> {}).python3.withPackages (p: [ p.matplotlib ])' \
-#     -c sim/run.sh
+#   nix develop .#pcb -c patchsets/vehicles/ascent-2023/firmware/cruise_switch_can/sim/run.sh
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,8 +15,8 @@ make -s -C "$fw" BUILD="$out/fw_tx" CAN_TX_ENABLE=1
 make -s -C "$fw" BUILD="$out/fw_listen" CAN_TX_ENABLE=0
 
 echo "== 2. Analog network: ngspice operating points from the board netlist"
-python3 "$here/analog_model.py" --hardware-dir "$hw" --out "$out/analog_table.json"
-python3 "$fw/tools/check_pins.py" "$out/analog_table.json" "$fw/src/pins.h"
+CRUISE_SWITCH_HARDWARE_DIR="$hw" python3 "$here/analog_model.py" --out "$out/analog_table.json"
+python3 "$fw/tools/check_board.py" "$out/analog_table.json" "$fw"
 
 run_renode() {
   local mode="$1" elf="$2"
@@ -30,6 +28,8 @@ macro reset
     sysbus LoadELF @$elf
 """
 runMacro \$reset
+# The ADC model has no CCRDY flag (channel selection ready, bit 13 of ADC_ISR)
+sysbus SetHookAfterPeripheralRead sysbus.adc "if offset == 0: value |= 1 << 13"
 emulation SetGlobalQuantum "0.0001"
 logLevel 3
 python """

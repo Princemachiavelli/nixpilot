@@ -1,8 +1,8 @@
 ** Drc report for cruise_switch_can.kicad_pcb **
-** Created on 2026-12-31T20:38:05 **
+** Created on 2026-12-31T22:14:46 **
 ** Report includes: Errors, Warnings, Exclusions **
 
-** Found 11 DRC violations **
+** Found 12 DRC violations **
 [silk_edge_clearance]: Silkscreen clipped by board edge
     Rule: board setup constraints silk; warning
     @(0.0000 mm, 0.0000 mm): Rectangle on Edge.Cuts
@@ -11,6 +11,9 @@
     Rule: board setup constraints silk; warning
     @(0.0000 mm, 0.0000 mm): Rectangle on Edge.Cuts
     @(1.4500 mm, 32.6700 mm): Segment of J3 on F.Silkscreen
+[lib_footprint_mismatch]: Footprint 'PinHeader_1x02_P1.27mm_Vertical' does not match copy in library 'Connector_PinHeader_1.27mm'
+    Local override; warning
+    @(12.0800 mm, 24.0300 mm): Footprint JP1
 [lib_footprint_mismatch]: Footprint 'Relay_DPDT_Omron_G6K-2F-Y' does not match copy in library 'Relay_SMD'
     Local override; warning
     @(29.1500 mm, 17.6700 mm): Footprint K1
@@ -31,16 +34,16 @@
     @(21.0400 mm, 37.8000 mm): Footprint TP2
 [silk_overlap]: Silkscreen clearance
     Rule: board setup constraints silk; warning
-    @(13.5400 mm, 28.0300 mm): Segment of D5 on F.Silkscreen
-    @(13.5400 mm, 28.0300 mm): Segment of D5 on F.Silkscreen
+    @(12.0700 mm, 1.0400 mm): Segment of D4 on F.Silkscreen
+    @(11.9800 mm, 4.6900 mm): Segment of D1 on F.Silkscreen
 [silk_overlap]: Silkscreen clearance
     Rule: board setup constraints silk; warning
-    @(13.5400 mm, 28.0300 mm): Segment of D5 on F.Silkscreen
-    @(13.5400 mm, 26.0100 mm): Segment of D5 on F.Silkscreen
+    @(12.0700 mm, 3.0600 mm): Segment of D4 on F.Silkscreen
+    @(11.9800 mm, 4.6900 mm): Segment of D1 on F.Silkscreen
 [silk_overlap]: Silkscreen clearance
     Rule: board setup constraints silk; warning
-    @(13.5400 mm, 28.0300 mm): Segment of D5 on F.Silkscreen
-    @(13.5400 mm, 26.0100 mm): Segment of D5 on F.Silkscreen
+    @(12.0700 mm, 1.0400 mm): Segment of D4 on F.Silkscreen
+    @(11.9800 mm, 2.6700 mm): Segment of D1 on F.Silkscreen
 
 ** Found 0 unconnected pads **
 

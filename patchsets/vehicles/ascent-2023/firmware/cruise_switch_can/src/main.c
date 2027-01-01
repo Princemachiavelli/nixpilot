@@ -25,6 +25,7 @@ int main(void) {
     last = now;
     // The watchdog is fed only here: the 1 ms tick and the main loop must both be alive.
     hal_watchdog_feed();
+    hal_can_recover(now);
     struct logic_inputs in = {
         .now_ms = now,
         .adc_es = {hal_adc_read(ADC_CH_ES_CR_P), hal_adc_read(ADC_CH_ES_CRM)},

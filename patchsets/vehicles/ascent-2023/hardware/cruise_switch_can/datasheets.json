@@ -1,0 +1,989 @@
+{
+  "C1547": {
+    "mpn": "0402CG120J500NT",
+    "manufacturer": "FH (Fenghua)",
+    "description": "12 pF 50 V C0G +/-5 % 0402",
+    "datasheet": {"title":"General Series Multi-layer Ceramic Capacitors (GENERAL TYPE MLCC)","rev":"not given","url":"https://datasheet.lcsc.com/datasheet/pdf/09fe2daf22580a99fa7fea93ccb20fb7.pdf","sha256":"705023d3be0454148a96fc2715d249a32d8ff442e70b64d1116d3490ed1d8136","pages":{"ordering":4,"package":5,"land_pattern":28}},
+    "view": "top",
+    "body": [1,0.5],
+    "height": 0.55,
+    "polarity_mark": "none",
+    "ratings": {"V_rated":"50 V","C":"12 pF +/-5 %","TCC":"0 +/-30 ppm/C","T_range":"-55..125 C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "notes": "Code: 0402 CG(C0G) 120(12 pF) J(5 %) 500(50 V) N T. Land: gap A 0.30-0.50, B 0.35-0.45, C 0.40-0.60; nominal values here.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.375,"y":0,"w":0.25,"h":0.5},
+      "2": {"name":"terminal","x":0.375,"y":0,"w":0.25,"h":0.5}
+    },
+    "land_pattern": {
+      "1": {"x":-0.4,"y":0,"w":0.4,"h":0.5},
+      "2": {"x":0.4,"y":0,"w":0.4,"h":0.5}
+    }
+  },
+  "C2128": {
+    "mpn": "1N4148WS",
+    "manufacturer": "JSCJ (Jiangsu Changjing Electronics)",
+    "description": "Switching diode, SOD-323",
+    "datasheet": {"title":"BAV16WS/1N4148WS FAST SWITCHING DIODE","rev":"Rev. 2.1","url":"https://jscj-elec.com/gallery//file/BAV16WS%201N4148WS%20SOD-323%20V2.1.pdf","sha256":"f8474093f2ec392e589f24c3e55f561e7216c2ea2a9bc10a69c7311e22ac2dcd","pages":{"pinout":1,"package":4,"land_pattern":4}},
+    "view": "top",
+    "body": [1.7,1.3],
+    "height": 1.1,
+    "polarity_mark": "Cathode bar on the left (x < 0). Marking T4.",
+    "ratings": {"VR":"100 V","IF_continuous":"300 mA","IO":"150 mA","IFSM":"2 A (8.3 ms in Rev 2.1; 1 us in the 2011 LCSC copy)","VF_max":"0.855 V at 10 mA, 1.0 V at 50 mA","IR_max":"1 uA at 75 V, 25 nA at 20 V","trr_max":"4 ns","PD":"200 mW"},
+    "pin_number_note": "The data sheet has no pin numbers (marks \"-\" and \"+\"). Here 1 = cathode, 2 = anode.",
+    "notes": "The older copy at LCSC (2011, sha256 59e951bd3155eb4a94e958d10edc3b7d17325f38cf06784cac07fbcc9fcabf2e) has the same electrical values but no package drawing.",
+    "pins": {
+      "1": {"name":"cathode","x":-1.15,"y":0,"w":0.325,"h":0.3},
+      "2": {"name":"anode","x":1.15,"y":0,"w":0.325,"h":0.3}
+    },
+    "land_pattern": {
+      "1": {"x":-1.075,"y":0,"w":0.7,"h":0.7},
+      "2": {"x":1.075,"y":0,"w":0.7,"h":0.7}
+    }
+  },
+  "C2286": {
+    "mpn": "KT-0603R",
+    "manufacturer": "Hubei KENTO Elec",
+    "description": "Red LED 0603",
+    "datasheet": {"title":"KT-0603R red, Specification for approval","rev":"A.0 2018-12-06","url":"https://datasheet.lcsc.com/datasheet/pdf/d1a7845c5eb60024140297e93d3bfe26.pdf","sha256":"63c81fade71b5a0209fc01b4d6bbcbbfb5d166257729c4494e6c579888a816ac","pages":{"pinout":2,"package":2,"land_pattern":2}},
+    "view": "top",
+    "body": [0.8,1.6],
+    "height": 0.6,
+    "polarity_mark": "green mark on the top side at the left corner of terminal 2 = cathode (x<0, y>0). Green arrow on the bottom side points to terminal 2 (cathode).",
+    "ratings": {"IF_max":"25 mA","VF":"1.8 to 2.4 V at 20 mA","IV":"145 to 300 mcd at 20 mA","Pd":"40 mW","VR":"5 V"},
+    "pin_number_note": "Data sheet numbers: 1 = \"+\" (anode), 2 = \"-\" (cathode). This is the opposite of the KiCad LED convention (KiCad pad 1 = K).",
+    "pins": {
+      "1": {"name":"anode","x":0,"y":-0.595,"w":0.8,"h":0.41},
+      "2": {"name":"cathode","x":0,"y":0.595,"w":0.8,"h":0.41}
+    },
+    "land_pattern": {
+      "1": {"x":0,"y":-0.7,"w":0.7,"h":0.7},
+      "2": {"x":0,"y":0.7,"w":0.7,"h":0.7}
+    }
+  },
+  "C2290": {
+    "mpn": "KT-0603W",
+    "manufacturer": "Hubei KENTO Elec",
+    "description": "White LED 0603",
+    "datasheet": {"title":"CICADT (0603-0.6DT white) Specification for approval","rev":"A.0 2018-12-06","url":"https://datasheet.lcsc.com/datasheet/pdf/8238ae278d43fbd59fd57ef71ae67c27.pdf","sha256":"50a1498cd5b13860a44c351c1549b26d83e329e087346bc4a2cfa0f0b4cae691","pages":{"pinout":2,"package":2,"land_pattern":2}},
+    "view": "top",
+    "body": [0.8,1.6],
+    "height": 0.6,
+    "polarity_mark": "green mark on the top side at the left corner of terminal 2 = cathode (x<0, y>0). Green arrow on the bottom side points to terminal 2 (cathode).",
+    "ratings": {"IF_max":"30 mA","VF":"2.6 to 3.1 V at 5 mA","IV":"145 to 360 mcd at 5 mA","Pd":"100 mW","VR":"5 V"},
+    "pin_number_note": "Data sheet numbers: 1 = \"+\" (anode), 2 = \"-\" (cathode). This is the opposite of the KiCad LED convention (KiCad pad 1 = K).",
+    "pins": {
+      "1": {"name":"anode","x":0,"y":-0.595,"w":0.8,"h":0.41},
+      "2": {"name":"cathode","x":0,"y":0.595,"w":0.8,"h":0.41}
+    },
+    "land_pattern": {
+      "1": {"x":0,"y":-0.7,"w":0.7,"h":0.7},
+      "2": {"x":0,"y":0.7,"w":0.7,"h":0.7}
+    }
+  },
+  "C4109": {
+    "mpn": "0402WGF2001TCE",
+    "manufacturer": "UNI-ROYAL (Uniroyal Electronics)",
+    "description": "Thick film chip resistor 2000 ohm +/-1 % 1/16 W 0402 (decoded from the part number, page 2)",
+    "datasheet": {"title":"Thick Film Chip Resistors Data Sheet","rev":"V.3 Feb.12,2019","url":"https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf","sha256":"11cd644d5d8a34a6d12775afb80bf58d8fc11f0c3b700dbd0f7a59942ceaa5ef","pages":{"part_number":2,"package":4,"ratings":5,"land_pattern":5}},
+    "view": "top",
+    "body": [1,0.5],
+    "height": 0.4,
+    "polarity_mark": "none",
+    "ratings": {"R":"2000 ohm","tolerance":"1 %","P_70C":"1/16 W","P_85C":"51 mW (linear derating 70 C to 155 C)","V_working_max":"50 V","TCR":"100 ppm/C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.375,"y":0,"w":0.25,"h":0.5},
+      "2": {"name":"terminal","x":0.375,"y":0,"w":0.25,"h":0.5}
+    },
+    "land_pattern": {
+      "1": {"x":-0.475,"y":0,"w":0.45,"h":0.5},
+      "2": {"x":0.475,"y":0,"w":0.45,"h":0.5}
+    }
+  },
+  "C5446": {
+    "mpn": "XC6206P332MR-G",
+    "manufacturer": "Torex",
+    "description": "3.3 V +/-2 % 200 mA LDO, SOT-23",
+    "datasheet": {"title":"XC6206 Series Low ESR Cap. Compatible Positive Voltage Regulators","rev":"ETR0305_004b","url":"https://datasheet.lcsc.com/datasheet/pdf/221c990eb3a74b8a8233f22168ce0d59.pdf","sha256":"8fda1e40ea3e7c17178353aceba9c9a9794e56a1960d02b105c576429ce418ed","pages":{"pinout":2,"block_diagram":3,"abs_max":3,"electrical":[4,5],"dropout_curve":8,"package":13,"land_pattern":null}},
+    "view": "top",
+    "body": [2.9,1.6],
+    "height": 1.2,
+    "polarity_mark": "No pin 1 dot. The side with one lead (top) is pin 3 VIN. Below: pin 1 left, pin 2 right (top view). Marking 66 K x.",
+    "ratings": {"VIN_operating_max":"6.0 V","VIN_abs_max":"7.0 V","VOUT_abs":"VSS-0.3 V to VIN+0.3 V","VOUT":"3.234 to 3.366 V at 30 mA (25 C)","IOUT_max":"200 mA min guaranteed","dropout_30mA":"75 mV typ, 350 mV max","dropout_100mA":"250 mV typ, 680 mV max","Pd":"250 mW at 25 C (SOT-23)","CIN_CL":"1.0 uF ceramic typical application","I_short":"100 mA typ foldback","Topr":"-40..85 C ambient","load_regulation":"60 mV max for 1..100 mA"},
+    "pin_number_note": "Pin numbers of the data sheet.",
+    "notes": "Internal parasitic diode from VOUT to VIN (block diagram, page 3). Foot length: data sheet gives only 0.2 mm min; 0.4 mm is an estimate. SOT-23 land pattern is not in the data sheet.",
+    "pins": {
+      "1": {"name":"VSS","x":-0.95,"y":-1.2,"w":0.4,"h":0.4},
+      "2": {"name":"VOUT","x":0.95,"y":-1.2,"w":0.4,"h":0.4},
+      "3": {"name":"VIN","x":0,"y":1.2,"w":0.4,"h":0.4}
+    }
+  },
+  "C11702": {
+    "mpn": "0402WGF1001TCE",
+    "manufacturer": "UNI-ROYAL (Uniroyal Electronics)",
+    "description": "Thick film chip resistor 1000 ohm +/-1 % 1/16 W 0402 (decoded from the part number, page 2)",
+    "datasheet": {"title":"Thick Film Chip Resistors Data Sheet","rev":"V.3 Feb.12,2019","url":"https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf","sha256":"11cd644d5d8a34a6d12775afb80bf58d8fc11f0c3b700dbd0f7a59942ceaa5ef","pages":{"part_number":2,"package":4,"ratings":5,"land_pattern":5}},
+    "view": "top",
+    "body": [1,0.5],
+    "height": 0.4,
+    "polarity_mark": "none",
+    "ratings": {"R":"1000 ohm","tolerance":"1 %","P_70C":"1/16 W","P_85C":"51 mW (linear derating 70 C to 155 C)","V_working_max":"50 V","TCR":"100 ppm/C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.375,"y":0,"w":0.25,"h":0.5},
+      "2": {"name":"terminal","x":0.375,"y":0,"w":0.25,"h":0.5}
+    },
+    "land_pattern": {
+      "1": {"x":-0.475,"y":0,"w":0.45,"h":0.5},
+      "2": {"x":0.475,"y":0,"w":0.45,"h":0.5}
+    }
+  },
+  "C13585": {
+    "mpn": "CL31A106KBHNNNE",
+    "manufacturer": "Samsung Electro-Mechanics",
+    "description": "10 uF 50 V X5R +/-10 % 1206",
+    "datasheet": {"title":"Samsung MLCC catalogue 2014","rev":"2014-1","url":"https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf","sha256":"96baebe4bd0ce363e87be28b5b003f511f1502e084a6fc4f02333ded56c808f6","pages":{"package":6,"part_list":21,"land_pattern":null},"secondary":{"title":"Samsung product page with typical data (DC bias, TCC)","url":"https://product.samsungsem.com/mlcc/CL31A106KBHNNN.do"}},
+    "view": "top",
+    "body": [3.2,1.6],
+    "height": 1.8,
+    "polarity_mark": "none",
+    "ratings": {"V_rated":"50 V","T_range":"-55..85 C (X5R)","dC_at_5V4":"-30 %","dC_at_12V":"-66 %","dC_at_13V5":"-71 %","dC_at_24V":"-86.5 %","dC_at_50V":"-95 %","TCC_minus40C":"-11 %","TCC_85C":"-11 %"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "notes": "DC bias values are typical data of the manufacturer at 25 C. Terminal length BW 0.5 +/-0.3 mm.",
+    "pins": {
+      "1": {"name":"terminal","x":-1.35,"y":0,"w":0.5,"h":1.6},
+      "2": {"name":"terminal","x":1.35,"y":0,"w":0.5,"h":1.6}
+    }
+  },
+  "C13738": {
+    "mpn": "X322516MLB4SI",
+    "manufacturer": "YXC Crystal Oscillators",
+    "description": "16 MHz crystal, 3.2x2.5 mm, 4 pads, AT fundamental; CL 9 pF, +-10 ppm (CL and tolerance from the LCSC parameter table, not from the PDF)",
+    "datasheet": {"title":"YXC Crystal Unit YSX321SL","rev":"none","url":"https://datasheet.lcsc.com/datasheet/pdf/41d65d1f0744453cedac99666d46c92b.pdf","sha256":"d030f99f71eca8e0ec0443534a90dbb297edf4df29153bed10c9b81bde2165b7","pages":{"pinout":1,"package":1,"land_pattern":1}},
+    "view": "top",
+    "body": [3.2,2.5],
+    "height": 0.8,
+    "polarity_mark": "none needed; pad 1 has a cut corner on the bottom side. 180 deg rotation gives the same circuit.",
+    "ratings": {"ESR_max_16MHz":"50 ohm","C0_max":"3 pF","CL":"9 pF (LCSC)","drive_level_max":"200 uW (100 uW typical)","stability":"+-20 ppm, -40..85 C"},
+    "notes": "Terminal sizes are scaled from the drawing: the sheet gives only the gaps 1.2 mm and 0.7 mm.",
+    "pins": {
+      "1": {"name":"crystal","x":-0.98,"y":-0.71,"w":0.93,"h":0.72},
+      "2": {"name":"GND","x":0.98,"y":-0.71,"w":0.93,"h":0.72},
+      "3": {"name":"crystal","x":0.98,"y":0.71,"w":0.93,"h":0.72},
+      "4": {"name":"GND","x":-0.98,"y":0.71,"w":0.93,"h":0.72}
+    },
+    "land_pattern": {
+      "1": {"x":-1.1,"y":-0.85,"w":1.4,"h":1.2},
+      "2": {"x":1.1,"y":-0.85,"w":1.4,"h":1.2},
+      "3": {"x":1.1,"y":0.85,"w":1.4,"h":1.2},
+      "4": {"x":-1.1,"y":0.85,"w":1.4,"h":1.2}
+    }
+  },
+  "C15850": {
+    "mpn": "CL21A106KAYNNNE",
+    "manufacturer": "Samsung Electro-Mechanics",
+    "description": "10 uF 25 V X5R +/-10 % 0805",
+    "datasheet": {"title":"Samsung MLCC catalogue 2014","rev":"2014-1","url":"https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf","sha256":"96baebe4bd0ce363e87be28b5b003f511f1502e084a6fc4f02333ded56c808f6","pages":{"package":6,"part_list":21,"land_pattern":null},"secondary":{"title":"Samsung product page with typical data (DC bias, TCC)","url":"https://product.samsungsem.com/mlcc/CL21A106KAYNNN.do"}},
+    "view": "top",
+    "body": [2,1.25],
+    "height": 1.45,
+    "polarity_mark": "none",
+    "ratings": {"V_rated":"25 V","T_range":"-55..85 C (X5R)","dC_at_3V3":"-30.5 %","dC_at_5V":"-50 %","dC_at_5V4":"-54 %","TCC_minus40C":"-3 %","TCC_85C":"-15 %"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "notes": "DC bias values are typical data of the manufacturer at 25 C.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.75,"y":0,"w":0.5,"h":1.25},
+      "2": {"name":"terminal","x":0.75,"y":0,"w":0.5,"h":1.25}
+    }
+  },
+  "C20917": {
+    "mpn": "AO3400A",
+    "manufacturer": "Alpha & Omega Semiconductor",
+    "description": "30 V N-channel MOSFET, SOT-23",
+    "datasheet": {"title":"AO3400A 30V N-Channel MOSFET","rev":"Rev 3, Dec 2011 (LCSC copy); Rev 3.1, July 2023 at aosmd.com has the same values","url":"https://datasheet.lcsc.com/datasheet/pdf/130876b936da464599428c58fd8de8f6.pdf?productCode=C20917","sha256":"e5bfeef6cd3aa209f2e191ba42d5616259e8e7143ff01ed6c532b8ec3b13ab73","pages":{"pinout":1,"package":"AOS PO-00001 version N, page 1 (https://www.aosmd.com/sites/default/files/res/package/SOT23.pdf, sha256 b6fac64d55f133ce74dd85ddddc618c3d5408e9531cb21e660f6a8ef3d8c5408)","land_pattern":"AOS PO-00001 version N, page 1"}},
+    "view": "top",
+    "body": [2.9,1.6],
+    "height": 1.25,
+    "polarity_mark": "Dot at the gate end: bottom-left in this frame (data sheet page 1, Top View picture). The single lead (drain) is at the top.",
+    "ratings": {"VDS":"30 V","VGS":"+/-12 V","ID_25C":"5.7 A","RDSon_2V5_max":"48 mohm at 25 C","RDSon_4V5_max":"32 mohm","VGSth":"0.65 / 1.05 / 1.45 V at 250 uA","IDSS_max":"1 uA at 30 V 25 C; 5 uA at 55 C (no value above 55 C)","IGSS_max":"100 nA at 12 V","Ciss":"630 pF typ","Qg":"7 nC max at 4.5 V","VSD":"0.7 V typ, 1 V max at 1 A","IS":"2 A","PD":"1.4 W at 25 C, t <= 10 s","TJ":"150 C"},
+    "pin_number_note": "The data sheet names the leads G, S, D and has no numbers. The numbers 1 = G, 2 = S, 3 = D are the usual SOT-23 numbers (single lead = 3, counter-clockwise from bottom-left in top view).",
+    "notes": "The data sheet has a Top View and a Bottom View picture; the Top View was used. Foot length 0.45 is the middle of L = 0.30 to 0.60.",
+    "pins": {
+      "1": {"name":"G","x":-0.95,"y":-1.175,"w":0.4,"h":0.45},
+      "2": {"name":"S","x":0.95,"y":-1.175,"w":0.4,"h":0.45},
+      "3": {"name":"D","x":0,"y":1.175,"w":0.4,"h":0.45}
+    },
+    "land_pattern": {
+      "1": {"x":-0.95,"y":-1.2,"w":0.8,"h":0.8},
+      "2": {"x":0.95,"y":-1.2,"w":0.8,"h":0.8},
+      "3": {"x":0,"y":1.2,"w":0.8,"h":0.8}
+    }
+  },
+  "C22787": {
+    "mpn": "0603WAF1200T5E",
+    "manufacturer": "UNI-ROYAL (Uniroyal Electronics)",
+    "description": "Thick film chip resistor 120 ohm +/-1 % 1/10 W 0603 (decoded from the part number, page 2)",
+    "datasheet": {"title":"Thick Film Chip Resistors Data Sheet","rev":"V.3 Feb.12,2019","url":"https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf","sha256":"11cd644d5d8a34a6d12775afb80bf58d8fc11f0c3b700dbd0f7a59942ceaa5ef","pages":{"part_number":2,"package":4,"ratings":5,"land_pattern":5}},
+    "view": "top",
+    "body": [1.6,0.8],
+    "height": 0.55,
+    "polarity_mark": "none",
+    "ratings": {"R":"120 ohm","tolerance":"1 %","P_70C":"1/10 W","P_85C":"82 mW (linear derating 70 C to 155 C)","V_working_max":"75 V","TCR":"100 ppm/C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.65,"y":0,"w":0.3,"h":0.8},
+      "2": {"name":"terminal","x":0.65,"y":0,"w":0.3,"h":0.8}
+    },
+    "land_pattern": {
+      "1": {"x":-0.775,"y":0,"w":0.65,"h":0.8},
+      "2": {"x":0.775,"y":0,"w":0.65,"h":0.8}
+    }
+  },
+  "C25079": {
+    "mpn": "0402WGF1200TCE",
+    "manufacturer": "UNI-ROYAL (Uniroyal Electronics)",
+    "description": "Thick film chip resistor 120 ohm +/-1 % 1/16 W 0402 (decoded from the part number, page 2)",
+    "datasheet": {"title":"Thick Film Chip Resistors Data Sheet","rev":"V.3 Feb.12,2019","url":"https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf","sha256":"11cd644d5d8a34a6d12775afb80bf58d8fc11f0c3b700dbd0f7a59942ceaa5ef","pages":{"part_number":2,"package":4,"ratings":5,"land_pattern":5}},
+    "view": "top",
+    "body": [1,0.5],
+    "height": 0.4,
+    "polarity_mark": "none",
+    "ratings": {"R":"120 ohm","tolerance":"1 %","P_70C":"1/16 W","P_85C":"51 mW (linear derating 70 C to 155 C)","V_working_max":"50 V","TCR":"100 ppm/C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.375,"y":0,"w":0.25,"h":0.5},
+      "2": {"name":"terminal","x":0.375,"y":0,"w":0.25,"h":0.5}
+    },
+    "land_pattern": {
+      "1": {"x":-0.475,"y":0,"w":0.45,"h":0.5},
+      "2": {"x":0.475,"y":0,"w":0.45,"h":0.5}
+    }
+  },
+  "C25091": {
+    "mpn": "0402WGF2200TCE",
+    "manufacturer": "UNI-ROYAL (Uniroyal Electronics)",
+    "description": "Thick film chip resistor 220 ohm +/-1 % 1/16 W 0402 (decoded from the part number, page 2)",
+    "datasheet": {"title":"Thick Film Chip Resistors Data Sheet","rev":"V.3 Feb.12,2019","url":"https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf","sha256":"11cd644d5d8a34a6d12775afb80bf58d8fc11f0c3b700dbd0f7a59942ceaa5ef","pages":{"part_number":2,"package":4,"ratings":5,"land_pattern":5}},
+    "view": "top",
+    "body": [1,0.5],
+    "height": 0.4,
+    "polarity_mark": "none",
+    "ratings": {"R":"220 ohm","tolerance":"1 %","P_70C":"1/16 W","P_85C":"51 mW (linear derating 70 C to 155 C)","V_working_max":"50 V","TCR":"100 ppm/C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.375,"y":0,"w":0.25,"h":0.5},
+      "2": {"name":"terminal","x":0.375,"y":0,"w":0.25,"h":0.5}
+    },
+    "land_pattern": {
+      "1": {"x":-0.475,"y":0,"w":0.45,"h":0.5},
+      "2": {"x":0.475,"y":0,"w":0.45,"h":0.5}
+    }
+  },
+  "C25118": {
+    "mpn": "0402WGF470JTCE",
+    "manufacturer": "UNI-ROYAL (Uniroyal Electronics)",
+    "description": "Thick film chip resistor 47 ohm +/-1 % 1/16 W 0402 (decoded from the part number, page 2)",
+    "datasheet": {"title":"Thick Film Chip Resistors Data Sheet","rev":"V.3 Feb.12,2019","url":"https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf","sha256":"11cd644d5d8a34a6d12775afb80bf58d8fc11f0c3b700dbd0f7a59942ceaa5ef","pages":{"part_number":2,"package":4,"ratings":5,"land_pattern":5}},
+    "view": "top",
+    "body": [1,0.5],
+    "height": 0.4,
+    "polarity_mark": "none",
+    "ratings": {"R":"47 ohm","tolerance":"1 %","P_70C":"1/16 W","P_85C":"51 mW (linear derating 70 C to 155 C)","V_working_max":"50 V","TCR":"100 ppm/C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.375,"y":0,"w":0.25,"h":0.5},
+      "2": {"name":"terminal","x":0.375,"y":0,"w":0.25,"h":0.5}
+    },
+    "land_pattern": {
+      "1": {"x":-0.475,"y":0,"w":0.45,"h":0.5},
+      "2": {"x":0.475,"y":0,"w":0.45,"h":0.5}
+    }
+  },
+  "C25135": {
+    "mpn": "0402WGF8200TCE",
+    "manufacturer": "UNI-ROYAL (Uniroyal Electronics)",
+    "description": "Thick film chip resistor 820 ohm +/-1 % 1/16 W 0402 (decoded from the part number, page 2)",
+    "datasheet": {"title":"Thick Film Chip Resistors Data Sheet","rev":"V.3 Feb.12,2019","url":"https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf","sha256":"11cd644d5d8a34a6d12775afb80bf58d8fc11f0c3b700dbd0f7a59942ceaa5ef","pages":{"part_number":2,"package":4,"ratings":5,"land_pattern":5}},
+    "view": "top",
+    "body": [1,0.5],
+    "height": 0.4,
+    "polarity_mark": "none",
+    "ratings": {"R":"820 ohm","tolerance":"1 %","P_70C":"1/16 W","P_85C":"51 mW (linear derating 70 C to 155 C)","V_working_max":"50 V","TCR":"100 ppm/C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.375,"y":0,"w":0.25,"h":0.5},
+      "2": {"name":"terminal","x":0.375,"y":0,"w":0.25,"h":0.5}
+    },
+    "land_pattern": {
+      "1": {"x":-0.475,"y":0,"w":0.45,"h":0.5},
+      "2": {"x":0.475,"y":0,"w":0.45,"h":0.5}
+    }
+  },
+  "C25741": {
+    "mpn": "0402WGF1003TCE",
+    "manufacturer": "UNI-ROYAL (Uniroyal Electronics)",
+    "description": "Thick film chip resistor 100000 ohm +/-1 % 1/16 W 0402 (decoded from the part number, page 2)",
+    "datasheet": {"title":"Thick Film Chip Resistors Data Sheet","rev":"V.3 Feb.12,2019","url":"https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf","sha256":"11cd644d5d8a34a6d12775afb80bf58d8fc11f0c3b700dbd0f7a59942ceaa5ef","pages":{"part_number":2,"package":4,"ratings":5,"land_pattern":5}},
+    "view": "top",
+    "body": [1,0.5],
+    "height": 0.4,
+    "polarity_mark": "none",
+    "ratings": {"R":"100000 ohm","tolerance":"1 %","P_70C":"1/16 W","P_85C":"51 mW (linear derating 70 C to 155 C)","V_working_max":"50 V","TCR":"100 ppm/C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.375,"y":0,"w":0.25,"h":0.5},
+      "2": {"name":"terminal","x":0.375,"y":0,"w":0.25,"h":0.5}
+    },
+    "land_pattern": {
+      "1": {"x":-0.475,"y":0,"w":0.45,"h":0.5},
+      "2": {"x":0.475,"y":0,"w":0.45,"h":0.5}
+    }
+  },
+  "C25744": {
+    "mpn": "0402WGF1002TCE",
+    "manufacturer": "UNI-ROYAL (Uniroyal Electronics)",
+    "description": "Thick film chip resistor 10000 ohm +/-1 % 1/16 W 0402 (decoded from the part number, page 2)",
+    "datasheet": {"title":"Thick Film Chip Resistors Data Sheet","rev":"V.3 Feb.12,2019","url":"https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf","sha256":"11cd644d5d8a34a6d12775afb80bf58d8fc11f0c3b700dbd0f7a59942ceaa5ef","pages":{"part_number":2,"package":4,"ratings":5,"land_pattern":5}},
+    "view": "top",
+    "body": [1,0.5],
+    "height": 0.4,
+    "polarity_mark": "none",
+    "ratings": {"R":"10000 ohm","tolerance":"1 %","P_70C":"1/16 W","P_85C":"51 mW (linear derating 70 C to 155 C)","V_working_max":"50 V","TCR":"100 ppm/C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.375,"y":0,"w":0.25,"h":0.5},
+      "2": {"name":"terminal","x":0.375,"y":0,"w":0.25,"h":0.5}
+    },
+    "land_pattern": {
+      "1": {"x":-0.475,"y":0,"w":0.45,"h":0.5},
+      "2": {"x":0.475,"y":0,"w":0.45,"h":0.5}
+    }
+  },
+  "C25752": {
+    "mpn": "0402WGF1202TCE",
+    "manufacturer": "UNI-ROYAL (Uniroyal Electronics)",
+    "description": "Thick film chip resistor 12000 ohm +/-1 % 1/16 W 0402 (decoded from the part number, page 2)",
+    "datasheet": {"title":"Thick Film Chip Resistors Data Sheet","rev":"V.3 Feb.12,2019","url":"https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf","sha256":"11cd644d5d8a34a6d12775afb80bf58d8fc11f0c3b700dbd0f7a59942ceaa5ef","pages":{"part_number":2,"package":4,"ratings":5,"land_pattern":5}},
+    "view": "top",
+    "body": [1,0.5],
+    "height": 0.4,
+    "polarity_mark": "none",
+    "ratings": {"R":"12000 ohm","tolerance":"1 %","P_70C":"1/16 W","P_85C":"51 mW (linear derating 70 C to 155 C)","V_working_max":"50 V","TCR":"100 ppm/C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.375,"y":0,"w":0.25,"h":0.5},
+      "2": {"name":"terminal","x":0.375,"y":0,"w":0.25,"h":0.5}
+    },
+    "land_pattern": {
+      "1": {"x":-0.475,"y":0,"w":0.45,"h":0.5},
+      "2": {"x":0.475,"y":0,"w":0.45,"h":0.5}
+    }
+  },
+  "C25879": {
+    "mpn": "0402WGF2201TCE",
+    "manufacturer": "UNI-ROYAL (Uniroyal Electronics)",
+    "description": "Thick film chip resistor 2200 ohm +/-1 % 1/16 W 0402 (decoded from the part number, page 2)",
+    "datasheet": {"title":"Thick Film Chip Resistors Data Sheet","rev":"V.3 Feb.12,2019","url":"https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf","sha256":"11cd644d5d8a34a6d12775afb80bf58d8fc11f0c3b700dbd0f7a59942ceaa5ef","pages":{"part_number":2,"package":4,"ratings":5,"land_pattern":5}},
+    "view": "top",
+    "body": [1,0.5],
+    "height": 0.4,
+    "polarity_mark": "none",
+    "ratings": {"R":"2200 ohm","tolerance":"1 %","P_70C":"1/16 W","P_85C":"51 mW (linear derating 70 C to 155 C)","V_working_max":"50 V","TCR":"100 ppm/C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.375,"y":0,"w":0.25,"h":0.5},
+      "2": {"name":"terminal","x":0.375,"y":0,"w":0.25,"h":0.5}
+    },
+    "land_pattern": {
+      "1": {"x":-0.475,"y":0,"w":0.45,"h":0.5},
+      "2": {"x":0.475,"y":0,"w":0.45,"h":0.5}
+    }
+  },
+  "C25905": {
+    "mpn": "0402WGF5101TCE",
+    "manufacturer": "UNI-ROYAL (Uniroyal Electronics)",
+    "description": "Thick film chip resistor 5100 ohm +/-1 % 1/16 W 0402 (decoded from the part number, page 2)",
+    "datasheet": {"title":"Thick Film Chip Resistors Data Sheet","rev":"V.3 Feb.12,2019","url":"https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf","sha256":"11cd644d5d8a34a6d12775afb80bf58d8fc11f0c3b700dbd0f7a59942ceaa5ef","pages":{"part_number":2,"package":4,"ratings":5,"land_pattern":5}},
+    "view": "top",
+    "body": [1,0.5],
+    "height": 0.4,
+    "polarity_mark": "none",
+    "ratings": {"R":"5100 ohm","tolerance":"1 %","P_70C":"1/16 W","P_85C":"51 mW (linear derating 70 C to 155 C)","V_working_max":"50 V","TCR":"100 ppm/C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.375,"y":0,"w":0.25,"h":0.5},
+      "2": {"name":"terminal","x":0.375,"y":0,"w":0.25,"h":0.5}
+    },
+    "land_pattern": {
+      "1": {"x":-0.475,"y":0,"w":0.45,"h":0.5},
+      "2": {"x":0.475,"y":0,"w":0.45,"h":0.5}
+    }
+  },
+  "C51721": {
+    "mpn": "0402WGF3901TCE",
+    "manufacturer": "UNI-ROYAL (Uniroyal Electronics)",
+    "description": "Thick film chip resistor 3900 ohm +/-1 % 1/16 W 0402 (decoded from the part number, page 2)",
+    "datasheet": {"title":"Thick Film Chip Resistors Data Sheet","rev":"V.3 Feb.12,2019","url":"https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf","sha256":"11cd644d5d8a34a6d12775afb80bf58d8fc11f0c3b700dbd0f7a59942ceaa5ef","pages":{"part_number":2,"package":4,"ratings":5,"land_pattern":5}},
+    "view": "top",
+    "body": [1,0.5],
+    "height": 0.4,
+    "polarity_mark": "none",
+    "ratings": {"R":"3900 ohm","tolerance":"1 %","P_70C":"1/16 W","P_85C":"51 mW (linear derating 70 C to 155 C)","V_working_max":"50 V","TCR":"100 ppm/C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.375,"y":0,"w":0.25,"h":0.5},
+      "2": {"name":"terminal","x":0.375,"y":0,"w":0.25,"h":0.5}
+    },
+    "land_pattern": {
+      "1": {"x":-0.475,"y":0,"w":0.45,"h":0.5},
+      "2": {"x":0.475,"y":0,"w":0.45,"h":0.5}
+    }
+  },
+  "C64399": {
+    "mpn": "HFD4/5-SR",
+    "manufacturer": "Xiamen Hongfa Electroacoustic",
+    "description": "DPDT (2 Form C) signal relay, single side stable, 5 V coil, standard gull-wing SMT (S), tape and reel (R)",
+    "datasheet": {"title":"HFD4 SUBMINIATURE SIGNAL RELAY","rev":"2024 Rev. 1.00","url":"https://datasheet.lcsc.com/datasheet/pdf/59ff853d5a970e012add9fdcb7e5ee79.pdf?productCode=C64399","sha256":"7f938b2d2ffcc8fd455c1948b6b5cb4fbe7eb2be588cc1df1f99795dda90643a","pages":{"pinout":5,"package":4,"land_pattern":4,"coil_data":2,"ordering":3}},
+    "view": "top",
+    "body": [10,6.5],
+    "height": 5.65,
+    "polarity_mark": "Orientation mark (printed bar) on the top at the left end (x = -5 side), adjacent to the coil pins 1 and 8. Pin 1 (coil +) is bottom-left, pin 8 (coil -) is top-left.",
+    "ratings": {"coil_nominal":"5 V","coil_resistance":"178 ohm +/-10 % at 23 C (160 to 196 ohm)","coil_power":"140 mW","pick_up_max":"3.75 V at 23 C","drop_out_min":"0.5 V at 23 C","coil_max_voltage":"10 V (short period)","hold_voltage_min":"60 % of rated = 3.0 V after operation","operate_time_max":"3 ms","release_time_max":"3 ms","bounce":"not specified","contact_resistance_max":"100 mohm at 10 mA 30 mV, initial","contact_material":"AgNi + Au plated","min_applicable_load":"10 mV 10 uA (reference value)","max_switching_current":"2 A","max_switching_voltage":"220 VDC","ambient":"-40 to 85 C (105 C only with suffix 888)","coil_temperature_rise_max":"50 K at 1 A contact load, 85 C","MSL":"3"},
+    "pin_number_note": "Data sheet numbers 1 to 8. The wiring diagram and the PCB layout of the data sheet are BOTTOM VIEW; the values here are mirrored (up-down) to the top view. Cross-check: Omron G6K-2F-Y data sheet p. 6 gives the same arrangement in TOP VIEW.",
+    "notes": "The coil is polarized (Notice 1: the relay does not operate correctly with the wrong polarity). Terminal codes: S = Standard SMT (7.5 mm over leads), S1 = short terminal, S3 = J-leg, nil = DIP. Foot length 1.2 mm is derived from (7.5 - 5.08)/2; the data sheet does not dimension it. Data sheet note 3 recommends the 4.5 V type for a 5 V transistor drive. Maximum height 5.65 mm +/-0.4.",
+    "pins": {
+      "1": {"name":"coil +","x":-3.8,"y":-3.15,"w":0.4,"h":1.2},
+      "2": {"name":"NC pole A","x":-0.6,"y":-3.15,"w":0.4,"h":1.2},
+      "3": {"name":"COM pole A","x":1.6,"y":-3.15,"w":0.4,"h":1.2},
+      "4": {"name":"NO pole A","x":3.8,"y":-3.15,"w":0.4,"h":1.2},
+      "5": {"name":"NO pole B","x":3.8,"y":3.15,"w":0.4,"h":1.2},
+      "6": {"name":"COM pole B","x":1.6,"y":3.15,"w":0.4,"h":1.2},
+      "7": {"name":"NC pole B","x":-0.6,"y":3.15,"w":0.4,"h":1.2},
+      "8": {"name":"coil -","x":-3.8,"y":3.15,"w":0.4,"h":1.2}
+    },
+    "land_pattern": {
+      "1": {"x":-3.8,"y":-3.175,"w":0.8,"h":2.15},
+      "2": {"x":-0.6,"y":-3.175,"w":0.8,"h":2.15},
+      "3": {"x":1.6,"y":-3.175,"w":0.8,"h":2.15},
+      "4": {"x":3.8,"y":-3.175,"w":0.8,"h":2.15},
+      "5": {"x":3.8,"y":3.175,"w":0.8,"h":2.15},
+      "6": {"x":1.6,"y":3.175,"w":0.8,"h":2.15},
+      "7": {"x":-0.6,"y":3.175,"w":0.8,"h":2.15},
+      "8": {"x":-3.8,"y":3.175,"w":0.8,"h":2.15}
+    }
+  },
+  "C87080": {
+    "mpn": "LMR16006XDDCR",
+    "manufacturer": "Texas Instruments",
+    "description": "60 V 0.6 A 700 kHz non-synchronous buck regulator, adjustable, internal compensation, SOT-23-THIN (DDC) 6 pin",
+    "datasheet": {"title":"LMR16006 SIMPLE SWITCHER 60 V 0.6 A Buck Regulators With High Efficiency ECO Mode","rev":"SNVSA24 October 2014 (package addendum 31-Oct-2025; drawing 4214841/E 08/2024)","url":"https://www.ti.com/lit/ds/symlink/lmr16006.pdf","sha256":"6a7945205357cafb3ee494b0de099cc32ce1cb1fcd270d8b5c2e44490c098a2c","pages":{"pinout":3,"abs_max":4,"electrical":5,"dropout_curve":7,"design_procedure":[11,14],"package":23,"land_pattern":24}},
+    "view": "top",
+    "body": [1.6,2.9],
+    "height": 1.1,
+    "polarity_mark": "Pin 1 at top left. The pin 1 mark of this package is a bar along the whole pin 1-2-3 edge (figure on page 3); marking text D02X.",
+    "ratings": {"VIN_abs_max":"65 V","VIN_recommended":"4 V to 60 V","SHDN_abs_max":"65 V","SHDN_open":"enabled (internal pull-up current source, 1 uA at 0.9 V)","SHDN_rising_threshold":"1.05 / 1.25 / 1.38 V","FB_recommended_max":"5.5 V","CB_to_SW_recommended_max":"6 V (abs 7 V)","VFB":"0.747 / 0.765 / 0.782 V (min/typ/max, -40..125 C)","fSW":"595 / 700 / 805 kHz","Iout_max":"600 mA","I_limit_peak":"1200 mA typ, 1700 mA max (25 C)","RDS_on":"900 mohm typ at 12 V","t_on_min":"80 ns typ (at 2.1 MHz version)","D_max":"96 % (X version)","UVLO":"rising 4 V max, falling 3 V min","Tj_recommended":"-40..125 C","R_theta_JA":"102 C/W (3 x 3 inch, 2 oz, 4 layer)","ECO_mode_peak_current":"80 mA"},
+    "pin_number_note": "Pin numbers of the data sheet.",
+    "notes": "VOUT = 0.765 V x (1 + R1/R2). Cboot 0.1 uF or larger, X7R/X5R, 10 V or higher. Inductor: 30-40 % ripple, a 1.6 A rating is recommended so that the current limit operates before saturation. Cout 4.7 uF to 100 uF, ESR 0.7 ohm or less. Cin 1 uF to 10 uF ceramic. Foot length nominal 0.45 mm = mean of 0.3/0.6.",
+    "pins": {
+      "1": {"name":"CB","x":-1.175,"y":0.95,"w":0.45,"h":0.4},
+      "2": {"name":"GND","x":-1.175,"y":0,"w":0.45,"h":0.4},
+      "3": {"name":"FB","x":-1.175,"y":-0.95,"w":0.45,"h":0.4},
+      "4": {"name":"SHDN","x":1.175,"y":-0.95,"w":0.45,"h":0.4},
+      "5": {"name":"VIN","x":1.175,"y":0,"w":0.45,"h":0.4},
+      "6": {"name":"SW","x":1.175,"y":0.95,"w":0.45,"h":0.4}
+    },
+    "land_pattern": {
+      "1": {"x":-1.35,"y":0.95,"w":1.1,"h":0.6},
+      "2": {"x":-1.35,"y":0,"w":1.1,"h":0.6},
+      "3": {"x":-1.35,"y":-0.95,"w":1.1,"h":0.6},
+      "4": {"x":1.35,"y":-0.95,"w":1.1,"h":0.6},
+      "5": {"x":1.35,"y":0,"w":1.1,"h":0.6},
+      "6": {"x":1.35,"y":0.95,"w":1.1,"h":0.6}
+    }
+  },
+  "C132227": {
+    "mpn": "TJA1042T/3/1J",
+    "manufacturer": "NXP",
+    "description": "High-speed CAN transceiver with standby and VIO pin, SO8 (SOT96-1)",
+    "datasheet": {"title":"TJA1042 Product data sheet","rev":"Rev. 10, 24 November 2017","url":"https://xonstorage.z8.web.core.windows.net/pdf/nxp_tja1042t1j_apr22_xonlink.pdf","sha256":"3d97c258a91bbe703c3f0018307609e1cb08188730236be5aa5525ed476b5dae","pages":{"pinout":4,"package":16,"ratings":"8-12","land_pattern":null}},
+    "view": "top",
+    "body": [3.9,4.9],
+    "height": 1.75,
+    "polarity_mark": "pin 1 at the top-left (x<0, y>0); bevel/index on the pin 1-4 side",
+    "ratings": {"VCC":"4.5 to 5.5 V","VCC_undervoltage_detect":"3.5 to 4.5 V","VIO":"2.8 to 5.5 V","other_pins_abs_max":"7 V","VCANH_VCANL":"-58 to +58 V","transients":"pulse 1 -100 V, 2a +75 V, 3a -150 V, 3b +100 V","ICC_dominant":"45 typ / 70 max mA (110 mA bus short)","ESD_IEC_bus":"8 kV","leakage_unpowered":"+-5 uA at 5 V","Ci_cm":"20 pF max","Ci_dif":"10 pF max","Tvj":"-40 to 150 C"},
+    "notes": "Rev. 12 is current on nxp.com (not retrievable); this copy is from a distributor mirror, document text is the NXP data sheet. TXD and STB have internal pull-ups to VIO.",
+    "pins": {
+      "1": {"name":"TXD","x":-2.65,"y":1.905,"w":0.7,"h":0.425},
+      "2": {"name":"GND","x":-2.65,"y":0.635,"w":0.7,"h":0.425},
+      "3": {"name":"VCC","x":-2.65,"y":-0.635,"w":0.7,"h":0.425},
+      "4": {"name":"RXD","x":-2.65,"y":-1.905,"w":0.7,"h":0.425},
+      "5": {"name":"VIO","x":2.65,"y":-1.905,"w":0.7,"h":0.425},
+      "6": {"name":"CANL","x":2.65,"y":-0.635,"w":0.7,"h":0.425},
+      "7": {"name":"CANH","x":2.65,"y":0.635,"w":0.7,"h":0.425},
+      "8": {"name":"STB","x":2.65,"y":1.905,"w":0.7,"h":0.425}
+    }
+  },
+  "C165948": {
+    "mpn": "TYPE-C-31-M-12",
+    "manufacturer": "Korean Hroparts Elec (HRO)",
+    "description": "USB Type-C receptacle, 16 contacts, USB 2.0, SMD contacts, through-hole shell tabs",
+    "datasheet": {"title":"TYPE-C-31-M-12","rev":"A 2020-12-08","url":"https://datasheet.lcsc.com/datasheet/pdf/9e56b777c022540fcce7c7f67825f55e.pdf","sha256":"6ae33d50ac47820114661138dc4e4659f40fdc5d4f485b46685dfec338da1a9e","pages":{"pinout":1,"package":1,"land_pattern":1}},
+    "view": "top",
+    "body": [8.94,7.35],
+    "height": 3.26,
+    "polarity_mark": "mating face at the bottom (y = -3.675). The recommended PCB edge is at y = -3.185 (the shell is 0.49 mm outside the edge).",
+    "ratings": {"current":"5 A","voltage":"20 V","temperature":"-30 to +80 C"},
+    "pin_number_note": "SH1..SH4, NPTH1, NPTH2 are names of this review; the data sheet has no numbers for them.",
+    "notes": "Land pattern is drawn from the component side (top view). Contact pads 1.14 mm long; pads A1/B12, A4/B9, B4/A9, B1/A12 are 0.6 mm wide and take two contacts. Rear shell slots 0.6x1.7 hole in 0.9x2.0 copper, front slots 0.6x1.4 in 0.9x1.7. \"hole\" = [width, length].",
+    "pins": {
+      "A1": {"name":"GND","x":-3.325,"y":3.875,"w":0.2,"h":0.4},
+      "B12": {"name":"GND","x":-3.075,"y":3.875,"w":0.2,"h":0.4},
+      "A4": {"name":"VBUS","x":-2.525,"y":3.875,"w":0.2,"h":0.4},
+      "B9": {"name":"VBUS","x":-2.275,"y":3.875,"w":0.2,"h":0.4},
+      "B8": {"name":"SBU2","x":-1.75,"y":3.875,"w":0.2,"h":0.4},
+      "A5": {"name":"CC1","x":-1.25,"y":3.875,"w":0.2,"h":0.4},
+      "B7": {"name":"DN2 (D-)","x":-0.75,"y":3.875,"w":0.2,"h":0.4},
+      "A6": {"name":"DP1 (D+)","x":-0.25,"y":3.875,"w":0.2,"h":0.4},
+      "A7": {"name":"DN1 (D-)","x":0.25,"y":3.875,"w":0.2,"h":0.4},
+      "B6": {"name":"DP2 (D+)","x":0.75,"y":3.875,"w":0.2,"h":0.4},
+      "A8": {"name":"SBU1","x":1.25,"y":3.875,"w":0.2,"h":0.4},
+      "B5": {"name":"CC2","x":1.75,"y":3.875,"w":0.2,"h":0.4},
+      "B4": {"name":"VBUS","x":2.275,"y":3.875,"w":0.2,"h":0.4},
+      "A9": {"name":"VBUS","x":2.525,"y":3.875,"w":0.2,"h":0.4},
+      "B1": {"name":"GND","x":3.075,"y":3.875,"w":0.2,"h":0.4},
+      "A12": {"name":"GND","x":3.325,"y":3.875,"w":0.2,"h":0.4},
+      "SH1": {"name":"SHELL","x":-4.325,"y":3.105,"w":0.3,"h":1.1},
+      "SH2": {"name":"SHELL","x":4.325,"y":3.105,"w":0.3,"h":1.1},
+      "SH3": {"name":"SHELL","x":-4.325,"y":-1.075,"w":0.3,"h":0.8},
+      "SH4": {"name":"SHELL","x":4.325,"y":-1.075,"w":0.3,"h":0.8}
+    },
+    "land_pattern": {
+      "A1": {"x":-3.2,"y":3.675,"w":0.6,"h":1.14},
+      "B12": {"x":-3.2,"y":3.675,"w":0.6,"h":1.14},
+      "A4": {"x":-2.4,"y":3.675,"w":0.6,"h":1.14},
+      "B9": {"x":-2.4,"y":3.675,"w":0.6,"h":1.14},
+      "B8": {"x":-1.75,"y":3.675,"w":0.3,"h":1.14},
+      "A5": {"x":-1.25,"y":3.675,"w":0.3,"h":1.14},
+      "B7": {"x":-0.75,"y":3.675,"w":0.3,"h":1.14},
+      "A6": {"x":-0.25,"y":3.675,"w":0.3,"h":1.14},
+      "A7": {"x":0.25,"y":3.675,"w":0.3,"h":1.14},
+      "B6": {"x":0.75,"y":3.675,"w":0.3,"h":1.14},
+      "A8": {"x":1.25,"y":3.675,"w":0.3,"h":1.14},
+      "B5": {"x":1.75,"y":3.675,"w":0.3,"h":1.14},
+      "B4": {"x":2.4,"y":3.675,"w":0.6,"h":1.14},
+      "A9": {"x":2.4,"y":3.675,"w":0.6,"h":1.14},
+      "B1": {"x":3.2,"y":3.675,"w":0.6,"h":1.14},
+      "A12": {"x":3.2,"y":3.675,"w":0.6,"h":1.14},
+      "SH1": {"x":-4.325,"y":3.105,"w":0.9,"h":2,"hole":[0.6,1.7]},
+      "SH2": {"x":4.325,"y":3.105,"w":0.9,"h":2,"hole":[0.6,1.7]},
+      "SH3": {"x":-4.325,"y":-1.075,"w":0.9,"h":1.7,"hole":[0.6,1.4]},
+      "SH4": {"x":4.325,"y":-1.075,"w":0.9,"h":1.7,"hole":[0.6,1.4]},
+      "NPTH1": {"x":-2.89,"y":2.605,"w":0.6,"h":0.6,"hole":[0.6,0.6]},
+      "NPTH2": {"x":2.89,"y":2.605,"w":0.6,"h":0.6,"hole":[0.6,0.6]}
+    }
+  },
+  "C165974": {
+    "mpn": "EEEFTH101XAP",
+    "manufacturer": "Panasonic",
+    "description": "Aluminium electrolytic 100 uF 50 V, FT series, size D8",
+    "datasheet": {"title":"Aluminum Electrolytic Capacitors (SMD Type) Series FT Type V","rev":"05 Apr. 2017","url":"https://datasheet.lcsc.com/datasheet/pdf/d9e4f5b2148bb5d2bba9f452eb2fb069.pdf","sha256":"3066f34a94ce92ad98b3e60df638a10c9172362e6a87eb3f2785b0bd6729eab8","pages":{"package":1,"marking":1,"ratings":2,"land_pattern":null},"secondary":{"title":"Panasonic FT series catalog 2019/2022, land/pad pattern on page 3","url":"https://asset.conrad.com/media10/add/160267/c1/-/en/003463153DS00/tehnicni-podatki-3463153-panasonic-elektrolitski-kondenzator-o-x-v-10-mm-x-102-mm-1-kos.pdf","sha256":"00eb66ffc7b660e8583105816d4870a10f835df06c3c4debb6333b1d843868b3"}},
+    "view": "top",
+    "body": [6.6,6.6],
+    "height": 8,
+    "polarity_mark": "Black segment on the can top = negative, at the left (x<0). The base has two chamfered corners on the + side (right, x>0).",
+    "ratings": {"V_rated":"50 V","C":"100 uF +/-20 %","ESR_100kHz_20C":"0.34 ohm","ripple_100kHz_105C":"350 mA rms","T_category":"-55..105 C","endurance":"2000 h at 105 C","leakage":"0.01CV = 50 uA after 2 min"},
+    "pin_number_note": "The data sheet has no terminal numbers; here 1 = +, 2 = -.",
+    "notes": "Land pattern for D8 (6.3 x 7.7): a = 1.8 (gap), b = 3.2, c = 1.6. Height L = 7.7 +/-0.3. The data sheet gives no low temperature impedance ratio for this series.",
+    "easyeda_polarity": "The EasyEDA pins have only numbers. Pad 1 is +: the silkscreen has a + sign and the chamfered corners at pad 1, and a - sign at pad 2 (read 2026-12-31).",
+    "pins": {
+      "1": {"name":"+","x":2.2,"y":0,"w":2.6,"h":0.65},
+      "2": {"name":"-","x":-2.2,"y":0,"w":2.6,"h":0.65}
+    },
+    "land_pattern": {
+      "1": {"x":2.5,"y":0,"w":3.2,"h":1.6},
+      "2": {"x":-2.5,"y":0,"w":3.2,"h":1.6}
+    }
+  },
+  "C216198": {
+    "mpn": "SLH0704S470MTT",
+    "manufacturer": "Sunltech",
+    "description": "47 uH shielded SMD power inductor 7.3 x 7.3 mm",
+    "datasheet": {"title":"SLH Series Shielded High Current SMD Power Inductor","rev":"Rev.02 (Rev.05 has the same dimensions)","url":"https://datasheet.lcsc.com/datasheet/pdf/dd934036e68dc9b33bd9225793b0f557.pdf","sha256":"a190ceb8aa97e03fa1d9928468afd6d09c59fa472ed4b295e2b5854f5fdd0024","pages":{"package":1,"ratings":3,"notes":7,"land_pattern":null}},
+    "view": "top",
+    "body": [7.3,7.3],
+    "height": 4.5,
+    "polarity_mark": "none (marking 470)",
+    "ratings": {"L":"47 uH +/-20 %","DCR_max":"266 mohm","I_DC_max":"1.00 A (25 % inductance decrease or 40 C rise, whichever is smaller)"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "notes": "Terminal width D = 1.8 +/-0.2 mm. E = 5.0 +/-0.2 mm = distance between the inner edges of the two terminals, so terminal length = (7.3-5.0)/2 = 1.15 mm up to the body edge. The data sheet has no land pattern. Separate saturation and thermal currents are not given.",
+    "pins": {
+      "1": {"name":"terminal","x":-3.075,"y":0,"w":1.15,"h":1.8},
+      "2": {"name":"terminal","x":3.075,"y":0,"w":1.15,"h":1.8}
+    }
+  },
+  "C234188": {
+    "mpn": "43045-0612",
+    "manufacturer": "Molex",
+    "description": "Micro-Fit 3.0 vertical header, dual row, 6 circuits, through hole, kinked (\"OTR\") tails, PCB polarizing pegs, tin",
+    "datasheet": {"title":"Molex catalog MX01 page F-127 \"43045 Dual Row Vertical\" + product specification PS-43045 (distributor copy)","rev":"MX01 catalog","url":"https://datasheet.octopart.com/43045-0412-Molex-datasheet-8203672.pdf","sha256":"34f833a710bed6d7c9c8fbdd723ccfac5e3b216e325cf5869c82fc8c20bacb64","pages":{"pinout":2,"package":2,"land_pattern":2,"ratings":3}},
+    "view": "top",
+    "body": [12.65,6.85],
+    "height": 9.9,
+    "polarity_mark": "Latch ramp on the top edge (y > 0), on the same side as the two peg holes. Circuit 1 is in the row AWAY from the latch, at the RIGHT end (x = 3, y = -1.5). A \"1\" is moulded on the right end wall.",
+    "ratings": {"current":"5 A (PS-43045: 5 A with 20 and 22 AWG, 4 A with 24 AWG); newer Molex part pages say 8.5 A maximum per contact","voltage":"250 V (catalog); 600 V (newer part page)","contact_resistance_max":"10 mohm initial","temperature":"-40 to +105 C including terminal temperature rise","hole_diameter":"1.02 +/-0.05 mm, contacts and pegs","pcb_thickness":"1.57 mm recommended","mating_cycles":"30"},
+    "pin_number_note": "The drawing marks only CIRCUIT 1 (PCB layout: component side). The position of circuits 4 to 6 (latch row, 4 adjacent to 1) comes from the mating receptacle 43025 drawing (catalog F-125), where \"1\" and \"6\" are marked.",
+    "notes": "The peg holes are non-plated in function; they are at x = +/-6, y = +2.44 (0.94 mm outside the latch-side row). The sales drawing SD-43045-005 at molex.com was not available (the server closes the connection), so this is the catalog drawing \"for reference only\". Terminal cross-section (w, h) is not in this source. Mating receptacle 43025-0600 seen on the WIRE side with the latch up: bottom row right to left 1..3, top row right to left 4..6 (same picture as the component-side view of the header). Seen on the MATING face with the latch up: circuit 1 is bottom-left. Contact 43030-0007: female, 20/22/24 AWG, insulation 1.85 mm maximum, 5 A, use with 43025 (Molex part page of 2014-09-15).",
+    "pins": {
+      "1": {"name":"circuit 1","x":3,"y":-1.5,"w":null,"h":null},
+      "2": {"name":"circuit 2","x":0,"y":-1.5,"w":null,"h":null},
+      "3": {"name":"circuit 3","x":-3,"y":-1.5,"w":null,"h":null},
+      "4": {"name":"circuit 4","x":3,"y":1.5,"w":null,"h":null},
+      "5": {"name":"circuit 5","x":0,"y":1.5,"w":null,"h":null},
+      "6": {"name":"circuit 6","x":-3,"y":1.5,"w":null,"h":null}
+    },
+    "land_pattern": {
+      "1": {"x":3,"y":-1.5,"w":1.02,"h":1.02,"drill":1.02},
+      "2": {"x":0,"y":-1.5,"w":1.02,"h":1.02,"drill":1.02},
+      "3": {"x":-3,"y":-1.5,"w":1.02,"h":1.02,"drill":1.02},
+      "4": {"x":3,"y":1.5,"w":1.02,"h":1.02,"drill":1.02},
+      "5": {"x":0,"y":1.5,"w":1.02,"h":1.02,"drill":1.02},
+      "6": {"x":-3,"y":1.5,"w":1.02,"h":1.02,"drill":1.02},
+      "PEG_L": {"x":-6,"y":2.44,"w":1.02,"h":1.02,"drill":1.02},
+      "PEG_R": {"x":6,"y":2.44,"w":1.02,"h":1.02,"drill":1.02}
+    }
+  },
+  "C277721": {
+    "mpn": "43045-0412",
+    "manufacturer": "Molex",
+    "description": "Micro-Fit 3.0 vertical header, dual row, 4 circuits, through hole, kinked (\"OTR\") tails, PCB polarizing pegs, tin",
+    "datasheet": {"title":"Molex catalog MX01 page F-127 \"43045 Dual Row Vertical\" + product specification PS-43045 (distributor copy)","rev":"MX01 catalog","url":"https://datasheet.octopart.com/43045-0412-Molex-datasheet-8203672.pdf","sha256":"34f833a710bed6d7c9c8fbdd723ccfac5e3b216e325cf5869c82fc8c20bacb64","pages":{"pinout":2,"package":2,"land_pattern":2,"ratings":3}},
+    "view": "top",
+    "body": [9.65,6.85],
+    "height": 9.9,
+    "polarity_mark": "Latch ramp on the top edge (y > 0), on the same side as the two peg holes. Circuit 1 is in the row AWAY from the latch, at the RIGHT end (x = 1.5, y = -1.5). A \"1\" is moulded on the right end wall.",
+    "ratings": {"current":"5 A (PS-43045: 5 A with 20 and 22 AWG, 4 A with 24 AWG); newer Molex part pages say 8.5 A maximum per contact","voltage":"250 V (catalog); 600 V (newer part page)","contact_resistance_max":"10 mohm initial","temperature":"-40 to +105 C including terminal temperature rise","hole_diameter":"1.02 +/-0.05 mm, contacts and pegs","pcb_thickness":"1.57 mm recommended","mating_cycles":"30"},
+    "pin_number_note": "The drawing marks only CIRCUIT 1 (PCB layout: component side). The position of circuits 3 to 4 (latch row, 3 adjacent to 1) comes from the mating receptacle 43025 drawing (catalog F-125), where \"1\" and \"6\" are marked.",
+    "notes": "The peg holes are non-plated in function; they are at x = +/-4.5, y = +2.44 (0.94 mm outside the latch-side row). The sales drawing SD-43045-005 at molex.com was not available (the server closes the connection), so this is the catalog drawing \"for reference only\". Terminal cross-section (w, h) is not in this source. Mating receptacle 43025-0400 seen on the WIRE side with the latch up: bottom row right to left 1..2, top row right to left 3..4 (same picture as the component-side view of the header). Seen on the MATING face with the latch up: circuit 1 is bottom-left. Contact 43030-0007: female, 20/22/24 AWG, insulation 1.85 mm maximum, 5 A, use with 43025 (Molex part page of 2014-09-15).",
+    "pins": {
+      "1": {"name":"circuit 1","x":1.5,"y":-1.5,"w":null,"h":null},
+      "2": {"name":"circuit 2","x":-1.5,"y":-1.5,"w":null,"h":null},
+      "3": {"name":"circuit 3","x":1.5,"y":1.5,"w":null,"h":null},
+      "4": {"name":"circuit 4","x":-1.5,"y":1.5,"w":null,"h":null}
+    },
+    "land_pattern": {
+      "1": {"x":1.5,"y":-1.5,"w":1.02,"h":1.02,"drill":1.02},
+      "2": {"x":-1.5,"y":-1.5,"w":1.02,"h":1.02,"drill":1.02},
+      "3": {"x":1.5,"y":1.5,"w":1.02,"h":1.02,"drill":1.02},
+      "4": {"x":-1.5,"y":1.5,"w":1.02,"h":1.02,"drill":1.02},
+      "PEG_L": {"x":-4.5,"y":2.44,"w":1.02,"h":1.02,"drill":1.02},
+      "PEG_R": {"x":4.5,"y":2.44,"w":1.02,"h":1.02,"drill":1.02}
+    }
+  },
+  "C307331": {
+    "mpn": "CL05B104KB54PNC",
+    "manufacturer": "Samsung Electro-Mechanics",
+    "description": "100 nF 50 V X7R +/-10 % 0402 (AEC-Q200)",
+    "datasheet": {"title":"Samsung MLCC catalogue 2014","rev":"2014-1","url":"https://datasheet.lcsc.com/datasheet/pdf/02336ea48ea44ca18c72517dd3cb7b47.pdf","sha256":"96baebe4bd0ce363e87be28b5b003f511f1502e084a6fc4f02333ded56c808f6","pages":{"package":6,"part_list":21,"land_pattern":null},"secondary":{"title":"Samsung product page with typical data (DC bias, TCC)","url":"https://product.samsungsem.com/mlcc/CL05B104KB54PN.do"}},
+    "view": "top",
+    "body": [1,0.5],
+    "height": 0.55,
+    "polarity_mark": "none",
+    "ratings": {"V_rated":"50 V","T_range":"-55..125 C (X7R)","dC_at_3V3":"-2 %","dC_at_5V":"-8 %","dC_at_12V":"-34 %","dC_at_13V5":"-39 %","dC_at_50V":"-86 %"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "notes": "The part number is not in the 2014 catalogue list; values from the product page of the manufacturer.",
+    "pins": {
+      "1": {"name":"terminal","x":-0.375,"y":0,"w":0.25,"h":0.5},
+      "2": {"name":"terminal","x":0.375,"y":0,"w":0.25,"h":0.5}
+    }
+  },
+  "C511866": {
+    "mpn": "DSS34",
+    "manufacturer": "BORN Semiconductor",
+    "description": "Schottky rectifier, SOD-123FL",
+    "datasheet": {"title":"DSS32-DSS320 Schottky Barrier Diode","rev":"2022-Jan-1-A","url":"https://datasheet.lcsc.com/datasheet/pdf/c9df0c67b15adf1a9c6a88578bbdab97.pdf","sha256":"7c095d4cc5d322576624fb25ca2081b18730dced328c6cc4f791ed9b6c31a37f","pages":{"pinout":1,"ratings":2,"curves":3,"package":4,"land_pattern":4}},
+    "view": "top",
+    "body": [2.7,1.75],
+    "height": 1.35,
+    "polarity_mark": "Cathode band on the left (at terminal 1, x<0).",
+    "ratings": {"VRRM":"40 V","IF_AV":"3.0 A","IFSM":"65 A (8.3 ms)","VF_3A_max":"0.55 V at 25 C","VF_typ_read_from_curve":"approx. 0.30 V at 0.1 A, 0.35 V at 0.3 A, 0.40 V at 1 A (25 C)","IR_25C_max":"0.5 mA at 40 V","IR_100C_max":"10 mA at 40 V","IR_100C_typ_read_from_curve":"approx. 3.3 mA at 10-15 % of VRRM (4-6 V), 8 mA at 100 %","Tj_max":"125 C","Rth_JA":"70 C/W","Cj":"165 pF at 4 V"},
+    "pin_number_note": "The data sheet numbers the terminals: 1 = cathode (band), 2 = anode (figure on page 1).",
+    "notes": "Total length 3.65 mm typ (3.4-3.9). Land pattern: pads 1.3 x 1.4 mm, gap 1.8 mm. Tape: the cathode is at the side of the sprocket holes.",
+    "easyeda_polarity": "The EasyEDA pins have only numbers. Pad 1 is the cathode: the silkscreen and the 3D model have the cathode band at pad 1 (read 2026-12-31).",
+    "pins": {
+      "1": {"name":"cathode","x":-1.51,"y":0,"w":0.63,"h":0.95},
+      "2": {"name":"anode","x":1.51,"y":0,"w":0.63,"h":0.95}
+    },
+    "land_pattern": {
+      "1": {"x":-1.55,"y":0,"w":1.3,"h":1.4},
+      "2": {"x":1.55,"y":0,"w":1.3,"h":1.4}
+    }
+  },
+  "C511868": {
+    "mpn": "DSS210",
+    "manufacturer": "BORN Semiconductor",
+    "description": "Schottky rectifier, SOD-123FL",
+    "datasheet": {"title":"DSS22-DSS220 Schottky Barrier Diode","rev":"2022-Jan-1-A","url":"https://datasheet.lcsc.com/datasheet/pdf/bed1ef7c1c45d494114dcbe769d29eeb.pdf","sha256":"4642575ccecf8e897ffc4ab870d3035b948684c54cbaee5a309b992e85183c70","pages":{"pinout":1,"ratings":2,"curves":3,"package":4,"land_pattern":4}},
+    "view": "top",
+    "body": [2.7,1.75],
+    "height": 1.35,
+    "polarity_mark": "Cathode band on the left (at terminal 1, x<0).",
+    "ratings": {"VRRM":"100 V","IF_AV":"2.0 A","IFSM":"40 A (8.3 ms)","VF_2A_max":"0.85 V at 25 C","VF_typ_read_from_curve":"approx. 0.57 V at 0.1 A, 0.65 V at 0.4 A, 0.72 V at 1 A (25 C)","IR_25C_max":"0.1 mA at 100 V","IR_100C_max":"5 mA at 100 V","Tj_max":"150 C","Rth_JA":"70 C/W","Cj":"80 pF"},
+    "pin_number_note": "The data sheet numbers the terminals: 1 = cathode (band), 2 = anode (figure on page 1).",
+    "notes": "Total length 3.65 mm typ (3.4-3.9). Land pattern: pads 1.3 x 1.4 mm, gap 1.8 mm. Tape: the cathode is at the side of the sprocket holes.",
+    "pins": {
+      "1": {"name":"cathode","x":-1.51,"y":0,"w":0.63,"h":0.95},
+      "2": {"name":"anode","x":1.51,"y":0,"w":0.63,"h":0.95}
+    },
+    "land_pattern": {
+      "1": {"x":-1.55,"y":0,"w":1.3,"h":1.4},
+      "2": {"x":1.55,"y":0,"w":1.3,"h":1.4}
+    }
+  },
+  "C703015": {
+    "mpn": "1.27-1*2P",
+    "manufacturer": "BOOMELE (Boom Precision Elec)",
+    "description": "Pin header 1x2, 1.27 mm pitch, vertical, through-hole",
+    "datasheet": {"title":"PZ1.27-1xNA-1.7MM","rev":"none","url":"https://datasheet.lcsc.com/datasheet/pdf/a7e89ad31cd975f1e48cd59b28a0ff7c.pdf","sha256":"07867606af93bc79ee014f35d31063d2fb25a190255f4629105ede754bce7a79","pages":{"pinout":1,"package":1,"land_pattern":1}},
+    "view": "top",
+    "body": [2.51,2.35],
+    "height": 4.7,
+    "polarity_mark": "none",
+    "ratings": {"current":"3 A","temperature":"-55 to 105 C"},
+    "pin_number_note": "The sheet has no pin numbers.",
+    "notes": "Square 0.40 mm pins, hole 0.70 mm. Above the board: 1.7 mm plastic + 3.0 mm pin. Land pattern w/h is the HOLE: the sheet gives no copper size.",
+    "pins": {
+      "1": {"name":"1","x":-0.635,"y":0,"w":0.4,"h":0.4},
+      "2": {"name":"2","x":0.635,"y":0,"w":0.4,"h":0.4}
+    },
+    "land_pattern": {
+      "1": {"x":-0.635,"y":0,"w":0.7,"h":0.7,"hole":[0.7,0.7]},
+      "2": {"x":0.635,"y":0,"w":0.7,"h":0.7,"hole":[0.7,0.7]}
+    }
+  },
+  "C720075": {
+    "mpn": "JK-nSMD050-30",
+    "manufacturer": "Shenzhen Jinrui Electronic Material",
+    "description": "PPTC resettable fuse 0.5 A hold, 30 V, 1206",
+    "datasheet": {"title":"JK-nSMD050-30 PPTC DEVICES, Q/JKTD-30-050","rev":"A0","url":"https://datasheet.lcsc.com/datasheet/pdf/6f49f3a34f7d92e0807665ecdbe3a4f4.pdf","sha256":"7094df890d09f437ce3dcbfa200742cb3f87cbb90e7659fc69d3eafde1a0631c","pages":{"package":1,"ratings":1,"land_pattern":3},"secondary":{"title":"SMD1206 Series (JK-nSMD), thermal derating chart, page 2","url":"https://www.zagroselec.ir/stfiles/getappdocument/1/true/6a436b1a-6cd6-412b-be5f-f63691736de8.pdf","sha256":"04ab2bdc3b147bfbd6113ac515a92d62b0a286594e26cd480bbf8d141e066cac"}},
+    "view": "top",
+    "body": [3.25,1.65],
+    "height": 1.2,
+    "polarity_mark": "none (marking JG)",
+    "ratings": {"Vmax":"30 VDC","Imax":"100 A","I_hold_25C":"0.50 A","I_trip_25C":"1.00 A","I_hold_by_temperature":"-40 C 0.639 A, 0 C 0.513 A, 25 C 0.50 A, 40 C 0.378 A, 60 C 0.315 A, 70 C 0.279 A, 85 C 0.225 A (series data sheet)","time_to_trip":"0.10 s max at 8 A","R_initial":"0.150 ohm min, 0.300 ohm typ","R1_max":"1.00 ohm (A0 data sheet); 0.75 ohm (series data sheet)","Pd":"0.6 W typ tripped","T_operating":"-40..85 C"},
+    "pin_number_note": "The data sheet has no terminal numbers; 1 = left terminal, 2 = right terminal in this frame. The part has no polarity.",
+    "notes": "Terminal length: the data sheet gives only minimum values (D >= 0.15, E >= 0.10 mm); 0.45 mm is scaled from the drawing. Land pattern 1.0 x 1.9 mm, gap 2.0 mm.",
+    "pins": {
+      "1": {"name":"terminal","x":-1.4,"y":0,"w":0.45,"h":1.65},
+      "2": {"name":"terminal","x":1.4,"y":0,"w":0.45,"h":1.65}
+    },
+    "land_pattern": {
+      "1": {"x":-1.5,"y":0,"w":1,"h":1.9},
+      "2": {"x":1.5,"y":0,"w":1,"h":1.9}
+    }
+  },
+  "C720477": {
+    "mpn": "TS-1088-AR02016",
+    "manufacturer": "XUNPU (Dongguan XunPu Electronics)",
+    "description": "SMD tact switch 3.9x3.0x2.0 mm, 160 gf, 2 terminals, SPST NO",
+    "datasheet": {"title":"TS-1088-ARXXXXX","rev":"A","url":"https://datasheet.lcsc.com/datasheet/pdf/0475ac02febf455ca9ddcfb380b0df0d.pdf","sha256":"368d4cc2c26b08cb63e1b67193f671d0860b6d3fb2e6b9f2696ffade401afc30","pages":{"pinout":1,"package":1,"land_pattern":1}},
+    "view": "top",
+    "body": [3.9,3],
+    "height": 2,
+    "polarity_mark": "none (symmetric)",
+    "ratings": {"contact":"50 mA, 12 V DC","contact_resistance":"<= 100 mohm"},
+    "notes": "Only two terminals: 1 and 2 are open, pushed = closed. Terminal size is the part that is outside the body (5.00 - 3.90)/2.",
+    "pins": {
+      "1": {"name":"contact 1","x":-2.225,"y":0,"w":0.55,"h":1.3},
+      "2": {"name":"contact 2","x":2.225,"y":0,"w":0.55,"h":1.3}
+    },
+    "land_pattern": {
+      "1": {"x":-2.225,"y":0,"w":1.05,"h":2},
+      "2": {"x":2.225,"y":0,"w":1.05,"h":2}
+    }
+  },
+  "C2687121": {
+    "mpn": "PESD1CAN",
+    "manufacturer": "UMW (Youtai)",
+    "description": "Dual bidirectional CAN TVS, SOT-23",
+    "datasheet": {"title":"UMW PESD1CAN","rev":"Feb. 2025","url":"https://datasheet.lcsc.com/datasheet/pdf/569846c500301e6c50509c5359159c10.pdf","sha256":"528aaf00b8c78013deff4c616974503a1bbd306b5f2079b3ef1f42b211da5855","pages":{"pinout":1,"package":5,"ratings":3,"land_pattern":null}},
+    "view": "top",
+    "body": [2.9,1.425],
+    "height": 1.4,
+    "polarity_mark": "none; pins 1 and 2 are on the two-lead side, pin 3 alone",
+    "ratings": {"VRWM":"24 V","VBR":"25.5 / 27.6 / 30.3 V at 1 mA","VC":"70 V at 3 A, 8/20 us","IPP":"3 A 8/20 us","Cj":"12 typ / 15 max pF at 0 V","ESD":"30 kV contact and air","IR":"0.5 uA at 24 V"},
+    "pin_number_note": "Pins 1 and 2 can be exchanged (symmetric circuit).",
+    "notes": "The sheet gives HE 2.20 to 3.00 mm; the nominal 2.6 mm is the middle of the range.",
+    "pins": {
+      "1": {"name":"line 1","x":-0.955,"y":-1.125,"w":0.425,"h":0.35},
+      "2": {"name":"line 2","x":0.955,"y":-1.125,"w":0.425,"h":0.35},
+      "3": {"name":"common (GND)","x":0,"y":1.125,"w":0.425,"h":0.35}
+    }
+  },
+  "C5143679": {
+    "mpn": "STM32G0B1RBT6",
+    "manufacturer": "STMicroelectronics",
+    "description": "Cortex-M0+ MCU, 128 KB flash, LQFP64 10x10, GP version (no N suffix), -40..85 C",
+    "datasheet": {"title":"DS13560 STM32G0B1xB/xC/xE","rev":"Rev 6","url":"https://www.st.com/resource/en/datasheet/stm32g0b1rb.pdf","sha256":"8433e47bc5da5cac459a1d3d5a6add183655061f5655d3c653248de65ca535c9","pages":{"pinout":41,"pin_table":"47-55","package":"143-145","land_pattern":null,"ratings":"66-68","supply_scheme":65,"HSE":83,"USB":123,"ordering":161},"land_pattern_source":{"title":"DS13560","rev":"Rev 3, January 2022 (LCSC copy)","url":"https://datasheet.lcsc.com/datasheet/pdf/d893a1ad427af996aa59c67e6ba72ed6.pdf","sha256":"add53ab68c4d519b571ea2870d3f775581425b3ff85a9bb7a9d820aeca290685","page":144,"figure":"Figure 56"}},
+    "view": "top",
+    "body": [10,10],
+    "height": 1.6,
+    "polarity_mark": "pin 1 dot at the top-left corner (x<0, y>0); pin 1 is the top pin of the left side, pins count counterclockwise",
+    "ratings": {"VDD_abs_max":"4.0 V","VDD_operating":"1.7 to 3.6 V","VIN_FT_abs_max":"VDD + 4.0 V (FT_a used as analog input: 4 V)","VIN_TT_abs_max":"4.0 V (PA4, PA5)","VIN_TT_operating":"-0.3 V to VDDA + 0.3 V","VIN_RST_operating":"VDD + 0.3 V","injected_current_FT":"-5 mA / positive injection not possible","injected_current_TT_a":"-5 mA / 0 mA","IO_current":"15 mA per pin (20 mA FT_f sink), 80 mA total","VOH":"VDD - 0.4 V at 8 mA","HSE_Gm_crit_max":"1.5 mA/V","HSE_range":"4 to 48 MHz","USB_ZDRV":"28 / 36 / 44 ohm, no external series resistor required","USB_DP_pullup":"embedded, 1.25 k idle / 2.25 k receive","ambient":"-40 to 85 C","weak_pull":"25 / 40 / 55 kohm"},
+    "pin_number_note": "GP version, Figure 8 (upper drawing). The N version (RBT6N) has pin 40 = VSS and pin 41 = VDDIO2; on the GP version these are PD8 and PD9.",
+    "notes": "FDCAN1 RX/TX = AF3 on PB8/PB9 (Table 15). ADC: PA0=IN0, PA1=IN1, PA4=IN4, PA5=IN5. One VDD/VSS pair only: 100 nF + 4.7 uF (Figure 15). VREF+: 100 nF + 1 uF only if VREFBUF is used.",
+    "pins": {
+      "1": {"name":"PC11","x":-5.7,"y":3.75,"w":0.6,"h":0.22},
+      "2": {"name":"PC12","x":-5.7,"y":3.25,"w":0.6,"h":0.22,"io_structure":"FT"},
+      "3": {"name":"PC13","x":-5.7,"y":2.75,"w":0.6,"h":0.22},
+      "4": {"name":"PC14-OSC32_IN","x":-5.7,"y":2.25,"w":0.6,"h":0.22},
+      "5": {"name":"PC15-OSC32_OUT","x":-5.7,"y":1.75,"w":0.6,"h":0.22},
+      "6": {"name":"VBAT","x":-5.7,"y":1.25,"w":0.6,"h":0.22},
+      "7": {"name":"VREF+","x":-5.7,"y":0.75,"w":0.6,"h":0.22},
+      "8": {"name":"VDD/VDDA","x":-5.7,"y":0.25,"w":0.6,"h":0.22},
+      "9": {"name":"VSS/VSSA","x":-5.7,"y":-0.25,"w":0.6,"h":0.22},
+      "10": {"name":"PF0-OSC_IN","x":-5.7,"y":-0.75,"w":0.6,"h":0.22,"io_structure":"FT"},
+      "11": {"name":"PF1-OSC_OUT","x":-5.7,"y":-1.25,"w":0.6,"h":0.22,"io_structure":"FT"},
+      "12": {"name":"PF2-NRST","x":-5.7,"y":-1.75,"w":0.6,"h":0.22,"io_structure":"RST/FT"},
+      "13": {"name":"PC0","x":-5.7,"y":-2.25,"w":0.6,"h":0.22},
+      "14": {"name":"PC1","x":-5.7,"y":-2.75,"w":0.6,"h":0.22},
+      "15": {"name":"PC2","x":-5.7,"y":-3.25,"w":0.6,"h":0.22},
+      "16": {"name":"PC3","x":-5.7,"y":-3.75,"w":0.6,"h":0.22,"io_structure":"FT"},
+      "17": {"name":"PA0","x":-3.75,"y":-5.7,"w":0.22,"h":0.6,"io_structure":"FT_a"},
+      "18": {"name":"PA1","x":-3.25,"y":-5.7,"w":0.22,"h":0.6,"io_structure":"FT_ea"},
+      "19": {"name":"PA2","x":-2.75,"y":-5.7,"w":0.22,"h":0.6},
+      "20": {"name":"PA3","x":-2.25,"y":-5.7,"w":0.22,"h":0.6},
+      "21": {"name":"PA4","x":-1.75,"y":-5.7,"w":0.22,"h":0.6,"io_structure":"TT_a"},
+      "22": {"name":"PA5","x":-1.25,"y":-5.7,"w":0.22,"h":0.6,"io_structure":"TT_ea"},
+      "23": {"name":"PA6","x":-0.75,"y":-5.7,"w":0.22,"h":0.6},
+      "24": {"name":"PA7","x":-0.25,"y":-5.7,"w":0.22,"h":0.6},
+      "25": {"name":"PC4","x":0.25,"y":-5.7,"w":0.22,"h":0.6,"io_structure":"FT_a"},
+      "26": {"name":"PC5","x":0.75,"y":-5.7,"w":0.22,"h":0.6,"io_structure":"FT_a"},
+      "27": {"name":"PB0","x":1.25,"y":-5.7,"w":0.22,"h":0.6,"io_structure":"FT_ea"},
+      "28": {"name":"PB1","x":1.75,"y":-5.7,"w":0.22,"h":0.6,"io_structure":"FT_ea"},
+      "29": {"name":"PB2","x":2.25,"y":-5.7,"w":0.22,"h":0.6,"io_structure":"FT_ea"},
+      "30": {"name":"PB10","x":2.75,"y":-5.7,"w":0.22,"h":0.6},
+      "31": {"name":"PB11","x":3.25,"y":-5.7,"w":0.22,"h":0.6},
+      "32": {"name":"PB12","x":3.75,"y":-5.7,"w":0.22,"h":0.6},
+      "33": {"name":"PB13","x":5.7,"y":-3.75,"w":0.6,"h":0.22},
+      "34": {"name":"PB14","x":5.7,"y":-3.25,"w":0.6,"h":0.22},
+      "35": {"name":"PB15","x":5.7,"y":-2.75,"w":0.6,"h":0.22},
+      "36": {"name":"PA8","x":5.7,"y":-2.25,"w":0.6,"h":0.22},
+      "37": {"name":"PA9","x":5.7,"y":-1.75,"w":0.6,"h":0.22},
+      "38": {"name":"PC6","x":5.7,"y":-1.25,"w":0.6,"h":0.22,"io_structure":"FT_s"},
+      "39": {"name":"PC7","x":5.7,"y":-0.75,"w":0.6,"h":0.22,"io_structure":"FT_s"},
+      "40": {"name":"PD8","x":5.7,"y":-0.25,"w":0.6,"h":0.22},
+      "41": {"name":"PD9","x":5.7,"y":0.25,"w":0.6,"h":0.22},
+      "42": {"name":"PA10","x":5.7,"y":0.75,"w":0.6,"h":0.22},
+      "43": {"name":"PA11[PA9]","x":5.7,"y":1.25,"w":0.6,"h":0.22,"io_structure":"FT_fus"},
+      "44": {"name":"PA12[PA10]","x":5.7,"y":1.75,"w":0.6,"h":0.22,"io_structure":"FT_fus"},
+      "45": {"name":"PA13","x":5.7,"y":2.25,"w":0.6,"h":0.22,"io_structure":"FT_es"},
+      "46": {"name":"PA14-BOOT0","x":5.7,"y":2.75,"w":0.6,"h":0.22,"io_structure":"FT_s"},
+      "47": {"name":"PA15","x":5.7,"y":3.25,"w":0.6,"h":0.22},
+      "48": {"name":"PC8","x":5.7,"y":3.75,"w":0.6,"h":0.22},
+      "49": {"name":"PC9","x":3.75,"y":5.7,"w":0.22,"h":0.6},
+      "50": {"name":"PD0","x":3.25,"y":5.7,"w":0.22,"h":0.6},
+      "51": {"name":"PD1","x":2.75,"y":5.7,"w":0.22,"h":0.6},
+      "52": {"name":"PD2","x":2.25,"y":5.7,"w":0.22,"h":0.6},
+      "53": {"name":"PD3","x":1.75,"y":5.7,"w":0.22,"h":0.6},
+      "54": {"name":"PD4","x":1.25,"y":5.7,"w":0.22,"h":0.6},
+      "55": {"name":"PD5","x":0.75,"y":5.7,"w":0.22,"h":0.6},
+      "56": {"name":"PD6","x":0.25,"y":5.7,"w":0.22,"h":0.6,"io_structure":"FT"},
+      "57": {"name":"PB3","x":-0.25,"y":5.7,"w":0.22,"h":0.6},
+      "58": {"name":"PB4","x":-0.75,"y":5.7,"w":0.22,"h":0.6},
+      "59": {"name":"PB5","x":-1.25,"y":5.7,"w":0.22,"h":0.6,"io_structure":"FT"},
+      "60": {"name":"PB6","x":-1.75,"y":5.7,"w":0.22,"h":0.6},
+      "61": {"name":"PB7","x":-2.25,"y":5.7,"w":0.22,"h":0.6},
+      "62": {"name":"PB8","x":-2.75,"y":5.7,"w":0.22,"h":0.6,"io_structure":"FT_f"},
+      "63": {"name":"PB9","x":-3.25,"y":5.7,"w":0.22,"h":0.6,"io_structure":"FT_f"},
+      "64": {"name":"PC10","x":-3.75,"y":5.7,"w":0.22,"h":0.6}
+    },
+    "land_pattern": {
+      "1": {"x":-5.75,"y":3.75,"w":1.2,"h":0.3},
+      "2": {"x":-5.75,"y":3.25,"w":1.2,"h":0.3},
+      "3": {"x":-5.75,"y":2.75,"w":1.2,"h":0.3},
+      "4": {"x":-5.75,"y":2.25,"w":1.2,"h":0.3},
+      "5": {"x":-5.75,"y":1.75,"w":1.2,"h":0.3},
+      "6": {"x":-5.75,"y":1.25,"w":1.2,"h":0.3},
+      "7": {"x":-5.75,"y":0.75,"w":1.2,"h":0.3},
+      "8": {"x":-5.75,"y":0.25,"w":1.2,"h":0.3},
+      "9": {"x":-5.75,"y":-0.25,"w":1.2,"h":0.3},
+      "10": {"x":-5.75,"y":-0.75,"w":1.2,"h":0.3},
+      "11": {"x":-5.75,"y":-1.25,"w":1.2,"h":0.3},
+      "12": {"x":-5.75,"y":-1.75,"w":1.2,"h":0.3},
+      "13": {"x":-5.75,"y":-2.25,"w":1.2,"h":0.3},
+      "14": {"x":-5.75,"y":-2.75,"w":1.2,"h":0.3},
+      "15": {"x":-5.75,"y":-3.25,"w":1.2,"h":0.3},
+      "16": {"x":-5.75,"y":-3.75,"w":1.2,"h":0.3},
+      "17": {"x":-3.75,"y":-5.75,"w":0.3,"h":1.2},
+      "18": {"x":-3.25,"y":-5.75,"w":0.3,"h":1.2},
+      "19": {"x":-2.75,"y":-5.75,"w":0.3,"h":1.2},
+      "20": {"x":-2.25,"y":-5.75,"w":0.3,"h":1.2},
+      "21": {"x":-1.75,"y":-5.75,"w":0.3,"h":1.2},
+      "22": {"x":-1.25,"y":-5.75,"w":0.3,"h":1.2},
+      "23": {"x":-0.75,"y":-5.75,"w":0.3,"h":1.2},
+      "24": {"x":-0.25,"y":-5.75,"w":0.3,"h":1.2},
+      "25": {"x":0.25,"y":-5.75,"w":0.3,"h":1.2},
+      "26": {"x":0.75,"y":-5.75,"w":0.3,"h":1.2},
+      "27": {"x":1.25,"y":-5.75,"w":0.3,"h":1.2},
+      "28": {"x":1.75,"y":-5.75,"w":0.3,"h":1.2},
+      "29": {"x":2.25,"y":-5.75,"w":0.3,"h":1.2},
+      "30": {"x":2.75,"y":-5.75,"w":0.3,"h":1.2},
+      "31": {"x":3.25,"y":-5.75,"w":0.3,"h":1.2},
+      "32": {"x":3.75,"y":-5.75,"w":0.3,"h":1.2},
+      "33": {"x":5.75,"y":-3.75,"w":1.2,"h":0.3},
+      "34": {"x":5.75,"y":-3.25,"w":1.2,"h":0.3},
+      "35": {"x":5.75,"y":-2.75,"w":1.2,"h":0.3},
+      "36": {"x":5.75,"y":-2.25,"w":1.2,"h":0.3},
+      "37": {"x":5.75,"y":-1.75,"w":1.2,"h":0.3},
+      "38": {"x":5.75,"y":-1.25,"w":1.2,"h":0.3},
+      "39": {"x":5.75,"y":-0.75,"w":1.2,"h":0.3},
+      "40": {"x":5.75,"y":-0.25,"w":1.2,"h":0.3},
+      "41": {"x":5.75,"y":0.25,"w":1.2,"h":0.3},
+      "42": {"x":5.75,"y":0.75,"w":1.2,"h":0.3},
+      "43": {"x":5.75,"y":1.25,"w":1.2,"h":0.3},
+      "44": {"x":5.75,"y":1.75,"w":1.2,"h":0.3},
+      "45": {"x":5.75,"y":2.25,"w":1.2,"h":0.3},
+      "46": {"x":5.75,"y":2.75,"w":1.2,"h":0.3},
+      "47": {"x":5.75,"y":3.25,"w":1.2,"h":0.3},
+      "48": {"x":5.75,"y":3.75,"w":1.2,"h":0.3},
+      "49": {"x":3.75,"y":5.75,"w":0.3,"h":1.2},
+      "50": {"x":3.25,"y":5.75,"w":0.3,"h":1.2},
+      "51": {"x":2.75,"y":5.75,"w":0.3,"h":1.2},
+      "52": {"x":2.25,"y":5.75,"w":0.3,"h":1.2},
+      "53": {"x":1.75,"y":5.75,"w":0.3,"h":1.2},
+      "54": {"x":1.25,"y":5.75,"w":0.3,"h":1.2},
+      "55": {"x":0.75,"y":5.75,"w":0.3,"h":1.2},
+      "56": {"x":0.25,"y":5.75,"w":0.3,"h":1.2},
+      "57": {"x":-0.25,"y":5.75,"w":0.3,"h":1.2},
+      "58": {"x":-0.75,"y":5.75,"w":0.3,"h":1.2},
+      "59": {"x":-1.25,"y":5.75,"w":0.3,"h":1.2},
+      "60": {"x":-1.75,"y":5.75,"w":0.3,"h":1.2},
+      "61": {"x":-2.25,"y":5.75,"w":0.3,"h":1.2},
+      "62": {"x":-2.75,"y":5.75,"w":0.3,"h":1.2},
+      "63": {"x":-3.25,"y":5.75,"w":0.3,"h":1.2},
+      "64": {"x":-3.75,"y":5.75,"w":0.3,"h":1.2}
+    }
+  },
+  "C19077586": {
+    "mpn": "SMBJ33A",
+    "manufacturer": "R+O (data sheet: Zhuhai Hongjiacheng Technology)",
+    "description": "600 W unidirectional TVS, 33 V stand-off, SMB",
+    "datasheet": {"title":"SMBJ SERIES 600W SURFACE MOUNT TRANSIENT VOLTAGE SUPPRESSORS","rev":"1.1","url":"https://datasheet.lcsc.com/datasheet/pdf/29e006ceaae5808e6d17d021de7bda89.pdf","sha256":"3a3b185ee9f21932d5b2c70f5eb21f5f680c3bef1c2e5d2741a7b849bf1d2e39","pages":{"ratings":1,"package":2,"land_pattern":2,"electrical":3,"curves":4}},
+    "view": "top",
+    "body": [4.55,3.62],
+    "height": 2.65,
+    "polarity_mark": "Cathode band on the left (x<0). Unidirectional.",
+    "ratings": {"VRWM":"33 V","VBR":"36.7 to 40.6 V at 1 mA","VC_max":"53.3 V at 11.26 A (10/1000 us)","PPP":"600 W (10/1000 us), approx. 4 kW at 10 us, 1.5 kW at 100 us (fig. 1); derate to 53 % at 85 C (fig. 2)","IFSM":"100 A (8.3 ms)","VF":"3.5 V max at 25 A","IR":"5 uA at 33 V","Tj_max":"150 C"},
+    "pin_number_note": "The data sheet has no terminal numbers; here 1 = cathode, 2 = anode.",
+    "notes": "Land pattern: J >= 2.10, M >= 2.26, K (gap) <= 2.74 mm. Suffix A without C = unidirectional.",
+    "pins": {
+      "1": {"name":"cathode","x":-2.1,"y":0,"w":1.135,"h":2.03},
+      "2": {"name":"anode","x":2.1,"y":0,"w":1.135,"h":2.03}
+    },
+    "land_pattern": {
+      "1": {"x":-2.42,"y":0,"w":2.1,"h":2.26},
+      "2": {"x":2.42,"y":0,"w":2.1,"h":2.26}
+    }
+  }
+}

@@ -12,20 +12,16 @@ import json
 import sys
 from pathlib import Path
 
-# Voltage windows of the Subaru service manual at the EyeSight pin (V)
+# Names of the voltage windows at the EyeSight pin
 WINDOWS = {
-    "crp": [
-        ("idle", 2.2, 2.4),
-        ("RES/+", 1.6, 1.8),
-        ("DIST+", 1.1, 1.2),
-        ("SET/-", 0.5, 0.6),
-        ("DIST-", 0.0, 0.1),
-    ],
-    "crm": [
-        ("idle", 2.2, 2.4),
-        ("lane centering", 1.1, 1.2),
-        ("CRUISE main", 0.0, 0.1),
-    ],
+    "crp": {
+        "IDLE": "idle",
+        "RES": "RES/+",
+        "DIST_UP": "DIST+",
+        "SET": "SET/-",
+        "DIST_DN": "DIST-",
+    },
+    "crm": {"IDLE": "idle", "LKAS": "lane centering", "MAIN": "CRUISE main"},
 }
 SURFACE, INK, INK_2, GRID = "#ffffff", "#191919", "#666666", "#e4e4e4"
 SERIES = {"crp": "#257de0", "crm": "#f47230"}
@@ -40,6 +36,7 @@ def plot(out: Path, rows: list[dict], marks: list) -> Path | None:
     except ImportError:
         print("matplotlib is not available: no plot")
         return None
+    windows = json.loads((out / "analog_table.json").read_text())["windows"]
     t = [int(r["t_ms"]) / 1000.0 for r in rows]
     fig, axes = plt.subplots(2, 1, figsize=(15, 7.5), sharex=True, facecolor=SURFACE)
     panels = (
@@ -48,7 +45,8 @@ def plot(out: Path, rows: list[dict], marks: list) -> Path | None:
     )
     for ax, (line, title) in zip(axes, panels):
         ax.set_facecolor(SURFACE)
-        for name, lo, hi in WINDOWS[line]:
+        for state, name in WINDOWS[line].items():
+            lo, hi = windows[state]
             ax.axhspan(lo, hi, color="#efefef", lw=0)
             ax.text(
                 t[-1] + 0.12,

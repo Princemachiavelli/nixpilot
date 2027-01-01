@@ -54,7 +54,8 @@ for c in g.COMPONENTS:
         "main": c.ref in main,
         "short": (main.get(c.ref) or c.value),
     }
-h = """<!doctype html><html lang="en"><meta charset="utf-8"><title>Cruise switch interposer Rev 2.4</title><style>
+h = f'<!doctype html><html lang="en"><meta charset="utf-8"><title>Cruise switch interposer Rev {g.BOARD_REV}</title>'
+h += """<style>
 html,body{margin:0;height:100%;overflow:hidden;font:14px system-ui,sans-serif;color:#1c2430;background:linear-gradient(#f5f7f9,#c6cdd6)}#view canvas{display:block}
 #bar{position:fixed;left:12px;top:12px;background:#ffffffe8;border-radius:8px;padding:8px 12px;box-shadow:0 1px 5px #0003}#bar label{margin-right:8px}#bar input[type=text]{width:150px}#bar small{display:block;color:#56606e;margin-top:5px}
 #labels{position:fixed;inset:0;pointer-events:none;overflow:hidden}.lb{position:absolute;left:0;top:0;display:none;pointer-events:auto;cursor:pointer;white-space:nowrap;font-size:10px;line-height:12px;padding:0 3px;border-radius:3px;background:#ffffffd9;color:#1c2430}.lb.main{font-size:12px;line-height:16px;padding:0 5px;background:#14304fe6;color:#fff}.lb.sel{background:#e07a00;color:#fff;z-index:2}

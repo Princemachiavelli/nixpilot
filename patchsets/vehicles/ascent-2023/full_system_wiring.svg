@@ -3,7 +3,7 @@
 <rect width="1240" height="920" fill="#f8fafc"/>
 <rect x="20" y="16" width="1200" height="70" rx="10" fill="#0f172a"/>
 <text x="620" y="45" text-anchor="middle" font-family="system-ui,sans-serif" font-size="20" font-weight="700" fill="#f8fafc">Subaru Ascent 2023 — Complete Dual-Harness + Red Panda + Cruise Switch Interposer Wiring</text>
-<text x="620" y="69" text-anchor="middle" font-family="ui-monospace,monospace" font-size="12" fill="#93c5fd">Series order: EyeSight Camera → Swapped Konik Harness #2 (Red Panda) → Stock Comma Harness #1 (comma 4) → Vehicle</text>
+<text x="620" y="69" text-anchor="middle" font-family="ui-monospace,monospace" font-size="12" fill="#fca5a5">OBSOLETE ORDER: do not install. Correct: Camera → stock comma harness (Red Panda) → swapped Konik harness (comma 4) → Vehicle. See HARNESS_SOURCES.md</text>
 <path d="M 296.0 412.0 L 414.0 412.0 L 414.0 704.0 L 812.0 704.0" fill="none" stroke="#dc2626" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M 296.0 412.0 L 404.0 412.0 L 404.0 734.0 L 812.0 734.0" fill="none" stroke="#2563eb" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
 <path d="M 296.0 412.0 L 394.0 412.0 L 394.0 764.0 L 812.0 764.0" fill="none" stroke="#d97706" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>

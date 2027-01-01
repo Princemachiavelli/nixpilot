@@ -31,6 +31,7 @@ struct sim {
   bool idle_stuck[LINE_COUNT];  // idle MOSFET that stays closed
   bool idle_broken[LINE_COUNT]; // idle MOSFET that does not close
   bool relay_stuck_off;         // relay that does not operate
+  bool tap_harness;             // the wheel is connected to EyeSight, W+ and WM are open
   uint8_t counter;
   uint8_t seq;
   uint8_t flags;
@@ -49,7 +50,7 @@ static void plant(struct sim *m, struct logic_inputs *in) {
   for (int line = 0; line < LINE_COUNT; line++) {
     bool relay = m->out.relay && !m->relay_stuck_off;
     double g = 1.0 / 200000.0;
-    if (!relay) {
+    if (!relay || m->tap_harness) {
       g += 1.0 / m->wheel_ohm[line];
     }
     if ((m->out.idle && !m->idle_broken[line]) || m->idle_stuck[line]) {
@@ -65,7 +66,7 @@ static void plant(struct sim *m, struct logic_inputs *in) {
     double r = 1.0 / g;
     m->v_es[line] = 2.915 * r / (r + 1075.0);
     in->adc_es[line] = (uint16_t)(m->v_es[line] / 2.0 / 3.3 * 4095.0 + 0.5);
-    double rw = relay ? m->wheel_ohm[line] : R_OPEN;
+    double rw = relay && !m->tap_harness ? m->wheel_ohm[line] : R_OPEN;
     in->adc_wheel[line] = (uint16_t)(4095.0 * rw / (rw + 1000.0) + 0.5);
   }
 }
@@ -473,13 +474,22 @@ static void test_relay_and_idle(void) {
     CHECK(m.st.line[1 - line].fault == FAULT_NONE);
   }
 
-  // The relay does not operate: back to tap mode with a fault
-  sim_init(&m);
-  m.relay_stuck_off = true;
-  m.flags = CMD_FLAG_INLINE;
-  m.host_on = true;
-  run(&m, 300);
-  CHECK(m.st.line[0].fault != FAULT_NONE && !m.out.relay && !m.out.idle);
+  // The relay does not operate, or in-line mode with a tap harness: the wheel and the idle resistors are
+  // parallel for a short time (1.9 V). Back to tap mode with a fault
+  for (int tap = 0; tap < 2; tap++) {
+    sim_init(&m);
+    m.relay_stuck_off = tap == 0;
+    m.tap_harness = tap == 1;
+    m.flags = CMD_FLAG_INLINE;
+    m.host_on = true;
+    uint32_t parallel_ms = 0;
+    for (int i = 0; i < 300; i++) {
+      run(&m, 1);
+      parallel_ms += m.v_es[0] < 2.2 ? 1u : 0u;
+    }
+    CHECK(m.st.line[0].fault == FAULT_WHEEL_OPEN && !m.out.relay && !m.out.idle);
+    CHECK(parallel_ms > 0u && parallel_ms <= SETTLE_MS + WHEEL_DEBOUNCE_MS);
+  }
 
   // A driver who holds RES for 10 s does not cause a fault
   sim_init(&m);

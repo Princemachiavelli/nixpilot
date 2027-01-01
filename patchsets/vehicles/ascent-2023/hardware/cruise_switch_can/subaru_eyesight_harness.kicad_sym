@@ -662,7 +662,7 @@
 		)
 		(embedded_fonts no)
 	)
-	(symbol "Interposer_PCB_v2_1"
+	(symbol "Interposer_PCB"
 		(exclude_from_sim no)
 		(in_bom yes)
 		(on_board yes)
@@ -723,7 +723,7 @@
 				)
 			)
 		)
-		(symbol "Interposer_PCB_v2_1_0_1"
+		(symbol "Interposer_PCB_0_1"
 			(rectangle
 				(start -24.13 17.78)
 				(end 24.13 -17.78)
@@ -736,11 +736,11 @@
 				)
 			)
 		)
-		(symbol "Interposer_PCB_v2_1_1_1"
+		(symbol "Interposer_PCB_1_1"
 			(pin passive line
 				(at -29.21 12.7 0)
 				(length 5.08)
-				(name "J1.1_+12V_IGN"
+				(name "J1.1_12V_(+12V_IGN)"
 					(effects
 						(font
 							(size 1.02 1.02)
@@ -758,7 +758,7 @@
 			(pin passive line
 				(at -29.21 7.62 0)
 				(length 5.08)
-				(name "J1.2_GND"
+				(name "J1.2_GND_(GND)"
 					(effects
 						(font
 							(size 1.02 1.02)
@@ -776,7 +776,7 @@
 			(pin passive line
 				(at -29.21 2.54 0)
 				(length 5.08)
-				(name "J1.3_PU1_CAN_H"
+				(name "J1.3_CANH_(CAN_H)"
 					(effects
 						(font
 							(size 1.02 1.02)
@@ -794,7 +794,7 @@
 			(pin passive line
 				(at -29.21 -2.54 0)
 				(length 5.08)
-				(name "J1.4_PU1_CAN_L"
+				(name "J1.4_CANL_(CAN_L)"
 					(effects
 						(font
 							(size 1.02 1.02)
@@ -812,7 +812,7 @@
 			(pin passive line
 				(at 29.21 12.7 180)
 				(length 5.08)
-				(name "J2.1_WHL_CR+"
+				(name "J2.1_W+_(WHL_CR_P)"
 					(effects
 						(font
 							(size 1.02 1.02)
@@ -830,7 +830,7 @@
 			(pin passive line
 				(at 29.21 7.62 180)
 				(length 5.08)
-				(name "J2.2_WHL_CRM"
+				(name "J2.2_WM_(WHL_CRM)"
 					(effects
 						(font
 							(size 1.02 1.02)
@@ -848,7 +848,7 @@
 			(pin passive line
 				(at 29.21 2.54 180)
 				(length 5.08)
-				(name "J2.3_CRG_WHL"
+				(name "J2.3_G_(CRG_WHL)"
 					(effects
 						(font
 							(size 1.02 1.02)
@@ -866,7 +866,7 @@
 			(pin passive line
 				(at 29.21 -2.54 180)
 				(length 5.08)
-				(name "J2.4_ES_CR+"
+				(name "J2.4_E+_(ES_CR_P)"
 					(effects
 						(font
 							(size 1.02 1.02)
@@ -884,7 +884,7 @@
 			(pin passive line
 				(at 29.21 -7.62 180)
 				(length 5.08)
-				(name "J2.5_ES_CRM"
+				(name "J2.5_EM_(ES_CRM)"
 					(effects
 						(font
 							(size 1.02 1.02)
@@ -902,7 +902,7 @@
 			(pin passive line
 				(at 29.21 -12.7 180)
 				(length 5.08)
-				(name "J2.6_CRG_ES"
+				(name "J2.6_G_(CRG_ES)"
 					(effects
 						(font
 							(size 1.02 1.02)

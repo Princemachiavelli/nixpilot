@@ -442,16 +442,8 @@ in
       cruiseSwitchCanFirmwareTest =
         pkgs.runCommandCC "cruise-switch-can-firmware-test"
           {
-            nativeBuildInputs = [
-              pkgs.gcc-arm-embedded
-              pkgs.gnumake
-              pkgs.ngspice
-              pkgs.renode
-              pkgs.python3
-            ];
-            # The board generator needs the footprint library when it is imported.
-            KICAD_FOOTPRINT_DIR = "${pkgs.kicad-small.libraries.footprints}/share/kicad/footprints";
-            KICAD_SYMBOL_DIR = "${pkgs.kicad-small.libraries.symbols}/share/kicad/symbols";
+            # The board generator finds the KiCad libraries with kicad-cli.
+            nativeBuildInputs = import ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/tools.nix pkgs;
             CRUISE_SWITCH_HARDWARE_DIR = "${../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can}";
           }
           ''
@@ -464,16 +456,33 @@ in
             cp "$TMPDIR/sim/measurements.md" "$TMPDIR"/sim/trace_*.csv $out/
           '';
 
-      # Cruise switch interposer board: the JLCPCB package names, land patterns and rotations agree
-      # with the lock file jlc_parts.json, and the BOM and CPL files are current.
-      cruiseSwitchCanJlcTest =
-        pkgs.runCommand "cruise-switch-can-jlc-test"
+      # Cruise switch interposer board: make all outputs again with build.sh, which runs all checks
+      # (DRC, ERC, data sheets, JLCPCB data, ngspice, bare-board test of the Gerber files). Then
+      # compare the design and order files with the files in the repository: an old file is an error.
+      cruiseSwitchCanBoardTest =
+        pkgs.runCommand "cruise-switch-can-board-test"
           {
-            nativeBuildInputs = [ pkgs.python3 ];
-            KICAD_FOOTPRINT_DIR = "${pkgs.kicad-small.libraries.footprints}/share/kicad/footprints";
+            nativeBuildInputs = import ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/tools.nix pkgs;
           }
           ''
-            python3 "${../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can}/verify_jlc.py" | tee $out
+            export HOME="$TMPDIR"
+            # The board, and the other documents with the board revision (see verify_design.py)
+            src="${
+              lib.fileset.toSource {
+                root = ../patchsets/vehicles/ascent-2023;
+                fileset = lib.fileset.unions [
+                  ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can
+                  ../patchsets/vehicles/ascent-2023/firmware/cruise_switch_can/README.md
+                  ../patchsets/vehicles/ascent-2023/firmware/cruise_switch_can/src/hal.c
+                  ../patchsets/vehicles/ascent-2023/CRUISE_SWITCH_TODO.md
+                ];
+              }
+            }"
+            cp -r "$src" vehicle
+            chmod -R u+w vehicle
+            board=hardware/cruise_switch_can
+            bash "vehicle/$board/build.sh" | tee $out
+            python3 "vehicle/$board/kicad_libs.py" compare "$src/$board" | tee -a $out
           '';
 
       cruiseSwitchTest =
@@ -1565,7 +1574,7 @@ in
           panda-enum-control-test = pandaEnumControlTest;
           cruise-switch-test = cruiseSwitchTest;
           cruise-switch-can-firmware-test = cruiseSwitchCanFirmwareTest;
-          cruise-switch-can-jlc-test = cruiseSwitchCanJlcTest;
+          cruise-switch-can-board-test = cruiseSwitchCanBoardTest;
           blendful-test = blendfulTest;
           early-e2e-test = earlyE2ETest;
           lateral-maneuvers-test = lateralManeuversTest;

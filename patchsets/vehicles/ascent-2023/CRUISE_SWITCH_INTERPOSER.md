@@ -204,7 +204,19 @@ Combine this interposer with the inline Bus-1 Red Panda bridge in [DUAL_BUS_HARN
 
 ![Complete Dual-Harness + Red Panda + Cruise Switch Interposer Wiring](full_system_wiring.svg)
 
-- **Physical hookup order:** `EyeSight Camera → Swapped Konik Harness #2 (Red Panda on P/U1 CAN) → Stock Comma Harness #1 (comma 4 Port 1 OBD-C) → Vehicle Roof Harness`.
+> [!WARNING]
+> **The harness order in this section is obsolete. Do not install the harnesses in this order.** With the `mpurnell1`
+> bridge firmware the correct order is: EyeSight camera → **stock** comma harness with the Red Panda → **swapped**
+> Konik harness with the comma four → vehicle. In the other order the comma and the Red Panda are not connected and
+> openpilot cannot steer. Use [HARNESS_SOURCES.md, section 3](hardware/cruise_switch_can/HARNESS_SOURCES.md) and
+> [system_architecture.pdf](hardware/cruise_switch_can/manufacturing/system_architecture.pdf). Other corrections:
+>
+> - In the Konik harness, pin 7 (`CRG`) goes through the harness box (26-pin connector, pins 17 and 11). It is open
+>   when the box is unplugged.
+> - The Konik `P/U1 CAN_H` wire is black, not pink.
+> - The isolation of `CRG` applies only to the BB400 version. The cruise switch PCB connects `CRG` to `GND` (`NT1`).
+
+- **Physical hookup order (obsolete, see the warning):** `EyeSight Camera → Swapped Konik Harness #2 (Red Panda on P/U1 CAN) → Stock Comma Harness #1 (comma 4 Port 1 OBD-C) → Vehicle Roof Harness`.
   - Tap `Pin 19 (CR+) → BB400 L+`, `Pin 7 (CRG) → BB400 L-`, and optional `Pin 20 (CRM) → BB400 A24` with zero-cut Posi-Taps on **Harness #2**'s pass-through wires (keeps stock comma Harness #1 unmodified; beep continuity to `Rf21` Pins `7/19/20` first).
   - Plug the BB400 Arduino Nano straight into **comma four Port 2 (standard 5 V USB-C data cable — NEVER OBD-C!)**. Because the CAN-bridged Red Panda talks to the comma over Bus 1 CAN (`0x223`–`0x22F`), Port 2 has **zero USB conflict** while driving (only unplug the Nano offroad when reflashing the Red Panda).
   - Leave Harness #2's extra OBD-II power plug unused, and keep BB400 `L-` (`CRG`) and `R-` (`MCU GND`) galvanically isolated.

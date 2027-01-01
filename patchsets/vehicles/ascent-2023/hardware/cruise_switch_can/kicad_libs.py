@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Connect the standard KiCad libraries, so that DRC and ERC compare the parts with them.
+"""Tools for build.sh: KiCad libraries, known warnings, stable output files.
 
-  kicad_libs.py setup DIR   Write the global library tables to DIR. Set KICAD_CONFIG_HOME=DIR for
-                            kicad-cli. The KiCad configuration of the user is not changed.
-  kicad_libs.py check       Examine manufacturing/drc_all.txt and manufacturing/erc_report.txt.
-                            Stop on each warning that is not in KNOWN.
+kicad_libs.py setup DIR   Write the global library tables to DIR, so that DRC and ERC compare the
+                          parts with the KiCad libraries. Set KICAD_CONFIG_HOME=DIR for
+                          kicad-cli. The KiCad configuration of the user is not changed.
+kicad_libs.py uuids FILE  Replace the random UUIDs that KiCad writes, so that the same input
+                          gives the same file.
+kicad_libs.py compare DIR Compare the design and order files with a different build of the board
+                          in DIR. Dates are ignored. Stop if a file is not current.
+kicad_libs.py check       Examine manufacturing/drc_all.txt and manufacturing/erc_report.txt.
+                          Stop on each warning that is not in KNOWN.
 """
 
 from __future__ import annotations
@@ -12,6 +17,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -23,12 +29,13 @@ from verify_erc import find_sym_root
 KNOWN: dict[str, set[str]] = {
     # The generator writes derived symbols as full copies. The pins are the same as in the library.
     "lib_symbol_mismatch": {"U7", "U9", "U10"} | {f"Q{n}" for n in range(1, 10)},
-    # K1: longer pads for the Hongfa and the Omron relay. TP1-TP5: on the bottom side.
-    "lib_footprint_mismatch": {"K1"} | {f"TP{n}" for n in range(1, 6)},
+    # K1: longer pads for the Hongfa and the Omron relay. JP1: larger holes. TP1-TP5: on the
+    # bottom side.
+    "lib_footprint_mismatch": {"K1", "JP1"} | {f"TP{n}" for n in range(1, 6)},
     # The front of the USB connector is outside the board edge.
     "silk_edge_clearance": {"J3"},
-    # The lines of the D5 outline touch each other.
-    "silk_overlap": {"D5"},
+    # The outline of D4 touches the outline of D1. The cathode marks stay readable.
+    "silk_overlap": {"D1", "D4"},
 }
 
 
@@ -52,7 +59,9 @@ def setup(config_home: Path) -> None:
     symbols = sorted(find_sym_root().glob("*.kicad_sym*"))
     write_table(config / "fp-lib-table", "fp_lib_table", footprints)
     write_table(config / "sym-lib-table", "sym_lib_table", symbols)
-    print(f"  {len(footprints)} footprint and {len(symbols)} symbol libraries connected")
+    print(
+        f"  {len(footprints)} footprint and {len(symbols)} symbol libraries connected"
+    )
 
 
 def unexpected(report: Path) -> tuple[int, list[str]]:
@@ -81,10 +90,55 @@ def check() -> int:
     return 1 if failed else 0
 
 
+def stable_uuids(path: Path) -> None:
+    ids: dict[str, str] = {}
+    path.write_text(
+        re.sub(
+            r"\b[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}\b",  # version 4: random
+            lambda m: ids.setdefault(m[0], gb.uid(f"kicad_{len(ids)}")),
+            path.read_text(encoding="utf-8"),
+        ),
+        encoding="utf-8",
+    )
+
+
+def design_files(root: Path) -> dict[str, str]:
+    """Content of the design and order files without the dates."""
+    mfg = root / "manufacturing"
+    paths = [*root.glob("*.kicad_*"), *mfg.glob("*.csv"), *(mfg / "gerbers").iterdir()]
+    files = {
+        str(p.relative_to(root)): p.read_text(encoding="utf-8")
+        for p in paths
+        if p.suffix != ".kicad_prl"  # view settings of the KiCad user
+    }
+    with zipfile.ZipFile(mfg / "gerbers.zip") as z:
+        files |= {f"gerbers.zip/{n}": z.read(n).decode() for n in z.namelist()}
+    date = re.compile(r"CreationDate|Created by KiCad|^; DRILL file")
+    return {
+        name: "\n".join(ln for ln in text.splitlines() if not date.search(ln))
+        for name, text in files.items()
+    }
+
+
+def compare(other: Path) -> int:
+    a, b = design_files(HERE), design_files(other)
+    old = sorted(n for n in a.keys() | b.keys() if a.get(n) != b.get(n))
+    for n in old:
+        print(f"  [FAIL] {n} is different in {HERE} and {other}")
+    if not old:
+        print(f"  [PASS] {len(a)} design and order files are current")
+    return 1 if old else 0
+
+
 def main() -> int:
     if len(sys.argv) == 3 and sys.argv[1] == "setup":
         setup(Path(sys.argv[2]))
         return 0
+    if len(sys.argv) == 3 and sys.argv[1] == "uuids":
+        stable_uuids(Path(sys.argv[2]))
+        return 0
+    if len(sys.argv) == 3 and sys.argv[1] == "compare":
+        return compare(Path(sys.argv[2]))
     if sys.argv[1:] == ["check"]:
         return check()
     print(__doc__, file=sys.stderr)

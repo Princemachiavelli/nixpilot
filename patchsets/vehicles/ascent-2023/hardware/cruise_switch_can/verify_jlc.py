@@ -2,21 +2,25 @@
 """Compare the design with the JLCPCB part catalog.
 
 The file jlc_parts.json is the lock file. It contains, for each LCSC part number: the
-manufacturer part number, the package name in the JLCPCB catalog, and the pads of the EasyEDA
-footprint (the footprint that JLCPCB uses for placement).
+manufacturer part number, the package name in the JLCPCB catalog, and the pads and pin names of the
+EasyEDA part (JLCPCB uses this footprint for placement).
 
   verify_jlc.py                Offline check. build.sh and the flake check use it.
   verify_jlc.py --live         Offline check, then compare the part and package names in the lock
                                file with the catalog of today.
   verify_jlc.py --update       Write the lock file again from the catalog. Review the diff. This
-                               gets the pads only for new parts. To get the pads of a part again,
-                               delete its line first.
+                               gets the EasyEDA data only for new parts. To get the data of a part
+                               again, delete its line first.
   verify_jlc.py --export FILE  Offline check, then check the BOM file that the JLCPCB order page
                                exports after the match. This is the last check before the order.
 
 The offline check does not trust the package names. "SOT-6" and "TSOT-23-6" can be the same land
 pattern, and one name can have different land patterns. The check puts the EasyEDA pads on the
 board at the position and rotation in the CPL file and compares them with the KiCad pads.
+
+Pad numbers do not show the polarity: EasyEDA can give number 1 to the anode and KiCad to the
+cathode. PAD_ALIAS has these parts, and verify_datasheets.py compares the EasyEDA pin names with the
+data sheet, so that a missing or wrong entry is an error.
 """
 
 from __future__ import annotations
@@ -42,10 +46,11 @@ MIN_OVERLAP = 0.5
 
 # EasyEDA pad number -> KiCad pad numbers, for parts with different pad numbers.
 # Examine the data sheet before you add a part: a wrong entry hides a wrong polarity.
-_LED = {"2": {"1"}, "1": {"2"}}  # EasyEDA: 2 = K. KiCad: 1 = K.
+_ANODE_FIRST = {"2": {"1"}, "1": {"2"}}  # EasyEDA: 2 = K. KiCad: 1 = K.
 PAD_ALIAS: dict[str, dict[str, set[str]]] = {
-    "C2290": _LED,
-    "C2286": _LED,
+    "C2290": _ANODE_FIRST,
+    "C2286": _ANODE_FIRST,
+    "C511868": _ANODE_FIRST,
     # DPDT relay: KiCad uses the contact numbers
     "C64399": {
         "1": {"A1"},
@@ -90,7 +95,8 @@ def fetch_catalog(lcsc: str) -> dict[str, str]:
     return {"mfr": part["mfr"], "package": part["package"]}
 
 
-def fetch_pads(lcsc: str, easyeda_dir: Path | None) -> list[list]:
+def fetch_easyeda(lcsc: str, easyeda_dir: Path | None) -> dict:
+    """Pads of the footprint, and the pin name in the symbol for each pad number."""
     url = f"https://easyeda.com/api/products/{lcsc}/components?version=6.4.19.5"
     if easyeda_dir:
         reply = json.loads((easyeda_dir / f"{lcsc}.json").read_text(encoding="utf-8"))
@@ -117,16 +123,29 @@ def fetch_pads(lcsc: str, easyeda_dir: Path | None) -> list[list]:
         pads.append([f[8], *(round(v * EASYEDA_UNIT, 3) for v in (x, y, w, h))])
     if not pads:
         raise RuntimeError(f"{lcsc}: the EasyEDA footprint has no pads")
-    return pads
+    names = {}
+    for shape in res["dataStr"]["shape"]:
+        if shape.startswith("P~"):
+            _, _, _, name, number, *_ = shape.split("^^")
+            names[number.split("~")[4]] = name.split("~")[4]
+    if set(names) != {p[0] for p in pads}:
+        raise RuntimeError(
+            f"{lcsc}: the EasyEDA symbol and footprint have different pins"
+        )
+    return {"pads": pads, "pins": names}
 
 
 def updated_lock(easyeda_dir: Path | None) -> dict[str, dict]:
-    """New catalog data for all parts. Pads only for new parts: EasyEDA blocks many requests."""
+    """New catalog data for all parts. EasyEDA data only for new parts: it blocks many requests."""
     old = gb.load_jlc_parts()
     codes = {c.lcsc for c in gb.COMPONENTS if c.lcsc and not c.dnp}
     return {
         k: fetch_catalog(k)
-        | {"pads": old[k]["pads"] if k in old else fetch_pads(k, easyeda_dir)}
+        | (
+            {name: old[k][name] for name in ("pads", "pins")}
+            if k in old
+            else fetch_easyeda(k, easyeda_dir)
+        )
         for k in sorted(codes, key=lambda s: int(s[1:]))
     }
 

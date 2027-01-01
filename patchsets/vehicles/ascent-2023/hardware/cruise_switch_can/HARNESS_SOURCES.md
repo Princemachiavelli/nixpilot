@@ -5,8 +5,8 @@ This document provides the primary-source verification trail for the KiCad 10 sy
 | File | Scope | ERC / Net Check |
 | --- | --- | --- |
 | [`subaru_eyesight_harness.kicad_sym`](subaru_eyesight_harness.kicad_sym) + [`sym-lib-table`](sym-lib-table) | 7 reusable KiCad 10 symbols: actual 24-pin EyeSight `Rf21` Plug (`TE 1318917-1`) & Cap (`TE 1376103-1`), Comma v3 18P (`Molex 501646-1800`), Konik v1 26P (`Molex 501646-2600`), Steering Cruise Switch Ladder, Interposer PCB Rev 2.4, OBD-C port | Valid KiCad 10 symbol lib |
-| [`harness_comma_subaru_d_v3.kicad_sch`](harness_comma_subaru_d_v3.kicad_sch) ([PDF](manufacturing/harness_comma_subaru_d_v3.pdf), [PNG](manufacturing/harness_comma_subaru_d_v3.png)) | **Variant A:** Comma `Subaru D` (New Gen2 / v3 — 18-pin Molex `501646-1800`) + `Rf21` + Interposer v2.1 + Cruise Ladder | **0 ERC errors**, 29 multi-pin nets, 0 orphans |
-| [`harness_konik_subaru_d_v1_swapped.kicad_sch`](harness_konik_subaru_d_v1_swapped.kicad_sch) ([PDF](manufacturing/harness_konik_subaru_d_v1_swapped.pdf), [PNG](manufacturing/harness_konik_subaru_d_v1_swapped.png)) | **Variant B:** Konik `Subaru D` (Gen1 / v1 — 26-pin Molex `501646-2600` w/ 4-Pair CAN Swap) + `Rf21` + Interposer v2.1 + Cruise Ladder | **0 ERC errors**, 33 multi-pin nets, 0 orphans |
+| [`harness_comma_subaru_d_v3.kicad_sch`](harness_comma_subaru_d_v3.kicad_sch) ([PDF](manufacturing/harness_comma_subaru_d_v3.pdf), [PNG](manufacturing/harness_comma_subaru_d_v3.png)) | **Variant A:** Comma `Subaru D` (New Gen2 / v3 — 18-pin Molex `501646-1800`) + `Rf21` + Interposer Rev 2.4 + Cruise Ladder | **0 ERC errors**, 29 multi-pin nets, 0 orphans |
+| [`harness_konik_subaru_d_v1_swapped.kicad_sch`](harness_konik_subaru_d_v1_swapped.kicad_sch) ([PDF](manufacturing/harness_konik_subaru_d_v1_swapped.pdf), [PNG](manufacturing/harness_konik_subaru_d_v1_swapped.png)) | **Variant B:** Konik `Subaru D` (Gen1 / v1 — 26-pin Molex `501646-2600` w/ 4-Pair CAN Swap) + `Rf21` + Interposer Rev 2.4 + Cruise Ladder | **0 ERC errors**, 33 multi-pin nets, 0 orphans |
 | [`system_architecture.kicad_sch`](system_architecture.kicad_sch) ([PDF](manufacturing/system_architecture.pdf), [PNG](manufacturing/system_architecture.png)) | **End-to-End System:** Actual EyeSight `Rf21` Camera → Stock Comma v3 (Red Panda) → Swapped Konik v1 (comma 4) → Interposer PCB Rev 2.4 → Vehicle Roof Cap → Steering Wheel Ladder | **0 ERC errors**, 35 multi-pin nets, 0 orphans |
 
 ---
@@ -34,6 +34,25 @@ This document provides the primary-source verification trail for the KiCad 10 sy
 | --- | --- | --- | --- | --- |
 | **Camera Plug (mates to EyeSight camera)** | **TE Connectivity `1318917-1`** | AMP TH/.025 (0.64 mm), 24-pos, 2.20 mm pitch | TE `1123343-1` | `Subaru_EyeSight_Rf21_24P_Plug` |
 | **Vehicle Cap (mates to car roof harness)** | **TE Connectivity `1376103-1`** | AMP TH/.025 (0.64 mm), 24-pos, 2.20 mm pitch | TE `1376109-1` | `Subaru_EyeSight_Rf21_24P_Cap` |
+
+### Position of the pins
+
+The 2023 Ascent service manual calls this connector `R137`.
+
+```text
+Camera plug TE 1318917-1 (goes into the camera), WIRE side, lock at the top:
+
+  lock side:  12  11  10   9   8  [7]  6   5   4   3   2   1
+              24  23  22  21 [20][19] 18  17  16  15  14  13
+
+Pin 7 (CRG) is the 6th from the left in the lock row. Pin 19 (CR+) is directly below pin 7.
+Pin 20 (CRM) is directly to the left of pin 19. Pins 9 and 10 have +12 V: do not touch them.
+Mating face of the same plug: mirror image (1 at the left).
+```
+
+Sources: connector view of `R137` in the 2023 Ascent manual, and the comma v3 and v1 PDFs ("Looking at the
+back of the connector" = wire side). The lock side of the car-side cap 1376103-1 is not confirmed: use the
+molded numbers and a continuity check there.
 
 ### Verified 24-Pin `Rf21` Pinout Table
 
@@ -128,7 +147,7 @@ This document provides the primary-source verification trail for the KiCad 10 sy
 | **`DIST +`** | **~680 Ω** | **1.1 – 1.2 V** | `Q5` (`AO3400A`) + `R17(820 Ω)` | **681 Ω** | **1.34 V** |
 | **`SET / -`** | **~250 Ω** | **0.5 – 0.6 V** | `Q4` (`AO3400A`) + `R9(220R) + R10(47R) = 267 Ω` | **250 Ω** | **0.66 V** |
 | **`DIST -`** | **< 1 Ω** | **0.0 – 0.1 V** | `Q6` (`AO3400A`, `R_on ≈ 0.03 Ω` direct) | **0.03 Ω** | **0.00 V** |
-| *Open circuit (fault)* | *`≥ 3 MΩ` (`OL`)* | *`~3.3–5.0 V` (`B28B8`)* | *Never reached (K1 NC bypass + `4,020 Ω` idle)* | — | **3.30 V** *(detected)* |
+| *Open circuit (fault)* | *`≥ 3 MΩ` (`OL`)* | *`~3.3–5.0 V` (`B28B8`)* | *2 ms to 4 ms at each relay change-over, and when `J2` is unplugged with cut wires* | — | **3.30 V** *(detected)* |
 
 ### Pull-Up Circuit Analysis (Why Two Regimes Exist)
 

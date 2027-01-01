@@ -20,6 +20,7 @@ let
     default.extend-identifiers = {
       # keep-sorted start
       FoV = "FoV"; # Field of View
+      USB_NOE = "USB_NOE"; # STM32 USB output enable signal (st_pins.json)
       # keep-sorted end
     };
     default.extend-words = {
@@ -37,6 +38,7 @@ let
       hda = "hda"; # Intel HD Audio kernel module (snd_hda_intel)
       hsa = "hsa"; # tinygrad AMD HSA runtime (hsa.py)
       importd = "importd"; # systemd-importd service name
+      metalness = "metalness"; # three.js material property (3D viewer of the cruise switch board)
       persisten = "persisten"; # upstream vamOS 0016 patch filename truncation
       som = "som"; # Jetson System-on-Module (hardware.nvidia-jetpack.som)
       thr = "thr"; # throttle CAN packet (cbmc_subaru_safety.c)
@@ -109,6 +111,7 @@ in
       "*.kicad_sym"
       "*/sym-lib-table"
       "*/manufacturing/*"
+      "*/3d/cruise_interposer_3d.html"
       "openpilot/lfs.json"
     ];
   };

@@ -8,6 +8,7 @@ import math
 import re
 import subprocess
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -21,12 +22,7 @@ def uid(seed: str) -> str:
 
 
 def find_sym_root() -> Path:
-    for cand in sorted(
-        Path("/nix/store").glob("*-kicad-symbols-*/share/kicad/symbols")
-    ):
-        if cand.is_dir():
-            return cand
-    raise RuntimeError("Could not locate KiCad symbols directory")
+    return gb.find_kicad_dir("symbol")
 
 
 def extract_symbol_block(sym_file: Path, sym_name: str) -> str:
@@ -125,7 +121,7 @@ def map_comp_to_official_sym(c: gb.Comp) -> tuple[str, str]:
     if ref in ("D1", "D3", "D4", "D5"):
         return ("Device", "D_Schottky")
     if ref == "D2":
-        return ("Device", "D_TVS")
+        return ("Device", "D_Zener")  # the TVS conducts in one direction only
     if ref == "D6":
         return ("Device", "D")
     if ref in ("LED1", "LED2"):
@@ -160,20 +156,81 @@ def map_comp_to_official_sym(c: gb.Comp) -> tuple[str, str]:
 
 
 # Name, width and height (mm) of the schematic page, and the height of the title block
-PAPER = ("A3", 420.0, 297.0)
+PAPER = ("User", 515.0, 297.0)
 TITLE_H = 45.0
 
+# Function blocks of the schematic: column, title, parts. Each part must be in one block.
+COLUMN_WIDTH = [172.0, 104.0, 104.0, 92.0]  # mm
+BLOCKS: list[tuple[int, str, list[str]]] = [
+    (
+        0,
+        "MCU, CLOCK, RESET, BOOT, LEDS, SWD PADS",
+        ["U10", "C7", "C10", "X1", "C8", "C9", "SW2", "C15", "SW1", "R35", "R25"]
+        + ["R26", "LED1", "R27", "LED2", "TP1", "TP2", "TP3", "TP4", "TP5"],
+    ),
+    (
+        0,
+        "CR+ TO EYESIGHT: IDLE, RES/+, SET/-, DIST+, DIST-, MONITOR",
+        ["Q2", "R39", "R13", "R14", "Q3", "R1", "R7", "R8", "Q4", "R2", "R9", "R10"]
+        + ["Q5", "R3", "R17", "Q6", "R4", "R32", "R33", "C18"],
+    ),
+    (
+        1,
+        "12 V INPUT: FUSE, CLAMP, POLARITY",
+        ["J1", "F1", "D2", "D1", "C1", "C2", "C13"],
+    ),
+    (1, "BUCK CONVERTER 5.36 V", ["U8", "C20", "D3", "L1", "R36", "R37", "C3", "C4"]),
+    (1, "+5V FROM BUCK OR USB, +3V3", ["D4", "D5", "C5", "U9", "C6"]),
+    (1, "USB-C (FIRMWARE UPDATE)", ["J3", "R22", "R23"]),
+    (
+        2,
+        "RELAY: COIL OFF = WHEEL TO EYESIGHT",
+        ["J2", "K1", "Q1", "D6", "R20", "R21", "NT1"],
+    ),
+    (
+        2,
+        "CRM TO EYESIGHT: IDLE, MAIN, LKAS",
+        ["Q9", "R15", "R16", "Q7", "R5", "Q8", "R6", "R18", "R40", "R41", "C21"],
+    ),
+    (3, "WHEEL BUTTON SENSE (COIL ON)", ["R11", "R28", "C16", "R12", "R30", "C17"]),
+    (3, "P/U1 CAN", ["U7", "C14", "C19", "R34", "D7", "R24", "JP1"]),
+]
 
-def pack_symbols(
-    comps: dict[str, tuple[gb.Comp, list[tuple[str, float, float, float]]]],
-) -> dict[str, tuple[float, float, float, float]]:
-    """Put the symbols in rows, tall symbols first, with space for the net labels at the pins.
-    Return ref -> (x, y, y of the reference text, y of the value text)."""
+SymbolPins = list[tuple[str, float, float, float]]
+Box = tuple[float, float, float, float]
+
+
+def body_box(symbol: str) -> Box:
+    """Left, right, bottom and top of the rectangles and circles of a symbol."""
+    n = r"([-\d.]+)"
+    xs, ys = [0.0], [0.0]
+    for m in re.finditer(rf"\(rectangle\s+\(start {n} {n}\)\s+\(end {n} {n}\)", symbol):
+        x1, y1, x2, y2 = map(float, m.groups())
+        xs += [x1, x2]
+        ys += [y1, y2]
+    for m in re.finditer(rf"\(circle\s+\(center {n} {n}\)\s+\(radius {n}\)", symbol):
+        cx, cy, r = map(float, m.groups())
+        xs += [cx - r, cx + r]
+        ys += [cy - r, cy + r]
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+def pack_block(
+    comps: list[tuple[gb.Comp, SymbolPins, Box]], max_width: float
+) -> tuple[dict[str, tuple[float, float, float, float]], float, float]:
+    """Put the symbols of one block in rows, in the given order, with space for the net labels.
+    Return ref -> (x, y, y of the reference text, y of the value text), and the block size."""
     grid, text_h, gap = 1.27, 3.0, 2.54
-    boxes = {}
-    for ref, (c, pins) in comps.items():
-        half_text = max(len(c.value), len(ref)) * 0.6
-        left, right, top, bottom = half_text, half_text, 3.0, 3.0
+
+    def snap(v: float) -> float:
+        return math.ceil(v / grid) * grid
+
+    result = {}
+    x, y, row_h, width = gap, 7.62, 0.0, 0.0  # space for the title
+    for c, pins, box in comps:
+        half_text = max(len(c.value), len(c.ref)) * 0.7
+        left, right = max(half_text, 1 - box[0]), max(half_text, 1 + box[1])
+        top, bottom = max(3.0, box[3]), max(3.0, -box[2])
         for num, px, py, ang in pins:
             label = len(c.pins.get(num, "")) * 0.75 + 2.5
             away = (int(ang) + 180) % 360  # direction of the label
@@ -181,24 +238,48 @@ def pack_symbols(
             right = max(right, px + (label if away == 0 else 1.0))
             top = max(top, py + (label if away == 90 else 1.0))
             bottom = max(bottom, -py + (label if away == 270 else 1.0))
-        boxes[ref] = (left, right, top + text_h, bottom + text_h)
-
-    def snap(v: float) -> float:
-        return math.ceil(v / grid) * grid
-
-    result = {}
-    x, y, row_h = 15.0, 35.0, 0.0
-    for ref in sorted(boxes, key=lambda r: -(boxes[r][2] + boxes[r][3])):
-        left, right, top, bottom = boxes[ref]
-        if x + left + right > PAPER[1] - 15.0:
-            x, y, row_h = 15.0, y + row_h + gap, 0.0
+        top, bottom = top + text_h, bottom + text_h
+        if x > gap and x + left + right > max_width:
+            x, y, row_h = gap, snap(y + row_h + gap), 0.0
         sx, sy = snap(x + left), snap(y + top)
-        result[ref] = (sx, sy, sy - top + 1.5, sy + bottom - 1.5)
+        result[c.ref] = (sx, sy, sy - top + 1.5, sy + bottom - 1.5)
         x = sx + right + gap
+        width = max(width, x)
         row_h = max(row_h, sy + bottom - y)
-    if y + row_h > PAPER[2] - 10.0 - TITLE_H:
-        raise RuntimeError(f"The schematic page is too small: {y + row_h:.0f} mm used")
-    return result
+    return result, snap(width), snap(y + row_h + gap)
+
+
+def place_blocks(
+    comps: dict[str, tuple[gb.Comp, SymbolPins, Box]],
+) -> tuple[
+    dict[str, tuple[float, float, float, float]],
+    list[tuple[str, float, float, float, float]],
+]:
+    """Positions of all symbols on the page, and the frames: (title, x, y, width, height)."""
+    listed = [ref for _, _, refs in BLOCKS for ref in refs]
+    if sorted(listed) != sorted(comps):
+        raise RuntimeError(
+            f"BLOCKS: wrong or missing parts {set(listed) ^ set(comps) or 'two times'}"
+        )
+    positions, frames = {}, []
+    margin, gap, top = 12.7, 2.54, 25.4
+    bottom = [top] * len(COLUMN_WIDTH)
+    for column, title, refs in BLOCKS:
+        max_width = COLUMN_WIDTH[column]
+        inside, _, height = pack_block([comps[r] for r in refs], max_width)
+        x = margin + sum(COLUMN_WIDTH[:column]) + column * 5.08
+        y = bottom[column]
+        limit = PAPER[2] - margin - (TITLE_H if x + max_width > PAPER[1] - 110 else 0)
+        if y + height > limit or x + max_width > PAPER[1] - margin:
+            raise RuntimeError(
+                f"No space for {title!r}: {y + height:.0f} > {limit:.0f} mm"
+            )
+        gx, gy = round(x / 1.27) * 1.27, round(y / 1.27) * 1.27
+        for ref, (sx, sy, t1, t2) in inside.items():
+            positions[ref] = (gx + sx, gy + sy, gy + t1, gy + t2)
+        frames.append((title, gx, gy, max_width, height))
+        bottom[column] = gy + height + gap
+    return positions, frames
 
 
 def build_real_erc_schematic(out_path: Path) -> None:
@@ -222,11 +303,11 @@ def build_real_erc_schematic(out_path: Path) -> None:
         '\t(generator "nixpilot_cruise_switch_can")',
         '\t(generator_version "2.1")',
         f'\t(uuid "{uid("root")}")',
-        f'\t(paper "{PAPER[0]}")',
+        f'\t(paper "{PAPER[0]}" {PAPER[1]:g} {PAPER[2]:g})',
         "\t(title_block",
         '\t\t(title "Ascent 2023 cruise switch interposer")',
         '\t\t(date "2026-12-30")',
-        '\t\t(rev "2.4")',
+        f'\t\t(rev "{gb.BOARD_REV}")',
         '\t\t(company "openpilot-nix / nixpilot")',
         '\t\t(comment 1 "STM32G0B1RBT6, TJA1042T/3 CAN, LMR16006X 5.36 V, XC6206 3.3 V")',
         '\t\t(comment 2 "Fail-Safe: Hongfa HFD4/5-SR DPDT NC Pass-Through + 6x AO3400A button MOSFETs")',
@@ -237,10 +318,22 @@ def build_real_erc_schematic(out_path: Path) -> None:
         lines.append("\t" + blk.replace("\n", "\n\t"))
     lines.append("\t)")
 
-    # Pack the components in rows (see pack_symbols)
-    positions = pack_symbols(
-        {c.ref: (c, needed_syms[map_comp_to_official_sym(c)][1]) for c in gb.COMPONENTS}
+    positions, frames = place_blocks(
+        {
+            c.ref: (c, pins, body_box(symbol))
+            for c in gb.COMPONENTS
+            for symbol, pins in [needed_syms[map_comp_to_official_sym(c)]]
+        }
     )
+    for title, fx, fy, fw, fh in frames:
+        lines.append(
+            f"\t(rectangle (start {fx:.2f} {fy:.2f}) (end {fx + fw:.2f} {fy + fh:.2f}) "
+            f'(stroke (width 0.2) (type dash)) (fill (type none)) (uuid "{uid("frame_" + title)}"))'
+        )
+        lines.append(
+            f'\t(text "{title}" (exclude_from_sim no) (at {fx + 2.54:.2f} {fy + 3.81:.2f} 0) '
+            f'(effects (font (size 1.8 1.8) (bold yes)) (justify left)) (uuid "{uid("title_" + title)}"))'
+        )
     for c in gb.COMPONENTS:
         lib, sname = map_comp_to_official_sym(c)
         _, pins = needed_syms[(lib, sname)]
@@ -250,7 +343,7 @@ def build_real_erc_schematic(out_path: Path) -> None:
         fp_name = Path(c.fp_rel).stem
         lines.append(
             f'\t(symbol (lib_id "{lib}:{sname}") (at {sx:.2f} {sy:.2f} 0) (unit 1) '
-            f"(in_bom {'no' if c.dnp else 'yes'}) (on_board yes) (dnp {'yes' if c.dnp else 'no'})"
+            f"(in_bom {'no' if c.dnp else 'yes'}) (on_board yes) (dnp no)"
         )
         lines.append(f'\t\t(uuid "{uid("sym_" + c.ref)}")')
         lines.append(
@@ -294,7 +387,7 @@ def build_real_erc_schematic(out_path: Path) -> None:
 
     # Add PWR_FLAG on externally-fed / diode-ORed power rails so KiCad ERC knows they are driven!
     for i_pf, pnet in enumerate(["GND", "+12V_IGN", "+12V_PROT", "+5V", "USB_VBUS"]):
-        px, py = 50.8 + i_pf * 25.4, 25.4
+        px, py = 50.8 + i_pf * 25.4, 20.32
         lines.append(
             f'\t(symbol (lib_id "power:PWR_FLAG") (at {px:.2f} {py:.2f} 0) (unit 1) (in_bom yes) (on_board yes)'
         )
@@ -349,24 +442,16 @@ def iter_sexpr_blocks(txt: str, prefix: str):
 
 
 def check_netlist_parity(erc_sch: Path, pcb_path: Path) -> int:
-    net_path = Path("/tmp/erc_real.net")
-    subprocess.run(
-        [
-            "kicad-cli",
-            "sch",
-            "export",
-            "netlist",
-            "--format",
-            "kicadsexpr",
-            "-o",
-            str(net_path),
-            str(erc_sch),
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    net_txt = net_path.read_text()
+    with tempfile.TemporaryDirectory() as tmp:
+        net_path = Path(tmp) / "schematic.net"
+        subprocess.run(
+            ["kicad-cli", "sch", "export", "netlist", "--format", "kicadsexpr"]
+            + ["-o", str(net_path), str(erc_sch)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        net_txt = net_path.read_text()
     nets_section_idx = net_txt.find("\t(nets\n")
     assert nets_section_idx != -1, "Missing (nets section in KiCad netlist"
     sch_nets: dict[str, set[tuple[str, str]]] = {}

@@ -9,6 +9,10 @@
       ...
     }:
     {
+      # Cruise switch interposer: board build, data checks and firmware simulation
+      devShells.pcb = pkgs.mkShell {
+        packages = import ../patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/tools.nix pkgs;
+      };
       devShells.default = pkgs.mkShell {
         # opendbc builds libsafety with -O0 -Werror, fortify warns without optimization
         hardeningDisable = [ "fortify" ];

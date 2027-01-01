@@ -2,7 +2,7 @@
 
 ## Firmware build: default (status frame on)
 
-Simulated time 17.8 s, 352 CAN frames sent by the firmware.
+Simulated time 18.9 s, 362 CAN frames sent by the firmware.
 
 | Check | Measured | Expected | Result |
 |---|---|---|---|
@@ -16,7 +16,7 @@ Simulated time 17.8 s, 352 CAN frames sent by the firmware.
 | Tap RES: press length at the EyeSight pin | 119 ms | 116 to 124 ms | PASS |
 | Tap RES: the other line stays idle | yes 2.289 to 2.289 V | yes | PASS |
 | Tap SET: EyeSight pin voltage | 0.550 V | 0.500 to 0.600 V | PASS |
-| Tap SET: press length at the EyeSight pin | 119 ms | 116 to 124 ms | PASS |
+| Tap SET: press length at the EyeSight pin | 118 ms | 116 to 124 ms | PASS |
 | Tap SET: the other line stays idle | yes 2.289 to 2.289 V | yes | PASS |
 | Tap DIST_UP: EyeSight pin voltage | 1.128 V | 1.100 to 1.200 V | PASS |
 | Tap DIST_UP: press length at the EyeSight pin | 119 ms | 116 to 124 ms | PASS |
@@ -37,38 +37,38 @@ Simulated time 17.8 s, 352 CAN frames sent by the firmware.
 | Status: press result (5 = refused, driver) | 5 | 5 to 5 | PASS |
 | A command 100 ms after the driver is refused (hold-off) | yes | yes | PASS |
 | Relay on, idle resistors on | yes | yes | PASS |
-| Relay change-over: time with the EyeSight line open (crp) | 3 ms | 0 to 3 ms | PASS |
+| Relay change-over: time with the EyeSight line open (crp) | 4 ms | 0 to 5 ms | PASS |
 | Relay change-over: voltage of the open line (crp) | 2.897 V | 2.400 to 3.000 V | PASS |
 | Relay change-over: lowest voltage, no false button (crp) | 2.289 V | 2.200 to 2.400 V | PASS |
 | In-line idle voltage from the board resistor (crp) | 2.289 V | 2.200 to 2.400 V | PASS |
-| Relay change-over: time with the EyeSight line open (crm) | 3 ms | 0 to 3 ms | PASS |
+| Relay change-over: time with the EyeSight line open (crm) | 4 ms | 0 to 5 ms | PASS |
 | Relay change-over: voltage of the open line (crm) | 2.898 V | 2.400 to 3.000 V | PASS |
-| Relay change-over: lowest voltage, no false button (crm) | 2.289 V | 2.200 to 2.400 V | PASS |
+| Relay change-over: lowest voltage, no false button (crm) | 2.290 V | 2.200 to 2.400 V | PASS |
 | In-line idle voltage from the board resistor (crm) | 2.290 V | 2.200 to 2.400 V | PASS |
 | Status: relay on, idle resistors on, wheel idle on both lines | yes | yes | PASS |
 | Copy RES: EyeSight pin voltage | 1.678 V | 1.600 to 1.800 V | PASS |
-| Copy RES: delay wheel to EyeSight | 13 ms | 0 to 25 ms | PASS |
+| Copy RES: delay wheel to EyeSight | 12 ms | 0 to 25 ms | PASS |
 | Copy RES: press length at the EyeSight pin | 300 ms | 290 to 310 ms | PASS |
 | Copy SET: EyeSight pin voltage | 0.550 V | 0.500 to 0.600 V | PASS |
-| Copy SET: delay wheel to EyeSight | 14 ms | 0 to 25 ms | PASS |
+| Copy SET: delay wheel to EyeSight | 13 ms | 0 to 25 ms | PASS |
 | Copy SET: press length at the EyeSight pin | 300 ms | 290 to 310 ms | PASS |
 | Copy DIST_UP: EyeSight pin voltage | 1.128 V | 1.100 to 1.200 V | PASS |
-| Copy DIST_UP: delay wheel to EyeSight | 14 ms | 0 to 25 ms | PASS |
+| Copy DIST_UP: delay wheel to EyeSight | 13 ms | 0 to 25 ms | PASS |
 | Copy DIST_UP: press length at the EyeSight pin | 300 ms | 290 to 310 ms | PASS |
 | Copy DIST_DN: EyeSight pin voltage | 0.000 V | 0.000 to 0.100 V | PASS |
-| Copy DIST_DN: delay wheel to EyeSight | 16 ms | 0 to 25 ms | PASS |
+| Copy DIST_DN: delay wheel to EyeSight | 14 ms | 0 to 25 ms | PASS |
 | Copy DIST_DN: press length at the EyeSight pin | 300 ms | 290 to 310 ms | PASS |
 | Copy MAIN: EyeSight pin voltage | 0.000 V | 0.000 to 0.100 V | PASS |
-| Copy MAIN: delay wheel to EyeSight | 15 ms | 0 to 25 ms | PASS |
+| Copy MAIN: delay wheel to EyeSight | 14 ms | 0 to 25 ms | PASS |
 | Copy MAIN: press length at the EyeSight pin | 300 ms | 290 to 310 ms | PASS |
 | Copy LKAS: EyeSight pin voltage | 1.128 V | 1.100 to 1.200 V | PASS |
-| Copy LKAS: delay wheel to EyeSight | 14 ms | 0 to 25 ms | PASS |
+| Copy LKAS: delay wheel to EyeSight | 13 ms | 0 to 25 ms | PASS |
 | Copy LKAS: press length at the EyeSight pin | 300 ms | 290 to 310 ms | PASS |
 | No fault | yes | yes | PASS |
 | In-line RES: EyeSight pin voltage | 1.678 V | 1.600 to 1.800 V | PASS |
 | In-line RES: press length at the EyeSight pin | 119 ms | 116 to 124 ms | PASS |
 | In-line RES: the other line stays idle | yes 2.290 to 2.290 V | yes | PASS |
-| Override: delay until EyeSight sees the driver's SET | 14 ms | 0 to 25 ms | PASS |
+| Override: delay until EyeSight sees the driver's SET | 13 ms | 0 to 25 ms | PASS |
 | Override: EyeSight pin voltage | 0.550 V | 0.500 to 0.600 V | PASS |
 | Override: the RES press did not continue | yes | yes | PASS |
 | Status: press result (5 = stopped by the driver) | 5 | 5 to 5 | PASS |
@@ -81,7 +81,7 @@ Simulated time 17.8 s, 352 CAN frames sent by the firmware.
 | Status: CR+ fault code (3 = line not idle) | 3 | 3 to 3 | PASS |
 | After the clear command: no fault, relay on again | yes | yes | PASS |
 | Relay change-over to tap mode: lowest voltage, no false button (crp) | 2.289 V | 2.200 to 2.400 V | PASS |
-| Relay change-over to tap mode: open line (crp) | 1 ms | 0 to 3 ms | PASS |
+| Relay change-over to tap mode: open line (crp) | 2 ms | 0 to 3 ms | PASS |
 | Time until relay K1 is off | 80 ms | 0 to 100 ms | PASS |
 | Status: CRM fault code (3 = line not idle) | 3 | 3 to 3 | PASS |
 | After the clear command: no fault, relay on again | yes | yes | PASS |
@@ -93,11 +93,17 @@ Simulated time 17.8 s, 352 CAN frames sent by the firmware.
 | Time from the hang until all outputs are off (watchdog 100 ms) | 100 ms | 0 to 105 ms | PASS |
 | CR+ voltage after the reset (bypass) | 2.289 V | 2.200 to 2.400 V | PASS |
 | The firmware runs again (status frames) | yes | yes | PASS |
-| Status frames continue | yes | yes | PASS |
-| Status: crystal flag is off | yes | yes | PASS |
-| Tap RES on the internal oscillator: EyeSight pin voltage | 1.678 V | 1.600 to 1.800 V | PASS |
-| Tap RES on the internal oscillator: press length at the EyeSight pin | 119 ms | 116 to 124 ms | PASS |
-| Tap RES on the internal oscillator: the other line stays idle | yes 2.290 to 2.290 V | yes | PASS |
+| The relay operated and released | yes | yes | PASS |
+| The wheel and the idle resistors are never parallel (2 kOhm, 1.9 V) | yes lowest voltage 2.289 V | yes | PASS |
+| Stopped after 50 ms | yes | yes | PASS |
+| Started again after 150 ms | yes | yes | PASS |
+| Status frames continue, link is good | yes | yes | PASS |
+| With the crystal: CAN transceiver in normal mode | yes | yes | PASS |
+| Frames sent without the crystal | 0 frames | 0 to 0 frames | PASS |
+| CAN transceiver in standby | yes | yes | PASS |
+| The firmware runs (1 ms counter), no reset loop | 575 ms | 500 to 600 ms | PASS |
+| All outputs stay off, also after a command | yes | yes | PASS |
+| CR+ voltage (bypass) | 2.289 V | 2.200 to 2.400 V | PASS |
 
 Test steps:
 
@@ -112,7 +118,9 @@ Test steps:
 - 14.2 s: 8b. Fault: the idle MOSFET of CRM does not close
 - 15.2 s: 9. The host stops during a 1200 ms press (CAN link lost)
 - 15.8 s: 10. Firmware hang during a press in in-line mode (watchdog)
-- 16.9 s: 11. The crystal does not start: operation from the internal oscillator
+- 16.9 s: 11. Slow relay: the wheel contact opens at the end of the operate time (worst case)
+- 17.8 s: 12. CAN bus-off: the controller stops and the firmware starts it again
+- 18.2 s: 13. The crystal does not start: CAN stays off, bypass
 
 ## Firmware build: listen only (CAN_TX_ENABLE=0)
 

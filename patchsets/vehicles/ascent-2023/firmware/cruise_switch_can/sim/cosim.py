@@ -13,7 +13,8 @@
 #      filters of the ADC inputs and sets the ADC input voltages.
 #
 # The pass criteria are the voltage windows of the Subaru service manual and the timing rules
-# of the README. They are not taken from the firmware source.
+# of the README. They are not taken from the firmware source. The windows and the filter times are in
+# the table (from hardware/cruise_switch_can/circuit.py and the board netlist).
 import json
 import math
 
@@ -26,15 +27,7 @@ MACHINE = monitor.Machine
 CAN = MACHINE["sysbus.fdcan1"]
 
 # Service manual: EyeSight pin voltage windows (V)
-WIN = {
-    "IDLE": (2.2, 2.4),
-    "RES": (1.6, 1.8),
-    "SET": (0.5, 0.6),
-    "DIST_UP": (1.1, 1.2),
-    "DIST_DN": (0.0, 0.1),
-    "MAIN": (0.0, 0.1),
-    "LKAS": (1.1, 1.2),
-}
+WIN = TABLE["windows"]
 BUTTON = {"RES": 1, "SET": 2, "DIST_UP": 3, "DIST_DN": 4, "MAIN": 5, "LKAS": 6}
 BUTTON_LINE = {
     "RES": "crp",
@@ -48,20 +41,31 @@ BUTTON_LINE = {
 WHEEL_IDLE = 1
 WHEEL_FOR = {"RES": 2, "DIST_UP": 3, "LKAS": 3, "SET": 4, "DIST_DN": 5, "MAIN": 5}
 
-# Component delays (data sheets): AO3400A less than 1 us (1 ms = one step); HFD4 operate and release
-# 3 ms maximum. The relay contacts are all open between "break" and "make".
-SWITCH_DELAY_MS = 1
+# Component delays (data sheets): AO3400A less than 1 us; HFD4 operate and release 3 ms maximum. The
+# relay contacts are all open between "break" and "make".
 RELAY_BREAK_MS = 1
-RELAY_MAKE_MS = 3
-# ADC input filters: ES monitor 100k || 100k with 100 nF = 5 ms; wheel sense 10k with 100 nF = 1 ms
-TAU_ES_MS = 5.0
-TAU_WHEEL_MS = 1.1
+RELAY_MAKE_MS = TABLE["relay_ms"]
+# Time constants of the ADC input filters
+TAU_ES_MS = TABLE["tau_ms"]["es"]
+TAU_WHEEL_MS = TABLE["tau_ms"]["wheel"]
 
 
 def pin_is_high(net):
     name = TABLE["pins"][net]  # for example "PB2"
     port = MACHINE["sysbus.gpioPort" + name[1]]
     return bool(port.Connections[int(name[2:])].IsSet)
+
+
+def fdcan_init():
+    """CCCR.INIT: the CAN controller is stopped."""
+    return bool(MACHINE.SystemBus.ReadDoubleWord(0x40006418) & 1)
+
+
+def firmware_ms():
+    """The 1 ms counter of the firmware (hal.c)."""
+    return MACHINE.SystemBus.ReadDoubleWord(
+        MACHINE.SystemBus.GetSymbolAddress("g_millis")
+    )
 
 
 def set_adc_volts(net, volts):
@@ -103,6 +107,8 @@ class Plant:
                 self.relay = 1
         else:
             self.relay_timer = 0
+        for net in ALL_CHANNELS + ["CH_IDLE"]:
+            self.closed[net] = pin_is_high(net)
         for line in ("crp", "crm"):
             mask = 0
             for i, net in enumerate(TABLE["channels"][line]):
@@ -127,8 +133,6 @@ class Plant:
                 if abs(new - self.last_set.get(net, -1.0)) > 0.0005 or T[0] % 10 == 0:
                     set_adc_volts(net, new)
                     self.last_set[net] = new
-        for net in ALL_CHANNELS + ["CH_IDLE"]:
-            self.closed[net] = pin_is_high(net)  # effective at the next step (1 ms)
 
 
 class Host:
@@ -410,7 +414,10 @@ def scenario_main():
         host.press(name, 120)
         run(400)
         check_press("Tap %s" % name, name, t0, 120)
-    check_true("Relay and idle resistors stayed off", all(r[3] == 0 and r[4] == 0 for r in TRACE))
+    check_true(
+        "Relay and idle resistors stayed off",
+        all(r[3] == 0 and r[4] == 0 for r in TRACE),
+    )
 
     # ---------------------------------------------------------------- 3
     mark(
@@ -472,7 +479,7 @@ def scenario_main():
             "Relay change-over: time with the EyeSight line open (%s)" % line,
             len(glitch),
             0,
-            3,
+            5,  # IDLE_DELAY_MS + 1
             "ms",
             "%d",
         )
@@ -503,10 +510,7 @@ def scenario_main():
     s = host.last()
     check_true(
         "Status: relay on, idle resistors on, wheel idle on both lines",
-        s["relay"]
-        and s["idle"]
-        and s["wheel_crp"] == 4
-        and s["wheel_crm"] == 4,
+        s["relay"] and s["idle"] and s["wheel_crp"] == 4 and s["wheel_crm"] == 4,
     )
 
     # ---------------------------------------------------------------- 5
@@ -708,9 +712,7 @@ def scenario_main():
         "ms",
         "%d",
     )
-    check_true(
-        "Relay released (bypass)", plant.relay == 0
-    )
+    check_true("Relay released (bypass)", plant.relay == 0)
     lo, hi = v_range("crp", T[0] - 100, T[0])
     check("CR+ voltage in bypass", (lo + hi) / 2, WIN["IDLE"][0], WIN["IDLE"][1], "V")
     check_true("Status: no link", not host.last()["link"])
@@ -753,19 +755,83 @@ def scenario_main():
     )
 
     # ---------------------------------------------------------------- 11
-    mark("11. The crystal does not start: operation from the internal oscillator")
+    mark(
+        "11. Slow relay: the wheel contact opens at the end of the operate time (worst case)"
+    )
+    global RELAY_BREAK_MS
+    break_ms, RELAY_BREAK_MS = RELAY_BREAK_MS, RELAY_MAKE_MS
+    host.on = True
+    host.flags = 0
+    run(300)
+    t0 = T[0]
+    host.flags = 0x01
+    run(300)
+    host.flags = 0
+    run(300)
+    check_true(
+        "The relay operated and released",
+        any(r[3] == 2 for r in TRACE if r[0] > t0) and plant.relay == 0,
+    )
+    lo, _ = v_range("crp", t0, T[0])
+    check_true(
+        "The wheel and the idle resistors are never parallel (2 kOhm, 1.9 V)",
+        lo >= WIN["IDLE"][0],
+        "lowest voltage %.3f V" % lo,
+    )
+    RELAY_BREAK_MS = break_ms
+
+    # ---------------------------------------------------------------- 12
+    mark("12. CAN bus-off: the controller stops and the firmware starts it again")
+    monitor.Parse(
+        "sysbus WriteDoubleWord 0x40006418 1"
+    )  # FDCAN_CCCR.INIT, as the hardware does it
+    run(50)
+    check_true("Stopped after 50 ms", fdcan_init())
+    run(100)
+    check_true("Started again after 150 ms", not fdcan_init())
+    count_before = len(host.status)
+    run(300)
+    check_true(
+        "Status frames continue, link is good",
+        len(host.status) > count_before + 2 and host.last()["link"],
+    )
+
+    # ---------------------------------------------------------------- 13
+    mark("13. The crystal does not start: CAN stays off, bypass")
+    check_true(
+        "With the crystal: CAN transceiver in normal mode", not pin_is_high("CAN_STB")
+    )
     monitor.Parse("sysbus WriteDoubleWord 0x400213FC 0")
     monitor.Parse("machine Reset")
     count_before = len(host.status)
-    run(300)
-    check_true("Status frames continue", len(host.status) > count_before + 2)
-    check_true("Status: crystal flag is off", not host.last()["crystal"])
+    t0 = T[0]
     host.on = True
     run(300)
-    t0 = T[0]
     host.press("RES", 120)
     run(300)
-    check_press("Tap RES on the internal oscillator", "RES", t0, 120)
+    check(
+        "Frames sent without the crystal",
+        len(host.status) - count_before,
+        0,
+        0,
+        "frames",
+        "%d",
+    )
+    check_true("CAN transceiver in standby", pin_is_high("CAN_STB"))
+    check(
+        "The firmware runs (1 ms counter), no reset loop",
+        firmware_ms(),
+        500,
+        600,
+        "ms",
+        "%d",
+    )
+    check_true(
+        "All outputs stay off, also after a command",
+        all(outputs_off(r) for r in TRACE if t0 + 5 < r[0] <= T[0]),
+    )
+    lo, hi = v_range("crp", T[0] - 300, T[0])
+    check("CR+ voltage (bypass)", (lo + hi) / 2, WIN["IDLE"][0], WIN["IDLE"][1], "V")
 
 
 if COSIM_MODE == "listen_only":

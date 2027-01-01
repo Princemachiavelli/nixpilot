@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build all outputs of the cruise_switch_can board and run all checks.
 # Usage (from the repository root or from this directory):
-#   nix shell nixpkgs#kicad-small nixpkgs#python3 nixpkgs#ngspice nixpkgs#librsvg nixpkgs#zip nixpkgs#poppler-utils -c \
-#     patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/build.sh
+#   nix develop .#pcb -c patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/build.sh
+# The flake check cruise-switch-can-board-test does the same and finds output files that are old.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
@@ -24,12 +24,16 @@ kicad-cli pcb drc --refill-zones --save-board --severity-error --exit-code-viola
   -o "$mfg/drc_errors.txt" cruise_switch_can.kicad_pcb
 # Full report with warnings, for review (does not stop the build)
 kicad-cli pcb drc --severity-all -o "$mfg/drc_all.txt" cruise_switch_can.kicad_pcb >/dev/null || true
+python3 kicad_libs.py uuids cruise_switch_can.kicad_pcb
 
 echo "== 3. Netlist, pinout and placement rules"
 python3 verify_design.py
 
 echo "== 3b. JLCPCB package names, land patterns and placement (offline, against jlc_parts.json)"
 python3 verify_jlc.py
+
+echo "== 3c. Manufacturer data sheets: terminals, functions, values, polarity (datasheets.json)"
+python3 verify_datasheets.py
 
 echo "== 4. KiCad ERC and schematic-to-PCB netlist parity"
 python3 verify_erc.py
@@ -45,9 +49,14 @@ rm -f "$gerbers"/* "$mfg/gerbers.zip"
 kicad-cli pcb export gerbers -o "$gerbers/" \
   --layers F.Cu,In1.Cu,In2.Cu,B.Cu,F.Paste,B.Paste,F.SilkS,B.SilkS,F.Mask,B.Mask,Edge.Cuts \
   cruise_switch_can.kicad_pcb >/dev/null
-kicad-cli pcb export drill -o "$gerbers/" --format excellon \
-  --generate-map --map-format gerberx2 cruise_switch_can.kicad_pcb >/dev/null
+# Plated and not plated holes in separate files. No drill map: JLCPCB could read it as a layer.
+kicad-cli pcb export drill -o "$gerbers/" --format excellon --excellon-separate-th \
+  cruise_switch_can.kicad_pcb >/dev/null
+rm -f "$gerbers"/*.gbrjob
 (cd "$gerbers" && zip -q -X ../gerbers.zip ./*)
+
+echo "== 6b. Bare-board test of the order files (gerbers.zip and the CPL)"
+python3 verify_gerber.py
 
 echo "== 7. Schematic PDF and board pictures"
 kicad-cli sch export pdf -o "$mfg/schematic.pdf" cruise_switch_can.kicad_sch >/dev/null

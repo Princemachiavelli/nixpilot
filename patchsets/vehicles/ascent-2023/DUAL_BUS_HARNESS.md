@@ -24,6 +24,18 @@ Architecture, wiring diagram, and parts list for intercepting **Bus 1 (`P/U1 CAN
 
 ## Inline Wiring Order (`mpurnell1` CAN-Bridged Layout + Cruise Switch Interposer)
 
+> [!WARNING]
+> **The harness order in this section is obsolete. Do not install the harnesses in this order.** With the `mpurnell1`
+> bridge firmware the correct order is: EyeSight camera → **stock** comma harness with the Red Panda → **swapped**
+> Konik harness with the comma four → vehicle. In the other order the comma and the Red Panda are not connected and
+> openpilot cannot steer. Use [HARNESS_SOURCES.md, section 3](hardware/cruise_switch_can/HARNESS_SOURCES.md) and
+> [system_architecture.pdf](hardware/cruise_switch_can/manufacturing/system_architecture.pdf). Other corrections:
+>
+> - In the Konik harness, pin 7 (`CRG`) goes through the harness box (26-pin connector, pins 17 and 11). It is open
+>   when the box is unplugged.
+> - The Konik `P/U1 CAN_H` wire is black, not pink.
+> - The isolation of `CRG` applies only to the BB400 version. The cruise switch PCB connects `CRG` to `GND` (`NT1`).
+
 Reference: [`mpurnell1/sunnypilot` `docs/SUBARU_GEN2_INSTALL.md`](https://github.com/mpurnell1/sunnypilot/blob/subaru-gen2-long-aeb/docs/SUBARU_GEN2_INSTALL.md) and [CRUISE_SWITCH_INTERPOSER.md](CRUISE_SWITCH_INTERPOSER.md).
 
 ![Complete Dual-Harness + Red Panda + Cruise Switch Interposer Wiring](full_system_wiring.svg)
@@ -179,7 +191,7 @@ A Red Panda has **no internal relay** — it only has `SBU1`/`SBU2` relay-driver
 1. **1× [Konik Red Panda](https://konik.ai/shop/red-panda/)** (~349 zł / ~$90) — STM32H7 CAN/CAN-FD, built-in DFU button.
 2. **1× [Konik Harness Box](https://konik.ai/shop/harness-box/)** (~112 zł / ~$28) — slim 26-pin Molex box with built-in fail-safe relay.
 3. **1× Harness Cable (pick ONE):**
-   - **Option A — Zero soldering:** **1× Konik Subaru D car harness cable** (26-pin Molex). Perform the 8-wire swap on the **26-pin harness-box connector** (table above, matching `mpurnell1`'s guide—leaves both 24-pin car/camera plugs untouched) and stack inline with Harness #1 in the **Camera → Swapped Harness #2 → Stock Harness #1 → Car** order (leave Harness #2's OBD-II power plug unused).
+   - **Option A — Zero soldering:** **1× Konik Subaru D car harness cable** (26-pin Molex). Perform the 8-wire swap on the **26-pin harness-box connector** (table above, matching `mpurnell1`'s guide—leaves both 24-pin car/camera plugs untouched) and stack inline with Harness #1 in the **Camera → Stock Harness #1 (Red Panda) → Swapped Harness #2 (comma four) → Car** order (leave Harness #2's OBD-II power plug unused).
    - **Option B — Slimmer mirror fit:** **1× [Konik Open Pinout car harness cable](https://konik.ai/shop/car-harness-cable/)** (26-pin Molex bare pigtail). Cut only the two aftermarket `P/U1 CAN` pass-through wires (**Pin 14 = `P/U1 CAN_H`**, **Pin 2 = `P/U1 CAN_L`**) on your existing `subaru_d` harness, route Car-side to Harness Box #2 `CAN1` and EyeSight-side to `CAN3`, and tap `12V`/`IGN`/`GND` from Harness #1.
 4. **Cables (verify whether bundled with Konik's Red Panda before ordering extras):**
    - **1× short OBD-C cable** (or passive full-pin USB 3.1/3.2 Gen 2 / USB4 cable explicitly rated for video / DP Alt Mode, 0.5–1.5 ft) → Konik Harness Box #2 ↔ Red Panda USB-C (OBD-C) port.

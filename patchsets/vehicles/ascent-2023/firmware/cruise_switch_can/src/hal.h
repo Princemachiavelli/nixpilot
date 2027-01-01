@@ -1,4 +1,4 @@
-// Hardware layer of the cruise switch interposer (STM32G0B1RBT6, board Rev 2.2).
+// Hardware layer of the cruise switch interposer (STM32G0B1RBT6, board Rev 2.4).
 #ifndef HAL_H
 #define HAL_H
 
@@ -25,6 +25,8 @@ void hal_set_leds(bool stat, bool can);
 // ADC: 12-bit code, or 0xFFFF after a conversion timeout
 uint16_t hal_adc_read(uint8_t channel);
 
+// Call this each ms. After bus-off the CAN controller stops: start it again after 100 ms.
+void hal_can_recover(uint32_t now_ms);
 bool hal_can_receive(struct can_frame *frame);
 bool hal_can_send(const struct can_frame *frame);
 

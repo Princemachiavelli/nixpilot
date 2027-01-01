@@ -11,7 +11,10 @@ out="${1:-$work}"
 mkdir -p "$out" "$work/node_modules/three"
 out="$(readlink -f "$out")"
 
-KICAD10_3DMODEL_DIR="$(nix build --no-link --print-out-paths nixpkgs#kicad.libraries.packages3d)/share/kicad/3dmodels"
+# --inputs-from: the nixpkgs version of this repository (flake.lock)
+repo="$(readlink -f "$here/../../../../../..")"
+KICAD10_3DMODEL_DIR="$(nix build --inputs-from "$repo" --no-link --print-out-paths nixpkgs#kicad.libraries.packages3d)/share/kicad/3dmodels"
+# shellcheck disable=SC2016
 three="$(nix build --no-link --print-out-paths --impure --expr '
   (builtins.getFlake "nixpkgs").legacyPackages.${builtins.currentSystem}.fetchurl {
     url = "https://registry.npmjs.org/three/-/three-0.170.0.tgz";
@@ -22,7 +25,8 @@ tar xzf "$three" -C "$work/node_modules/three" --strip-components=1
 cp "$here/viewer.js" "$work/"
 
 cd "$work"
-nix shell nixpkgs#kicad-small nixpkgs#python3 nixpkgs#esbuild -c bash -euo pipefail -c '
+# shellcheck disable=SC2016
+nix shell --inputs-from "$repo" nixpkgs#kicad-small nixpkgs#python3 nixpkgs#esbuild -c bash -euo pipefail -c '
   pcb="$1/../cruise_switch_can.kicad_pcb"
   kicad-cli pcb export glb --include-tracks --include-zones --include-pads --include-silkscreen \
     --include-soldermask -f -o "$2/cruise_interposer_3d.glb" "$pcb"

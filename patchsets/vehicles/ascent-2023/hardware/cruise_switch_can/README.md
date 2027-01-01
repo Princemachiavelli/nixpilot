@@ -88,6 +88,10 @@ its `SET/-` output was on while the ROM bootloader ran.
 All files are in [`manufacturing/`](manufacturing/).
 
 1. Upload [`manufacturing/gerbers.zip`](manufacturing/gerbers.zip): 45 × 40 mm, 4 layers, 1.6 mm FR-4, 1 oz outer copper.
+   Layer order: `F_Cu`, `In1_Cu` (GND), `In2_Cu` (+3V3), `B_Cu`. **Green solder mask** (the smallest mask
+   web is 0.10 mm; other colors need more), tented vias, single board. If JLCPCB asks for edge rails, use mouse
+   bites only (no V-cut), none on the left edge (`J3`) and none near `C1`, `C3`, `C4`, `D4`, `SW1`, `LED1`
+   or `R26`.
 2. Select **PCB Assembly**, top side only. Upload
    [`manufacturing/bom_jlcpcb.csv`](manufacturing/bom_jlcpcb.csv) and
    [`manufacturing/cpl_jlcpcb.csv`](manufacturing/cpl_jlcpcb.csv).
@@ -96,12 +100,18 @@ All files are in [`manufacturing/`](manufacturing/).
    Do not order until this check passes.
 3. **Examine the position and rotation of each part in the JLCPCB placement viewer.** The CPL
    rotations and centroids were compared with the EasyEDA footprint of each LCSC part (all
-   rows agree), but the JLCPCB viewer is the final authority. Look carefully at `K1`,
-   `U7`, `D7`, `J1`–`J3`, `C1` and the diodes. For `C1` (polarity) and `J3`, an older public rotation table
-   gives other values, so the viewer must decide for these two parts.
-4. Select through-hole assembly for `J1` and `J2`, or solder them yourself.
+   rows agree), but the JLCPCB viewer is the final authority. Look carefully at `D3`, `K1`,
+   `U7`, `D7`, `J1`–`J3`, `C1` and the other diodes. **The cathode band of `D3` must be on the right
+   (the side of `L1`).** The CPL files before 2026-12-31 had `D3` in reverse: do not use them. For `C1`
+   (polarity) and `J3`, an older public rotation table gives other values, so the viewer must decide.
+4. Select through-hole assembly for `J1`, `J2` and `JP1`, or solder them yourself. Hongfa does not
+   recommend a second reflow or ultrasonic cleaning for `K1`: solder these parts by hand or wave.
 5. Order the mating parts: Molex Micro-Fit 3.0 receptacles 43025-0400 (4 pins) and 43025-0600
-   (6 pins), and female crimp contacts 43030-0007 (20–24 AWG). Order spare contacts.
+   (6 pins), and female crimp contacts. **The comma harness wires are 26 AWG. The usual contact
+   43030-0007 is for 20–24 AWG and is loose on them.** Recommended: make your own leads of 22 or 24 AWG
+   with 43030-0007, and connect them to the harness with splices that are rated for 26 AWG. For a contact
+   directly on a 26 AWG wire, use 43030-0010 (26–30 AWG, insulation 1.27 mm maximum). Measure the Konik
+   wire first. Order spare contacts.
 
 ## Terminals
 
@@ -111,8 +121,8 @@ The signal names are on the bottom side of the board, adjacent to each pin.
 
 | Pin | Silk | Connection |
 | ---: | --- | --- |
-| 1 | `12V` | Switched +12 V (ignition) |
-| 2 | `GND` | Ground |
+| 1 | `12V` | Switched +12 V (ignition), `Rf21` pin 9 |
+| 2 | `GND` | Ground, `Rf21` pin 11 |
 | 3 | `CANH` | `P/U1 CAN_H` (`Rf21` pin 14) |
 | 4 | `CANL` | `P/U1 CAN_L` (`Rf21` pin 2) |
 
@@ -130,7 +140,19 @@ bench test, put a 1.27 mm jumper cap on the pins. A 2.54 mm cap does not fit.
 | 5 | `EM` | EyeSight side of pin 20 | Tap on pin 20 |
 | 6 | `G` | EyeSight side of pin 7 | Tap on pin 7 |
 
-`NT1` connects `CRG` to board `GND`.
+`NT1` connects `CRG` to board `GND`. Pins 3 and 6 are the same net: one of them is sufficient.
+
+### Wire side of the plugs
+
+View of the receptacles from the side where the wires go in, with the latch up (Molex catalog). The
+pins with the numbers 1 and 4 or 1 and 6 are also marked on the housing.
+
+```text
+J1 (43025-0400):   4 CANL   3 CANH          J2 (43025-0600):   6 G    5 EM   4 E+
+                   2 GND    1 12V                              3 G    2 WM   1 W+
+```
+
+The pin drawing of the vehicle connector is in [HARNESS_SOURCES.md](HARNESS_SOURCES.md), section 2.
 
 In parallel-tap mode, keep the relay off. The idle resistors are then also off, and the board can
 only add a resistor in parallel with the wheel ladder.
@@ -169,13 +191,16 @@ Make the connection on the second (Konik) harness, not on the vehicle harness.
 - **Tap mode only (no cut):** one tap for each line. Pin 19 (`CR+`) to `E+`, pin 20 (`CRM`) to
   `EM`, pin 7 (`CRG`) to `G`. Leave `W+` and `WM` open. Do the first tests in this configuration.
 - **In-line mode:** cut the wires of pin 19 and pin 20. Crimp a Micro-Fit contact on each cut
-  end and put it into the `J2` receptacle: wheel side to `W+` / `WM`, EyeSight side to `E+` / `EM`.
+  end (see the wire sizes in [Order from JLCPCB](#order-from-jlcpcb)) and put it into the `J2` receptacle: wheel side to `W+` / `WM`, EyeSight side to `E+` / `EM`.
   Do not use two taps and a cut: that gives four pierced joints for each line. If an end is
   too short, extend it with a crimped butt splice and heat-shrink tube. Do not cut pin 7: use
   one tap for `G`.
 - **Bypass plug:** keep a spare 6-pin plug with `W+` bridged to `E+` and `WM` bridged to
   `EM`. With cut wires, the wheel buttons do not work when `J2` is unplugged.
-- **Before the first power-on**, confirm the sides with a multimeter. Wheel side: approx.
+- **Before you connect `J1`**, measure the polarity at the plug. If the two wires are exchanged, board
+  `GND` is at +12 V, and `NT1` puts it on `CRG`, the switch ground of the EyeSight camera. `F1` is not in
+  that path. Do the first power-on with `J2` and the CAN wires disconnected.
+- **Before the first power-on with `J2`**, confirm the sides with a multimeter. Wheel side: approx.
   4.02 kΩ to pin 7 with the ignition off. EyeSight side: approx. 2.3 V with the wheel connected
   and the ignition on.
 
@@ -189,7 +214,8 @@ board) examines them. The firmware was not run on hardware.
 
 The hardware is fail-safe only if the firmware obeys these rules:
 
-1. Start the independent watchdog (IWDG) first. A reset releases all outputs: the button
+1. Start the independent watchdog (IWDG) first (only the option byte write of rule 2 is before it:
+   RM0444 permits no watchdog reset during this write). A reset releases all outputs: the button
    MOSFETs go off and the bypass relay connects the wheel directly to EyeSight.
 2. Program the option byte `nBOOT_SEL = 0` on the first start. The factory value is 1, and
    then the `BOOT` button (`SW1`) has no effect. An empty chip starts the ROM DFU bootloader
@@ -198,24 +224,36 @@ The hardware is fail-safe only if the firmware obeys these rules:
 4. Read back `ADC_ES_CR_P` and `ADC_ES_CRM` for each simulated press. If the value is not in
    the expected window, release all outputs.
 5. Limit the time of one simulated press.
-6. Switch the idle resistors on approx. 2 ms after the relay, and off together with the relay. If
+6. Switch the idle resistors on approx. 4 ms after the relay (its operate time is 3 ms maximum), and off
+   together with the relay. If
    the wheel and the idle resistors are connected at the same time, EyeSight sees 2 kΩ (1.89 V),
    which is near `RES/+`.
 7. Do the DFU update only when the board is not connected to the vehicle, or when the
-   ignition is off.
+   ignition is off. Two causes: the ROM bootloader controls the pins, and with 12 V the leakage of `D5`
+   puts some volts on `USB_VBUS`, so that a USB-C host possibly does not connect.
+8. If the 16 MHz crystal does not start, keep the CAN transceiver in standby. The internal oscillator
+   (up to 1.75 % error) is not sufficient for CAN and can cause error frames on the vehicle bus.
+9. After a CAN bus-off, clear `CCCR.INIT`: the controller does not start again without this.
+
+First start of an empty chip: connect USB. The chip starts the DFU bootloader. Do not push `RESET` in
+this state; if DFU does not start, remove all power and connect USB again (ST AN2606). Keep an SWD probe
+ready for `TP1`–`TP5`: if the option byte write fails, the `BOOT` button has no effect. `TP1` (+3V3) is
+only the voltage sense of the probe. Do not supply the board from `TP1`.
 
 ## Limits and open items
 
 - **The button MOSFETs are on the EyeSight side of the bypass relay.** This permits the
   parallel-tap mode, but a MOSFET that stays on (part failure, or a firmware fault that the
-  watchdog does not catch) still simulates a button when the bypass relay is off.
+  watchdog does not catch) still simulates a button when the bypass relay is off. The firmware finds
+  this fault in in-line mode, but it cannot remove the resistor from the line.
   `DIST-` and `MAIN` have no series resistor. An idle MOSFET (`Q2`, `Q9`) that stays on gives 2 kΩ in
   tap mode. The firmware then does not use in-line mode, and reports a fault after 30 s.
 - **`CR+` and `CRM` cannot have different modes.** If the `CRM` values of your vehicle are not as
   expected, use only tap mode.
-- **Relay switching opens the EyeSight line for approx. 1 ms to 3 ms.** It is not known if
-  EyeSight sets a diagnostic code (B28B8) for this. Switch the relay only when cruise is off
-  until this is tested.
+- **Relay switching opens the EyeSight line for approx. 2 ms to 4 ms (2.9 V).** It is not known if
+  EyeSight sets a diagnostic code (B28B8) for this. Change the mode only when parked until this is
+  tested. If `K1` does not operate, EyeSight sees 1.89 V for approx. 30 ms before the firmware finds the
+  fault.
 - **The ladder values are from the 2023 Ascent service manual** (`CR+` and `CRM`). Other
   model years and models can be different (the 2020 Impreza is). Measure the vehicle first:
   see `HARNESS_SOURCES.md`, section 5.
@@ -224,35 +262,35 @@ The hardware is fail-safe only if the firmware obeys these rules:
   Use a short ground wire of sufficient cross section.
 - **USB-only supply (4.75 V or less) is for bench work.** The relay possibly does not close
   when hot, and the CAN transceiver supply is below its 4.5 V minimum in the worst case.
+- **USB has no ESD parts.** Touch the metal shell before you connect a cable. Use a USB-C to USB-C cable
+  or a usual 1 m cable: a short thick USB-A cable can give a +5V peak above 7 V (simulation).
+- **Switch lines have no clamp parts.** A wheel wire that touches 12 V while the relay is on can damage
+  `R11`/`R12` and the MCU. Use an insulated bypass plug, and a current-limited supply for the first tests.
 - **Supply input limits.** The board does not survive an unsuppressed load dump (79 V to
   101 V). The PTC `F1` is rated 30 V. With an ISO 7637-2 pulse 2a of +50 V, the simulated
-  peak at `U8` is 35 V or less. With +112 V and a cold `C1` the simulation gives 48 V to
-  53 V for less than 50 µs. This is below the 60 V rating of `U8`, but above the 50 V rating
-  of `C1` and `C13`. The maximum clamp voltage of SMBJ33A is 53.3 V. With reverse battery,
-  `D2` conducts until `F1` trips.
+  peak at `U8` is 35 V or less. With +112 V and a cold `C1` the simulation gives 55 V
+  (up to 59 V with other model values) for less than 50 µs. This is below the 60 V rating and the 65 V
+  limit of `U8`, but above the 50 V rating of `C1` and `C13`. With reverse battery, `D2` conducts until
+  `F1` trips. This is correct only if `J2` and CAN are not connected (see [Harness connection](#harness-connection)).
+- **Temperature.** Use the board up to approx. 75 °C ambient (estimate). `F1`, `U9`, `U10`, `K1` and the X5R
+  capacitors are rated to 85 °C, `J3` and the buttons to 80 °C. Keep it away from sun and heater ducts.
 - **Light load.** The LMR16006X goes into ECO mode (pulse skipping) at light load. The data
   sheet gives no ripple value for this mode. Measure the output ripple on the prototype.
 - **Low battery voltage.** At 6 V and 0.4 A the buck converter is in dropout and the output is
   approx. 5.0 V. The relay then possibly releases, which is the bypass (safe) state.
 - **Relay pick-up voltage when hot.** The HFD4/5 coil needs 3.75 V at 23 °C, which is
   approx. 4.7 V at a coil temperature of 85 °C (estimate). The +5V rail is 4.87 V minimum from
-  the buck converter. Hongfa recommends the 4.5 V coil for a 5 V transistor drive; JLCPCB does
+  the buck converter (approx. 4.76 V at -40 °C), which is sufficient to approx. 99 °C coil temperature. A
+  coil that was on is hotter than the air. If the relay does not operate, the board stays in bypass. Hongfa recommends the 4.5 V coil for a 5 V transistor drive; JLCPCB does
   not stock the HFD4/4.5-SR.
 - **`L1` is rated 1.0 A.** The LMR16006X limits at 1.2 A typical (1.7 A maximum). A continuous
   short circuit on +5V can saturate `L1`. The PTC `F1` (0.5 A hold) limits the input current.
 - **`L1` land pattern.** The KiCad pads (1.5 mm × 2.2 mm) are smaller than the JLCPCB land
   pattern for this part (2.3 mm × 2.5 mm). The solder fillet on the outer edge is smaller.
   Examine the joints on the first boards.
-- **A MOSFET that stays closed is a button that stays pushed.** The MOSFET bank is always
-  on the EyeSight line (tap connection). The firmware detects this fault in in-line mode and
-  goes to bypass, but it cannot remove the resistor from the line.
-- **Relay change-over.** The EyeSight line is open for 1 ms to 3 ms (2.9 V) each time the relay
-  changes. The reaction of EyeSight to this pulse is not known. Change the mode only when
-  parked until this is measured.
 - **Use the four mounting holes.** The wires must not carry the weight of the board: apply strain
-  relief.
-- **The schematic file is generated** as a grid of symbols with net labels. It is correct for
-  ERC and netlist comparison, but it is not easy to read.
+  relief. Use M3 screw heads, washers and posts with a diameter of 6.4 mm or less.
+- **The schematic is generated.** It has one block for each function, and net labels connect the parts.
 
 ## Possible future revision: solid-state bypass
 
@@ -295,7 +333,7 @@ resistance is in series with the wheel buttons and adds an error to `SET/-` (250
 battery voltage.
 
 Board area with pads and clearance: `K1` 98 mm², one SOP-8 package approx. 75 mm² (estimate), plus
-the transistors. Height: approx. 2 mm, was 5.4 mm.
+the transistors. Height: approx. 2 mm, was 5.65 mm.
 
 ### Examine before the design
 
@@ -309,8 +347,8 @@ the transistors. Height: approx. 2 mm, was 5.4 mm.
 ## Build and checks
 
 ```bash
-nix shell nixpkgs#kicad-small nixpkgs#python3 nixpkgs#ngspice nixpkgs#librsvg nixpkgs#zip nixpkgs#poppler-utils -c \
-  patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/build.sh
+nix develop .#pcb -c patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/build.sh   # make all files
+nix build .#checks.x86_64-linux.cruise-switch-can-board-test                            # are they current?
 ```
 
 `build.sh` does these steps and stops on the first failure:
@@ -320,16 +358,38 @@ nix shell nixpkgs#kicad-small nixpkgs#python3 nixpkgs#ngspice nixpkgs#librsvg ni
 3. `verify_design.py`: pin names against the ST pin data, polarity, fail-safe nets, the
    bootloader pin rule, input protection, buck converter values and loop estimate, capacitor
    distances.
-   Then `verify_jlc.py`: JLCPCB package names, land patterns and rotations (see below).
+   Then `verify_jlc.py`: JLCPCB package names, land patterns and rotations (see below), and
+   `verify_datasheets.py`: each part against the manufacturer data sheet (see below).
 4. `verify_erc.py`: KiCad ERC and schematic-to-PCB netlist comparison.
    Then `kicad_libs.py check`: the build stops on each DRC or ERC warning that is not in its list
    of known warnings. `build.sh` connects the KiCad libraries in a temporary configuration.
 5. `verify_spice.py`: ngspice analysis of the ladder, the sense inputs, the power tree and
    the supply input pulse.
-6. Gerber, drill, PDF and picture export.
-7. `generate_harnesses.py`: harness schematics, ERC, PDF and PNG.
+6. Gerber and drill export. Then `verify_gerber.py`, a bare-board test: it reads only `gerbers.zip`, the
+   CPL and the BOM, finds the connected copper, and compares it with the design. It also measures the
+   gaps, holes, mask and paste, and puts each part on the board at its CPL position.
+7. PDF and picture export.
+8. `generate_harnesses.py`: harness schematics, ERC, PDF and PNG.
 
-The build saves all KiCad files in the format of the installed KiCad (now version 10).
+The build saves all KiCad files in the format of the installed KiCad (now version 10). Two builds of the
+same source give the same files. The flake check builds the board again and compares 35 design and order
+files with the repository, so an old file is an error.
+
+### Where each fact comes from
+
+| Fact | Source | Used by |
+| --- | --- | --- |
+| Parts, values, LCSC numbers, pin → net | `generate_board.py` (`COMPONENTS`) | all files and checks, the ngspice models, the Renode co-simulation |
+| Placement, tracks, vias, board size | `layout.json` (`route_board.sh` writes the tracks) | `generate_board.py` |
+| Board revision | `BOARD_REV` in `generate_board.py` | silkscreen, schematics, 3D viewer; `verify_design.py` compares the documents |
+| Wire names at `J1` and `J2` | `WIRE_NAMES` in `generate_board.py` | silkscreen, harness schematics; `verify_design.py` compares them with the pins |
+| `Rf21` pins of each wire | `RF21_OF_FUNCTION` in `generate_harnesses.py` | harness schematics |
+| EyeSight and wheel values, voltage windows | `circuit.py` | `verify_spice.py`, the co-simulation |
+| Data sheet facts | `datasheets.json` | `verify_datasheets.py` |
+| EasyEDA and JLCPCB data | `jlc_parts.json` (`verify_jlc.py --update`) | BOM, `verify_jlc.py`, `verify_datasheets.py` |
+| MCU pin functions | `st_pins.json` (`verify_design.py --update-st-pins`) | `verify_design.py` |
+| Tool versions | `tools.nix` and `flake.lock` | `nix develop .#pcb`, the flake checks |
+| Firmware pins and thresholds | `pins.h`, `logic.h` | `tools/check_board.py` compares them with the board and `circuit.py` |
 
 ### See one part and its traces
 
@@ -369,13 +429,24 @@ model of the Omron G6K-2F-Y.
 [`jlc_parts.json`](jlc_parts.json) is a lock file with the JLCPCB package name and the EasyEDA
 pads of each LCSC part. The BOM footprint column comes from this file, so it is the same text that
 JLCPCB compares. `verify_jlc.py` puts the EasyEDA pads on the board at the CPL position and
-compares them with the KiCad pads. It stops on a wrong land pattern, rotation or pad number. The
-flake check `cruise-switch-can-jlc-test` does the same test.
+compares them with the KiCad pads. It stops on a wrong land pattern, rotation or pad number.
+
+The pad numbers of a diode are not sufficient: EasyEDA calls the anode pad 1 in some parts (`D3`) and the
+cathode in others (`D1`). `PAD_ALIAS` in `verify_jlc.py` has these parts. The lock file also has the
+EasyEDA pin names, and `verify_datasheets.py` compares them with the data sheet.
 
 After you add or change a part, run `verify_jlc.py --update`, review the diff of the lock file, and
 run `build.sh`. `verify_jlc.py` needs `python3` and the KiCad footprint
 library, and `curl` for `--update` and `--live`.
 
-What these checks do not show: the generator, the checkers and the expected values come from
-the same source, so a wrong assumption passes all checks. The checks do not replace a review
-of the data sheets, a prototype test, or a measurement on the vehicle.
+### Data sheets
+
+[`datasheets.json`](datasheets.json) has the terminals (top view), land pattern, polarity mark and ratings of
+all 39 BOM parts, written from the manufacturer drawings and not from this design. `verify_datasheets.py`
+puts these terminals on the KiCad pads and on the EasyEDA pads. It permits a rotation but not a mirror. It
+also compares the function of each terminal with its net (for example: cathode of `D3` = `BUCK_SW`) and
+the values with the limits of the data sheets.
+
+What these checks do not show: the EyeSight input values are a fit to the service manual, and the
+JLCPCB placement viewer was not examined. The checks do not replace a second person, a prototype test,
+or a measurement on the vehicle.

@@ -15,6 +15,7 @@ nvic: IRQControllers.NVIC @ sysbus 0xE000E000
 
 cpu: CPU.CortexM @ sysbus
     cpuType: "cortex-m0+"
+    PerformanceInMips: 14  // 16 MHz, measured with the wait loops; the default is 100
     nvic: nvic
 
 gpioPortA: GPIOPort.STM32_GPIOPort @ sysbus <0x50000000, +0x400>

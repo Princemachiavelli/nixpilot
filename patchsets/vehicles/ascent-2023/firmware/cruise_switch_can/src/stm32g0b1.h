@@ -9,6 +9,10 @@
 
 #define REG32(addr) (*(volatile uint32_t *)(addr))
 
+// --- Core ---
+#define FLASH_BASE 0x08000000u
+#define SCB_VTOR REG32(0xE000ED08u)
+
 // --- RCC ---
 #define RCC_BASE 0x40021000u
 #define RCC_CR REG32(RCC_BASE + 0x00u)

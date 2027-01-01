@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""ngspice DC analysis for cruise_switch_can Rev 2.4.
+"""ngspice analysis of the board circuit. Part values are from generate_board.py (see circuit.py).
 
 Sections 1 to 3 are DC operating-point calculations. Sections 4 and 5 have transient parts.
 There is no model of the buck converter loop.
 
-  1. EyeSight cruise ladder in MITM mode (4.02k idle + six MOSFET channels + 100k/100k monitor),
+  1. EyeSight cruise ladder in MITM mode (idle resistors + six MOSFET channels + monitor divider),
      at nominal and at the +/-1 % resistor corners with the MOSFET Ron range (0.02..0.10 Ohm).
      The EyeSight input is a Thevenin source fitted to the four voltage windows of the Subaru FSM.
-  2. Steering-wheel sense networks (1k pull-up to +3V3, ratiometric with VREF+).
+  2. Steering-wheel sense networks (pull-up to +3V3, ratiometric with VREF+).
   3. Power tree: OR-ing diodes, relay coil voltage (hot coil), LDO headroom, TJA1042 VCC,
      relay driver.
   4. Supply input with ISO 7637-2 pulse 2a.
@@ -18,23 +18,46 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
-# EyeSight switch input, fitted to the FSM table (2.3 V @ 4020R, 1.7 V @ 1470R, 1.15 V @ 680R,
-# 0.55 V @ 250R). The 2.3 V and 0.55 V points give Vs = 2.915 V and Rs = 1075 Ohm; this source
-# also gives 1.68 V @ 1470R and 1.13 V @ 680R (the two other FSM windows).
-ECU_V = 2.915
-ECU_R = 1075.0
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import generate_board as gb
+from circuit import (
+    BUCK_VFB_MAX,
+    BUCK_VFB_MIN,
+    BUCK_VFB_TYP,
+    ECU_R,
+    ECU_V,
+    LINES,
+    RON_MAX,
+    RON_MIN,
+    RON_TYP,
+    V33,
+    VEHICLE,
+    between,
+    channel,
+    value,
+)
 
-# AO3400A data sheet: 48 mOhm maximum at VGS = 2.5 V and 25 C. 0.10 Ohm includes a hot junction.
-RON_TYP, RON_MIN, RON_MAX = 0.03, 0.02, 0.10
+PART = {c.ref: c for c in gb.COMPONENTS}
+# AO3400A data sheet
 FET_VGS_SPEC = 2.5  # lowest VGS with a specified Ron
 FET_VTH_MIN = 0.65
 FET_CISS, FET_CRSS = 630e-12, 75e-12
 FET_IDSS_HOT = 5e-6  # maximum at 55 C and VDS = 30 V
 FET_IS_MAX = 2.0  # body diode, continuous
-GATE_PULLDOWN = 10e3
+GATE_PULLDOWN = max(
+    between("R", gate, "GND")
+    for gate in {g for ln in LINES.values() for g in ln["channels"]}
+)
+# The feedback divider has 1 % resistors
+_FB = between("R", "+5V_BUCK", "BUCK_FB") / between("R", "BUCK_FB", "GND")
+BUCK_NOM, BUCK_MIN, BUCK_MAX = (
+    vfb * (1 + _FB * tol)
+    for vfb, tol in ((BUCK_VFB_TYP, 1.0), (BUCK_VFB_MIN, 0.98), (BUCK_VFB_MAX, 1.02))
+)
 
 # HFD4/5: must-operate voltage is 75 % of 5 V at 23 C. Copper is +0.39 %/K, thus at 85 C:
 RELAY_MUST_OPERATE_V_HOT = 0.75 * 5.0 * (1.0 + 0.0039 * (85.0 - 23.0))  # 4.66 V
@@ -67,14 +90,19 @@ def sim_ladder(
     line: str, r_ch: float | None, mult: float, ron: float
 ) -> tuple[float, float, float]:
     """Return (R_eff, V_ES, V_ADC) for one EyeSight line with one channel closed (or none)."""
+    nets = LINES[line]
+    r_idle = channel(line, "CH_IDLE")[1]
+    r_mon = (
+        between("R", nets["es"], nets["adc_es"]),
+        between("R", nets["adc_es"], "GND"),
+    )
     r_branch = "1e9" if r_ch is None else f"{r_ch * mult + ron:.4f}"
     cir = f"""* EyeSight {line} ladder (MITM mode)
 Vecu ecu_v 0 DC {ECU_V}
 Recu ecu_v es {ECU_R}
-Ridle_a es n1 {3900 * mult:.3f}
-Ridle_b n1 0 {120 * mult:.3f}
-Rmon_a es adc {100000 * mult:.3f}
-Rmon_b adc 0 {100000 * mult:.3f}
+Ridle es 0 {r_idle * mult + ron:.3f}
+Rmon_a es adc {r_mon[0] * mult:.3f}
+Rmon_b adc 0 {r_mon[1] * mult:.3f}
 Rch es 0 {r_branch}
 .op
 .control
@@ -96,24 +124,15 @@ def sim_eyesight_ladder() -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
 
-    # name, channel resistance (None = all open), FSM resistance, FSM voltage window (None = no FSM data)
-    crp_states = [
-        ("IDLE", None, 4020.0, (2.20, 2.40)),
-        ("RES/+", 2200.0 + 120.0, 1470.0, (1.60, 1.80)),
-        ("DIST+", 820.0, 680.0, (1.10, 1.20)),
-        ("SET/-", 220.0 + 47.0, 250.0, (0.50, 0.60)),
-        ("DIST-", 0.0, 0.0, (0.00, 0.10)),
-    ]
-    # The FSM gives no CRM table. LKAS = 680R and idle = 4020R are assumptions: measure them on
-    # the vehicle (HARNESS_SOURCES.md section 5) before in-line mode is used.
-    crm_states = [
-        ("IDLE", None, 4020.0, None),
-        ("LKAS", 820.0, 680.0, None),
-        ("MAIN", 0.0, 0.0, (0.00, 0.10)),
-    ]
-    for line, states in (("CR+ (Pin 19)", crp_states), ("CRM (Pin 20)", crm_states)):
-        print(f"  [{line}: onboard 4.02k idle + 200k ADC monitor]")
-        for name, rch, rfsm, window in states:
+    for line, title in (("crp", "CR+ (Pin 19)"), ("crm", "CRM (Pin 20)")):
+        print(f"  [{title}: idle {channel(line, 'CH_IDLE')[1]:.0f} ohm + ADC monitor]")
+        for gate in [
+            "CH_IDLE",
+            *(g for g in LINES[line]["channels"] if g != "CH_IDLE"),
+        ]:
+            name = gate.removeprefix("CH_")
+            rch = None if name == "IDLE" else channel(line, gate)[1]
+            rfsm, window = VEHICLE[name]
             runs = [
                 sim_ladder(line, rch, mult, ron)
                 for mult, ron in ((1.0, RON_TYP), (0.99, RON_MIN), (1.01, RON_MAX))
@@ -135,7 +154,7 @@ def sim_eyesight_ladder() -> tuple[list[str], list[str]]:
                 if r_hi > 1.0:
                     status = "FAIL"
                     errors.append(f"{line} {name}: R_eff {r_hi:.2f} Ohm is not < 1 Ohm")
-            if window is not None and not (window[0] <= v_lo and v_hi <= window[1]):
+            if not (window[0] <= v_lo and v_hi <= window[1]):
                 status = "FAIL"
                 errors.append(
                     f"{line} {name}: V_ES {v_lo:.3f}..{v_hi:.3f} V is outside the FSM window {window[0]}..{window[1]} V"
@@ -143,13 +162,9 @@ def sim_eyesight_ladder() -> tuple[list[str], list[str]]:
             if va_max > 3.0:
                 status = "FAIL"
                 errors.append(f"{line} {name}: ADC monitor {va_max:.3f} V > 3.0 V")
-            win = (
-                "no FSM window"
-                if window is None
-                else f"FSM {window[0]:.2f}..{window[1]:.2f} V"
-            )
+            win = f"FSM {window[0]:.2f}..{window[1]:.2f} V"
             print(
-                f"    [{status}] {name:<6} R_eff={r_nom:7.1f} Ohm (corners {r_lo:6.1f}..{r_hi:6.1f}, worst {worst:4.2f} %) "
+                f"    [{status}] {name:<7} R_eff={r_nom:7.1f} Ohm (corners {r_lo:6.1f}..{r_hi:6.1f}, worst {worst:4.2f} %) "
                 f"| V_ES={v_nom:.3f} V ({win}) | ADC={va_max:.3f} V"
             )
     # An open EyeSight line must not exceed the ADC range even with a 5 V source (FSM: 3.3..5.0 V)
@@ -162,28 +177,34 @@ def sim_eyesight_ladder() -> tuple[list[str], list[str]]:
 
 def sim_wheel_adc() -> tuple[list[str], list[str]]:
     print(
-        "\n=== 2. ngspice: steering-wheel sense networks (1k to +3V3, ratiometric) ==="
+        "\n=== 2. ngspice: steering-wheel sense networks (pull-up to +3V3, ratiometric) ==="
     )
     errors: list[str] = []
     warnings: list[str] = []
 
     buttons = [
         ("OPEN_FAULT", 1e9),
-        ("IDLE", 4020.0),
-        ("RES/+", 1470.0),
-        ("DIST+/LKAS", 680.0),
-        ("SET/-", 250.0),
-        ("DIST-/MAIN", 1.0),
+        *(
+            (s, max(VEHICLE[s][0], 1.0))
+            for s in ("IDLE", "RES", "DIST_UP", "SET", "DIST_DN")
+        ),
     ]
+    # The two lines have the same parts
+    (r_pull, r_set), other = [
+        (between("R", ln["sense"], "+3V3"), between("R", ln["sense"], ln["adc_wheel"]))
+        for ln in LINES.values()
+    ]
+    if other != (r_pull, r_set):
+        errors.append("The wheel sense networks of the two lines are different")
     codes: dict[str, list[int]] = {b[0]: [] for b in buttons}
     for v33 in (3.30, 3.23, 3.37):  # XC6206 +/-2 %
         for bname, rwhl in buttons:
             for mult in (0.99, 1.01):
-                cir = f"""* Wheel sense (R11/R12 1k pull-up to +3V3, R28/R30 10k series, C16/C17 100n)
+                cir = f"""* Wheel sense: pull-up to +3V3, series resistor to the ADC pin
 V33 v33 0 DC {v33}
-Rpu v33 sense {1000 * mult}
+Rpu v33 sense {r_pull * mult}
 Rwhl sense 0 {rwhl}
-Rser sense adc 10000
+Rser sense adc {r_set}
 Radc adc 0 1e9
 .op
 .control
@@ -211,9 +232,10 @@ quit
             errors.append(f"Wheel ADC gap too small at {bname}: {prev_min - hi} counts")
         print(f"    [{status}] {bname:<11} code {lo:4d}..{hi:4d}{gap}")
         prev_min = lo
-    i_short_ma = 3.37 / 990.0 * 1000.0
+    i_idle_ma = V33 / (r_pull + VEHICLE["IDLE"][0]) * 1000.0
+    i_short_ma = 3.37 / (0.99 * r_pull) * 1000.0
     print(
-        f"    [PASS] Switch current: {3.3 / 5020 * 1000:.2f} mA idle, {i_short_ma:.2f} mA max (button to CRG)"
+        f"    [PASS] Switch current: {i_idle_ma:.2f} mA idle, {i_short_ma:.2f} mA max (button to CRG)"
     )
     return errors, warnings
 
@@ -225,10 +247,9 @@ def sim_power() -> tuple[list[str], list[str]]:
 
     # Hot coil: 178 Ohm * 1.24 at 85 C; one coil. The cold coil (178 Ohm) is the higher load.
     for case, v_in, in_car in [
-        # LMR16006X: 0.765 V * 7; limits with VFB 0.747..0.782 V and 1 % resistors
-        ("Car, LMR16006X nominal (5.36 V)", 5.355, True),
-        ("Car, LMR16006X minimum (5.14 V)", 5.140, True),
-        ("Car, LMR16006X maximum (5.57 V)", 5.568, True),
+        (f"Car, LMR16006X nominal ({BUCK_NOM:.2f} V)", BUCK_NOM, True),
+        (f"Car, LMR16006X minimum ({BUCK_MIN:.2f} V)", BUCK_MIN, True),
+        (f"Car, LMR16006X maximum ({BUCK_MAX:.2f} V)", BUCK_MAX, True),
         ("USB bench, VBUS 5.00 V", 5.000, False),
         ("USB bench, VBUS 4.75 V", 4.750, False),
     ]:
@@ -289,10 +310,10 @@ quit
 
     # Light load (relay off, approx. 15 mA) with the maximum buck voltage and a hot D4
     # (forward voltage 0.10 V minimum, estimate): +5V must not be above the TJA1042 maximum.
-    v5_light = 5.568 - 0.10
+    v5_light = BUCK_MAX - 0.10
     if v5_light <= TJA_VCC_MAX:
         print(
-            f"  [PASS] Light load, buck maximum 5.57 V, hot D4: +5V = {v5_light:.2f} V "
+            f"  [PASS] Light load, buck maximum {BUCK_MAX:.2f} V, hot D4: +5V = {v5_light:.2f} V "
             f"(TJA1042 maximum {TJA_VCC_MAX:.1f} V)"
         )
     else:
@@ -302,15 +323,28 @@ quit
         )
 
     # Calculated values (no pass/fail criterion)
-    print(
-        f"  [INFO] LED1 (white, Vf ~3.0 V, R26 = 220R): ~{(3.3 - 3.0) / 220.0 * 1000.0:.1f} mA (dim; depends on Vf)"
+    for led, color, vf in (("LED1", "white", 3.0), ("LED2", "red", 2.0)):
+        r_led = next(
+            c
+            for r, c in PART.items()
+            if r[0] == "R" and PART[led].pins["2"] in c.pins.values()
+        )
+        print(
+            f"  [INFO] {led} ({color}, Vf ~{vf} V, {r_led.ref} = {r_led.value}): "
+            f"~{(V33 - vf) / value(r_led.value) * 1000.0:.1f} mA (depends on Vf)"
+        )
+    r_boot = (
+        between("R", "BOOT0_BTN", "SWCLK_BOOT0"),
+        between("R", "SWCLK_BOOT0", "GND"),
     )
+    # PA14 has an internal pull-down of 25 kOhm minimum after a reset
+    r_down = 1 / (1 / r_boot[1] + 1 / 25e3)
+    v_boot = V33 * r_down / (r_boot[0] + r_down)
     print(
-        f"  [INFO] LED2 (red, Vf ~2.0 V, R27 = 1k): ~{(3.3 - 2.0) / 1000.0 * 1000.0:.1f} mA"
+        f"  [{'PASS' if v_boot > 2.31 else 'FAIL'}] BOOT0 button: {v_boot:.2f} V at PA14 (VIH 2.31 V)"
     )
-    print(
-        f"  [INFO] BOOT0 divider R35/R25 (1k/10k): {3.3 * 10000.0 / 11000.0:.2f} V at PA14 (VIH = 2.31 V)"
-    )
+    if v_boot <= 2.31:
+        errors.append(f"BOOT0 button: {v_boot:.2f} V at PA14 is below VIH")
     return errors, warnings
 
 
@@ -321,7 +355,8 @@ def sim_input_transients() -> tuple[list[str], list[str]]:
     # Source: 13.5 V + Us, Ri = 2 ohm, rise 1 us, duration 50 us. F1: 0.15 to 1.0 ohm.
     # D2 SMBJ33A with the maximum VBR (40.6 V; 53.3 V at 11.3 A): the weakest clamp.
     # C1: 100 uF -20 %, ESR 0.34 ohm at 20 C; 10 times that as a low-temperature estimate.
-    # C13: 10 uF 50 V X5R with DC bias: 2.5 uF.
+    # C13: 10 uF 50 V X5R. The capacitance decreases with the voltage: this function is a fit to the
+    # typical curve of the manufacturer (-30 % at 5.4 V, -71 % at 13.5 V, -86.5 % at 24 V).
     # U8 LMR16006X: 60 V recommended maximum, 65 V absolute maximum. C1 and C13: 50 V rated.
     u8_rec_max, cap_rated = 60.0, 50.0
     for us in (50.0, 112.0):
@@ -335,7 +370,7 @@ D2 0 b DTVS
 D1 b vin DSS
 Resr vin c1 {esr}
 C1 c1 0 80u IC=13.2
-C13 vin 0 2.5u IC=13.2
+C13 vin 0 C='10u/(1+(abs(V(vin))/8.5)^1.7)' IC=13.2
 Iload vin 0 0.12
 .model DTVS D(IS=1e-12 N=1.2 RS=1.12 BV=40.6 IBV=1m)
 .model DSS D(IS=2e-5 N=1.05 RS=0.03 BV=40)
@@ -391,8 +426,8 @@ def sim_button_mosfets() -> tuple[list[str], list[str]]:
     # unpowered MCU pin (clamp diode to 0 V). Up to five MOSFETs leak on one line.
     v_line = {}
     for name, board in (("no board", 0), ("unpowered board", 1)):
-        load = f"""Rmon es adc 100k
-Rmon2 adc 0 100k
+        load = f"""Rmon es adc {between("R", "ES_CR_P", "ADC_ES_CR_P")}
+Rmon2 adc 0 {between("R", "ADC_ES_CR_P", "GND")}
 Dclamp adc v33 DC
 Rv33 v33 0 1
 Ileak es 0 DC {5 * FET_IDSS_HOT}
@@ -401,7 +436,7 @@ Ileak es 0 DC {5 * FET_IDSS_HOT}
 .model DC D(IS=1e-14 N=1)
 Vecu ecu 0 DC {ECU_V}
 Recu ecu es {ECU_R}
-Rwhl es 0 4020
+Rwhl es 0 {VEHICLE["IDLE"][0]}
 {load if board else ""}.op
 .control
 run

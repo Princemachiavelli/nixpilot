@@ -2,7 +2,8 @@
 """Pinout, polarity and electrical-rule checker for cruise_switch_can.
 
 Verifies generate_board.py COMPONENTS against:
-  1. STMicroelectronics official STM32_open_pin_data XML (STM32G0B1R(B-C-E)Tx.xml)
+  1. STMicroelectronics official STM32_open_pin_data XML (STM32G0B1R(B-C-E)Tx.xml). The pins are
+     in st_pins.json. To write this file again: verify_design.py --update-st-pins
   2. Official KiCad 10 symbol & footprint polarity/pin conventions
   3. Automotive electrical safety invariants (fail-safe NC pass-through, boot-safe CAN STB,
      independent USB-C 5.1k CC pulldowns, reverse-pol & TVS polarity, decoupling coverage)
@@ -10,7 +11,9 @@ Verifies generate_board.py COMPONENTS against:
 
 from __future__ import annotations
 
+import hashlib
 import heapq
+import json
 import math
 import re
 import sys
@@ -21,13 +24,37 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import generate_board as gb
+from circuit import BUCK_VFB_MAX, BUCK_VFB_MIN, BUCK_VFB_TYP, value
 
+ST_XML_COMMIT = "3e9ade95efd8e2331b8a53a500d73966f8f840ad"
 ST_XML_URL = (
     "https://raw.githubusercontent.com/STMicroelectronics/STM32_open_pin_data/"
-    "master/mcu/STM32G0B1R(B-C-E)Tx.xml"
+    f"{ST_XML_COMMIT}/mcu/STM32G0B1R(B-C-E)Tx.xml"
 )
-ST_XML_CACHE = Path("/tmp/STM32G0B1RBTx.xml")
+ST_PINS = HERE / "st_pins.json"
 
+
+# Text on the bottom side at each pin of the two wire connectors. Written by hand from the wire list in
+# README.md, so that an error in gb.WIRE_NAMES or in the label positions is found.
+WIRES = {
+    "J1": {"1": "12V", "2": "GND", "3": "CANH", "4": "CANL"},
+    "J2": {"1": "W+", "2": "WM", "3": "G", "4": "E+", "5": "EM", "6": "G"},
+}
+# Document -> text that must be in it: board revision and size
+DOCUMENTS = {
+    "README.md": [
+        "(Rev {rev})",
+        "{w:g} × {h:g} mm board",
+        "{w:g} × {h:g} mm, 4 layers",
+    ],
+    "HARNESS_SOURCES.md": ["Interposer PCB Rev {rev}"],
+    "../../CRUISE_SWITCH_TODO.md": [
+        "(Rev {rev}, not built)",
+        "{w:g} × {h:g} mm and 4 layers",
+    ],
+    "../../firmware/cruise_switch_can/README.md": ["board Rev {rev})"],
+    "../../firmware/cruise_switch_can/src/hal.c": ["board Rev {rev}."],
+}
 
 R_SHEET = 0.49e-3 * 1.3  # Ohm per square: 1 oz copper at 85 to 100 C
 R_VIA = 1.5e-3  # 0.3 mm hole, 20 um plating
@@ -81,33 +108,47 @@ def net_resistance(
     }
 
 
-def load_st_xml() -> dict[str, tuple[list[str], set[str], set[str]]]:
-    """Return map: pin_number -> (names, types, all_signals)."""
-    if not ST_XML_CACHE.exists():
-        urllib.request.urlretrieve(ST_XML_URL, ST_XML_CACHE)
-    root = ET.parse(ST_XML_CACHE).getroot()
-    out: dict[str, tuple[list[str], set[str], set[str]]] = {}
-    for el in root.iter():
+def update_st_pins() -> None:
+    """Write st_pins.json from the XML file of ST."""
+    with urllib.request.urlopen(ST_XML_URL, timeout=30) as reply:
+        xml = reply.read()
+    pins: dict[str, list[dict]] = {}
+    for el in ET.fromstring(xml).iter():
         if el.tag.endswith("Pin"):
-            pos = el.attrib["Position"]
-            name = el.attrib["Name"]
-            ptype = el.attrib["Type"]
-            sigs = {s.attrib["Name"] for s in el if s.tag.endswith("Signal")}
-            if pos not in out:
-                out[pos] = ([], set(), set())
-            out[pos][0].append(name)
-            out[pos][1].add(ptype)
-            out[pos][2].update(sigs)
-    return out
+            signals = sorted(s.attrib["Name"] for s in el if s.tag.endswith("Signal"))
+            pins.setdefault(el.attrib["Position"], []).append(
+                {
+                    "name": el.attrib["Name"],
+                    "type": el.attrib["Type"],
+                    "signals": signals,
+                }
+            )
+    rows = ",\n".join(
+        f"    {json.dumps(pos)}: {json.dumps(functions)}"
+        for pos, functions in sorted(pins.items(), key=lambda kv: int(kv[0]))
+    )
+    head = {"source": ST_XML_URL, "sha256": hashlib.sha256(xml).hexdigest()}
+    fields = ",\n".join(f"  {json.dumps(k)}: {json.dumps(v)}" for k, v in head.items())
+    ST_PINS.write_text(
+        f'{{\n{fields},\n  "pins": {{\n{rows}\n  }}\n}}\n', encoding="utf-8"
+    )
 
 
-def find_sym_root() -> Path:
-    for cand in sorted(
-        Path("/nix/store").glob("*-kicad-symbols-*/share/kicad/symbols")
-    ):
-        if cand.is_dir():
-            return cand
-    raise RuntimeError("Could not locate KiCad symbols directory")
+def load_st_pins() -> dict[str, tuple[list[str], set[str], set[str]]]:
+    """Return map: pin_number -> (names, types, all_signals)."""
+    doc = json.loads(ST_PINS.read_text(encoding="utf-8"))
+    if doc["source"] != ST_XML_URL:
+        raise RuntimeError(
+            "st_pins.json is not current: run verify_design.py --update-st-pins"
+        )
+    return {
+        pos: (
+            [f["name"] for f in functions],
+            {f["type"] for f in functions},
+            {s for f in functions for s in f["signals"]},
+        )
+        for pos, functions in doc["pins"].items()
+    }
 
 
 def parse_kicad_symbol_pins(
@@ -138,7 +179,7 @@ def main() -> int:
     warnings: list[str] = []
 
     comps = {c.ref: c for c in gb.COMPONENTS}
-    sym_root = find_sym_root()
+    sym_root = gb.find_kicad_dir("symbol")
 
     def err(msg: str):
         errors.append(msg)
@@ -155,7 +196,7 @@ def main() -> int:
     # 1. ST pin data check for U10 (STM32G0B1RBT6)
     # ------------------------------------------------------------------
     print("\n=== 1. STMicroelectronics Official XML Check (STM32G0B1RBT6) ===")
-    st_pins = load_st_xml()
+    st_pins = load_st_pins()
     u10 = comps["U10"]
 
     # Check every mandatory power/ground/reset pin is connected
@@ -310,7 +351,7 @@ def main() -> int:
         if ldo_sym[p][0] != sym_pname or comps["U9"].pins.get(p) != exp_net:
             err(f"U9 pin {p} mismatch: sym={ldo_sym[p]}, net={comps['U9'].pins.get(p)}")
     ok(
-        "U9 (XC6206P332MR-G) matches KiCad Regulator_Linear:XC6206PxxxMR (1=GND, 2=+3V3, 3=+5V, 0.20V LDO)"
+        "U9 (XC6206P332MR-G) matches KiCad Regulator_Linear:XC6206PxxxMR (1=GND, 2=+3V3, 3=+5V)"
     )
 
     # U8: TI LMR16006XDDCR (KiCad Regulator_Switching:LMR16006YQ has the same DDC pinout:
@@ -569,10 +610,8 @@ def main() -> int:
 
     # Buck feedback divider: Vout = 0.765 V * (1 + R36/R37) (LMR16006 data sheet section 8.3.3)
     def r_val(ref: str) -> float:
-        m_v = re.match(r"([0-9.]+)(k|R)?", comps[ref].value)
-        return float(m_v.group(1)) * (1000.0 if m_v.group(2) == "k" else 1.0)
+        return value(comps[ref].value)
 
-    BUCK_VFB_MIN, BUCK_VFB_TYP, BUCK_VFB_MAX = 0.747, 0.765, 0.782
     fb_ratio = 1.0 + r_val("R36") / r_val("R37")
     v_buck = BUCK_VFB_TYP * fb_ratio
     # 1 % resistors change the ratio by a maximum of 2 % * (ratio - 1) / ratio
@@ -663,7 +702,9 @@ def main() -> int:
     BUCK_ILIM_TYP, BUCK_ILIM_MAX = 1.2, 1.7
     BUCK_TON_MIN = 80e-9
     BUCK_I_RATED = 0.6
-    I_LOAD_MAX = 0.4  # CAN transceiver dominant + one relay coil (28 mA) + MCU, with margin
+    I_LOAD_MAX = (
+        0.4  # CAN transceiver dominant + one relay coil (28 mA) + MCU, with margin
+    )
     VIN_MAX = 36.0
 
     out_caps = [
@@ -673,7 +714,7 @@ def main() -> int:
     ]
     if any("Elec" in comps[r].comment for r in out_caps):
         err("Buck output has an electrolytic capacitor (ESR not specified)")
-    # 10 uF 50 V X5R 1206 at 5.4 V DC bias: use 70 % of nominal (conservative)
+    # 10 uF 50 V X5R 1206 at 5.4 V DC bias: 70 % of nominal (typical value)
     c_eff = 0.70 * sum(c_val(r) for r in out_caps)
     if 4.7e-6 <= c_eff <= 100e-6:
         ok(
@@ -867,6 +908,37 @@ def main() -> int:
         )
         (ok if r <= R_5V_MAX else err)(msg)
 
+    # Wire names on the bottom side of the finished PCB file
+    pcb = (HERE / "cruise_switch_can.kicad_pcb").read_text(encoding="utf-8")
+    texts = [
+        (t, float(x), float(y))
+        for t, x, y in re.findall(
+            r'\(gr_text "([^"]*)"\s+\(at ([-\d.]+) ([-\d.]+)[^)]*\)\s+\(layer "B\.SilkS"',
+            pcb,
+        )
+    ]
+    wrong = []
+    for ref, wires in WIRES.items():
+        for p in gb.parse_footprint_pads(comps[ref])[1]:
+            if p.pad_num in wires:
+                near = min(texts, key=lambda t: math.dist(t[1:], (p.wx, p.wy)))[0]
+                if near != wires[p.pad_num]:
+                    wrong.append(
+                        f"{ref}.{p.pad_num} is {wires[p.pad_num]}, but the text is {near}"
+                    )
+    if wrong:
+        err("Wire names on the bottom side: " + "; ".join(wrong))
+    else:
+        ok("The text at each pin of J1 and J2 is the name of its wire")
+    if not any(f"Rev {gb.BOARD_REV} " in t for t, _, _ in texts):
+        err(f"No text with Rev {gb.BOARD_REV} on the bottom side")
+    for name, wanted in DOCUMENTS.items():
+        doc = (HERE / name).read_text(encoding="utf-8")
+        for text in wanted:
+            text = text.format(rev=gb.BOARD_REV, w=gb.BOARD_W, h=gb.BOARD_H)
+            if text not in doc:
+                err(f"{name} does not have the text {text!r}")
+
     # Check SW1 series short-circuit protection resistor R35
     if (
         "+3V3" in comps["SW1"].pins.values()
@@ -883,12 +955,12 @@ def main() -> int:
     else:
         err("SW1/R35 BOOT0 divider wiring unexpected")
 
-    # Verify U9 is low-dropout (<0.3V)
+    # U9 dropout at 100 mA: 0.25 V typical, 0.68 V maximum. At VBUS 4.75 V, +5V is approx. 4.5 V
     if not comps["U9"].value.startswith("XC6206P332"):
         err(f"U9 is {comps['U9'].value}; the dropout analysis is for XC6206P332")
     else:
         ok(
-            f"U9 ({comps['U9'].value}) low-dropout 3.3V LDO (~0.20V dropout -> >1.0V headroom on USB-C 4.75V)"
+            f"U9 ({comps['U9'].value}) 3.3 V LDO: dropout 0.68 V maximum at 100 mA, headroom 1.2 V on USB with VBUS 4.75 V"
         )
 
     print(
@@ -898,4 +970,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--update-st-pins"]:
+        update_st_pins()
     raise SystemExit(main())

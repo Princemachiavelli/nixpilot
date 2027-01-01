@@ -1,4 +1,4 @@
-// Hardware layer for the STM32G0B1RBT6 on board Rev 2.3. No vendor library.
+// Hardware layer for the STM32G0B1RBT6 on board Rev 2.4. No vendor library.
 #include "hal.h"
 
 #include "can_timing.h"
@@ -10,6 +10,8 @@
 #define PORT_B GPIOB_BASE
 #define PORT_C GPIOC_BASE
 #define PORT_D GPIOD_BASE
+
+#define CAN_RESTART_MS 100u
 
 struct pin {
   uint32_t port;
@@ -26,6 +28,7 @@ enum { MODE_INPUT = 0u, MODE_OUTPUT = 1u, MODE_AF = 2u, MODE_ANALOG = 3u };
 static volatile uint32_t g_millis;
 static bool g_clock_is_hse;
 static bool g_reset_was_watchdog;
+static bool g_can_on; // false: no crystal clock, the transceiver stays in standby
 static bool g_can_tx_enable;
 
 void SysTick_Handler(void) { g_millis++; }
@@ -75,13 +78,18 @@ static bool wait_clear(volatile uint32_t *reg, uint32_t mask, uint32_t loops) {
   return false;
 }
 
+// Longest wait for a ready flag: 9 cycles for each loop, 28 ms at 16 MHz. The watchdog time is 94 ms or
+// more (LSI tolerance), so a flag that stays off cannot cause a reset loop.
+#define READY_LOOPS 50000u
+
 static void clock_init(void) {
-  // 16 MHz crystal as the system clock (CAN needs crystal accuracy). If the crystal does not
-  // start, stay on HIS16 (16 MHz, 1 % accuracy): all timings stay the same.
+  // 16 MHz crystal as the system clock. If the crystal does not start, stay on HIS16 (16 MHz,
+  // approx. 1 % accuracy): the timings stay the same, but this is not sufficient for CAN. hal_init
+  // then does not start CAN, because a node with a wrong bit time can disturb the vehicle bus.
   RCC_CR |= RCC_CR_HSEON;
-  if (wait_set(&RCC_CR, RCC_CR_HSERDY, 200000u)) {
+  if (wait_set(&RCC_CR, RCC_CR_HSERDY, READY_LOOPS)) {
     RCC_CFGR = (RCC_CFGR & ~7u) | RCC_CFGR_SW_HSE;
-    g_clock_is_hse = wait_set(&RCC_CFGR, RCC_CFGR_SWS_HSE, 200000u) &&
+    g_clock_is_hse = wait_set(&RCC_CFGR, RCC_CFGR_SWS_HSE, READY_LOOPS) &&
                      ((RCC_CFGR & RCC_CFGR_SWS_MASK) == RCC_CFGR_SWS_HSE);
   }
   SYST_RVR = 16000u - 1u; // 1 ms at 16 MHz
@@ -95,7 +103,7 @@ static void watchdog_init(void) {
   IWDG_KR = 0x5555u;
   IWDG_PR = 0u;
   IWDG_RLR = 800u - 1u;
-  (void)wait_clear(&IWDG_SR, 7u, 200000u);
+  (void)wait_clear(&IWDG_SR, 7u, READY_LOOPS);
   IWDG_KR = 0xAAAAu;
 }
 
@@ -162,11 +170,11 @@ static void adc_init(void) {
     // regulator start time (20 us minimum)
   }
   ADC_CR = ADC_CR_ADVREGEN | ADC_CR_ADCAL;
-  (void)wait_clear(&ADC_CR, ADC_CR_ADCAL, 200000u);
+  (void)wait_clear(&ADC_CR, ADC_CR_ADCAL, READY_LOOPS);
   ADC_SMPR = 7u; // 160.5 cycles: the sources are 100 kOhm dividers with 100 nF
   ADC_ISR = ADC_ISR_ADRDY;
   ADC_CR = ADC_CR_ADVREGEN | ADC_CR_ADEN;
-  (void)wait_set(&ADC_ISR, ADC_ISR_ADRDY, 200000u);
+  (void)wait_set(&ADC_ISR, ADC_ISR_ADRDY, READY_LOOPS);
 }
 
 uint16_t hal_adc_read(uint8_t channel) {
@@ -181,11 +189,12 @@ uint16_t hal_adc_read(uint8_t channel) {
 }
 
 static void can_init(bool tx_enable) {
+  g_can_on = true;
   g_can_tx_enable = tx_enable;
   RCC_APBENR1 |= RCC_APBENR1_FDCANEN;
   (void)RCC_APBENR1;
   FDCAN_CCCR |= FDCAN_CCCR_INIT;
-  (void)wait_set(&FDCAN_CCCR, FDCAN_CCCR_INIT, 200000u);
+  (void)wait_set(&FDCAN_CCCR, FDCAN_CCCR_INIT, READY_LOOPS);
   FDCAN_CCCR |= FDCAN_CCCR_CCE;
   // Bus monitoring mode (CAN_TX_ENABLE=0): the node sends nothing (no acknowledge bit, no
   // error frame). The default build is a normal node that sends the status frame.
@@ -200,11 +209,28 @@ static void can_init(bool tx_enable) {
   FDCAN_RXGFC = (1u << 16) | (2u << 4) | (2u << 2) | 3u;
   FDCAN_TXBC = 0u; // TX FIFO mode
   FDCAN_CCCR &= ~FDCAN_CCCR_INIT;
-  (void)wait_clear(&FDCAN_CCCR, FDCAN_CCCR_INIT, 200000u);
+  (void)wait_clear(&FDCAN_CCCR, FDCAN_CCCR_INIT, READY_LOOPS);
   pin_write(P_CAN_STB, false); // transceiver to normal mode
 }
 
+void hal_can_recover(uint32_t now_ms) {
+  static bool stopped;
+  static uint32_t stop_ms;
+  if (!g_can_on || (FDCAN_CCCR & FDCAN_CCCR_INIT) == 0u) {
+    stopped = false;
+  } else if (!stopped) {
+    stopped = true;
+    stop_ms = now_ms;
+  } else if ((uint32_t)(now_ms - stop_ms) >= CAN_RESTART_MS) {
+    stopped = false;
+    FDCAN_CCCR &= ~FDCAN_CCCR_INIT; // the controller then waits for 129 times 11 recessive bits
+  }
+}
+
 bool hal_can_receive(struct can_frame *frame) {
+  if (!g_can_on) {
+    return false;
+  }
   uint32_t status = FDCAN_RXF0S;
   if ((status & 0xFu) == 0u) {
     return false;
@@ -229,7 +255,7 @@ bool hal_can_receive(struct can_frame *frame) {
 }
 
 bool hal_can_send(const struct can_frame *frame) {
-  if (!g_can_tx_enable) {
+  if (!g_can_on || !g_can_tx_enable) {
     return false;
   }
   uint32_t status = FDCAN_TXFQS;
@@ -255,7 +281,8 @@ bool hal_can_send(const struct can_frame *frame) {
 // The factory value of the option bit nBOOT_SEL is 1: the BOOT0 pin (the BOOT button) has no
 // effect. Clear the bit one time. The new value becomes active with the option byte reload,
 // which is a reset. Not more than one try for each power-on: after an option byte reload
-// reset (OBLRSTF) there is no second try.
+// reset (OBLRSTF) there is no second try. This is before the start of the watchdog: RM0444 permits no
+// watchdog reset during the option byte write (40 ms maximum). All outputs are off at this time.
 // The simulator does not model this sequence, and it did not run on a chip.
 static void boot_button_enable(bool reset_was_option_reload) {
 #if PROGRAM_NBOOT_SEL
@@ -272,7 +299,6 @@ static void boot_button_enable(bool reset_was_option_reload) {
   if ((FLASH_CR & (FLASH_CR_LOCK | FLASH_CR_OPTLOCK)) == 0u) {
     FLASH_OPTR &= ~FLASH_OPTR_NBOOT_SEL;
     FLASH_CR |= FLASH_CR_OPTSTRT;
-    hal_watchdog_feed(); // the option byte write takes a maximum of approx. 40 ms
     if (wait_clear(&FLASH_SR, FLASH_SR_BSY1, 400000u)) {
       FLASH_CR |= FLASH_CR_OBL_LAUNCH; // reset; the outputs are in the safe state
     }
@@ -284,13 +310,16 @@ static void boot_button_enable(bool reset_was_option_reload) {
 }
 
 void hal_init(bool can_tx_enable) {
+  SCB_VTOR = FLASH_BASE; // after a start from the ROM bootloader, the vector table is in the ROM
   uint32_t reset_flags = RCC_CSR;
   g_reset_was_watchdog = (reset_flags & RCC_CSR_IWDGRSTF) != 0u;
   RCC_CSR |= RCC_CSR_RMVF;
-  watchdog_init(); // first: all code after this line is protected
-  gpio_init();
   boot_button_enable((reset_flags & RCC_CSR_OBLRSTF) != 0u);
+  watchdog_init(); // all code after this line is protected
+  gpio_init();
   clock_init();
   adc_init();
-  can_init(can_tx_enable);
+  if (g_clock_is_hse) {
+    can_init(can_tx_enable);
+  }
 }

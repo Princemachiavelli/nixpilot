@@ -7,7 +7,7 @@
 	(title_block
 		(title "Variant A: Comma Subaru D (Gen2 / v3 — 18P)")
 		(date "2026-12-30")
-		(rev "2.2")
+		(rev "2.4")
 		(company "openpilot-nix / nixpilot — Verified Harness Ref")
 		(comment 1 "Source: commaai/hardware v3/Subaru_D_Harness.pdf (2025-03-07)")
 		(comment 2 "Rf21: TE 1318917-1 & 1376103-1 | Box: Molex 501646-1800")
@@ -415,7 +415,7 @@
 			)
 			(embedded_fonts no)
 		)
-		(symbol "subaru_harness:Interposer_PCB_v2_1"
+		(symbol "subaru_harness:Interposer_PCB"
 			(exclude_from_sim no)
 			(in_bom yes)
 			(on_board yes)
@@ -476,7 +476,7 @@
 					)
 				)
 			)
-			(symbol "Interposer_PCB_v2_1_0_1"
+			(symbol "Interposer_PCB_0_1"
 				(rectangle
 					(start -24.13 17.78)
 					(end 24.13 -17.78)
@@ -489,11 +489,11 @@
 					)
 				)
 			)
-			(symbol "Interposer_PCB_v2_1_1_1"
+			(symbol "Interposer_PCB_1_1"
 				(pin passive line
 					(at -29.21 12.7 0)
 					(length 5.08)
-					(name "J1.1_+12V_IGN"
+					(name "J1.1_12V_(+12V_IGN)"
 						(effects
 							(font
 								(size 1.02 1.02)
@@ -511,7 +511,7 @@
 				(pin passive line
 					(at -29.21 7.62 0)
 					(length 5.08)
-					(name "J1.2_GND"
+					(name "J1.2_GND_(GND)"
 						(effects
 							(font
 								(size 1.02 1.02)
@@ -529,7 +529,7 @@
 				(pin passive line
 					(at -29.21 2.54 0)
 					(length 5.08)
-					(name "J1.3_PU1_CAN_H"
+					(name "J1.3_CANH_(CAN_H)"
 						(effects
 							(font
 								(size 1.02 1.02)
@@ -547,7 +547,7 @@
 				(pin passive line
 					(at -29.21 -2.54 0)
 					(length 5.08)
-					(name "J1.4_PU1_CAN_L"
+					(name "J1.4_CANL_(CAN_L)"
 						(effects
 							(font
 								(size 1.02 1.02)
@@ -565,7 +565,7 @@
 				(pin passive line
 					(at 29.21 12.7 180)
 					(length 5.08)
-					(name "J2.1_WHL_CR+"
+					(name "J2.1_W+_(WHL_CR_P)"
 						(effects
 							(font
 								(size 1.02 1.02)
@@ -583,7 +583,7 @@
 				(pin passive line
 					(at 29.21 7.62 180)
 					(length 5.08)
-					(name "J2.2_WHL_CRM"
+					(name "J2.2_WM_(WHL_CRM)"
 						(effects
 							(font
 								(size 1.02 1.02)
@@ -601,7 +601,7 @@
 				(pin passive line
 					(at 29.21 2.54 180)
 					(length 5.08)
-					(name "J2.3_CRG_WHL"
+					(name "J2.3_G_(CRG_WHL)"
 						(effects
 							(font
 								(size 1.02 1.02)
@@ -619,7 +619,7 @@
 				(pin passive line
 					(at 29.21 -2.54 180)
 					(length 5.08)
-					(name "J2.4_ES_CR+"
+					(name "J2.4_E+_(ES_CR_P)"
 						(effects
 							(font
 								(size 1.02 1.02)
@@ -637,7 +637,7 @@
 				(pin passive line
 					(at 29.21 -7.62 180)
 					(length 5.08)
-					(name "J2.5_ES_CRM"
+					(name "J2.5_EM_(ES_CRM)"
 						(effects
 							(font
 								(size 1.02 1.02)
@@ -655,7 +655,7 @@
 				(pin passive line
 					(at 29.21 -12.7 180)
 					(length 5.08)
-					(name "J2.6_CRG_ES"
+					(name "J2.6_G_(CRG_ES)"
 						(effects
 							(font
 								(size 1.02 1.02)
@@ -1837,7 +1837,7 @@
 		)
 		(uuid "4c140441-283b-5ab2-bfa2-e19413dc0119")
 	)
-	(text "VERIFIED SUBARU GEN2 EYESIGHT CRUISE SWITCH LADDER & PULL-UP SPECIFICATION (Rf21 Pin 19 CR+ & Pin 20 CRM <-> Pin 7 CRG)\nSources: Subaru FSM (jdmfsm.info / lemon-manuals.la: s936497a10, s036524a08, DTC B28B8/B28B9 Port 19 & Port 20)\nHarness continuity (DTC B28B8): Rf21 Pin 7 (CRG) <-> Roll Conn i95/i72 Pin 4 (<1R); Pin 19 (CR+) <-> Roll Pin 11; Pin 20 (CRM) <-> Roll Pin 12.\n\nRf21 Pin 19 (CR+, PT10 Green/White) <-> Pin 7 (CRG, PT2 White) [FSM Switch Terminals 3-9]:\n  • ALL OFF (Idle): ~4,020 Ohm  | EyeSight IG-ON: 2.2 - 2.4 V  | MITM Idle: R13(3.9k)+R14(120R)=4,020R (1%)\n  • RES / +:        ~1,470 Ohm  | EyeSight IG-ON: 1.6 - 1.8 V  | Parallel R7(2.2k)+R8(120R)=2,320R -> 1,471R (U1)\n  • DIST +:           ~680 Ohm  | EyeSight IG-ON: 1.1 - 1.2 V  | Parallel R17(820R)                ->   681R (U3)\n  • SET / -:          ~250 Ohm  | EyeSight IG-ON: 0.5 - 0.6 V  | Parallel R9(220R)+R10(47R)=267R   ->   250R (U2)\n  • DIST -:             <1 Ohm  | EyeSight IG-ON: 0.0 - 0.1 V  | Direct MOSFET Ron ~0.03R          ->  <0.1R (Q6)\n\nRf21 Pin 20 (CRM, PT9 Purple/White) <-> Pin 7 (CRG, PT2 White) [FSM Switch Terminals 4-9]:\n  • MAIN: <1 Ohm (U5 direct); LKAS: ~680 Ohm (U6 + R18 820R). Idle: ~4,020 Ohm (2023 Ascent FSM). Measure the vehicle before MITM on CRM.\n  • PULL-UP ARCHITECTURE: In Stock/Bypass (K1 off), EyeSight supplies its own internal pull-up (approx. 2.9V Thevenin / 1.1kR; NO external pull-up!).\n    In Active MITM (K1 on), wheel is isolated from EyeSight; Interposer R11/R12 (1kR to +3V3) bias the wheel ladder for the ratiometric ADC."
+	(text "VERIFIED SUBARU GEN2 EYESIGHT CRUISE SWITCH LADDER & PULL-UP SPECIFICATION (Rf21 Pin 19 CR+ & Pin 20 CRM <-> Pin 7 CRG)\nSources: Subaru FSM (jdmfsm.info / lemon-manuals.la: s936497a10, s036524a08, DTC B28B8/B28B9 Port 19 & Port 20)\nHarness continuity (DTC B28B8): Rf21 Pin 7 (CRG) <-> Roll Conn i95/i72 Pin 4 (<1R); Pin 19 (CR+) <-> Roll Pin 11; Pin 20 (CRM) <-> Roll Pin 12.\n\nRf21 Pin 19 (CR+, PT10 Green/White) <-> Pin 7 (CRG, PT2 White) [FSM Switch Terminals 3-9]:\n  • ALL OFF (Idle): ~4,020 Ohm  | EyeSight IG-ON: 2.2 - 2.4 V  | MITM Idle: R13(3.9k)+R14(120R)=4,020R (1%)\n  • RES / +:        ~1,470 Ohm  | EyeSight IG-ON: 1.6 - 1.8 V  | Parallel R7(2.2k)+R8(120R)=2,320R -> 1,471R (Q3)\n  • DIST +:           ~680 Ohm  | EyeSight IG-ON: 1.1 - 1.2 V  | Parallel R17(820R)                ->   681R (Q5)\n  • SET / -:          ~250 Ohm  | EyeSight IG-ON: 0.5 - 0.6 V  | Parallel R9(220R)+R10(47R)=267R   ->   250R (Q4)\n  • DIST -:             <1 Ohm  | EyeSight IG-ON: 0.0 - 0.1 V  | Direct MOSFET Ron ~0.03R          ->  <0.1R (Q6)\n\nRf21 Pin 20 (CRM, PT9 Purple/White) <-> Pin 7 (CRG, PT2 White) [FSM Switch Terminals 4-9]:\n  • MAIN: <1 Ohm (Q7 direct); LKAS: ~680 Ohm (Q8 + R18 820R). Idle: ~4,020 Ohm (2023 Ascent FSM). Measure the vehicle before MITM on CRM.\n  • PULL-UP ARCHITECTURE: In Stock/Bypass (K1 off), EyeSight supplies its own internal pull-up (approx. 2.9V Thevenin / 1.1kR; NO external pull-up!).\n    In Active MITM (K1 on), wheel is isolated from EyeSight; Interposer R11/R12 (1kR to +3V3) bias the wheel ladder for the ratiometric ADC."
 		(exclude_from_sim no)
 		(at 25.4 295 0)
 		(effects
@@ -4512,7 +4512,7 @@
 		)
 	)
 	(symbol
-		(lib_id "subaru_harness:Interposer_PCB_v2_1")
+		(lib_id "subaru_harness:Interposer_PCB")
 		(at 246.38 241.3 0)
 		(unit 1)
 		(body_style 1)

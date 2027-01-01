@@ -248,8 +248,10 @@ static void line_step(struct logic_state *s, enum line_id id, const struct logic
       l->wheel_candidate = lvl;
       l->wheel_candidate_ms = now;
     } else if ((uint32_t)(now - l->wheel_candidate_ms) >= WHEEL_DEBOUNCE_MS) {
-      if (lvl == LVL_UNKNOWN) {
+      if (lvl == LVL_UNKNOWN || (lvl == LVL_OPEN && l->wheel_level == LVL_UNKNOWN)) {
         // No ADC result: the firmware cannot see the wheel buttons. Go back to bypass.
+        // Or the wheel was open from the start of in-line mode: the relay did not operate, or the board
+        // has a tap harness. The wheel is then parallel to the idle resistors (2 kOhm, near RES).
         l->fault = FAULT_WHEEL_OPEN;
       }
       l->wheel_level = lvl;

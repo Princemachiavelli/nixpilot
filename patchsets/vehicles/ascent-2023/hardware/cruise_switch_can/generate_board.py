@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate the KiCad project, the schematic, the 4-layer PCB and the JLCPCB BOM/CPL for the
-Subaru Ascent 2023 EyeSight CAN + in-line cruise switch interposer (Rev 2.4).
+Subaru Ascent 2023 EyeSight CAN + in-line cruise switch interposer.
 
-Hardware summary (Rev 2.4). See README.md for the limits and the firmware requirements.
+Hardware summary. See README.md for the limits and the firmware requirements.
   - MCU: STM32G0B1RBT6 (LQFP-64, C5143679), FDCAN1 on PB8/PB9, USB DFU on PA11/PA12.
     No button, relay or CAN function is on a pin that the ROM bootloader drives or pulls.
   - Clock: 16 MHz YXC X322516MLB4SI (C13738, CL = 9 pF) + 2x 12 pF C0G (C1547)
@@ -10,8 +10,7 @@ Hardware summary (Rev 2.4). See README.md for the limits and the firmware requir
   - Power: +12V IGN -> 0.5 A PTC (C720075) -> SMBJ33A TVS (C19077586) -> DSS34
     -> LMR16006XDDCR buck (C87080, 60 V, internal compensation) set to 5.36 V, ceramic input
        and output capacitors -> DSS34 OR-ing with USB-C -> XC6206P332MR-G LDO (C5446)
-  - Bypass relays: 2x Hongfa HFD4/5-SR DPDT (C64399) on the Omron G6K-2F-Y land pattern,
-    one driver for each relay
+  - Bypass relay: 1x Hongfa HFD4/5-SR DPDT (C64399) on the Omron G6K-2F-Y land pattern
   - Button simulation: 6x AO3400A MOSFET (C20917) to CRG + 1 % resistors
   - Connectors: vertical Molex Micro-Fit 3.0 43045-0412 (C277721), 43045-0612 (C234188), USB-C (C165948)
 """
@@ -23,10 +22,12 @@ import json
 import math
 import os
 import re
+import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+BOARD_REV = "2.4"
 OUT_DIR = Path(__file__).resolve().parent
 MFG_DIR = OUT_DIR / "manufacturing"
 GERBER_DIR = MFG_DIR / "gerbers"
@@ -70,25 +71,36 @@ def all_vias() -> list[list]:
     return LAYOUT["critical_vias"] + LAYOUT["vias"]
 
 
-def find_fp_root() -> Path:
-    env = os.environ.get("KICAD_FOOTPRINT_DIR")
-    if env and Path(env).is_dir():
+def find_kicad_dir(kind: str) -> Path:
+    """Directory of the KiCad libraries; kind: "footprint" or "symbol".
+
+    All scripts use this function, so that they read the libraries of the kicad-cli that runs DRC
+    and ERC. A different version in the Nix store must not be used by accident.
+    """
+    env = os.environ.get(f"KICAD_{kind.upper()}_DIR")
+    if env:
         return Path(env)
-    for cand in sorted(
-        Path("/nix/store").glob("*-kicad-footprints-*/share/kicad/footprints")
-    ):
-        if cand.is_dir():
-            return cand
-    for cand in [
-        Path("/usr/share/kicad/footprints"),
-        Path("/usr/local/share/kicad/footprints"),
-    ]:
-        if cand.is_dir():
-            return cand
-    raise RuntimeError("Could not locate KiCad footprints directory")
+    # The Nix wrapper of kicad-cli sets the library directories
+    cli = shutil.which("kicad-cli")
+    if cli:
+        m = re.search(
+            rf"KICAD\d+_{kind.upper()}_DIR-'([^']+)'",
+            Path(cli).read_text(encoding="utf-8", errors="ignore"),
+        )
+        if m:
+            return Path(m.group(1))
+    found = sorted(
+        Path("/nix/store").glob(f"*-kicad-{kind}s-*/share/kicad/{kind}s")
+    ) or [p for p in (Path(f"/usr/share/kicad/{kind}s"),) if p.is_dir()]
+    if len(found) != 1:
+        raise RuntimeError(
+            f"{len(found)} KiCad {kind} libraries found: put kicad-cli in PATH or set "
+            f"KICAD_{kind.upper()}_DIR"
+        )
+    return found[0]
 
 
-FP_ROOT = find_fp_root()
+FP_ROOT = find_kicad_dir("footprint")
 
 
 def uid(seed: str) -> str:
@@ -107,6 +119,7 @@ class Comp:
     comment: str = ""
     # JLCPCB (EasyEDA) footprint origin in the KiCad footprint frame
     jlc_origin: tuple[float, float] = (0.0, 0.0)
+    drill: float = 0.0  # hole diameter, if the library footprint has a different one
     layer: str = "F.Cu"
     # Position from layout.json. rot: KiCad footprint rotation in degrees (CCW)
     x: float = 0.0
@@ -130,7 +143,7 @@ COMPONENTS: list[Comp] = [
         jlc_origin=(1.5, 1.5),
         comment="43045-0412 (Power/CAN)",
     ),
-    # J3: USB-C receptacle on LEFT edge (opening -X -> rot=270; C165948 requires +180 deg CPL rot offset)
+    # J3: USB-C receptacle on the left edge, opening to the left (rotation 270)
     Comp(
         "J3",
         "TYPE-C-31-M-12",
@@ -186,7 +199,7 @@ COMPONENTS: list[Comp] = [
     ),
     Comp(
         "D1",
-        "SS34",
+        "DSS34",
         "Diode_SMD.pretty/D_SMF.kicad_mod",
         {"2": "+12V_FUSED", "1": "+12V_PROT"},
         lcsc="C511866",
@@ -274,11 +287,11 @@ COMPONENTS: list[Comp] = [
     # the input clamp D2 can reach 53.3 V.
     Comp(
         "D3",
-        "SS210",
+        "DSS210",
         "Diode_SMD.pretty/D_SMF.kicad_mod",
         {"1": "BUCK_SW", "2": "GND"},
         lcsc="C511868",
-        jlc_rot_offset=0,
+        jlc_rot_offset=180,  # EasyEDA pad 1 is the anode of this part
         comment="DSS210 100V 2A Schottky",
     ),
     Comp(
@@ -311,7 +324,7 @@ COMPONENTS: list[Comp] = [
     # Buck (5.36 V) / USB-C 5 V OR-ing diodes
     Comp(
         "D4",
-        "SS34",
+        "DSS34",
         "Diode_SMD.pretty/D_SMF.kicad_mod",
         {"1": "+5V", "2": "+5V_BUCK"},
         lcsc="C511866",
@@ -320,14 +333,14 @@ COMPONENTS: list[Comp] = [
     ),
     Comp(
         "D5",
-        "SS34",
+        "DSS34",
         "Diode_SMD.pretty/D_SMF.kicad_mod",
         {"2": "USB_VBUS", "1": "+5V"},
         lcsc="C511866",
         jlc_rot_offset=0,
         comment="DSS34 40V 3A Schottky",
     ),
-    # U9: Torex XC6206P332MR-G (Basic C5446, SOT-23-3, 0.20V dropout, 200mA, -40..+85C: 1=GND, 2=+3V3, 3=+5V)
+    # U9: Torex XC6206P332MR-G (Basic C5446, SOT-23-3, 0.25V dropout at 100mA, 200mA, -40..+85C: 1=GND, 2=+3V3, 3=+5V)
     Comp(
         "U9",
         "XC6206P332MR-G",
@@ -387,16 +400,16 @@ COMPONENTS: list[Comp] = [
             "10": "OSC_IN",  # PF0 (16 MHz HSE)
             "11": "OSC_OUT",  # PF1 (16 MHz HSE)
             "12": "NRST",  # PF2-NRST
-            "16": "CH_LKAS",  # PC3 -> U6
+            "16": "CH_LKAS",  # PC3 -> Q8
             "17": "ADC_WHL_CRM",  # PA0 (ADC1_IN0)
             "18": "ADC_ES_CRM",  # PA1 (ADC1_IN1)
             "21": "ADC_ES_CR_P",  # PA4 (ADC1_IN4; bootloader: input, pull-down only)
             "22": "ADC_WHL_CR_P",  # PA5 (ADC1_IN5; bootloader: input, pull-down only)
-            "25": "CH_DIST_UP",  # PC4 -> U3
-            "26": "CH_MAIN",  # PC5 -> U5
-            "27": "CH_SET",  # PB0 -> U2
-            "28": "CH_DIST_DN",  # PB1 -> U4
-            "29": "CH_RES",  # PB2 -> U1
+            "25": "CH_DIST_UP",  # PC4 -> Q5
+            "26": "CH_MAIN",  # PC5 -> Q7
+            "27": "CH_SET",  # PB0 -> Q4
+            "28": "CH_DIST_DN",  # PB1 -> Q6
+            "29": "CH_RES",  # PB2 -> Q3
             "38": "RELAY_EN",  # PC6 -> Q1 -> K1
             "39": "CH_IDLE",  # PC7 -> Q2, Q9 (idle resistors)
             "43": "USB_DM",  # PA11 (USB FS DM)
@@ -601,6 +614,9 @@ COMPONENTS: list[Comp] = [
         lcsc="C703015",
         jlc_rot_offset=270,
         jlc_origin=(0, 0.635),
+        # The pins are 0.40 mm square (0.57 mm diagonal). The part drawing asks for 0.70 mm, and a
+        # JLCPCB hole can be 0.08 mm smaller than the drill: 0.65 mm of the library is too close.
+        drill=0.7,
         comment="1.27-1*2P (CAN 120R jumper pins)",
     ),
     # --- Fail-Safe Inline DPDT Relays (Hongfa HFD4/5-SR -40..+85°C; pin-compatible w/ Omron G6K-2F-Y) ---
@@ -775,7 +791,7 @@ COMPONENTS: list[Comp] = [
         lcsc="C307331",
         comment="100nF 50V X7R",
     ),
-    # ES_CR+ high-Z monitor (100k/100k) -> PA1
+    # ES_CR+ high-Z monitor (100k/100k) -> PA4
     Comp(
         "R32",
         "100k",
@@ -1160,6 +1176,11 @@ def embed_footprint(comp: Comp, raw: str, net_ids: dict[str, int]) -> str:
         r"^\s*\(generator(?:_version)?\s+[^\)]+\)\n", "", body, flags=re.MULTILINE
     )
     body = re.sub(r'^\s*\(layer\s+"F\.Cu"\)\n', "", body, count=1, flags=re.MULTILINE)
+    # Two copies of one library footprint have the same UUIDs, and KiCad then replaces them with
+    # random ones. Make them different but constant, so that the same input gives the same file.
+    body = re.sub(
+        r'\(uuid "([^"]+)"\)', lambda m: f'(uuid "{uid(comp.ref + m.group(1))}")', body
+    )
 
     def replace_balanced(text: str, prefix: str, fn):
         res = []
@@ -1225,6 +1246,9 @@ def embed_footprint(comp: Comp, raw: str, net_ids: dict[str, int]) -> str:
                 count=1,
             )
 
+        if comp.drill:
+            blk = re.sub(r"\(drill [0-9.]+\)", f"(drill {comp.drill:g})", blk)
+
         # 2) Assign net
         mh = re.match(r'\(pad\s+"([^"]*)"\s+(\S+)', blk)
         if not mh:
@@ -1263,16 +1287,36 @@ def embed_footprint(comp: Comp, raw: str, net_ids: dict[str, int]) -> str:
 # ---------------------------------------------------------------------------
 # Generate .kicad_pcb
 # ---------------------------------------------------------------------------
-def back_labels() -> list[tuple[str, float, float, float, float]]:
-    """Pin names of J1 and J2, SWD pads and a summary, for the bottom silkscreen."""
+# Silkscreen text: height, width, line width (mm). JLCPCB minimum: 1.0 mm high, 0.15 mm line.
+SMALL_TEXT = (1.0, 0.8, 0.15)
+
+
+# Net of J1 and J2 -> wire name on the bottom silkscreen and in the harness schematics.
+WIRE_NAMES = {
+    "+12V_IGN": "12V",
+    "GND": "GND",
+    "CAN_H": "CANH",
+    "CAN_L": "CANL",
+    "WHL_CR_P": "W+",
+    "WHL_CRM": "WM",
+    "ES_CR_P": "E+",
+    "ES_CRM": "EM",
+    "CRG": "G",
+}
+
+
+def back_labels() -> list[tuple[str, float, float, float, float, float]]:
+    """Pin names of J1 and J2, SWD pads and a summary, for the bottom silkscreen:
+    text, x, y, height, width, line width."""
     labels = []
     comps = {c.ref: c for c in COMPONENTS}
-    names = {
-        "J1": {"1": "12V", "2": "GND", "3": "CANH", "4": "CANL"},
-        "J2": {"1": "W+", "2": "WM", "3": "G", "4": "E+", "5": "EM", "6": "G"},
-    }
-    for ref, pins in names.items():
-        pads = [p for p in parse_footprint_pads(comps[ref])[1] if p.pad_num in pins]
+    names = WIRE_NAMES
+    for ref in ("J1", "J2"):
+        pads = [
+            p
+            for p in parse_footprint_pads(comps[ref])[1]
+            if p.pad_num in comps[ref].pins
+        ]
         cx = sum(p.wx for p in pads) / len(pads)
         cy = sum(p.wy for p in pads) / len(pads)
         # The two pin rows are 3 mm apart: put each name outside of its row
@@ -1280,16 +1324,19 @@ def back_labels() -> list[tuple[str, float, float, float, float]]:
         second = next(p for p in pads if p.pad_num == "2")
         row_is_x = abs(first.wx - second.wx) > abs(first.wy - second.wy)
         for p in pads:
+            # 0.2 mm or more between the text and the opening in the solder mask
+            edge = max(p.sx, p.sy) / 2 + 0.25
             if row_is_x:
-                x, y = p.wx, p.wy + math.copysign(1.75, p.wy - cy)
+                x, y = p.wx, p.wy + math.copysign(edge + 0.55, p.wy - cy)
             else:
-                x, y = p.wx + math.copysign(2.3, p.wx - cx), p.wy
-            labels.append((pins[p.pad_num], x, y, 0.8, 0.13))
+                half = 0.5 * SMALL_TEXT[1] * len(names[p.net])
+                x, y = p.wx + math.copysign(edge + half, p.wx - cx), p.wy
+            labels.append((names[p.net], x, y, *SMALL_TEXT))
     for c in COMPONENTS:
         if c.ref.startswith("TP"):
-            name = {"SWCLK_BOOT0": "CLK", "SWDIO": "DIO", "NRST": "RST"}
-            labels.append((name.get(c.value, c.value), c.x, c.y - 1.5, 0.8, 0.13))
-    return labels + [tuple(t) for t in LAYOUT["back_text"]]
+            name = {"SWCLK_BOOT0": "CLK", "SWDIO": "DIO", "NRST": "RST", "+3V3": "3V3"}
+            labels.append((name.get(c.value, c.value), c.x, c.y - 1.7, *SMALL_TEXT))
+    return labels + [(t.format(rev=BOARD_REV), *at) for t, *at in LAYOUT["back_text"]]
 
 
 def build_pcb(
@@ -1310,7 +1357,9 @@ def build_pcb(
     # A small page: viewers zoom to the page, and the board is only 45 x 40 mm
     out.append('\t(paper "User" 130 88)')
     out.append(
-        '\t(title_block (title "Ascent 2023 cruise switch interposer") (rev "2.4"))'
+        '\t(title_block (title "Ascent 2023 cruise switch interposer") (rev "'
+        + BOARD_REV
+        + '"))'
     )
     out.append("\t(layers")
     out.append('\t\t(0 "F.Cu" signal)')
@@ -1385,16 +1434,16 @@ def build_pcb(
         f'\t(gr_rect (start 0 0) (end {BOARD_W:g} {BOARD_H:g}) (stroke (width 0.15) (type default)) (fill none) (layer "Edge.Cuts") (uuid "{uid("edge")}"))'
     )
 
-    for i, (txt, tx, ty, sz, th) in enumerate(back_labels()):
+    for i, (txt, tx, ty, height, width, th) in enumerate(back_labels()):
         out.append(
             f'\t(gr_text "{txt}" (at {tx:.2f} {ty:.2f} 0) (layer "B.SilkS") (uuid "{uid(f"txt_{i}")}") '
-            f"(effects (font (size {sz} {sz}) (thickness {th})) (justify mirror)))"
+            f"(effects (font (size {height} {width}) (thickness {th})) (justify mirror)))"
         )
 
-    for i, (txt, tx, ty, sz, th, rot) in enumerate(LAYOUT["front_text"]):
+    for i, (txt, tx, ty, height, width, th, rot) in enumerate(LAYOUT["front_text"]):
         out.append(
             f'\t(gr_text "{txt}" (at {tx:.2f} {ty:.2f} {rot:g}) (layer "F.SilkS") (uuid "{uid(f"ftxt_{i}")}") '
-            f"(effects (font (size {sz} {sz}) (thickness {th}))))"
+            f"(effects (font (size {height} {width}) (thickness {th}))))"
         )
 
     for i, pts in enumerate(LOGO):
@@ -1489,8 +1538,8 @@ def build_pro() -> str:
         "copper_text_size_h": 1.0,
         "copper_text_size_v": 1.0,
         "silk_line_width": 0.15,
-        "silk_text_size_h": 0.85,
-        "silk_text_size_v": 0.85
+        "silk_text_size_h": 1.0,
+        "silk_text_size_v": 1.0
       },
       "rules": {
         "min_clearance": 0.127,
@@ -1502,6 +1551,8 @@ def build_pro() -> str:
         "min_through_hole_diameter": 0.3,
         "min_track_width": 0.15,
         "min_via_annular_width": 0.125,
+        "min_text_height": 1.0,
+        "min_text_thickness": 0.15,
         "min_via_diameter": 0.5,
         "solder_mask_min_width": 0.0
       }

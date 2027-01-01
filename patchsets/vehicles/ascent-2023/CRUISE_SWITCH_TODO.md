@@ -4,12 +4,25 @@ Board: [hardware/cruise_switch_can](hardware/cruise_switch_can/README.md) (Rev 2
 background: [CRUISE_SWITCH_INTERPOSER.md](CRUISE_SWITCH_INTERPOSER.md). Estimated order cost: $150
 before coupons.
 
-**Order only when step 1 passes, a second person finds no serious problem, and step 3 is clean.**
+**Order only when step 1 passes, a second person finds no serious problem, and step 3 has no open item.**
+
+> [!IMPORTANT]
+> Do not use order files from before 2026-12-31. Their CPL file puts `D3` in reverse: no +5V, and `U8` is probably
+> damaged. The correct CPL row is `D3,13.5000mm,-10.7000mm,Top,0`.
 
 ## 1. Manual resistor test in the car (no board necessary)
 
 A resistor between two wires does the same as the board in tap mode. Keep the steering wheel
-connected. Do not cut wires. Connector: EyeSight `Rf21`, pins 19 (`CR+`), 20 (`CRM`), 7 (`CRG`).
+connected. Do not cut wires. Connector: EyeSight `Rf21` (`R137` in the 2023 Ascent
+manual), pins 19 (`CR+`), 20 (`CRM`), 7 (`CRG`). Position of the pins on the wire side of the camera plug, with
+the lock at the top:
+
+```text
+  lock side:  12  11  10   9   8  [7]  6   5   4   3   2   1
+              24  23  22  21 [20][19] 18  17  16  15  14  13
+```
+
+Pins 9 and 10 have +12 V.
 
 | Button | Connect between | Resistor | Expected | Measured: real button | Measured: resistor |
 | --- | --- | --- | ---: | ---: | ---: |
@@ -42,41 +55,94 @@ test the timing, the firmware, CAN or in-line mode.
 
 ## 2. Design review
 
-- [ ] A second person with electronics experience compares the schematic with the data sheets: 12 V
-      input and buck converter, `K1` pinout, MCU power/boot/USB pins, CAN transceiver.
-- [ ] Data sheet review by Claude (not done; does not replace the second person).
+Done on 2026-12-31 (by Claude, from the manufacturer data sheets and not from the generator):
+
+- [x] **Each of the 39 BOM part types against its data sheet**: part number, value, terminals in top view, land
+      pattern, polarity mark, ratings. Facts: [datasheets.json](hardware/cruise_switch_can/datasheets.json).
+      Result: one blocker (`D3` in reverse), corrected. No error in the copper, the netlist or the BOM.
+- [x] **Circuit**: 12 V input, buck converter, +5V selection, LDO, MCU power/boot/USB/crystal pins, CAN transceiver,
+      relay (polarized coil, NC = bypass), MOSFETs, switch ladder with tolerances.
+- [x] **Independent tests of the files**: a bare-board test reads only `gerbers.zip`, the CPL and the BOM, and finds the
+      same 62 nets as the design.
+- [x] **The checks find errors**: wrong values, LCSC codes, pins, rotations, labels, tracks and old files were put in
+      on purpose. Each one stops the build or the flake check.
+- [x] **One source for each fact**: see the table in the
+      [board README](hardware/cruise_switch_can/README.md#where-each-fact-comes-from).
+
+To do by you:
+
+- [ ] A second person with electronics experience compares the [schematic](hardware/cruise_switch_can/manufacturing/schematic.pdf)
+      with the data sheets: 12 V input and buck converter, `K1` pinout, MCU power/boot/USB pins, CAN transceiver.
 - [ ] Print the board at 1:1 and examine the size, the connectors and the mounting holes.
-- [ ] Optional for a permanent installation: 63 V or higher parts for `C1` and `C13` (simulated worst
-      case 52.6 V for less than 50 µs, rated 50 V).
+
+Known limits that do not stop this order (details in the board README, "Limits and open items"): no ESD parts on
+USB and no clamp parts on the switch lines, `C1` and `C13` are rated 50 V (worst simulated pulse 55 V to 59 V for less
+than 50 µs), `L1` has a lower current rating than the limit of `U8`.
 
 ## 3. Order files and JLCPCB
 
-- [x] `build.sh`, firmware tests (878 checks), co-simulation (96 checks) and `verify_jlc.py --live`
-      pass (2026-12-31). The saved Gerbers, BOM and CPL agree with a new build.
-- [x] All DRC and ERC warnings examined. `build.sh` now stops on a new one.
-- [x] All 39 BOM part types are in stock (2026-12-31).
-- [ ] Do the stock check again on the order day. Lowest: `U10` STM32G0B1RBT6 (`C5143679`), 525 in
-      stock. Restock lead time is 30 to 52 weeks (undated distributor pages), and there is no better
-      stocked drop-in part. Consider a pre-order of 5 to 10.
+Done on 2026-12-31:
+
+- [x] `build.sh`: DRC and ERC (0 errors, all warnings known), data sheets, JLCPCB data, ngspice, bare-board test.
+- [x] Flake check `cruise-switch-can-board-test`: a new build gives the same 35 design and order files.
+- [x] Firmware: host tests (881 checks) and the Renode co-simulation (102 checks).
+- [x] `verify_jlc.py --live`: the 39 parts in the catalog agree with the lock file.
+- [x] Orientation of each polarized part, calculated from the CPL and the EasyEDA footprints.
+- [x] Top, bottom, schematic and 3D pictures examined.
+
+To do by you, on the order day:
+
+- [ ] Run these commands. All must pass.
+
+  ```bash
+  nix build .#checks.x86_64-linux.cruise-switch-can-board-test .#checks.x86_64-linux.cruise-switch-can-firmware-test
+  nix develop .#pcb -c python3 patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/verify_jlc.py --live
+  ```
+
 - [ ] Upload `gerbers.zip`, `bom_jlcpcb.csv` and `cpl_jlcpcb.csv` from
-      [manufacturing/](hardware/cruise_switch_can/manufacturing/). Select 4 layers, 1.6 mm, top side
-      assembly.
-- [ ] Examine all rotations in the JLCPCB viewer, mainly `K1`, `U7`, `D7`, `J1`–`J3`, `C1` and the diodes.
+      [manufacturing/](hardware/cruise_switch_can/manufacturing/). Select 4 layers, 1.6 mm, 1 oz outer copper, green
+      solder mask, tented vias, top side assembly. JLCPCB must show 45 × 40 mm and 4 layers.
+- [ ] Select a single board without edge rails. If rails are necessary for assembly: mouse bites only, none on the left
+      edge (`J3`), none near `C1`, `C3`, `C4`, `D4`, `SW1`, `LED1`, `R26`.
+- [ ] **`D3` in the JLCPCB viewer: the cathode band must be on the right, toward `L1`.** This is the most important
+      check, because it depends on how JLCPCB reads the rotation.
+- [ ] Examine the other parts in the viewer. View: top side, `J3` at the left edge, `J2` at the right edge. The same
+      marks are on the silkscreen.
+
+  | Mark | Left | Right | Top | Bottom |
+  | --- | --- | --- | --- | --- |
+  | Cathode band (LED: cathode mark) | `D4` | `D1`, `D2`, `D3`, `D5`, `LED2` | `LED1` | `D6` |
+  | Plus side of `C1` (the black segment is the minus side) | `C1` | | | |
+  | Single lead of a 3-pin SOT-23 | `Q2`, `Q6` | `D7`, `U9`, `Q4`, `Q7` | `Q1`, `Q3`, `Q8`, `Q9` | `Q5` |
+
+  Pin 1: `U7`, `U8`, `U10` at the lower right corner; `U9`, `K1` at the upper left corner; `J1`, `J2` at the
+  upper right corner. The opening of `J3` points to the left, out of the board.
+
 - [ ] Export the matched BOM and run `verify_jlc.py --export FILE`.
-- [ ] Make sure that `J1` and `J2` are in the assembly, or plan to solder them.
+- [ ] Stock. Lowest on 2026-12-31: `U10` STM32G0B1RBT6 (`C5143679`), 525. Restock lead time is 30 to 52 weeks
+      (undated distributor pages), and there is no better stocked drop-in part. Consider a pre-order of 5 to 10.
+      Also examine `K1` (`C64399`): the LCSC shop showed 0, the JLCPCB catalog 12382.
+- [ ] Make sure that the through-hole parts `J1`, `J2` and `JP1` are in the assembly, or plan to solder them. Do not
+      put `K1` through a second reflow or an ultrasonic cleaner.
 - [ ] Order the minimum quantity, with only two boards assembled if JLCPCB permits it.
-- [ ] Order the mating parts (stock not examined): Micro-Fit 43025-0400 and 43025-0600, crimp contacts
-      43030-0007 with spares. Make a bypass plug.
+- [ ] Measure the wire size and insulation of the Konik harness, then order the mating parts: Micro-Fit 43025-0400 and
+      43025-0600, and contacts with spares. **43030-0007 is for 20–24 AWG and does not hold the 26 AWG harness wires.**
+      Use your own 22/24 AWG leads with splices for 26 AWG, or contact 43030-0010. Make an insulated bypass plug.
 
 ## 4. After the boards arrive
 
-- [ ] Bench test first, with a 4.02 kΩ dummy load. Use 12 V for relay tests: with weak USB power a hot
+- [ ] Examine `D3`, `C1`, `K1` and the joints of `L1` before the first power-on.
+- [ ] First power-on: current-limited 12 V supply (100 mA), `J2` and CAN not connected. Measure the polarity at the `J1`
+      plug before you connect it. Expected: +5V 5.0 V to 5.3 V, +3V3 3.3 V.
+- [ ] First USB start: do not push `RESET` on the empty chip. If DFU does not start, remove all power and connect again.
+      Keep an SWD probe ready. Use USB only when 12 V is off, and touch the metal shell first.
+- [ ] Bench test, with a 4.02 kΩ dummy load. Use 12 V for relay tests: with weak USB power a hot
       relay possibly does not switch on.
 - [ ] First start of the firmware on the bench (the option byte write was never run on a chip).
 - [ ] Use tap mode first in the car. Do not cut wires until tap mode works.
 - [ ] Permit the command frame `0x6E0` in the panda safety code. openpilot cannot operate the board
       before this.
-- [ ] Before in-line mode: find how EyeSight reacts to the 1 ms to 3 ms open line when `K1` switches.
+- [ ] Before in-line mode: find how EyeSight reacts to the 2 ms to 4 ms open line when `K1` switches.
 
 ## Later revision
 
@@ -85,3 +151,8 @@ test the timing, the firmware, CAN or in-line mode.
 the board gets a new layout, also consider STM32G0B1CBT6 (`C2847904`, 48 pins, 2798 in stock on
 2026-12-31): same family, but approx. five outputs must move. Its pinout was not compared with the
 data sheet.
+
+Other improvements for a new layout (no one is necessary for Rev 2.4): ESD parts on USB D+/D- and VBUS, a 1 kΩ
+resistor from `USB_VBUS` to `GND`, clamp parts on the two sense lines and +3V3, 10 Ω to 22 Ω in series with `Q6` and
+`Q7`, 33 kΩ for `R33`/`R41`, a 0 Ω resistor as `NT1`, 63 V parts for `C1` and `C13`, a 22 µH / 1.95 A inductor
+(`C216197`) as `L1`.

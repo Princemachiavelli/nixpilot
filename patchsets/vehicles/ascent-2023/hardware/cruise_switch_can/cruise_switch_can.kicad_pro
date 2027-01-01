@@ -7,8 +7,8 @@
         "copper_text_size_h": 1.0,
         "copper_text_size_v": 1.0,
         "silk_line_width": 0.15,
-        "silk_text_size_h": 0.85,
-        "silk_text_size_v": 0.85
+        "silk_text_size_h": 1.0,
+        "silk_text_size_v": 1.0
       },
       "rules": {
         "min_clearance": 0.127,
@@ -20,6 +20,8 @@
         "min_through_hole_diameter": 0.3,
         "min_track_width": 0.15,
         "min_via_annular_width": 0.125,
+        "min_text_height": 1.0,
+        "min_text_thickness": 0.15,
         "min_via_diameter": 0.5,
         "solder_mask_min_width": 0.0
       }

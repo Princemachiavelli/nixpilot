@@ -24,11 +24,12 @@
 #define PRESS_GAP_MS 80u        // idle time between two presses on one line
 #define DRIVER_HOLDOFF_MS 1500u // no simulated press after the driver operated a button
 #define SETTLE_MS 20u           // measurements are not used after a relay or channel change
-// Relay on: the idle resistors come on after this time, when the wheel is disconnected. Relay off:
+// Relay on: the idle resistors come on after this time, when the wheel is disconnected (the operate time
+// of the relay is 3 ms maximum). Relay off:
 // they go off immediately, before the wheel is connected again (the contacts need 1 to 3 ms).
 // If the wheel and the idle resistors are connected at the same time, EyeSight sees 2 kOhm, which
 // is near RES. A short open line is the better error.
-#define IDLE_DELAY_MS 2u
+#define IDLE_DELAY_MS 4u
 #define IDLE_STUCK_FAIL_MS 30000u // tap mode: 2 kOhm or RES for this time: an idle MOSFET is stuck
 #define WHEEL_DEBOUNCE_MS 10u
 #define READBACK_FAIL_MS 30u
