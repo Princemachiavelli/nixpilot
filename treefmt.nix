@@ -19,6 +19,7 @@ let
     ];
     default.extend-identifiers = {
       # keep-sorted start
+      EIN = "EIN"; # US tax number of a company (JLCPCB_ORDER.md)
       FoV = "FoV"; # Field of View
       USB_NOE = "USB_NOE"; # STM32 USB output enable signal (st_pins.json)
       propertys = "propertys"; # attribute in the KiCad file classes of atopile

@@ -86,11 +86,12 @@ its `SET/-` output was on while the ROM bootloader ran.
 
 ## Order from JLCPCB
 
-All files are in [`manufacturing/`](manufacturing/).
+All files are in [`manufacturing/`](manufacturing/). The selected board, assembly and customs options, and the text
+fields that you must fill in, are in the [order sheet](JLCPCB_ORDER.md).
 
 1. Upload [`manufacturing/gerbers.zip`](manufacturing/gerbers.zip): 45 × 40 mm, 4 layers, 1.6 mm FR-4, 1 oz outer copper.
    Layer order: `F_Cu`, `In1_Cu` (GND), `In2_Cu` (+3V3), `B_Cu`. **Green solder mask** (the smallest mask
-   web is 0.10 mm; other colors need more), tented vias, single board. If JLCPCB asks for edge rails, use mouse
+   web is 0.10 mm; other colors need more), plugged vias, single board. If JLCPCB asks for edge rails, use mouse
    bites only (no V-cut), none on the left edge (`J3`) and none near `C1`, `C3`, `C4`, `D4`, `SW1`, `LED1`
    or `R26`.
 2. Select **PCB Assembly**, top side only. Upload
