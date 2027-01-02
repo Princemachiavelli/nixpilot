@@ -1,45 +1,9 @@
-ERC report (2026-12-31T23:20:05, Encoding UTF8)
+ERC report (2027-01-01T16:12:04, Encoding UTF8)
 Report includes: Errors, Warnings, Exclusions
 
 ***** Sheet /
-[lib_symbol_mismatch]: Symbol 'AO3400A' doesn't match copy in library 'Transistor_FET'
-    ; warning
-    @(29.21 mm, 215.90 mm): Symbol Q2 [AO3400A]
-[lib_symbol_mismatch]: Symbol 'AO3400A' doesn't match copy in library 'Transistor_FET'
-    ; warning
-    @(30.48 mm, 252.73 mm): Symbol Q6 [AO3400A]
-[lib_symbol_mismatch]: Symbol 'STM32G0B1RBTx' doesn't match copy in library 'MCU_ST_STM32G0'
-    ; warning
-    @(53.34 mm, 90.17 mm): Symbol U10 [STM32G0B1RBTx]
-[lib_symbol_mismatch]: Symbol 'AO3400A' doesn't match copy in library 'Transistor_FET'
-    ; warning
-    @(73.66 mm, 212.09 mm): Symbol Q3 [AO3400A]
-[lib_symbol_mismatch]: Symbol 'AO3400A' doesn't match copy in library 'Transistor_FET'
-    ; warning
-    @(118.11 mm, 212.09 mm): Symbol Q4 [AO3400A]
-[lib_symbol_mismatch]: Symbol 'AO3400A' doesn't match copy in library 'Transistor_FET'
-    ; warning
-    @(163.83 mm, 215.90 mm): Symbol Q5 [AO3400A]
-[lib_symbol_mismatch]: Symbol 'XC6206PxxxMR' doesn't match copy in library 'Regulator_Linear'
-    ; warning
-    @(260.35 mm, 194.31 mm): Symbol U9 [XC6206PxxxMR]
-[lib_symbol_mismatch]: Symbol 'AO3400A' doesn't match copy in library 'Transistor_FET'
-    ; warning
-    @(314.96 mm, 148.59 mm): Symbol Q9 [AO3400A]
-[lib_symbol_mismatch]: Symbol 'AO3400A' doesn't match copy in library 'Transistor_FET'
-    ; warning
-    @(354.33 mm, 144.78 mm): Symbol Q7 [AO3400A]
-[lib_symbol_mismatch]: Symbol 'AO3400A' doesn't match copy in library 'Transistor_FET'
-    ; warning
-    @(375.92 mm, 53.34 mm): Symbol Q1 [AO3400A]
-[lib_symbol_mismatch]: Symbol 'AO3400A' doesn't match copy in library 'Transistor_FET'
-    ; warning
-    @(382.27 mm, 146.05 mm): Symbol Q8 [AO3400A]
-[lib_symbol_mismatch]: Symbol 'TJA1042T-3' doesn't match copy in library 'Interface_CAN_LIN'
-    ; warning
-    @(431.80 mm, 104.14 mm): Symbol U7 [TJA1042T-3]
 
- ** ERC messages: 12  Errors 0  Warnings 12
+ ** ERC messages: 0  Errors 0  Warnings 0
 
  ** Ignored checks:
     - Four connection points are joined together

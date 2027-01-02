@@ -2,7 +2,8 @@
 # Build the 3D files of the board: cruise_interposer_3d.html (viewer with labels, for a browser),
 # cruise_interposer_3d.stl (GitHub shows it in 3D) and, in OUTDIR, the STEP and GLB files.
 # Run build.sh first.
-# Usage: build_3d.sh [OUTDIR]     (default: a temporary directory; only the HTML and STL files stay)
+# Usage: nix develop .#pcb -c build_3d.sh [OUTDIR]
+# OUTDIR: default is a temporary directory; only the HTML and STL files stay
 set -euo pipefail
 here="$(dirname "$(readlink -f "$0")")"
 work="$(mktemp -d)"
@@ -26,7 +27,7 @@ cp "$here/viewer.js" "$work/"
 
 cd "$work"
 # shellcheck disable=SC2016
-nix shell --inputs-from "$repo" nixpkgs#kicad-small nixpkgs#python3 nixpkgs#esbuild -c bash -euo pipefail -c '
+nix shell --inputs-from "$repo" nixpkgs#esbuild -c bash -euo pipefail -c '
   pcb="$1/../cruise_switch_can.kicad_pcb"
   kicad-cli pcb export glb --include-tracks --include-zones --include-pads --include-silkscreen \
     --include-soldermask -f -o "$2/cruise_interposer_3d.glb" "$pcb"

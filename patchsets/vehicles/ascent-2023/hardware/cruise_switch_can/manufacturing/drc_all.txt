@@ -1,8 +1,8 @@
 ** Drc report for cruise_switch_can.kicad_pcb **
-** Created on 2026-12-31T23:20:10 **
+** Created on 2027-01-01T16:12:12 **
 ** Report includes: Errors, Warnings, Exclusions **
 
-** Found 12 DRC violations **
+** Found 7 DRC violations **
 [silk_edge_clearance]: Silkscreen clipped by board edge
     Rule: board setup constraints silk; warning
     @(0.0000 mm, 0.0000 mm): Rectangle on Edge.Cuts
@@ -17,33 +17,18 @@
 [lib_footprint_mismatch]: Footprint 'Relay_DPDT_Omron_G6K-2F-Y' does not match copy in library 'Relay_SMD'
     Local override; warning
     @(29.1500 mm, 17.6700 mm): Footprint K1
-[lib_footprint_mismatch]: Footprint 'TestPoint_Pad_D1.5mm' does not match copy in library 'TestPoint'
-    Local override; warning
-    @(26.1200 mm, 37.8000 mm): Footprint TP4
-[lib_footprint_mismatch]: Footprint 'TestPoint_Pad_D1.5mm' does not match copy in library 'TestPoint'
-    Local override; warning
-    @(28.6600 mm, 37.8000 mm): Footprint TP5
-[lib_footprint_mismatch]: Footprint 'TestPoint_Pad_D1.5mm' does not match copy in library 'TestPoint'
-    Local override; warning
-    @(23.5800 mm, 37.8000 mm): Footprint TP3
-[lib_footprint_mismatch]: Footprint 'TestPoint_Pad_D1.5mm' does not match copy in library 'TestPoint'
-    Local override; warning
-    @(18.5000 mm, 37.8000 mm): Footprint TP1
-[lib_footprint_mismatch]: Footprint 'TestPoint_Pad_D1.5mm' does not match copy in library 'TestPoint'
-    Local override; warning
-    @(21.0400 mm, 37.8000 mm): Footprint TP2
-[silk_overlap]: Silkscreen clearance
-    Rule: board setup constraints silk; warning
-    @(12.0700 mm, 1.0400 mm): Segment of D4 on F.Silkscreen
-    @(11.9800 mm, 4.6900 mm): Segment of D1 on F.Silkscreen
-[silk_overlap]: Silkscreen clearance
-    Rule: board setup constraints silk; warning
-    @(12.0700 mm, 3.0600 mm): Segment of D4 on F.Silkscreen
-    @(11.9800 mm, 4.6900 mm): Segment of D1 on F.Silkscreen
 [silk_overlap]: Silkscreen clearance
     Rule: board setup constraints silk; warning
     @(12.0700 mm, 1.0400 mm): Segment of D4 on F.Silkscreen
     @(11.9800 mm, 2.6700 mm): Segment of D1 on F.Silkscreen
+[silk_overlap]: Silkscreen clearance
+    Rule: board setup constraints silk; warning
+    @(11.9800 mm, 4.6900 mm): Segment of D1 on F.Silkscreen
+    @(12.0700 mm, 1.0400 mm): Segment of D4 on F.Silkscreen
+[silk_overlap]: Silkscreen clearance
+    Rule: board setup constraints silk; warning
+    @(11.9800 mm, 4.6900 mm): Segment of D1 on F.Silkscreen
+    @(12.0700 mm, 3.0600 mm): Segment of D4 on F.Silkscreen
 
 ** Found 0 unconnected pads **
 

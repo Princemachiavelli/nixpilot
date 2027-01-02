@@ -17,7 +17,7 @@ the router must stay on one layer. The old locked tracks of these nets are remov
      critical net, route this net again:
        route_board.sh --only USB_DP,USB_DM,CAN_H,CAN_L --no-vias
      Edit the manual tracks of the crystal and of the buck converter by hand.
-  2. Run route_board.sh. It starts this file with the Python module of KiCad.
+  2. Run route_board.sh.
   3. Run build.sh. KiCad DRC finds unconnected pads and clearance errors.
 """
 
@@ -25,42 +25,55 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-import pcbnew
+from kipy import KiCad
+from kipy.board import Board
+from kipy.board_types import ArcTrack
+from kipy.proto.board.board_commands_pb2 import (
+    ImportSpecctraSession,
+    ImportSpecctraSessionResponse,
+)
+from kipy.util.board_layer import canonical_name
+from kipy.util.units import to_mm
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import generate_board as gb
+import generate_pcb
+import generate_schematic
+from kicad_libs import setup
+from kicad_session import session
+
+Tracks = tuple[list[list], list[list]]
 
 
 def mm(v: int) -> float:
-    return round(pcbnew.ToMM(v), 4)
+    return round(to_mm(v), 4)
 
 
-def make_board(work: Path, only: set[str]) -> Path:
-    raw, pads, seen = {}, [], set()
-    for c in gb.COMPONENTS:
-        if only:
-            # Each other net keeps only its first pad: there is nothing to connect. The other
-            # pads stay as obstacles.
+def make_board(kicad: KiCad, work: Path, only: set[str]) -> Board:
+    if only:
+        # Each other net keeps only its first pad: there is nothing to connect. The other pads stay as
+        # obstacles.
+        seen = set()
+        for c in gb.COMPONENTS:
             for pad, net in c.pins.items():
                 if net and net not in only and net in seen:
                     c.pins[pad] = ""
                 seen.add(net)
-        raw[c.ref], p = gb.parse_footprint_pads(c)
-        pads += p
     (work / "board.kicad_pro").write_text(gb.build_pro())
-    pcb = work / "board.kicad_pcb"
+    generate_schematic.build_schematic(kicad, work / "board.kicad_sch")
     # Without the outer GND areas, the router gives each GND pad a via to the inner plane
-    pcb.write_text(gb.build_pcb(pads, raw, outer_gnd=False))
-    return pcb
+    return generate_pcb.build_pcb(kicad, work / "board.kicad_pcb", outer_gnd=False)
 
 
-def forbid_vias(dsn: Path, everywhere: bool) -> None:
-    """A via in a solder pad takes the solder away from the joint.
+def prepare(dsn: Path, no_vias: bool) -> None:
+    """No tracks on the two planes, and no vias in solder pads: a via in a solder pad takes the solder away from the joint.
 
     Freerouting 2.6.0 permits vias in pads if the input contains locked vias, also with
     "attach off". Thus add a via keepout for each surface-mount pad.
@@ -76,17 +89,59 @@ def forbid_vias(dsn: Path, everywhere: bool) -> None:
             keepouts.append(
                 f'    (via_keepout "" (rect {c.layer} {x1:.1f} {y1:.1f} {x2:.1f} {y2:.1f}))'
             )
-    if everywhere:
+    if no_vias:
         area = f"0 0 {1000 * gb.BOARD_W:.0f} {-1000 * gb.BOARD_H:.0f}"
         keepouts = [
             f'    (via_keepout "" (rect {layer} {area}))' for layer in ("F.Cu", "B.Cu")
         ]
-    text = dsn.read_text()
+    text, planes = re.subn(
+        r"(\(layer In[12]\.Cu\s+\(type )signal\)", r"\1power)", dsn.read_text()
+    )
     marker = '\n    (via "Via'  # last item of the structure section
-    if text.count("(structure") != 1 or marker not in text:
-        raise RuntimeError("Unknown DSN format: cannot add the via keepouts")
+    if planes != 2 or text.count("(structure") != 1 or marker not in text:
+        raise RuntimeError("Unknown DSN format: cannot add the planes and the keepouts")
     head, tail = text.split(marker, 1)
     dsn.write_text(head + "\n" + "\n".join(keepouts) + marker + tail)
+
+
+def route(dsn: Path, ses: Path, passes: int) -> None:
+    # No network: freerouting sends usage data and looks for updates
+    run = subprocess.run(
+        [
+            "unshare", "-rn", "freerouting", "-de", str(dsn), "-do", str(ses),
+            "-mp", str(passes), "-mt", "1", "--gui.enabled=false",
+            "--router.automatic_neckdown=false",
+        ],
+        cwd=dsn.parent, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    print("\n".join(run.stdout.splitlines()[-6:]))
+    if not ses.exists():
+        raise RuntimeError(f"No result from the router:\n{run.stdout}{run.stderr}")
+
+
+def new_tracks(board: Board) -> Tracks:
+    """The tracks and vias of the router: [x1, y1, x2, y2, width, layer, net], [x, y, size, drill, net]"""
+    tracks, vias = [], []
+    for t in board.get_tracks():
+        if isinstance(t, ArcTrack):
+            raise TypeError("The router made an arc")
+        if not t.locked:
+            ends = [mm(v) for v in (t.start.x, t.start.y, t.end.x, t.end.y)]
+            tracks.append([*ends, mm(t.width), canonical_name(t.layer), t.net.name])
+    for v in board.get_vias():
+        if not v.locked:
+            at = [mm(v.position.x), mm(v.position.y)]
+            vias.append([*at, mm(v.diameter), mm(v.drill_diameter), v.net.name])
+    return sorted(tracks), sorted(vias)
+
+
+def count_unconnected(pcb: Path) -> int:
+    report = pcb.with_suffix(".json")
+    subprocess.run(
+        ["kicad-cli", "pcb", "drc", "--refill-zones", "--format", "json", "-o", str(report), str(pcb)],
+        check=True, capture_output=True,
+    )  # fmt: skip
+    return len(json.loads(report.read_text())["unconnected_items"])
 
 
 def main() -> int:
@@ -110,56 +165,38 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        board = pcbnew.LoadBoard(str(make_board(work, only)))
-        dsn, ses = work / "board.dsn", work / "board.ses"
-        if not pcbnew.ExportSpecctraDSN(board, str(dsn)):
-            raise RuntimeError("DSN export failed")
-        forbid_vias(dsn, args.no_vias)
-        # No network: freerouting sends usage data and looks for updates
-        run = subprocess.run(  # noqa: PLW1510
-            [
-                "unshare", "-rn", "freerouting", "-de", str(dsn), "-do", str(ses),
-                "-mp", str(args.passes), "-mt", "1", "--gui.enabled=false",
-                "--router.automatic_neckdown=false",
-            ],
-            cwd=work, capture_output=True, text=True,
-        )  # fmt: skip
-        print("\n".join(run.stdout.splitlines()[-6:]))
-        if not ses.exists():
-            print(run.stdout, run.stderr, file=sys.stderr)
-            return 1
-        if not pcbnew.ImportSpecctraSES(board, str(ses)):
-            raise RuntimeError("SES import failed")
-        tracks, vias = [], []
-        for t in board.GetTracks():
-            if t.IsLocked():
-                continue
-            if isinstance(t, pcbnew.PCB_VIA):
-                p = t.GetPosition()
-                size = mm(t.GetWidth(pcbnew.F_Cu))
-                vias.append(
-                    [mm(p.x), mm(p.y), size, mm(t.GetDrillValue()), t.GetNetname()]
+        os.environ["KICAD_CONFIG_HOME"] = tmp
+        setup(work)
+        pcb, dsn, ses = (work / f"board.{end}" for end in ("kicad_pcb", "dsn", "ses"))
+        with session() as kicad:
+            board = make_board(kicad, work, only)
+            subprocess.run(
+                ["kicad-cli", "pcb", "export", "specctra", "-o", str(dsn), str(pcb)],
+                check=True,
+            )
+            prepare(dsn, args.no_vias)
+            route(dsn, ses, args.passes)
+            result = board.client.send(
+                ImportSpecctraSession(board=board.document, session_path=str(ses)),
+                ImportSpecctraSessionResponse,
+            )
+            if result.skipped_count:
+                raise RuntimeError(
+                    f"The import of the tracks is not complete: {result.report}"
                 )
-            else:
-                a, b = t.GetStart(), t.GetEnd()
-                tracks.append(
-                    [mm(a.x), mm(a.y), mm(b.x), mm(b.y), mm(t.GetWidth()),
-                     t.GetLayerName(), t.GetNetname()]
-                )  # fmt: skip
-        board.BuildConnectivity()
-        pcbnew.ZONE_FILLER(board).Fill(board.Zones())
-        board.BuildConnectivity()
-        unconnected = board.GetConnectivity().GetUnconnectedCount(True)
+            tracks, vias = new_tracks(board)
+            board.save()
+        unconnected = count_unconnected(pcb)
 
     if only:
-        new = [t for t in sorted(tracks) if t[6] in only]
+        new = [t for t in tracks if t[6] in only]
         crit_t += [
             {"net": t[6], "layer": t[5], "width": t[4], "points": [t[:2], t[2:4]]}
             for t in new
         ]
-        crit_v += [v for v in sorted(vias) if v[4] in only]
+        crit_v += [v for v in vias if v[4] in only]
         tracks, vias = [], []
-    gb.LAYOUT["tracks"], gb.LAYOUT["vias"] = sorted(tracks), sorted(vias)
+    gb.LAYOUT["tracks"], gb.LAYOUT["vias"] = tracks, vias
     write_layout(args.layout, gb.LAYOUT)
     tracks, vias = gb.all_tracks(), gb.all_vias()
     length = sum(((t[0] - t[2]) ** 2 + (t[1] - t[3]) ** 2) ** 0.5 for t in tracks)

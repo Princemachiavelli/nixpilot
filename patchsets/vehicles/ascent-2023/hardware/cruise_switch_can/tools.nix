@@ -1,8 +1,13 @@
 # Tools for build.sh, sim/run.sh of the firmware and verify_jlc.py. The dev shell "pcb" and the flake
 # checks use this list, so that all of them have the same versions (flake.lock).
-pkgs: [
-  pkgs.kicad-small
+pkgs:
+let
+  kicad = import ./kicad.nix pkgs;
+in
+[
+  kicad.kicad
   (pkgs.python3.withPackages (ps: [
+    kicad.kicad-python
     ps.gerbonara
     ps.matplotlib
     ps.pytest

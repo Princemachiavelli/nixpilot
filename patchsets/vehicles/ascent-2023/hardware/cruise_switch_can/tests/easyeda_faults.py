@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -97,7 +98,13 @@ def track_is_moved(p: Project) -> None:
 
 
 def track_is_lost(p: Project) -> None:
-    p.remove(p.first("LINE", "PCB"))
+    # The longest one: a short track can be fully on a pad
+    p.remove(
+        max(
+            p.all("LINE", "PCB", layerId=1),
+            key=lambda t: math.hypot(t["endX"] - t["startX"], t["endY"] - t["startY"]),
+        )
+    )
 
 
 def via_is_small(p: Project) -> None:

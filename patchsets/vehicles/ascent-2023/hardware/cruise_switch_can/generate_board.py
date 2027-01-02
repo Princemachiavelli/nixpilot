@@ -35,11 +35,6 @@ JLC_LOCK = OUT_DIR / "jlc_parts.json"
 # Board size, placement, tracks and vias. route_board.py writes the tracks and vias.
 LAYOUT = json.loads((OUT_DIR / "layout.json").read_text())
 BOARD_W, BOARD_H = LAYOUT["board"]
-# M3 screw holes [x, y]: not plated, no copper on any layer below the screw head or the post
-HOLES = LAYOUT["holes"]
-HOLE_DRILL, HOLE_KEEPOUT = 3.2, 6.4  # diameters in mm
-# Polygons of the logo on the top silkscreen. make_logo.py writes this file.
-LOGO = json.loads((OUT_DIR / "logo.json").read_text())
 # The JLCPCB order page shows a Chinese package name for these parts, and the catalog shows an
 # English one. Use the part number instead: JLCPCB accepted this for the Rev 2.2 terminal blocks.
 JLC_BOM_FOOTPRINT = {
@@ -49,8 +44,9 @@ JLC_BOM_FOOTPRINT = {
 }
 
 
-# The KiCad library has no 3D model for these parts: 3d/make_models.py makes a simple one
-MODELS_3D = {"J1", "J2", "J3", "L1"}
+def uid(seed: str) -> str:
+    """A fixed ID for an item, so that the same board gives the same files"""
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"nixpilot.cruise_switch_can.{seed}"))
 
 
 def critical_tracks() -> list[list]:
@@ -103,10 +99,6 @@ def find_kicad_dir(kind: str) -> Path:
 FP_ROOT = find_kicad_dir("footprint")
 
 
-def uid(seed: str) -> str:
-    return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"nixpilot.cruise_switch_can.{seed}"))
-
-
 @dataclass
 class Comp:
     ref: str
@@ -125,6 +117,12 @@ class Comp:
     x: float = 0.0
     y: float = 0.0
     rot: float = 0.0
+
+    @property
+    def footprint(self) -> str:
+        """The name of the footprint in the KiCad library"""
+        library, name = self.fp_rel.removesuffix(".kicad_mod").split(".pretty/")
+        return f"{library}:{name}"
 
 
 # ---------------------------------------------------------------------------
@@ -1137,171 +1135,6 @@ def parse_footprint_pads(comp: Comp) -> tuple[str, list[PadInfo]]:
     return raw, pads
 
 
-def symbol_pin_names(comp: Comp) -> dict[str, str]:
-    """Pin number -> pin name from the KiCad symbol, so that PCB viewers can show the pin names."""
-    import generate_schematic as sch
-
-    lib, sym = sch.map_comp_to_official_sym(comp)
-    blk, _ = sch.resolve_symbol_flat(sch.find_sym_root(), lib, sym)
-    pins = re.findall(
-        r'\(pin\s(?:(?!\(pin\s).)*?\(name\s+"([^"]*)"(?:(?!\(pin\s).)*?\(number\s+"([^"]*)"',
-        blk,
-        re.DOTALL,
-    )
-    return {
-        num: name
-        for name, num in pins
-        if name not in ("", "~", num) and not name.startswith("Pin_")
-    }
-
-
-def open_pin_nets(comp: Comp) -> dict[str, str]:
-    """Pad -> net name for each symbol pin without a connection. KiCad gives such a pin this net name,
-    and "kicad-cli pcb drc --schematic-parity" compares it."""
-    return {
-        pad: f"unconnected-({comp.ref}-{name.replace('/', '{slash}')}-Pad{pad})"
-        for pad, name in symbol_pin_names(comp).items()
-        if not comp.pins.get(pad)
-    }
-
-
-def embed_footprint(comp: Comp, raw: str, net_ids: dict[str, int]) -> str:
-    """Adapt an official KiCad .kicad_mod file for embedding into a .kicad_pcb,
-    including proper absolute board rotation for every pad (required by KiCad PCB format)."""
-    lines = raw.splitlines()
-    pin_names = symbol_pin_names(comp)
-    open_nets = open_pin_nets(comp)
-    lib_name = comp.fp_rel.split(".pretty/")[0]
-    m = re.match(r'\(footprint\s+"([^"]+)"', lines[0])
-    fp_name = m.group(1) if m else Path(comp.fp_rel).stem
-    out_lines = [
-        f'\t(footprint "{lib_name}:{fp_name}"',
-        f'\t\t(layer "{comp.layer}")',
-        f'\t\t(uuid "{uid("fp_" + comp.ref)}")',
-        f"\t\t(at {comp.x:.4f} {comp.y:.4f} {comp.rot:g})",
-    ]
-
-    body = "\n".join(lines[1:-1])
-    body = re.sub(r"^\s*\(version\s+[^\)]+\)\n", "", body, flags=re.MULTILINE)
-    body = re.sub(
-        r"^\s*\(generator(?:_version)?\s+[^\)]+\)\n", "", body, flags=re.MULTILINE
-    )
-    body = re.sub(r'^\s*\(layer\s+"F\.Cu"\)\n', "", body, count=1, flags=re.MULTILINE)
-    # Two copies of one library footprint have the same UUIDs, and KiCad then replaces them with
-    # random ones. Make them different but constant, so that the same input gives the same file.
-    body = re.sub(
-        r'\(uuid "([^"]+)"\)', lambda m: f'(uuid "{uid(comp.ref + m.group(1))}")', body
-    )
-
-    def replace_balanced(text: str, prefix: str, fn):
-        res = []
-        pos = 0
-        while True:
-            idx = text.find(prefix, pos)
-            if idx == -1:
-                res.append(text[pos:])
-                break
-            res.append(text[pos:idx])
-            depth = 0
-            j = idx
-            while j < len(text):
-                if text[j] == "(":
-                    depth += 1
-                elif text[j] == ")":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                j += 1
-            res.append(fn(text[idx : j + 1]))
-            pos = j + 1
-        return "".join(res)
-
-    def repl_ref(blk: str) -> str:
-        blk = re.sub(
-            r'\(property "Reference" "[^"]*"',
-            f'(property "Reference" "{comp.ref}"',
-            blk,
-            count=1,
-        )
-        blk = re.sub(r"\(size [0-9.]+ [0-9.]+\)", "(size 0.8 0.8)", blk)
-        blk = re.sub(r"\(thickness [0-9.]+\)", "(thickness 0.14)", blk)
-        # The parts are too close for reference text on the silkscreen. See front_text in layout.json.
-        blk = blk.replace('(layer "F.SilkS")', '(layer "F.Fab")')
-        return blk
-
-    def repl_val(blk: str) -> str:
-        blk = re.sub(
-            r'\(property "Value" "[^"]*"',
-            f'(property "Value" "{comp.value}"',
-            blk,
-            count=1,
-        )
-        if "(hide yes)" not in blk:
-            blk = blk[:-1] + " (hide yes))"
-        return blk
-
-    def repl_pad(blk: str) -> str:
-        # 1) Apply footprint rotation to pad's (at lx ly [local_rot]) -> (at lx ly abs_rot)
-        if comp.rot != 0:
-
-            def _rot_at(m_at):
-                lx, ly = m_at.group(1), m_at.group(2)
-                lrot = float(m_at.group(3)) if m_at.group(3) else 0.0
-                arot = (lrot + comp.rot) % 360.0
-                return f"(at {lx} {ly} {arot:g})"
-
-            blk = re.sub(
-                r"\(at\s+([-0-9.]+)\s+([-0-9.]+)(?:\s+([-0-9.]+))?\)",
-                _rot_at,
-                blk,
-                count=1,
-            )
-
-        if comp.drill:
-            blk = re.sub(r"\(drill [0-9.]+\)", f"(drill {comp.drill:g})", blk)
-
-        # 2) Assign net
-        mh = re.match(r'\(pad\s+"([^"]*)"\s+(\S+)', blk)
-        if not mh:
-            return blk
-        pnum, ptype = mh.group(1), mh.group(2)
-        if ptype == "np_thru_hole":
-            return blk
-        net = comp.pins.get(pnum) or open_nets.get(pnum, "")
-        extra = ""
-        if net and net in net_ids:
-            extra += f'\n\t\t(net {net_ids[net]} "{net}")'
-        if pnum in pin_names:
-            extra += f'\n\t\t(pinfunction "{pin_names[pnum]}")'
-        return blk[:-1] + extra + "\n\t)" if extra else blk
-
-    body = replace_balanced(body, '(property "Reference"', repl_ref)
-    body = replace_balanced(body, '(property "Value"', repl_val)
-    body = replace_balanced(body, "(pad ", repl_pad)
-    if comp.ref in MODELS_3D:
-        model = (
-            f'(model "${{KIPRJMOD}}/3d/models/{comp.ref}.step" (offset (xyz 0 0 0)) '
-            "(scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))"
-        )
-        body = replace_balanced(body, "(model ", lambda _: model)
-    if comp.layer == "B.Cu":
-        # Only for footprints that are symmetrical (test pads): the pads are not mirrored
-        body = body.replace('"F.', '"B.')
-        body = re.sub(r"(\(effects)", r"\1 (justify mirror)", body)
-
-    indented = "\n".join("\t" + ln if ln.strip() else "" for ln in body.splitlines())
-    out_lines.append(indented)
-    out_lines.append("\t)")
-    return "\n".join(out_lines)
-
-
-# ---------------------------------------------------------------------------
-# Generate .kicad_pcb
-# ---------------------------------------------------------------------------
-# Silkscreen text: height, width, line width (mm). JLCPCB minimum: 1.0 mm high, 0.15 mm line.
-SMALL_TEXT = (1.0, 0.8, 0.15)
-
-
 # Net of J1 and J2 -> wire name on the bottom silkscreen and in the harness schematics.
 WIRE_NAMES = {
     "+12V_IGN": "12V",
@@ -1314,241 +1147,6 @@ WIRE_NAMES = {
     "ES_CRM": "EM",
     "CRG": "G",
 }
-
-
-def back_labels() -> list[tuple[str, float, float, float, float, float]]:
-    """Pin names of J1 and J2, SWD pads and a summary, for the bottom silkscreen:
-    text, x, y, height, width, line width."""
-    labels = []
-    comps = {c.ref: c for c in COMPONENTS}
-    names = WIRE_NAMES
-    for ref in ("J1", "J2"):
-        pads = [
-            p
-            for p in parse_footprint_pads(comps[ref])[1]
-            if p.pad_num in comps[ref].pins
-        ]
-        cx = sum(p.wx for p in pads) / len(pads)
-        cy = sum(p.wy for p in pads) / len(pads)
-        # The two pin rows are 3 mm apart: put each name outside of its row
-        first = next(p for p in pads if p.pad_num == "1")
-        second = next(p for p in pads if p.pad_num == "2")
-        row_is_x = abs(first.wx - second.wx) > abs(first.wy - second.wy)
-        for p in pads:
-            # 0.2 mm or more between the text and the opening in the solder mask
-            edge = max(p.sx, p.sy) / 2 + 0.25
-            if row_is_x:
-                x, y = p.wx, p.wy + math.copysign(edge + 0.55, p.wy - cy)
-            else:
-                half = 0.5 * SMALL_TEXT[1] * len(names[p.net])
-                x, y = p.wx + math.copysign(edge + half, p.wx - cx), p.wy
-            labels.append((names[p.net], x, y, *SMALL_TEXT))
-    for c in COMPONENTS:
-        if c.ref.startswith("TP"):
-            name = {"SWCLK_BOOT0": "CLK", "SWDIO": "DIO", "NRST": "RST", "+3V3": "3V3"}
-            labels.append((name.get(c.value, c.value), c.x, c.y - 1.7, *SMALL_TEXT))
-    return labels + [(t.format(rev=BOARD_REV), *at) for t, *at in LAYOUT["back_text"]]
-
-
-def build_pcb(
-    all_pads: list[PadInfo], raw_fps: dict[str, str], outer_gnd: bool = True
-) -> str:
-    open_nets = {n for c in COMPONENTS for n in open_pin_nets(c).values()}
-    net_names = sorted({p.net for p in all_pads if p.net} | open_nets)
-    net_ids = {n: i + 1 for i, n in enumerate(net_names)}
-
-    out: list[str] = []
-    out.append("(kicad_pcb")
-    out.append("\t(version 20241229)")
-    out.append('\t(generator "nixpilot_cruise_switch_can")')
-    out.append('\t(generator_version "1.0")')
-    out.append("\t(general")
-    out.append("\t\t(thickness 1.6)")
-    out.append("\t\t(legacy_teardrops no)")
-    out.append("\t)")
-    # A small page: viewers zoom to the page, and the board is only 45 x 40 mm
-    out.append('\t(paper "User" 130 88)')
-    out.append(
-        '\t(title_block (title "Ascent 2023 cruise switch interposer") (rev "'
-        + BOARD_REV
-        + '"))'
-    )
-    out.append("\t(layers")
-    out.append('\t\t(0 "F.Cu" signal)')
-    out.append('\t\t(1 "In1.Cu" power)')
-    out.append('\t\t(2 "In2.Cu" power)')
-    out.append('\t\t(31 "B.Cu" signal)')
-    out.append('\t\t(32 "B.Adhes" user "B.Adhesive")')
-    out.append('\t\t(33 "F.Adhes" user "F.Adhesive")')
-    out.append('\t\t(34 "B.Paste" user)')
-    out.append('\t\t(35 "F.Paste" user)')
-    out.append('\t\t(36 "B.SilkS" user "B.Silkscreen")')
-    out.append('\t\t(37 "F.SilkS" user "F.Silkscreen")')
-    out.append('\t\t(38 "B.Mask" user)')
-    out.append('\t\t(39 "F.Mask" user)')
-    out.append('\t\t(40 "Dwgs.User" user "User.Drawings")')
-    out.append('\t\t(41 "Cmts.User" user "User.Comments")')
-    out.append('\t\t(42 "Eco1.User" user "User.Eco1")')
-    out.append('\t\t(43 "Eco2.User" user "User.Eco2")')
-    out.append('\t\t(44 "Edge.Cuts" user)')
-    out.append('\t\t(45 "Margin" user)')
-    out.append('\t\t(46 "B.CrtYd" user "B.Courtyard")')
-    out.append('\t\t(47 "F.CrtYd" user "F.Courtyard")')
-    out.append('\t\t(48 "B.Fab" user)')
-    out.append('\t\t(49 "F.Fab" user)')
-    out.append("\t)")
-    out.append("\t(setup")
-    out.append("\t\t(pad_to_mask_clearance 0.05)")
-    out.append("\t\t(allow_soldermask_bridges_in_footprints no)")
-    out.append("\t\t(pcbplotparams")
-    out.append("\t\t\t(layerselection 0x00010fc_ffffffff)")
-    out.append("\t\t\t(plot_on_all_layers_selection 0x0000000_00000000)")
-    out.append("\t\t\t(disableapertmacros no)")
-    out.append("\t\t\t(usegerberextensions yes)")
-    out.append("\t\t\t(usegerberattributes yes)")
-    out.append("\t\t\t(usegerberadvancedattributes yes)")
-    out.append("\t\t\t(creategerberjobfile yes)")
-    out.append("\t\t\t(svgprecision 4)")
-    out.append("\t\t\t(excludeedgelayer yes)")
-    out.append("\t\t\t(plotframeref no)")
-    out.append("\t\t\t(viasonmask no)")
-    out.append("\t\t\t(mode 1)")
-    out.append("\t\t\t(useauxorigin no)")
-    out.append("\t\t\t(hpglpennumber 1)")
-    out.append("\t\t\t(hpglpenspeed 20)")
-    out.append("\t\t\t(hpglpendiameter 15.000000)")
-    out.append("\t\t\t(pdf_front_fp_property_popups yes)")
-    out.append("\t\t\t(pdf_back_fp_property_popups yes)")
-    out.append("\t\t\t(dxfpolygonmode yes)")
-    out.append("\t\t\t(dxfimperialunits yes)")
-    out.append("\t\t\t(dxfusepcbnewfont yes)")
-    out.append("\t\t\t(psnegative no)")
-    out.append("\t\t\t(psa4output no)")
-    out.append("\t\t\t(plotreference yes)")
-    out.append("\t\t\t(plotvalue no)")
-    out.append("\t\t\t(plotfptext yes)")
-    out.append("\t\t\t(plotinvisibletext no)")
-    out.append("\t\t\t(sketchpadsonfab no)")
-    out.append("\t\t\t(subtractmaskfromsilk yes)")
-    out.append("\t\t\t(outputformat 1)")
-    out.append("\t\t\t(mirror no)")
-    out.append("\t\t\t(drillshape 1)")
-    out.append("\t\t\t(scaleselection 1)")
-    out.append('\t\t\t(outputdirectory "manufacturing/gerbers/")')
-    out.append("\t\t)")
-    out.append("\t)")
-
-    out.append('\t(net 0 "")')
-    for n, nid in net_ids.items():
-        out.append(f'\t(net {nid} "{n}")')
-
-    out.append(
-        f'\t(gr_rect (start 0 0) (end {BOARD_W:g} {BOARD_H:g}) (stroke (width 0.15) (type default)) (fill none) (layer "Edge.Cuts") (uuid "{uid("edge")}"))'
-    )
-
-    for i, (txt, tx, ty, height, width, th) in enumerate(back_labels()):
-        out.append(
-            f'\t(gr_text "{txt}" (at {tx:.2f} {ty:.2f} 0) (layer "B.SilkS") (uuid "{uid(f"txt_{i}")}") '
-            f"(effects (font (size {height} {width}) (thickness {th})) (justify mirror)))"
-        )
-
-    for i, (txt, tx, ty, height, width, th, rot) in enumerate(LAYOUT["front_text"]):
-        out.append(
-            f'\t(gr_text "{txt}" (at {tx:.2f} {ty:.2f} {rot:g}) (layer "F.SilkS") (uuid "{uid(f"ftxt_{i}")}") '
-            f"(effects (font (size {height} {width}) (thickness {th}))))"
-        )
-
-    for i, pts in enumerate(LOGO):
-        xy = " ".join(f"(xy {x:.3f} {y:.3f})" for x, y in pts)
-        out.append(
-            f'\t(gr_poly (pts {xy}) (stroke (width 0) (type solid)) (fill yes) (layer "F.SilkS") '
-            f'(uuid "{uid(f"logo_{i}")}"))'
-        )
-
-    for comp in COMPONENTS:
-        out.append(embed_footprint(comp, raw_fps[comp.ref], net_ids))
-
-    for i, (x, y) in enumerate(HOLES, 1):
-        out.append(
-            f'\t(footprint "MountingHole_3.2mm_M3" (layer "F.Cu") (uuid "{uid(f"hole_{i}")}") (at {x:g} {y:g})\n'
-            f'\t\t(property "Reference" "H{i}" (at 0 0 0) (layer "F.Fab") (hide yes) (uuid "{uid(f"hole_ref_{i}")}") '
-            "(effects (font (size 1 1) (thickness 0.15))))\n"
-            "\t\t(attr board_only exclude_from_pos_files exclude_from_bom)\n"
-            f"\t\t(fp_circle (center 0 0) (end {HOLE_KEEPOUT / 2:g} 0) (stroke (width 0.05) (type solid)) "
-            f'(fill no) (layer "F.CrtYd") (uuid "{uid(f"hole_crtyd_{i}")}"))\n'
-            f'\t\t(pad "" np_thru_hole circle (at 0 0) (size {HOLE_DRILL} {HOLE_DRILL}) (drill {HOLE_DRILL}) '
-            f'(layers "*.Cu" "*.Mask") (uuid "{uid(f"hole_pad_{i}")}"))\n'
-            "\t)"
-        )
-        r = (
-            HOLE_KEEPOUT / 2 / math.cos(math.pi / 32)
-        )  # the polygon is outside the circle
-        xy = " ".join(
-            f"(xy {x + r * math.cos(k * math.pi / 16):.3f} {y + r * math.sin(k * math.pi / 16):.3f})"
-            for k in range(32)
-        )
-        out.append(
-            f'\t(zone (net 0) (net_name "") (layers "F.Cu" "In1.Cu" "In2.Cu" "B.Cu") (uuid "{uid(f"hole_zone_{i}")}") '
-            f'(name "H{i}") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.18)\n'
-            "\t\t(keepout (tracks not_allowed) (vias not_allowed) (pads allowed) (copperpour not_allowed) (footprints allowed))\n"
-            f"\t\t(polygon (pts {xy}))\n\t)"
-        )
-
-    # Space for a finger in front of the J2 latch. cruise_switch_can.kicad_dru keeps C1, the only
-    # part that is higher than the latch, out of this area.
-    j2 = next(c for c in COMPONENTS if c.ref == "J2")
-    x1, x2, y1, y2 = j2.x - 17, j2.x - 6.8, j2.y - 4.2, j2.y + 4.8
-    out.append(
-        f'\t(zone (net 0) (net_name "") (layer "F.Cu") (uuid "{uid("latch_zone")}") '
-        '(name "J2_LATCH") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.18)\n'
-        "\t\t(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))\n"
-        f"\t\t(polygon (pts (xy {x1:.2f} {y1:.2f}) (xy {x2:.2f} {y1:.2f}) (xy {x2:.2f} {y2:.2f}) (xy {x1:.2f} {y2:.2f})))\n\t)"
-    )
-
-    n_locked = len(critical_tracks())
-    for i, (x1, y1, x2, y2, width, layer, net) in enumerate(all_tracks()):
-        locked = "(locked yes) " if i < n_locked else ""
-        out.append(
-            f"\t(segment (start {x1:.4f} {y1:.4f}) (end {x2:.4f} {y2:.4f}) "
-            f'(width {width:.3f}) {locked}(layer "{layer}") (net {net_ids[net]}) (uuid "{uid(f"seg_{i}")}"))'
-        )
-
-    n_locked = len(LAYOUT["critical_vias"])
-    for i, (x, y, size, drill, net) in enumerate(all_vias()):
-        locked = "(locked yes) " if i < n_locked else ""
-        out.append(
-            f"\t(via (at {x:.4f} {y:.4f}) (size {size:.3f}) (drill {drill:.3f}) "
-            f'(layers "F.Cu" "B.Cu") {locked}(net {net_ids[net]}) (uuid "{uid(f"via_{i}")}"))'
-        )
-
-    # In1 is a full GND plane and In2 is a full +3V3 plane. GND also fills the free area of the
-    # two outer layers.
-    e = 0.4
-    for layer, net in (
-        ("F.Cu", "GND"),
-        ("In1.Cu", "GND"),
-        ("In2.Cu", "+3V3"),
-        ("B.Cu", "GND"),
-    ):
-        if layer in ("F.Cu", "B.Cu") and not outer_gnd:
-            continue
-        out.append(
-            f'\t(zone (net {net_ids[net]}) (net_name "{net}") (layer "{layer}") (uuid "{uid("zone_" + layer)}")'
-        )
-        out.append("\t\t(hatch edge 0.5)")
-        out.append("\t\t(connect_pads (clearance 0.18))")
-        out.append("\t\t(min_thickness 0.18)")
-        out.append("\t\t(filled_areas_thickness no)")
-        out.append(
-            "\t\t(fill yes (thermal_gap 0.20) (thermal_bridge_width 0.30) (island_removal_mode 0))"
-        )
-        out.append(
-            f"\t\t(polygon (pts (xy {e} {e}) (xy {BOARD_W - e:g} {e}) (xy {BOARD_W - e:g} {BOARD_H - e:g}) (xy {e} {BOARD_H - e:g})))"
-        )
-        out.append("\t)")
-
-    out.append(")")
-    return "\n".join(out) + "\n"
 
 
 def build_pro() -> str:
@@ -1695,24 +1293,22 @@ def write_jlcpcb_bom_cpl():
 
 
 def main() -> int:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    MFG_DIR.mkdir(parents=True, exist_ok=True)
-    GERBER_DIR.mkdir(parents=True, exist_ok=True)
-
-    raw_fps: dict[str, str] = {}
-    all_pads: list[PadInfo] = []
-    for c in COMPONENTS:
-        raw, pads = parse_footprint_pads(c)
-        raw_fps[c.ref] = raw
-        all_pads.extend(pads)
-
-    print(f"Loaded {len(COMPONENTS)} components, {len(all_pads)} pads from {FP_ROOT}")
-
-    (OUT_DIR / "cruise_switch_can.kicad_pro").write_text(build_pro())
-    (OUT_DIR / "cruise_switch_can.kicad_pcb").write_text(build_pcb(all_pads, raw_fps))
+    import generate_pcb
     import generate_schematic
+    from kicad_libs import stable_uuids
+    from kicad_session import session
 
-    generate_schematic.build_schematic(OUT_DIR / "cruise_switch_can.kicad_sch")
+    GERBER_DIR.mkdir(parents=True, exist_ok=True)
+    project, schematic, pcb = (
+        OUT_DIR / f"cruise_switch_can.kicad_{end}" for end in ("pro", "sch", "pcb")
+    )
+    project.write_text(build_pro())
+    with session() as kicad:
+        generate_schematic.build_schematic(kicad, schematic)
+        generate_pcb.build_pcb(kicad, pcb)
+    project.write_text(build_pro())  # KiCad adds all its default values
+    stable_uuids(schematic)
+    stable_uuids(pcb)
     write_jlcpcb_bom_cpl()
     return 0
 

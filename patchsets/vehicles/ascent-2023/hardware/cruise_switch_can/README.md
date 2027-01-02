@@ -373,8 +373,10 @@ nix build .#checks.x86_64-linux.cruise-switch-can-checks-test                   
 
 `build.sh` does these steps and stops on the first failure:
 
-1. `generate_board.py`: PCB, schematic (`generate_schematic.py`), BOM, CPL. The PCB pads get the pin
-   names of the KiCad symbols. Then KiCad ERC. A net with only one label is an error.
+1. `generate_board.py`: schematic (`generate_schematic.py`), PCB (`generate_pcb.py`), BOM, CPL. The scripts draw
+   with the official Python interface of KiCad ([kicad-python](https://docs.kicad.org/kicad-python-main/)), and
+   KiCad writes the files. The footprints, nets and pin names of the PCB come from the schematic (*Update PCB
+   from Schematic*). Then KiCad ERC. A net with only one label is an error.
 2. KiCad DRC with `--schematic-parity`: it compares the parts, values, footprints and nets of the schematic
    with the PCB. The rules of this board are in `cruise_switch_can.kicad_dru`: width of the supply tracks,
    length and vias of the critical nets, vias in pads, screw heads, position of `J3`, space at the
@@ -399,9 +401,14 @@ nix build .#checks.x86_64-linux.cruise-switch-can-checks-test                   
 7. PDF and picture export.
 8. Harness drawings: [WireViz](https://github.com/wireviz/WireViz) makes them from `harness/*.yml`.
 
-The build saves all KiCad files in the format of the installed KiCad (now version 10). Two builds of the
-same source give the same files. The flake check builds the board again and compares 37 design and order
-files with the repository, so an old file is an error.
+The KiCad files have the format of KiCad 11, and KiCad 10 and 11.0.0-rc1 cannot open them. On macOS, use a
+[nightly build](https://downloads.kicad.org/kicad/macos/explore/nightlies) of 2026-12-29 or later. This command
+makes a copy for KiCad 10: `kicad-cli project downgrade --target 10.0 --force -o DIR cruise_switch_can.kicad_pro`
+(two rules of `cruise_switch_can.kicad_dru` become comments).
+
+`kicad.nix` builds KiCad 11 and `kicad-python` from source, because there is no release yet. The first build takes
+approx. 45 minutes. Two builds of the same source give the same files. The flake check builds the board again and
+compares 37 design and order files with the repository, so an old file is an error.
 
 `tests/` examines the checks: each test puts one error into a copy of the board (an exchanged pin, a reversed
 diode, a cut track, a missing mask opening, an old order file), and the check must find it. Add a test for each new
@@ -422,7 +429,7 @@ check. The flake check `cruise-switch-can-checks-test` runs them.
 | Data sheet facts | `datasheets.json` | `verify_datasheets.py` |
 | EasyEDA and JLCPCB data | `jlc_parts.json` (`verify_jlc.py --update`) | BOM, `verify_jlc.py`, `verify_datasheets.py` |
 | MCU pin functions | `st_pins.json` (`verify_design.py --update-st-pins`) | `verify_design.py` |
-| Tool versions | `tools.nix`, `atopile/package.nix`, `easyeda/package.nix` and `flake.lock` | `nix develop .#pcb`, the flake checks |
+| Tool versions | `tools.nix`, `kicad.nix`, `atopile/package.nix`, `easyeda/package.nix` and `flake.lock` | `nix develop .#pcb`, the flake checks |
 | Firmware pins and thresholds | `pins.h`, `logic.h` | `tools/check_board.py` compares them with the board and `circuit.py` |
 
 ### Second source of the circuit (atopile)
@@ -444,10 +451,10 @@ calculated with all tolerances.
 ### See one part and its traces
 
 Use KiCad on the desktop. The KiCanvas web viewer can show the files, but it does not read the nets of a
-KiCad 10 board (examined on 2026-12-31), so it cannot highlight a trace.
+KiCad 10 board (examined on 2026-12-31; not examined with KiCad 11), so it cannot highlight a trace.
 
 ```bash
-nix run nixpkgs#kicad -- patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/cruise_switch_can.kicad_pro
+nix develop .#pcb -c kicad patchsets/vehicles/ascent-2023/hardware/cruise_switch_can/cruise_switch_can.kicad_pro
 ```
 
 1. Open the schematic editor and the PCB editor from the project window. A part that you select in one

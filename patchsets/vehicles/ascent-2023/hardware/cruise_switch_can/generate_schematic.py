@@ -8,156 +8,99 @@ This file does not examine the schematic. build.sh does that with kicad-cli: ERC
 from __future__ import annotations
 
 import math
-import re
 import sys
-import uuid
 from pathlib import Path
+
+from kipy import KiCad
+from kipy.common_types import PageSettings, Rectangle, TitleBlockInfo
+from kipy.geometry import Vector2
+from kipy.proto.common.types.base_types_pb2 import DocumentType, PageSize
+from kipy.proto.common.types.enums_pb2 import (
+    HorizontalAlignment,
+    StrokeLineStyle,
+)
+from kipy.proto.schematic.schematic_types_pb2 import (
+    SchematicLabelShape,
+    SchematicLabelSpinStyle,
+    SchematicPinOrientation,
+    SchematicSymbolOrientation,
+)
+from kipy.schematic_types import (
+    GlobalLabel,
+    NoConnectMarker,
+    SchematicField,
+    SchematicGraphicShape,
+    SchematicItem,
+    SchematicSymbol,
+    SchematicSymbolInstance,
+    SchematicText,
+)
+from kipy.util.units import from_mm, to_mm
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import generate_board as gb
+from kicad_session import mm, with_id
 
 
-def uid(seed: str) -> str:
-    return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"nixpilot.erc.{seed}"))
-
-
-def find_sym_root() -> Path:
-    return gb.find_kicad_dir("symbol")
-
-
-def extract_symbol_block(sym_file: Path, sym_name: str) -> str:
-    """Extract balanced (symbol "sym_name" ...) block from a .kicad_sym library."""
-    txt = sym_file.read_text()
-    marker = f'\t(symbol "{sym_name}"'
-    idx = txt.find(marker)
-    if idx == -1:
-        raise KeyError(f'Symbol "{sym_name}" not found in {sym_file}')
-    depth = 0
-    j = idx
-    while j < len(txt):
-        if txt[j] == "(":
-            depth += 1
-        elif txt[j] == ")":
-            depth -= 1
-            if depth == 0:
-                return txt[idx : j + 1]
-        j += 1
-    raise ValueError(f"Unbalanced parens for {sym_name}")
-
-
-def resolve_symbol_flat(
-    sym_root: Path, lib: str, sym_name: str
-) -> tuple[str, list[tuple[str, float, float, float]]]:
-    """Resolve (extends ...) into a standalone lib_symbol block named 'lib:sym_name'
-    and return (block_text, list of (pin_num, pin_x, pin_y, pin_angle))."""
-    sym_file = sym_root / f"{lib}.kicad_sym"
-    blk = extract_symbol_block(sym_file, sym_name)
-    m_ext = re.search(r'\(extends\s+"([^"]+)"\)', blk)
-    if m_ext:
-        parent_name = m_ext.group(1)
-        # Recursively resolve parent
-        parent_blk, pins = resolve_symbol_flat(sym_root, lib, parent_name)
-        # Rename outer symbol header & sub-symbol prefixes from parent_name -> sym_name
-        # First replace outer (symbol "lib:parent_name" -> (symbol "lib:sym_name"
-        out = parent_blk.replace(
-            f'(symbol "{lib}:{parent_name}"', f'(symbol "{lib}:{sym_name}"', 1
-        )
-        out = re.sub(
-            rf'\(symbol "{re.escape(parent_name)}(_[0-9]+_[0-9]+)"',
-            rf'(symbol "{sym_name}\1"',
-            out,
-        )
-        return out, pins
-
-    # Top-level standalone symbol: prefix outer symbol name with "lib:"
-    out = blk.replace(f'(symbol "{sym_name}"', f'(symbol "{lib}:{sym_name}"', 1)
-    # Extract all pin (at x y ang) and (number "...") from unit 1 / common sub-symbols
-    pins = []
-    # Parse balanced (pin ...) blocks
-    pos = 0
-    while True:
-        pi = out.find("(pin ", pos)
-        if pi == -1:
-            break
-        d = 0
-        pj = pi
-        while pj < len(out):
-            if out[pj] == "(":
-                d += 1
-            elif out[pj] == ")":
-                d -= 1
-                if d == 0:
-                    break
-            pj += 1
-        pblk = out[pi : pj + 1]
-        pos = pj + 1
-        m_at = re.search(r"\(at\s+([-0-9.]+)\s+([-0-9.]+)(?:\s+([-0-9.]+))?\)", pblk)
-        m_num = re.search(r'\(number\s+"([^"]+)"', pblk)
-        if m_at and m_num:
-            px, py = float(m_at.group(1)), float(m_at.group(2))
-            ang = float(m_at.group(3)) if m_at.group(3) else 0.0
-            pins.append((m_num.group(1), px, py, ang))
-    return out, pins
-
-
-def map_comp_to_official_sym(c: gb.Comp) -> tuple[str, str]:
+def symbol_name(c: gb.Comp) -> str:
+    """The KiCad library symbol of a part."""
     ref = c.ref
     if ref == "U10":
-        return ("MCU_ST_STM32G0", "STM32G0B1RBTx")
+        return "MCU_ST_STM32G0:STM32G0B1RBTx"
     if ref == "U7":
-        return ("Interface_CAN_LIN", "TJA1042T-3")
+        return "Interface_CAN_LIN:TJA1042T-3"
     if ref == "U8":
-        return ("Regulator_Switching", "LMR16006YQ")
+        return "Regulator_Switching:LMR16006YQ"
     if ref == "U9":
-        return ("Regulator_Linear", "XC6206PxxxMR")
+        return "Regulator_Linear:XC6206PxxxMR"
     if ref == "K1":
-        return ("Relay", "FINDER-30.22")
+        return "Relay:FINDER-30.22"
     if ref.startswith("Q"):
-        return ("Transistor_FET", "AO3400A")
+        return "Transistor_FET:AO3400A"
     if ref == "F1":
-        return ("Device", "Polyfuse")
+        return "Device:Polyfuse"
     if ref == "D7":
-        return ("Power_Protection", "NUP2105L")
+        return "Power_Protection:NUP2105L"
     if ref in ("D1", "D3", "D4", "D5"):
-        return ("Device", "D_Schottky")
+        return "Device:D_Schottky"
     if ref == "D2":
-        return ("Device", "D_Zener")  # the TVS conducts in one direction only
+        return "Device:D_Zener"  # the TVS conducts in one direction only
     if ref == "D6":
-        return ("Device", "D")
+        return "Device:D"
     if ref in ("LED1", "LED2"):
-        return ("Device", "LED")
+        return "Device:LED"
     if ref == "C1":
-        return ("Device", "C_Polarized")
+        return "Device:C_Polarized"
     if ref.startswith("C"):
-        return ("Device", "C")
+        return "Device:C"
     if ref.startswith("R"):
-        return ("Device", "R")
+        return "Device:R"
     if ref == "L1":
-        return ("Device", "L")
+        return "Device:L"
     if ref == "X1":
-        return ("Device", "Crystal_GND24")
+        return "Device:Crystal_GND24"
     if ref in ("SW1", "SW2"):
-        return ("Switch", "SW_Push")
+        return "Switch:SW_Push"
     if ref == "J3":
-        return ("Connector", "USB_C_Receptacle_USB2.0_16P")
+        return "Connector:USB_C_Receptacle_USB2.0_16P"
     if ref.startswith("TP"):
-        return ("Connector", "TestPoint")
+        return "Connector:TestPoint"
     if ref == "J1":
-        return ("Connector_Generic", "Conn_01x04")
+        return "Connector_Generic:Conn_01x04"
     if ref == "J2":
-        return ("Connector_Generic", "Conn_01x06")
+        return "Connector_Generic:Conn_01x06"
     if ref == "JP1":
-        return ("Connector_Generic", "Conn_01x02")
+        return "Connector_Generic:Conn_01x02"
     if ref == "NT1":
-        return ("Device", "NetTie_2")
+        return "Device:NetTie_2"
     if ref.startswith("H"):
-        return ("Mechanical", "MountingHole_Pad")
+        return "Mechanical:MountingHole_Pad"
     raise ValueError(f"No official KiCad symbol mapped for {ref} ({c.value})")
 
 
-# Name, width and height (mm) of the schematic page, and the height of the title block
-PAPER = ("User", 515.0, 297.0)
+# Width and height (mm) of the schematic page, and the height of the title block
+PAPER = (515.0, 297.0)
 TITLE_H = 45.0
 
 # Function blocks of the schematic: column, title, parts. Each part must be in one block.
@@ -197,27 +140,34 @@ BLOCKS: list[tuple[int, str, list[str]]] = [
     (3, "P/U1 CAN", ["U7", "C14", "C19", "R34", "D7", "R24", "JP1"]),
 ]
 
-SymbolPins = list[tuple[str, float, float, float]]
+# Rails that come from a connector or through a diode: the flag tells ERC that they have a source
+POWER_FLAGS = ["GND", "+12V_IGN", "+12V_PROT", "+5V", "USB_VBUS"]
+
+# Direction of the label at a pin: away from the symbol. A pin "to the right" starts at the left side.
+LABEL_SPIN = {
+    SchematicPinOrientation.SPO_RIGHT: SchematicLabelSpinStyle.SLSS_LEFT,
+    SchematicPinOrientation.SPO_LEFT: SchematicLabelSpinStyle.SLSS_RIGHT,
+    SchematicPinOrientation.SPO_UP: SchematicLabelSpinStyle.SLSS_BOTTOM,
+    SchematicPinOrientation.SPO_DOWN: SchematicLabelSpinStyle.SLSS_UP,
+}
+
 Box = tuple[float, float, float, float]
 
 
-def body_box(symbol: str) -> Box:
-    """Left, right, bottom and top of the rectangles and circles of a symbol."""
-    n = r"([-\d.]+)"
-    xs, ys = [0.0], [0.0]
-    for m in re.finditer(rf"\(rectangle\s+\(start {n} {n}\)\s+\(end {n} {n}\)", symbol):
-        x1, y1, x2, y2 = map(float, m.groups())
-        xs += [x1, x2]
-        ys += [y1, y2]
-    for m in re.finditer(rf"\(circle\s+\(center {n} {n}\)\s+\(radius {n}\)", symbol):
-        cx, cy, r = map(float, m.groups())
-        xs += [cx - r, cx + r]
-        ys += [cy - r, cy + r]
-    return min(xs), max(xs), min(ys), max(ys)
+def body_box(symbol: SchematicSymbol) -> Box:
+    """Left, right, top and bottom of the drawing of a symbol, in mm (y points down)."""
+    boxes = [
+        child.item.shape.bounding_box()
+        for child in symbol.items
+        if isinstance(child.item, SchematicGraphicShape) and child.item.shape
+    ]
+    xs = [0, *(x for b in boxes for x in (b.pos.x, b.pos.x + b.size.x))]
+    ys = [0, *(y for b in boxes for y in (b.pos.y, b.pos.y + b.size.y))]
+    return to_mm(min(xs)), to_mm(max(xs)), to_mm(min(ys)), to_mm(max(ys))
 
 
 def pack_block(
-    comps: list[tuple[gb.Comp, SymbolPins, Box]], max_width: float
+    comps: list[tuple[gb.Comp, SchematicSymbol]], max_width: float
 ) -> tuple[dict[str, tuple[float, float, float, float]], float, float]:
     """Put the symbols of one block in rows, in the given order, with space for the net labels.
     Return ref -> (x, y, y of the reference text, y of the value text), and the block size."""
@@ -228,17 +178,20 @@ def pack_block(
 
     result = {}
     x, y, row_h, width = gap, 7.62, 0.0, 0.0  # space for the title
-    for c, pins, box in comps:
+    for c, symbol in comps:
+        box = body_box(symbol)
         half_text = max(len(c.value), len(c.ref)) * 0.7
         left, right = max(half_text, 1 - box[0]), max(half_text, 1 + box[1])
-        top, bottom = max(3.0, box[3]), max(3.0, -box[2])
-        for num, px, py, ang in pins:
-            label = len(c.pins.get(num, "")) * 0.75 + 2.5
-            away = (int(ang) + 180) % 360  # direction of the label
-            left = max(left, -px + (label if away == 180 else 1.0))
-            right = max(right, px + (label if away == 0 else 1.0))
-            top = max(top, py + (label if away == 90 else 1.0))
-            bottom = max(bottom, -py + (label if away == 270 else 1.0))
+        top, bottom = max(3.0, -box[2]), max(3.0, box[3])
+        for pin in symbol.pins:
+            px, py = to_mm(pin.position.x), to_mm(pin.position.y)
+            spin = LABEL_SPIN[pin.orientation]
+            space = dict.fromkeys(LABEL_SPIN.values(), 1.0)
+            space[spin] = len(c.pins.get(pin.number, "")) * 0.75 + 2.5
+            left = max(left, space[SchematicLabelSpinStyle.SLSS_LEFT] - px)
+            right = max(right, space[SchematicLabelSpinStyle.SLSS_RIGHT] + px)
+            top = max(top, space[SchematicLabelSpinStyle.SLSS_UP] - py)
+            bottom = max(bottom, space[SchematicLabelSpinStyle.SLSS_BOTTOM] + py)
         top, bottom = top + text_h, bottom + text_h
         if x > gap and x + left + right > max_width:
             x, y, row_h = gap, snap(y + row_h + gap), 0.0
@@ -251,7 +204,7 @@ def pack_block(
 
 
 def place_blocks(
-    comps: dict[str, tuple[gb.Comp, SymbolPins, Box]],
+    comps: dict[str, tuple[gb.Comp, SchematicSymbol]],
 ) -> tuple[
     dict[str, tuple[float, float, float, float]],
     list[tuple[str, float, float, float, float]],
@@ -270,8 +223,8 @@ def place_blocks(
         inside, _, height = pack_block([comps[r] for r in refs], max_width)
         x = margin + sum(COLUMN_WIDTH[:column]) + column * 5.08
         y = bottom[column]
-        limit = PAPER[2] - margin - (TITLE_H if x + max_width > PAPER[1] - 110 else 0)
-        if y + height > limit or x + max_width > PAPER[1] - margin:
+        limit = PAPER[1] - margin - (TITLE_H if x + max_width > PAPER[0] - 110 else 0)
+        if y + height > limit or x + max_width > PAPER[0] - margin:
             raise RuntimeError(
                 f"No space for {title!r}: {y + height:.0f} > {limit:.0f} mm"
             )
@@ -283,138 +236,125 @@ def place_blocks(
     return positions, frames
 
 
-def build_schematic(out_path: Path) -> None:
-    sym_root = find_sym_root()
+def text(
+    field: SchematicField, value: str, x: float, y: float, shown: bool = True
+) -> None:
+    field.text.value = value
+    field.text.position = mm(x, y)
+    field.text.attributes.size = mm(1.27, 1.27)
+    field.text.attributes.angle = 0
+    field.text.attributes.horizontal_alignment = HorizontalAlignment.HA_CENTER
+    field.visible = shown
 
-    needed_syms: dict[
-        tuple[str, str], tuple[str, list[tuple[str, float, float, float]]]
-    ] = {}
-    for c in gb.COMPONENTS:
-        key = map_comp_to_official_sym(c)
-        if key not in needed_syms:
-            needed_syms[key] = resolve_symbol_flat(sym_root, key[0], key[1])
 
-    # Add power:PWR_FLAG for power rail ERC verification
-    pwr_key = ("power", "PWR_FLAG")
-    needed_syms[pwr_key] = resolve_symbol_flat(sym_root, "power", "PWR_FLAG")
+def symbol_at(
+    symbol: SchematicSymbol, seed: str, x: float, y: float
+) -> SchematicSymbolInstance:
+    instance = with_id(SchematicSymbolInstance(), seed)
+    instance.definition = symbol
+    instance.position = mm(x, y)
+    instance.transform.orientation = SchematicSymbolOrientation.SSO_0
+    instance.unit = 1
+    for name in ("reference", "value", "footprint", "datasheet", "description"):
+        setattr(instance, f"{name}_field", getattr(symbol, f"{name}_field"))
+    return instance
 
-    lines = [
-        "(kicad_sch",
-        "\t(version 20231120)",
-        '\t(generator "nixpilot_cruise_switch_can")',
-        '\t(generator_version "2.1")',
-        f'\t(uuid "{uid("root")}")',
-        f'\t(paper "{PAPER[0]}" {PAPER[1]:g} {PAPER[2]:g})',
-        "\t(title_block",
-        '\t\t(title "Ascent 2023 cruise switch interposer")',
-        '\t\t(date "2026-12-30")',
-        f'\t\t(rev "{gb.BOARD_REV}")',
-        '\t\t(company "openpilot-nix / nixpilot")',
-        '\t\t(comment 1 "STM32G0B1RBT6, TJA1042T/3 CAN, LMR16006X 5.36 V, XC6206 3.3 V")',
-        '\t\t(comment 2 "Fail-Safe: Hongfa HFD4/5-SR DPDT NC Pass-Through + 6x AO3400A button MOSFETs")',
-        "\t)",
-        "\t(lib_symbols",
+
+def label_at(
+    net: str, seed: str, position: Vector2, spin: SchematicLabelSpinStyle.ValueType
+) -> GlobalLabel:
+    label = with_id(GlobalLabel(), seed)
+    label.position = position
+    label.text.value = net
+    label.text.attributes.size = mm(0.8, 0.8)
+    label.spin_style = spin
+    label.shape = SchematicLabelShape.SLSH_PASSIVE
+    return label
+
+
+def draw_frame(
+    title: str, x: float, y: float, w: float, h: float
+) -> list[SchematicItem]:
+    frame = with_id(SchematicGraphicShape(), "frame_" + title)
+    box = Rectangle.from_coords(mm(x, y), mm(x + w, y + h))
+    box.attributes.stroke.width = from_mm(0.2)
+    box.attributes.stroke.style = StrokeLineStyle.SLS_DASH
+    frame.shape = box
+    name = with_id(SchematicText(), "title_" + title)
+    name.value = title
+    name.position = mm(x + 2.54, y + 3.81)
+    name.text.attributes.size = mm(1.8, 1.8)
+    name.text.attributes.bold = True
+    name.text.attributes.horizontal_alignment = HorizontalAlignment.HA_LEFT
+    return [frame, name]
+
+
+def draw_part(
+    c: gb.Comp, symbol: SchematicSymbol, at: tuple[float, float, float, float]
+) -> list[SchematicItem]:
+    """The symbol, and at each pin a label with the net name or a no-connect mark."""
+    x, y, y_reference, y_value = at
+    part = symbol_at(symbol, "sym_" + c.ref, x, y)
+    text(part.reference_field, c.ref, x, y_reference)
+    text(part.value_field, c.value, x, y_value)
+    text(part.footprint_field, c.footprint, x, y, shown=False)
+    part.attributes.exclude_from_bill_of_materials = c.dnp
+    items: list[SchematicItem] = [part]
+    for i, pin in enumerate(symbol.pins):
+        seed, position = f"{c.ref}_{pin.number}_{i}", part.pin_position(pin)
+        if net := c.pins.get(pin.number):
+            items.append(
+                label_at(net, "gl_" + seed, position, LABEL_SPIN[pin.orientation])
+            )
+        else:
+            mark = with_id(NoConnectMarker(), "nc_" + seed)
+            mark.position = position
+            items.append(mark)
+    return items
+
+
+def draw_power_flag(
+    net: str, number: int, symbol: SchematicSymbol
+) -> list[SchematicItem]:
+    x, y = 25.4 + number * 25.4, 20.32
+    flag = symbol_at(symbol, "pf_" + net, x, y)
+    text(flag.reference_field, f"#FLG{number:02}", x, y + 2, shown=False)
+    text(flag.value_field, "PWR_FLAG", x, y - 3)
+    return [
+        flag,
+        label_at(net, "pflbl_" + net, mm(x, y), SchematicLabelSpinStyle.SLSS_RIGHT),
     ]
-    for blk, _ in needed_syms.values():
-        lines.append("\t" + blk.replace("\n", "\n\t"))
-    lines.append("\t)")
 
-    positions, frames = place_blocks(
-        {
-            c.ref: (c, pins, body_box(symbol))
-            for c in gb.COMPONENTS
-            for symbol, pins in [needed_syms[map_comp_to_official_sym(c)]]
-        }
-    )
-    for title, fx, fy, fw, fh in frames:
-        lines.append(
-            f"\t(rectangle (start {fx:.2f} {fy:.2f}) (end {fx + fw:.2f} {fy + fh:.2f}) "
-            f'(stroke (width 0.2) (type dash)) (fill (type none)) (uuid "{uid("frame_" + title)}"))'
-        )
-        lines.append(
-            f'\t(text "{title}" (exclude_from_sim no) (at {fx + 2.54:.2f} {fy + 3.81:.2f} 0) '
-            f'(effects (font (size 1.8 1.8) (bold yes)) (justify left)) (uuid "{uid("title_" + title)}"))'
-        )
-    for c in gb.COMPONENTS:
-        lib, sname = map_comp_to_official_sym(c)
-        _, pins = needed_syms[(lib, sname)]
-        sx, sy, text_top, text_bottom = positions[c.ref]
 
-        lib_fp = c.fp_rel.split(".pretty/")[0]
-        fp_name = Path(c.fp_rel).stem
-        lines.append(
-            f'\t(symbol (lib_id "{lib}:{sname}") (at {sx:.2f} {sy:.2f} 0) (unit 1) '
-            f"(in_bom {'no' if c.dnp else 'yes'}) (on_board yes) (dnp no)"
-        )
-        lines.append(f'\t\t(uuid "{uid("sym_" + c.ref)}")')
-        lines.append(
-            f'\t\t(property "Reference" "{c.ref}" (at {sx:.2f} {text_top:.2f} 0) (effects (font (size 1.27 1.27))))'
-        )
-        lines.append(
-            f'\t\t(property "Value" "{c.value}" (at {sx:.2f} {text_bottom:.2f} 0) (effects (font (size 1.27 1.27))))'
-        )
-        lines.append(
-            f'\t\t(property "Footprint" "{lib_fp}:{fp_name}" (at {sx:.2f} {sy:.2f} 0) (effects (font (size 1.0 1.0)) hide))'
-        )
-        lines.append(
-            f'\t\t(property "Datasheet" "" (at {sx:.2f} {sy:.2f} 0) (effects (font (size 1.0 1.0)) hide))'
-        )
-        seen_pnums = set()
-        for pnum, _, _, _ in pins:
-            if pnum in seen_pnums:
-                continue
-            seen_pnums.add(pnum)
-            lines.append(f'\t\t(pin "{pnum}" (uuid "{uid(f"pin_{c.ref}_{pnum}")}"))')
-        lines.append("\t)")
+def build_schematic(kicad: KiCad, path: Path) -> None:
+    path.unlink(missing_ok=True)
+    kicad.create_document(str(path), DocumentType.DOCTYPE_SCHEMATIC)
+    sheet = kicad.get_schematic()
+    names = {c.ref: symbol_name(c) for c in gb.COMPONENTS}
+    symbols = kicad.get_library_symbol(sorted({*names.values(), "power:PWR_FLAG"}))
 
-        # Attach global_label (or no_connect) directly at every pin's exact world position!
-        # In KiCad schematic coords, symbol local Y is UP, sheet Y is DOWN -> world (sx + px, sy - py)
-        for idx_p, (pnum, px, py, ang) in enumerate(pins):
-            wx = sx + px
-            wy = sy - py
-            net = c.pins.get(pnum, "")
-            if net:
-                # Place a global_label directly at the pin tip (angle pointing away from symbol)
-                lbl_ang = (int(ang) + 180) % 360
-                lines.append(
-                    f'\t(global_label "{net}" (shape passive) (at {wx:.2f} {wy:.2f} {lbl_ang}) '
-                    f"(effects (font (size 0.8 0.8)) (justify {'left' if lbl_ang in (0, 90) else 'right'})) "
-                    f'(uuid "{uid(f"gl_{c.ref}_{pnum}_{idx_p}")}"))'
-                )
-            else:
-                lines.append(
-                    f'\t(no_connect (at {wx:.2f} {wy:.2f}) (uuid "{uid(f"nc_{c.ref}_{pnum}_{idx_p}")}"))'
-                )
+    page = PageSettings()
+    page.page_size = PageSize.PS_USER
+    page.user_page_size = mm(*PAPER)
+    sheet.set_page_settings(page)
+    title = TitleBlockInfo()
+    title.title = "Ascent 2023 cruise switch interposer"
+    title.date = "2026-12-30"
+    title.revision = gb.BOARD_REV
+    title.company = "openpilot-nix / nixpilot"
+    title.comments = {
+        1: "STM32G0B1RBT6, TJA1042T/3 CAN, LMR16006X 5.36 V, XC6206 3.3 V",
+        2: "Fail-Safe: Hongfa HFD4/5-SR DPDT NC Pass-Through + 6x AO3400A button MOSFETs",
+    }
+    sheet.set_title_block(title)
 
-    # Add PWR_FLAG on externally-fed / diode-ORed power rails so KiCad ERC knows they are driven!
-    for i_pf, pnet in enumerate(["GND", "+12V_IGN", "+12V_PROT", "+5V", "USB_VBUS"]):
-        px, py = 50.8 + i_pf * 25.4, 20.32
-        lines.append(
-            f'\t(symbol (lib_id "power:PWR_FLAG") (at {px:.2f} {py:.2f} 0) (unit 1) (in_bom yes) (on_board yes)'
-        )
-        lines.append(f'\t\t(uuid "{uid("pf_" + pnet)}")')
-        lines.append(
-            f'\t\t(property "Reference" "#FLG0{i_pf + 1}" (at {px:.2f} {py + 2:.2f} 0) (effects (font (size 1.27 1.27)) hide))'
-        )
-        lines.append(
-            f'\t\t(property "Value" "PWR_FLAG" (at {px:.2f} {py - 3:.2f} 0) (effects (font (size 1.27 1.27))))'
-        )
-        lines.append(
-            f'\t\t(property "Footprint" "" (at {px:.2f} {py:.2f} 0) (effects (font (size 1.0 1.0)) hide))'
-        )
-        lines.append(
-            f'\t\t(property "Datasheet" "" (at {px:.2f} {py:.2f} 0) (effects (font (size 1.0 1.0)) hide))'
-        )
-        lines.append(f'\t\t(pin "1" (uuid "{uid("pfpin_" + pnet)}"))')
-        lines.append("\t)")
-        lines.append(
-            f'\t(global_label "{pnet}" (shape passive) (at {px:.2f} {py:.2f} 0) '
-            f'(effects (font (size 0.8 0.8)) (justify left)) (uuid "{uid("pflbl_" + pnet)}"))'
-        )
-
-    lines.append('\t(sheet_instances (path "/" (page "1")))')
-    lines.append(")")
-    out_path.write_text("\n".join(lines) + "\n")
-    print(
-        f"Generated real-symbol KiCad schematic: {out_path} ({len(needed_syms)} official KiCad library symbols)"
-    )
+    parts = {c.ref: (c, symbols[names[c.ref]]) for c in gb.COMPONENTS}
+    positions, frames = place_blocks(parts)
+    items = [item for frame in frames for item in draw_frame(*frame)]
+    for ref, (c, symbol) in parts.items():
+        items += draw_part(c, symbol, positions[ref])
+    for number, net in enumerate(POWER_FLAGS, 1):
+        items += draw_power_flag(net, number, symbols["power:PWR_FLAG"])
+    sheet.create_items(items)
+    sheet.save()
+    print(f"Wrote {path} ({len(parts)} parts, {len(symbols)} library symbols)")

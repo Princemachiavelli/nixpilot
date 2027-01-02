@@ -180,7 +180,7 @@ FAULTS = [
     Fault("drc_supply_width", "drc", lambda b: b.track("+12V_IGN", r"\(width [\d.]+\)", "(width 0.3)"), "power_width"),
     Fault("drc_track_lost", "drc", lambda b: b.track("CAN_TX", r"(?s).+", ""), "[unconnected_items]"),
     Fault("drc_schematic_differs", "drc", lambda b: b.text(f"{NAME}.kicad_sch", '(global_label "CAN_RX"', '(global_label "CAN_RY"', 2), "net_conflict"),
-    Fault("drc_usb_position", "drc", lambda b: b.text(f"{NAME}.kicad_pcb", "(at 3.45 27.97 -90)", "(at 3.05 27.97 -90)"), "usb_front"),
+    Fault("drc_usb_position", "drc", lambda b: b.text(f"{NAME}.kicad_pcb", "(translate 3.45 27.97)", "(translate 3.05 27.97)"), "usb_front"),
     # --- kicad_libs.py
     Fault("new_drc_warning", "warnings",
           lambda b: b.text("manufacturing/drc_all.txt", "** Found 0 unconnected", "[starved_thermal]: Thermal relief\n    @(1 mm, 1 mm): Pad 1 of R1\n** Found 0 unconnected"), "starved_thermal"),

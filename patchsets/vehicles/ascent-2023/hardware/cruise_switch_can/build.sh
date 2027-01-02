@@ -18,8 +18,6 @@ python3 kicad_libs.py setup "$KICAD_CONFIG_HOME"
 
 echo "== 1. Generate the PCB, the schematic, the BOM and the CPL"
 python3 generate_board.py
-# Save in the file format of the installed KiCad
-kicad-cli sch upgrade --force cruise_switch_can.kicad_sch >/dev/null
 
 echo "== 1b. KiCad ERC"
 kicad-cli sch erc --severity-all -o "$mfg/erc_report.txt" cruise_switch_can.kicad_sch >/dev/null
@@ -29,10 +27,10 @@ echo "      schematic with the PCB (errors stop the build; zones are filled and 
 kicad-cli pcb drc --schematic-parity --refill-zones --save-board --severity-error \
   --exit-code-violations \
   -o "$mfg/drc_errors.txt" cruise_switch_can.kicad_pcb
+python3 kicad_libs.py uuids cruise_switch_can.kicad_pcb
 # Full report with warnings, for review (does not stop the build)
 kicad-cli pcb drc --schematic-parity --severity-all -o "$mfg/drc_all.txt" \
   cruise_switch_can.kicad_pcb >/dev/null
-python3 kicad_libs.py uuids cruise_switch_can.kicad_pcb
 
 echo "== 2b. All DRC and ERC warnings are known, and the DRC rules name real nets and parts"
 python3 kicad_libs.py check
@@ -73,10 +71,12 @@ echo "== 6c. Resistance and heat of the tracks, the vias and the two planes"
 python3 verify_copper.py
 
 echo "== 6d. The board as an EasyEDA Pro project, and its comparison with KiCad and with the order files"
-# The converter reads all KiCad files of a directory: give it only the board.
+# The converter reads the format of KiCad 10
+kicad11="$KICAD_CONFIG_HOME/kicad11"
 easyeda="$KICAD_CONFIG_HOME/easyeda"
-mkdir "$easyeda"
-cp cruise_switch_can.kicad_pcb cruise_switch_can.kicad_sch cruise_switch_can.kicad_pro "$easyeda"
+mkdir "$kicad11"
+cp cruise_switch_can.kicad_pcb cruise_switch_can.kicad_sch cruise_switch_can.kicad_pro "$kicad11"
+kicad-cli project downgrade --target 10.0 -o "$easyeda" "$kicad11/cruise_switch_can.kicad_pro"
 python3 easyeda/bom.py >"$easyeda/bom.csv"
 # SOURCE_DATE_EPOCH (2026-01-01): no clock and no random IDs, so the same board gives the same file
 SOURCE_DATE_EPOCH=1767225600 kicad-to-easyeda convert "$easyeda" "$mfg/cruise_switch_can.epro2" \

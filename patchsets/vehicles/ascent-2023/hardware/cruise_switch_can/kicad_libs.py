@@ -24,15 +24,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import generate_board as gb
-from generate_schematic import find_sym_root
 
 # Warning type -> parts that can have it. Examine a new warning before you add it here.
 KNOWN: dict[str, set[str]] = {
-    # The generator writes derived symbols as full copies. The pins are the same as in the library.
-    "lib_symbol_mismatch": {"U7", "U9", "U10"} | {f"Q{n}" for n in range(1, 10)},
-    # K1: longer pads for the Hongfa and the Omron relay. JP1: larger holes. TP1-TP5: on the
-    # bottom side.
-    "lib_footprint_mismatch": {"K1", "JP1"} | {f"TP{n}" for n in range(1, 6)},
+    # K1: longer pads for the Hongfa and the Omron relay. JP1: larger holes.
+    "lib_footprint_mismatch": {"K1", "JP1"},
     # The front of the USB connector is outside the board edge.
     "silk_edge_clearance": {"J3"},
     # The outline of D4 touches the outline of D1. The cathode marks stay readable.
@@ -57,7 +53,7 @@ def setup(config_home: Path) -> None:
     config = config_home / ".".join(version.split(".")[:2])
     config.mkdir(parents=True, exist_ok=True)
     footprints = sorted(gb.FP_ROOT.glob("*.pretty"))
-    symbols = sorted(find_sym_root().glob("*.kicad_sym*"))
+    symbols = sorted(gb.find_kicad_dir("symbol").glob("*.kicad_sym*"))
     write_table(config / "fp-lib-table", "fp_lib_table", footprints)
     write_table(config / "sym-lib-table", "sym_lib_table", symbols)
     print(
